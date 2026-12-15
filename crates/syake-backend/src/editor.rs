@@ -1,23 +1,28 @@
 //! 編集状態（骨格のスパイクから移した最小限のもの）。バッファは全クライアントで共有し、
-//! カーソルと表示位置はクライアント（ビュー）ごとに持つ。描画はバックエンドで行い、
+//! ポイント（カーソル）と表示位置はクライアント（ビュー）ごとに持つ。ポイントはバッファの Anchor なので、
+//! ほかのクライアントが編集しても、同じ文字の前に留まる。描画はバックエンドで行い、
 //! 前に送った画面との差分（変わった行）だけを送る（§4-3-1）。
 //!
-//! Phase 1 の手順 3〜6 で、バッファ層（Anchor、undo）、ファイルの読み書き、emacs の編集に置き換える。
+//! Phase 1 の手順 4〜6 で、ファイルの読み書き、emacs の編集に置き換える。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use syake_buffer::Buffer;
+use syake_buffer::{AnchorId, Bias, Buffer};
 use syake_protocol::msg::{Frame, Key, KeyEv, Row, Span, TermInfo};
 use unicode_width::UnicodeWidthChar;
 
-const WELCOME: &str = "syake-editor（Phase 1 の骨格）\n\nC-x C-c: 終了  C-g: 中断\n";
+const WELCOME: &str = "syake-editor（Phase 1 の骨格）\n\nC-x C-c: 終了  C-g: 中断  C-/: undo  C-M-_: redo\n";
+
+/// 続けて入力した文字を、undo の 1 つのまとまりにする上限（emacs と同じ）
+const UNDO_RUN: usize = 20;
 
 pub struct View {
     pub term: TermInfo,
-    pub line: usize,
-    /// 行の中の文字の位置（char 単位）
-    pub col: usize,
+    /// ポイント（Buffer::MARKS の Anchor）
+    point: AnchorId,
+    /// C-n / C-p で保つ列（文字の数）
+    goal: Option<usize>,
     pub top: usize,
     /// 前に送った画面。None なら次は全体を送る
     last: Option<Vec<Row>>,
@@ -28,10 +33,6 @@ pub struct View {
 }
 
 impl View {
-    fn new(term: TermInfo) -> Self {
-        Self { term, line: 0, col: 0, top: 0, last: None, ack: 0, sent_ack: 0, last_cursor: None, prefix: None }
-    }
-
     fn text_rows(&self) -> usize {
         (self.term.rows as usize).saturating_sub(2).max(1)
     }
@@ -42,6 +43,8 @@ pub struct Editor {
     pub path: Option<PathBuf>,
     pub views: BTreeMap<u32, View>,
     pub message: String,
+    /// 直前のコマンドが文字の入力なら、そのビューと、続けて入力した数
+    typing: Option<(u32, usize)>,
 }
 
 impl Default for Editor {
@@ -50,9 +53,22 @@ impl Default for Editor {
     }
 }
 
+/// コマンドの種類（undo の区切り方を決める）
+#[derive(PartialEq)]
+enum Kind {
+    Insert,
+    Other,
+}
+
 impl Editor {
     pub fn new() -> Self {
-        Self { buf: Buffer::from_text(WELCOME), path: None, views: BTreeMap::new(), message: String::new() }
+        Self {
+            buf: Buffer::from_text(WELCOME),
+            path: None,
+            views: BTreeMap::new(),
+            message: String::new(),
+            typing: None,
+        }
     }
 
     pub fn open(&mut self, path: &str) -> std::io::Result<()> {
@@ -64,8 +80,10 @@ impl Editor {
         };
         self.buf = Buffer::from_text(&text);
         self.path = Some(PathBuf::from(path));
+        self.typing = None;
         for v in self.views.values_mut() {
-            (v.line, v.col, v.top) = (0, 0, 0);
+            v.point = self.buf.create_anchor(Buffer::MARKS, 0, Bias::Left);
+            (v.goal, v.top, v.last) = (None, 0, None);
         }
         self.message = format!("{path} を開いた（{} 行）", self.total_lines());
         Ok(())
@@ -75,18 +93,17 @@ impl Editor {
         self.buf.line_count()
     }
 
-    fn byte_at(&self, line: usize, col: usize) -> usize {
-        let s = self.buf.line(line);
-        let off = s.char_indices().nth(col).map(|(b, _)| b).unwrap_or(s.len());
-        self.buf.line_start(line) + off
-    }
-
-    fn line_chars(&self, line: usize) -> usize {
-        self.buf.line(line).chars().count()
-    }
-
     pub fn add_view(&mut self, id: u32, term: TermInfo) {
-        self.views.insert(id, View::new(term));
+        let point = self.buf.create_anchor(Buffer::MARKS, 0, Bias::Left);
+        let v =
+            View { term, point, goal: None, top: 0, last: None, ack: 0, sent_ack: 0, last_cursor: None, prefix: None };
+        self.views.insert(id, v);
+    }
+
+    pub fn remove_view(&mut self, id: u32) {
+        if let Some(v) = self.views.remove(&id) {
+            self.buf.remove_anchor(Buffer::MARKS, v.point);
+        }
     }
 
     pub fn resize(&mut self, id: u32, cols: u16, rows: u16) {
@@ -102,89 +119,153 @@ impl Editor {
         }
     }
 
+    /// ビューのポイント（バイトのオフセット）
+    pub fn point(&self, id: u32) -> usize {
+        self.buf.anchor(Buffer::MARKS, self.views[&id].point)
+    }
+
+    fn set_point(&mut self, id: u32, offset: usize) {
+        let a = self.views[&id].point;
+        self.buf.move_anchor(Buffer::MARKS, a, offset);
+    }
+
+    /// (行, 行の中の文字の位置)
+    pub fn line_col(&self, offset: usize) -> (usize, usize) {
+        let line = self.buf.line_of(offset);
+        (line, self.buf.slice(self.buf.line_start(line)..offset).chars().count())
+    }
+
+    /// 行 `line` の `col` 文字目（行より長ければ行末）
+    fn offset_at(&self, line: usize, col: usize) -> usize {
+        let s = self.buf.line(line);
+        self.buf.line_start(line) + s.char_indices().nth(col).map_or(s.len(), |(b, _)| b)
+    }
+
+    /// 行を `delta` だけ動かす（列は goal を保つ）
+    fn move_lines(&mut self, id: u32, delta: isize) {
+        let (line, col) = self.line_col(self.point(id));
+        let goal = self.views[&id].goal.unwrap_or(col);
+        let target = line.saturating_add_signed(delta).min(self.total_lines() - 1);
+        let off = self.offset_at(target, goal);
+        self.set_point(id, off);
+        self.views.get_mut(&id).expect("呼んだ側で確かめた").goal = Some(goal);
+    }
+
     pub fn key(&mut self, id: u32, seq: u64, ev: &KeyEv) {
         let Some(v) = self.views.get(&id) else { return };
-        let (mut line, mut col, page, prefix) = (v.line, v.col, v.text_rows(), v.prefix);
+        let (page, prefix) = (v.text_rows() as isize, v.prefix);
+        let keeps_goal = matches!(
+            (prefix, ev),
+            (None, KeyEv { key: Key::Char('n' | 'p' | 'v'), ctrl: true, alt: false })
+                | (None, KeyEv { key: Key::Char('v'), ctrl: false, alt: true })
+                | (None, KeyEv { key: Key::Up | Key::Down | Key::PageUp | Key::PageDown, .. })
+        );
+        let kind = if prefix.is_none() && matches!(ev, KeyEv { key: Key::Char(_), ctrl: false, alt: false }) {
+            Kind::Insert
+        } else {
+            Kind::Other
+        };
+        self.before_command(id, &kind);
         let mut new_prefix = None;
-        let total = self.total_lines();
+        let p = self.point(id);
         match (prefix, ev) {
             (Some('x'), KeyEv { key: Key::Char('c'), ctrl: true, .. }) => {
                 self.message = "C-x C-c はクライアントが処理する".into();
             }
+            (Some('x'), KeyEv { key: Key::Char('u'), ctrl: false, alt: false }) => self.undo(id),
             (Some(_), _) => self.message = "未定義のキー".into(),
+            // C-/ と C-_ は、端末によっては C-7 として届く。C-M-_ は redo（emacs 28 の undo-redo）
+            (None, KeyEv { key: Key::Char('/' | '_' | '7'), ctrl: true, alt: false }) => self.undo(id),
+            (None, KeyEv { key: Key::Char('/' | '_' | '7'), ctrl: true, alt: true }) => self.redo(id),
             (None, KeyEv { key: Key::Char(c), ctrl: true, alt: false }) => match c {
                 'x' | 'c' => {
                     new_prefix = Some(*c);
                     self.message = format!("C-{c}-");
                 }
-                'f' => col += 1,
-                'b' => col = col.saturating_sub(1),
-                'n' => line += 1,
-                'p' => line = line.saturating_sub(1),
-                'a' => col = 0,
-                'e' => col = usize::MAX,
-                'v' => line += page,
+                'f' => self.set_point(id, self.buf.next_char(p)),
+                'b' => self.set_point(id, self.buf.prev_char(p)),
+                'n' => self.move_lines(id, 1),
+                'p' => self.move_lines(id, -1),
+                'v' => self.move_lines(id, page),
+                'a' => self.set_point(id, self.buf.line_start(self.buf.line_of(p))),
+                'e' => self.set_point(id, self.buf.line_end(self.buf.line_of(p))),
+                'd' => self.buf.edit(p..self.buf.next_char(p), ""),
                 'g' => self.message = "Quit".into(),
                 _ => self.message = format!("C-{c} は未定義"),
             },
             (None, KeyEv { key: Key::Char(c), alt: true, .. }) => match c {
-                'v' => line = line.saturating_sub(page),
-                '<' => (line, col) = (0, 0),
-                '>' => line = total - 1,
+                'v' => self.move_lines(id, -page),
+                '<' => self.set_point(id, 0),
+                '>' => self.set_point(id, self.buf.len_bytes()),
                 _ => self.message = format!("M-{c} は未定義"),
             },
-            (None, KeyEv { key: Key::Char(c), .. }) => {
-                let at = self.byte_at(line, col);
-                self.buf.insert(at, c.encode_utf8(&mut [0; 4]));
-                col += 1;
-            }
-            (None, KeyEv { key: Key::Tab, .. }) => {
-                let at = self.byte_at(line, col);
-                self.buf.insert(at, "\t");
-                col += 1;
-            }
-            (None, KeyEv { key: Key::Enter, .. }) => {
-                let at = self.byte_at(line, col);
-                self.buf.insert(at, "\n");
-                line += 1;
-                col = 0;
-            }
-            (None, KeyEv { key: Key::Backspace, .. }) => {
-                if col > 0 {
-                    let col = col.min(self.line_chars(line));
-                    let (a, b) = (self.byte_at(line, col - 1), self.byte_at(line, col));
-                    self.buf.delete(a..b);
-                } else if line > 0 {
-                    let prev = self.line_chars(line - 1);
-                    let (a, b) = (self.byte_at(line - 1, prev), self.buf.line_start(line));
-                    self.buf.delete(a..b);
-                    line -= 1;
-                    col = prev + 1;
-                }
-                col = col.saturating_sub(1);
-            }
-            (None, KeyEv { key: Key::Left, .. }) => col = col.saturating_sub(1),
-            (None, KeyEv { key: Key::Right, .. }) => col += 1,
-            (None, KeyEv { key: Key::Up, .. }) => line = line.saturating_sub(1),
-            (None, KeyEv { key: Key::Down, .. }) => line += 1,
-            (None, KeyEv { key: Key::PageDown, .. }) => line += page,
-            (None, KeyEv { key: Key::PageUp, .. }) => line = line.saturating_sub(page),
-            (None, KeyEv { key: Key::Home, .. }) => col = 0,
-            (None, KeyEv { key: Key::End, .. }) => col = usize::MAX,
+            (None, KeyEv { key: Key::Char(c), .. }) => self.insert(id, c.encode_utf8(&mut [0; 4])),
+            (None, KeyEv { key: Key::Tab, .. }) => self.insert(id, "\t"),
+            (None, KeyEv { key: Key::Enter, .. }) => self.insert(id, "\n"),
+            (None, KeyEv { key: Key::Backspace, .. }) => self.buf.edit(self.buf.prev_char(p)..p, ""),
+            (None, KeyEv { key: Key::Left, .. }) => self.set_point(id, self.buf.prev_char(p)),
+            (None, KeyEv { key: Key::Right, .. }) => self.set_point(id, self.buf.next_char(p)),
+            (None, KeyEv { key: Key::Up, .. }) => self.move_lines(id, -1),
+            (None, KeyEv { key: Key::Down, .. }) => self.move_lines(id, 1),
+            (None, KeyEv { key: Key::PageDown, .. }) => self.move_lines(id, page),
+            (None, KeyEv { key: Key::PageUp, .. }) => self.move_lines(id, -page),
+            (None, KeyEv { key: Key::Home, .. }) => self.set_point(id, self.buf.line_start(self.buf.line_of(p))),
+            (None, KeyEv { key: Key::End, .. }) => self.set_point(id, self.buf.line_end(self.buf.line_of(p))),
             (None, KeyEv { key: Key::Esc, .. }) => {}
         }
-        let total = self.total_lines();
-        line = line.min(total - 1);
-        col = col.min(self.line_chars(line));
         let v = self.views.get_mut(&id).expect("上で確かめた");
-        (v.line, v.col, v.prefix) = (line, col, new_prefix);
+        v.prefix = new_prefix;
         v.ack = v.ack.max(seq);
+        if !keeps_goal {
+            v.goal = None;
+        }
         if prefix.is_some() && new_prefix.is_none() && self.message.ends_with('-') {
             self.message.clear();
         }
-        // ほかのビューのカーソルがバッファの外に出ないようにする
-        for v in self.views.values_mut() {
-            v.line = v.line.min(total - 1);
+    }
+
+    /// コマンドの前に undo を区切る。続けて入力した文字は UNDO_RUN 文字まで 1 つにまとめる
+    fn before_command(&mut self, id: u32, kind: &Kind) {
+        let run = match (kind, self.typing) {
+            (Kind::Insert, Some((who, n))) if who == id && n < UNDO_RUN => n + 1,
+            (Kind::Insert, _) => {
+                self.buf.undo_boundary();
+                1
+            }
+            (Kind::Other, _) => {
+                self.buf.undo_boundary();
+                0
+            }
+        };
+        self.typing = (run > 0).then_some((id, run));
+        let p = self.point(id);
+        self.buf.set_undo_point(p);
+    }
+
+    fn insert(&mut self, id: u32, s: &str) {
+        let p = self.point(id);
+        self.buf.edit(p..p, s);
+        // ポイントは Left なので、挿入した文字の前に残る。後ろへ動かす
+        self.set_point(id, p + s.len());
+    }
+
+    fn undo(&mut self, id: u32) {
+        match self.buf.undo() {
+            Some(p) => {
+                self.set_point(id, p);
+                self.message = "Undo".into();
+            }
+            None => self.message = "これ以上 undo できない".into(),
+        }
+    }
+
+    fn redo(&mut self, id: u32) {
+        match self.buf.redo() {
+            Some(p) => {
+                self.set_point(id, p);
+                self.message = "Redo".into();
+            }
+            None => self.message = "これ以上 redo できない".into(),
         }
     }
 
@@ -199,16 +280,17 @@ impl Editor {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "*scratch*".into());
+        let (line, col) = self.line_col(self.buf.anchor(Buffer::MARKS, self.views.get(&id)?.point));
         let v = self.views.get_mut(&id)?;
         let text_rows = v.text_rows();
         let cols = v.term.cols as usize;
         // カーソルが見えるように表示位置を動かす
-        if v.line < v.top {
-            v.top = v.line;
-        } else if v.line >= v.top + text_rows {
-            v.top = v.line + 1 - text_rows;
+        if line < v.top {
+            v.top = line;
+        } else if line >= v.top + text_rows {
+            v.top = line + 1 - text_rows;
         }
-        let (line, col, top, rows) = (v.line, v.col, v.top, v.term.rows);
+        let (top, rows) = (v.top, v.term.rows);
         let mut out = Vec::with_capacity(rows as usize);
         let mut cursor = (0u16, (line - top) as u16);
         for r in 0..text_rows {
@@ -306,10 +388,88 @@ mod tests {
         e.key(1, 3, &KeyEv::plain(Key::Backspace));
         e.key(1, 4, &KeyEv::plain(Key::Backspace));
         assert_eq!(e.buf.text(), "abcd\n");
-        let v = &e.views[&1];
-        assert_eq!((v.line, v.col), (0, 2));
+        assert_eq!(e.line_col(e.point(1)), (0, 2));
         e.key(1, 5, &KeyEv::plain(Key::Enter));
         assert_eq!(e.buf.text(), "ab\ncd\n");
+        e.key(1, 6, &KeyEv::ctrl('d'));
+        assert_eq!(e.buf.text(), "ab\nd\n");
+    }
+
+    #[test]
+    fn 上下の移動は列を保つ() {
+        let mut e = ed("abcdef\nx\nabcdef\n");
+        e.key(1, 1, &KeyEv::ctrl('e'));
+        e.key(1, 2, &KeyEv::ctrl('n'));
+        assert_eq!(e.line_col(e.point(1)), (1, 1));
+        e.key(1, 3, &KeyEv::ctrl('n'));
+        assert_eq!(e.line_col(e.point(1)), (2, 6));
+        e.key(1, 4, &KeyEv::ctrl('b'));
+        e.key(1, 5, &KeyEv::ctrl('p'));
+        e.key(1, 6, &KeyEv::ctrl('p'));
+        assert_eq!(e.line_col(e.point(1)), (0, 5), "左右に動いたら、その列を保つ");
+    }
+
+    fn typing(e: &mut Editor, view: u32, s: &str) {
+        for c in s.chars() {
+            e.key(view, 0, &KeyEv::ch(c));
+        }
+    }
+
+    #[test]
+    fn 続けた入力は_20_文字ずつ_undo_する() {
+        let mut e = ed("");
+        typing(&mut e, 1, &"a".repeat(25));
+        e.key(1, 0, &KeyEv::ctrl('/'));
+        assert_eq!(e.buf.text(), "a".repeat(20));
+        e.key(1, 0, &KeyEv::ctrl('/'));
+        assert_eq!(e.buf.text(), "");
+        assert_eq!(e.point(1), 0);
+        e.key(1, 0, &KeyEv::ctrl('/'));
+        assert_eq!(e.message, "これ以上 undo できない");
+        // C-M-_ で redo。ポイントは最後の編集の後ろ
+        e.key(1, 0, &KeyEv { key: Key::Char('_'), ctrl: true, alt: true });
+        assert_eq!((e.buf.text(), e.point(1)), ("a".repeat(20), 20));
+    }
+
+    #[test]
+    fn 移動をはさむと_undo_は分かれ_ポイントは編集の前に戻る() {
+        let mut e = ed("hello\n");
+        e.key(1, 0, &KeyEv::ctrl('e'));
+        typing(&mut e, 1, "!!");
+        e.key(1, 0, &KeyEv::ctrl('a'));
+        typing(&mut e, 1, ">");
+        e.key(1, 0, &KeyEv::ctrl('e'));
+        // C-x u でも undo
+        e.key(1, 0, &KeyEv::ctrl('x'));
+        e.key(1, 0, &KeyEv::ch('u'));
+        assert_eq!((e.buf.text(), e.point(1)), ("hello!!\n".into(), 0));
+        e.key(1, 0, &KeyEv::ctrl('/'));
+        assert_eq!((e.buf.text(), e.point(1)), ("hello\n".into(), 5));
+    }
+
+    #[test]
+    fn ほかのクライアントの編集でポイントがずれない() {
+        let mut e = ed("abc\ndef\n");
+        e.add_view(2, TermInfo { cols: 20, rows: 6, ..Default::default() });
+        // クライアント 2 は "def" の "e" の前にいる
+        e.key(2, 0, &KeyEv::ctrl('n'));
+        e.key(2, 0, &KeyEv::ctrl('f'));
+        assert_eq!(e.line_col(e.point(2)), (1, 1));
+        // クライアント 1 が先頭に 2 行入れる
+        typing(&mut e, 1, "x\ny\n");
+        e.key(1, 0, &KeyEv::plain(Key::Enter));
+        let p2 = e.point(2);
+        assert_eq!(e.buf.slice(p2..p2 + 1), "e", "同じ文字の前に留まる");
+        assert_eq!(e.line_col(p2), (4, 1));
+        // クライアント 2 のいる行を、クライアント 1 が消す
+        e.key(1, 0, &KeyEv::ctrl('n'));
+        for _ in 0..4 {
+            e.key(1, 0, &KeyEv::ctrl('d'));
+        }
+        assert_eq!(e.buf.text(), "x\ny\n\nabc\n");
+        assert_eq!(e.line_col(e.point(2)), (4, 0), "消された範囲の中にいたら、その位置に寄る");
+        e.remove_view(2);
+        assert_eq!(e.buf.anchors(Buffer::MARKS).len(), 1, "去ったクライアントのポイントは消す");
     }
 
     #[test]

@@ -1,45 +1,89 @@
 //! バッファ層（docs/concept-r4.md §4-4、§4-4-1）。
 //!
-//! Phase 1 で次のものをここに作る:
 //! - テキスト: crop（`=0.4.3`、`utf16-metric`）。**Rope の操作はこのクレートの中に閉じ込め、外には出さない**
 //!   （ropey に差し替えられるようにするため）
-//! - Anchor: 「オフセット ＋ 寄り方」、SortedVec の格納（`spikes/anchor-proto/` から移す）
-//! - 版番号と編集ログ（バックグラウンドの処理の結果を現在の版に変換する）
-//! - undo の記録（編集ログとは別に持つ）
+//! - [`edit`] … 編集の表現（「`start` から `old_len` バイトを `new_len` バイトで置き換える」）、
+//!   位置と範囲の変換規則、版番号つきの編集ログ
+//! - [`anchor`] … Anchor（「オフセット ＋ 寄り方」）。位置の順に並べた配列で持つ
+//! - [`Snapshot`] … バックグラウンドの処理に渡すテキストと版。結果の位置は編集ログで現在の版に変換する
+//! - undo の記録（編集ログとは別に持つ。undo と redo を分ける方式）
 //!
 //! 位置の単位はバイトのオフセット。LSP とやりとりするときだけ UTF-16 に変換する。
+//! 行区切りは `\n` だけを想定する（改行コードの変換はファイルの読み書きで行う。§5-14）。
+
+pub mod anchor;
+pub mod edit;
+mod undo;
 
 use std::ops::Range;
+use std::sync::{Arc, Weak};
 
 use crop::Rope;
 
-/// テキスト。Rope の操作はこの型の中に閉じ込める。
+pub use anchor::{AnchorId, AnchorSet};
+pub use edit::{Bias, Edit, EditLog, Version};
+
+/// Anchor の集まりの番号。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AnchorSetId(u32);
+
+/// 編集ログがこの件数を超えたら、使用中のスナップショットが必要としない古い編集を捨てる。
+const COMPACT_LIMIT: usize = 4096;
+
+/// テキスト ＋ 編集ログ ＋ Anchor ＋ undo の記録。
 ///
-/// いまは骨格を動かすための最小限（手順 3 で Anchor、編集ログ、undo を加える）。
-/// 行区切りは `\n` だけを想定する（改行コードの変換はファイルの読み書きで行う。§5-14）。
-#[derive(Clone, Default)]
+/// テキストを変えるのは [`Buffer::edit`]（と undo / redo）だけ。どの編集も、編集ログ、すべての Anchor、
+/// undo の記録に反映される。
 pub struct Buffer {
     rope: Rope,
+    log: EditLog,
+    sets: Vec<Option<AnchorSet>>,
+    /// 使用中のスナップショット（版と、スナップショットが持つ印）
+    pins: Vec<(Version, Weak<()>)>,
+    history: undo::History,
+    compact_limit: usize,
+}
+
+impl Default for Buffer {
+    fn default() -> Self {
+        Self::from_text("")
+    }
 }
 
 impl Buffer {
+    /// ポイントとマークを入れる Anchor の集まり（最初から作ってある）。
+    pub const MARKS: AnchorSetId = AnchorSetId(0);
+
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn from_text(text: &str) -> Self {
-        Self { rope: Rope::from(text) }
+        Self {
+            rope: Rope::from(text),
+            log: EditLog::new(),
+            sets: vec![Some(AnchorSet::new())],
+            pins: Vec::new(),
+            history: undo::History::default(),
+            compact_limit: COMPACT_LIMIT,
+        }
     }
+
+    // -----------------------------------------------------------------------
+    // テキストを読む
+    // -----------------------------------------------------------------------
 
     pub fn len_bytes(&self) -> usize {
         self.rope.byte_len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.rope.is_empty()
+    }
+
     /// 行の数（「`\n` の数 + 1」。crop の `line_len()` は末尾の改行の後ろを数えないので、そろえる）。
     pub fn line_count(&self) -> usize {
-        let n = self.rope.line_len();
-        let ends_nl = self.len_bytes() > 0 && self.rope.byte(self.len_bytes() - 1) == b'\n';
-        if n == 0 || ends_nl { n + 1 } else { n }
+        line_count(&self.rope)
     }
 
     /// 行の内容（行区切りを含まない）。範囲外は空。
@@ -52,16 +96,290 @@ impl Buffer {
         if i < self.rope.line_len() { self.rope.byte_of_line(i) } else { self.len_bytes() }
     }
 
-    pub fn insert(&mut self, at: usize, text: &str) {
-        self.rope.insert(at, text);
+    /// 行の末尾（行区切りの前）のバイトのオフセット。範囲外は末尾。
+    pub fn line_end(&self, i: usize) -> usize {
+        if i + 1 < self.line_count() { self.line_start(i + 1) - 1 } else { self.len_bytes() }
     }
 
-    pub fn delete(&mut self, range: Range<usize>) {
-        self.rope.delete(range);
+    /// オフセットのある行。末尾（`len_bytes()`）は最後の行。
+    pub fn line_of(&self, offset: usize) -> usize {
+        self.rope.line_of_byte(offset.min(self.len_bytes()))
+    }
+
+    pub fn slice(&self, range: Range<usize>) -> String {
+        self.rope.byte_slice(range).to_string()
     }
 
     pub fn text(&self) -> String {
         self.rope.to_string()
+    }
+
+    pub fn is_char_boundary(&self, offset: usize) -> bool {
+        offset <= self.len_bytes() && self.rope.is_char_boundary(offset)
+    }
+
+    /// 次の文字の先頭（末尾ならそのまま）。
+    pub fn next_char(&self, offset: usize) -> usize {
+        let len = self.len_bytes();
+        let mut b = (offset + 1).min(len);
+        while !self.rope.is_char_boundary(b) {
+            b += 1;
+        }
+        b
+    }
+
+    /// 前の文字の先頭（先頭ならそのまま）。
+    pub fn prev_char(&self, offset: usize) -> usize {
+        let mut b = offset.min(self.len_bytes()).saturating_sub(1);
+        while !self.rope.is_char_boundary(b) {
+            b -= 1;
+        }
+        b
+    }
+
+    /// UTF-16 のオフセットへ（LSP とのやりとり用）。
+    pub fn to_utf16(&self, offset: usize) -> usize {
+        self.rope.utf16_code_unit_of_byte(offset)
+    }
+
+    /// UTF-16 のオフセットから（LSP とのやりとり用）。
+    pub fn from_utf16(&self, utf16: usize) -> usize {
+        self.rope.byte_of_utf16_code_unit(utf16)
+    }
+
+    // -----------------------------------------------------------------------
+    // 編集
+    // -----------------------------------------------------------------------
+
+    /// `range` を `text` で置き換える。挿入は空の範囲、削除は空の文字列。
+    ///
+    /// # Panics
+    /// `range` が範囲外、または文字境界にないとき。
+    pub fn edit(&mut self, range: Range<usize>, text: &str) {
+        if let Some(c) = self.apply(range, text) {
+            self.history.record(c);
+        }
+    }
+
+    /// テキスト、編集ログ、Anchor に反映する（undo の記録はしない）。
+    fn apply(&mut self, range: Range<usize>, text: &str) -> Option<undo::Change> {
+        assert!(
+            range.start <= range.end && self.is_char_boundary(range.start) && self.is_char_boundary(range.end),
+            "編集の範囲 {range:?} が不正（長さ {}）",
+            self.len_bytes()
+        );
+        if range.is_empty() && text.is_empty() {
+            return None;
+        }
+        let old = self.slice(range.clone());
+        let e = Edit { start: range.start, old_len: range.len(), new_len: text.len() };
+        self.rope.replace(range, text);
+        self.log.push(e);
+        for s in self.sets.iter_mut().flatten() {
+            s.apply_edit(&e);
+        }
+        if self.log.len() > self.compact_limit {
+            self.compact();
+        }
+        Some(undo::Change { start: e.start, old, new: text.to_string() })
+    }
+
+    // -----------------------------------------------------------------------
+    // undo
+    // -----------------------------------------------------------------------
+
+    /// undo のまとまりを区切る。コマンドの前に呼ぶ（続けて入力した文字をまとめるときは呼ばない）。
+    pub fn undo_boundary(&mut self) {
+        self.history.boundary();
+    }
+
+    /// 次のまとまりの「編集の前のポイント」を覚える。undo したら、ポイントをここに戻す。
+    /// コマンドの前に呼ぶ（そのコマンドが編集しなければ使われない）。
+    pub fn set_undo_point(&mut self, point: usize) {
+        self.history.set_point(point);
+    }
+
+    /// 1 まとまり戻す。戻したら、ポイントを置く位置を返す。戻すものが無ければ `None`。
+    pub fn undo(&mut self) -> Option<usize> {
+        let g = self.history.pop_undo()?;
+        for c in g.changes.iter().rev() {
+            self.apply(c.start..c.start + c.new.len(), &c.old);
+        }
+        let point = g.undo_point();
+        self.history.push_redo(g);
+        Some(point.min(self.len_bytes()))
+    }
+
+    /// undo したまとまりをやり直す。やり直したら、ポイントを置く位置を返す。やり直すものが無ければ `None`。
+    pub fn redo(&mut self) -> Option<usize> {
+        let g = self.history.pop_redo()?;
+        for c in &g.changes {
+            self.apply(c.start..c.start + c.old.len(), &c.new);
+        }
+        let point = g.redo_point();
+        self.history.push_undo(g);
+        Some(point.min(self.len_bytes()))
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// undo の記録を捨てる（ファイルを開き直したときなど）。
+    pub fn clear_undo(&mut self) {
+        self.history.clear();
+    }
+
+    /// undo の記録の上限（バイト数）を変える。
+    pub fn set_undo_limit(&mut self, bytes: usize) {
+        self.history.limit = bytes;
+    }
+
+    /// undo の記録のバイト数（redo の側は含まない）。
+    pub fn undo_bytes(&self) -> usize {
+        self.history.bytes()
+    }
+
+    // -----------------------------------------------------------------------
+    // Anchor
+    // -----------------------------------------------------------------------
+
+    /// 新しい Anchor の集まりを作る（診断、git の差分マーカーなど、用途ごとに分ける）。
+    pub fn add_anchor_set(&mut self) -> AnchorSetId {
+        if let Some(i) = self.sets.iter().position(Option::is_none) {
+            self.sets[i] = Some(AnchorSet::new());
+            AnchorSetId(i as u32)
+        } else {
+            self.sets.push(Some(AnchorSet::new()));
+            AnchorSetId(self.sets.len() as u32 - 1)
+        }
+    }
+
+    pub fn remove_anchor_set(&mut self, set: AnchorSetId) {
+        assert_ne!(set, Self::MARKS, "ポイントとマークの集まりは消せない");
+        self.sets[set.0 as usize] = None;
+    }
+
+    /// Anchor の集まり（位置の取得と範囲の検索）。
+    pub fn anchors(&self, set: AnchorSetId) -> &AnchorSet {
+        self.sets.get(set.0 as usize).and_then(Option::as_ref).expect("消した Anchor の集まり")
+    }
+
+    fn anchors_mut(&mut self, set: AnchorSetId) -> &mut AnchorSet {
+        self.sets.get_mut(set.0 as usize).and_then(Option::as_mut).expect("消した Anchor の集まり")
+    }
+
+    fn check_offset(&self, offset: usize) {
+        assert!(self.is_char_boundary(offset), "Anchor の位置 {offset} が不正（長さ {}）", self.len_bytes());
+    }
+
+    pub fn create_anchor(&mut self, set: AnchorSetId, offset: usize, bias: Bias) -> AnchorId {
+        self.check_offset(offset);
+        self.anchors_mut(set).create(offset, bias)
+    }
+
+    /// まとめて作る（LSP の診断を一括で受け取る場合など）。
+    pub fn create_anchors(&mut self, set: AnchorSetId, items: &[(usize, Bias)]) -> Vec<AnchorId> {
+        for &(o, _) in items {
+            self.check_offset(o);
+        }
+        self.anchors_mut(set).create_batch(items)
+    }
+
+    pub fn remove_anchor(&mut self, set: AnchorSetId, id: AnchorId) {
+        self.anchors_mut(set).remove(id);
+    }
+
+    pub fn anchor(&self, set: AnchorSetId, id: AnchorId) -> usize {
+        self.anchors(set).offset(id)
+    }
+
+    /// Anchor を動かす（ポイントの移動など）。
+    pub fn move_anchor(&mut self, set: AnchorSetId, id: AnchorId, offset: usize) {
+        self.check_offset(offset);
+        self.anchors_mut(set).set_offset(id, offset);
+    }
+
+    // -----------------------------------------------------------------------
+    // 版とスナップショット
+    // -----------------------------------------------------------------------
+
+    /// 現在の版（これまでの編集の回数）。
+    pub fn version(&self) -> Version {
+        self.log.version()
+    }
+
+    /// 編集ログ。スナップショットに対して出した結果の位置を、現在の版に変換するのに使う。
+    pub fn log(&self) -> &EditLog {
+        &self.log
+    }
+
+    /// スナップショットを取る。スナップショット（とその複製）がすべて捨てられるまで、
+    /// その版からの変換に必要な編集ログは捨てない。
+    pub fn snapshot(&mut self) -> Snapshot {
+        let pin = Arc::new(());
+        let version = self.log.version();
+        self.pins.push((version, Arc::downgrade(&pin)));
+        Snapshot { rope: self.rope.clone(), version, _pin: pin }
+    }
+
+    /// 使用中のスナップショットが必要としない編集ログを捨てる。
+    pub fn compact(&mut self) {
+        self.pins.retain(|(_, w)| w.strong_count() > 0);
+        let keep_from = self.pins.iter().map(|(v, _)| *v).min().unwrap_or(self.log.version());
+        self.log.compact(keep_from);
+    }
+
+    /// テスト用: 編集ログを切り詰める件数を変える。
+    #[doc(hidden)]
+    pub fn set_compact_limit(&mut self, n: usize) {
+        self.compact_limit = n;
+    }
+}
+
+fn line_count(rope: &Rope) -> usize {
+    let n = rope.line_len();
+    let len = rope.byte_len();
+    let ends_nl = len > 0 && rope.byte(len - 1) == b'\n';
+    if n == 0 || ends_nl { n + 1 } else { n }
+}
+
+/// ある版のテキスト。バックグラウンドの処理（tree-sitter、LSP、検索）に渡す。別のスレッドに送れる。
+#[derive(Clone)]
+pub struct Snapshot {
+    rope: Rope,
+    version: Version,
+    _pin: Arc<()>,
+}
+
+impl Snapshot {
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    pub fn len_bytes(&self) -> usize {
+        self.rope.byte_len()
+    }
+
+    pub fn line_count(&self) -> usize {
+        line_count(&self.rope)
+    }
+
+    pub fn slice(&self, range: Range<usize>) -> String {
+        self.rope.byte_slice(range).to_string()
+    }
+
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    /// テキストの断片を順に（tree-sitter や検索に渡すため）。
+    pub fn chunks(&self) -> impl Iterator<Item = &str> {
+        self.rope.chunks()
     }
 }
 
@@ -78,12 +396,107 @@ mod tests {
     }
 
     #[test]
-    fn 行と編集() {
-        let mut b = Buffer::from_text("ab\n日本\n");
+    fn 行と位置() {
+        let b = Buffer::from_text("ab\n日本\n");
         assert_eq!((b.line(0), b.line(1), b.line(2)), ("ab".into(), "日本".into(), String::new()));
         assert_eq!((b.line_start(1), b.line_start(2), b.line_start(9)), (3, 10, 10));
-        b.insert(3, "x");
-        b.delete(0..1);
-        assert_eq!(b.text(), "b\nx日本\n");
+        assert_eq!((b.line_end(0), b.line_end(1), b.line_end(2)), (2, 9, 10));
+        assert_eq!((b.line_of(0), b.line_of(2), b.line_of(3), b.line_of(10)), (0, 0, 1, 2));
+        assert_eq!((b.next_char(3), b.prev_char(6), b.prev_char(0), b.next_char(10)), (6, 3, 0, 10));
+        // 「日」は UTF-16 で 1 単位
+        assert_eq!((b.to_utf16(6), b.from_utf16(4)), (4, 6));
+    }
+
+    #[test]
+    #[should_panic(expected = "不正")]
+    fn 文字の途中は編集できない() {
+        Buffer::from_text("日本").edit(1..1, "x");
+    }
+
+    #[test]
+    fn 編集でポイントとマークが動く() {
+        let mut b = Buffer::from_text("hello world");
+        let left = b.create_anchor(Buffer::MARKS, 6, Bias::Left);
+        let right = b.create_anchor(Buffer::MARKS, 6, Bias::Right);
+        b.edit(6..6, "big ");
+        assert_eq!((b.anchor(Buffer::MARKS, left), b.anchor(Buffer::MARKS, right)), (6, 10));
+        b.edit(0..5, "やあ");
+        assert_eq!(b.text(), "やあ big world");
+        assert_eq!((b.anchor(Buffer::MARKS, left), b.anchor(Buffer::MARKS, right)), (7, 11));
+        b.move_anchor(Buffer::MARKS, left, 0);
+        assert_eq!(b.anchor(Buffer::MARKS, left), 0);
+    }
+
+    #[test]
+    fn 集まりを分けても全部が動く() {
+        let mut b = Buffer::from_text("0123456789");
+        let diag = b.add_anchor_set();
+        let ids = b.create_anchors(diag, &[(8, Bias::Left), (2, Bias::Left), (5, Bias::Right)]);
+        let m = b.create_anchor(Buffer::MARKS, 9, Bias::Left);
+        b.edit(0..0, "xx");
+        let got: Vec<_> = b.anchors(diag).in_range(0..100).map(|(_, o)| o).collect();
+        assert_eq!(got, vec![4, 7, 10]);
+        assert_eq!(b.anchor(diag, ids[0]), 10);
+        assert_eq!(b.anchor(Buffer::MARKS, m), 11);
+        b.remove_anchor_set(diag);
+        assert_eq!(b.add_anchor_set(), diag, "消した番号は使い回す");
+        assert!(b.anchors(diag).is_empty());
+    }
+
+    #[test]
+    fn undo_と_redo() {
+        let mut b = Buffer::from_text("abc");
+        b.set_undo_point(3);
+        b.edit(3..3, "d");
+        b.edit(4..4, "e");
+        b.undo_boundary();
+        b.set_undo_point(1);
+        b.edit(1..2, "XY");
+        assert_eq!(b.text(), "aXYcde");
+        assert_eq!(b.undo(), Some(1), "ポイントは編集の前の位置へ");
+        assert_eq!(b.text(), "abcde");
+        assert_eq!(b.undo(), Some(3));
+        assert_eq!(b.text(), "abc");
+        assert_eq!(b.undo(), None);
+        assert!(b.can_redo());
+        assert_eq!(b.redo(), Some(5), "ポイントは最後の編集の後ろへ");
+        assert_eq!(b.text(), "abcde");
+        // 新しく編集すると redo はできなくなる
+        b.edit(0..0, "z");
+        assert!(!b.can_redo());
+        assert_eq!(b.redo(), None);
+        assert_eq!(b.undo(), Some(0));
+        assert_eq!(b.text(), "abcde");
+    }
+
+    #[test]
+    fn undo_しても_anchor_は元に戻さない() {
+        // emacs と同じく、undo の逆操作はふつうの編集として Anchor を動かす（§4-4-1）
+        let mut b = Buffer::from_text("abcdef");
+        let m = b.create_anchor(Buffer::MARKS, 4, Bias::Left);
+        b.edit(2..5, "");
+        assert_eq!(b.anchor(Buffer::MARKS, m), 2);
+        b.undo();
+        assert_eq!(b.text(), "abcdef");
+        assert_eq!(b.anchor(Buffer::MARKS, m), 2, "削除の中にあった Anchor は戻らない");
+        assert_eq!(b.version(), 2, "undo も編集ログに載る");
+    }
+
+    #[test]
+    fn スナップショットを手放すまで編集ログを残す() {
+        let mut b = Buffer::from_text("one two three");
+        b.set_compact_limit(4);
+        let snap = b.snapshot();
+        let found = 4..7; // スナップショットで見つけた "two"
+        for _ in 0..10 {
+            b.edit(0..0, "x");
+        }
+        assert_eq!(b.log().len(), 10, "使用中のスナップショットより後ろは捨てない");
+        let now = b.log().transform_range(found, snap.version()).unwrap();
+        assert_eq!(b.slice(now), "two");
+        // 別のスレッドに送って捨てる
+        std::thread::spawn(move || drop(snap)).join().unwrap();
+        b.edit(0..0, "x");
+        assert!(b.log().len() <= 4);
     }
 }

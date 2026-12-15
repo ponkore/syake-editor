@@ -209,7 +209,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, shared: Arc<Shared>) {
                     txs.insert(id, tx);
                 }
                 Ev::Disconnect { id } => {
-                    ed.views.remove(&id);
+                    ed.remove_view(id);
                     txs.remove(&id);
                 }
                 Ev::Msg { id, msg } => match msg {

@@ -7,7 +7,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - 技術検証（スパイク）: [`spikes/README.md`](spikes/README.md)
 - ライセンス: MIT
 
-状況: Phase 1（MVP）の手順 2 まで。クライアントとバックエンドの骨格が動く（ファイルを開いて簡単な編集ができる。保存はまだできない）。手順は `docs/concept-r4.md` §10-1。
+状況: Phase 1（MVP）の手順 3 まで。クライアントとバックエンドの骨格とバッファ層が動く（ファイルを開いて簡単な編集と undo / redo ができる。保存はまだできない）。手順は `docs/concept-r4.md` §10-1。
 
 ## 構成
 
@@ -49,6 +49,8 @@ cargo fmt --all --check
 cargo install cargo-deny@0.22.3 --locked   # 初回だけ
 cargo deny check
 ```
+
+CI（`.github/workflows/ci.yml`）は、main への push と pull request で、上の検査を macOS と Windows で行う（`cargo deny check` は Linux で 1 回）。
 
 ## macOS と Windows でフォルダを共有する場合
 
