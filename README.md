@@ -7,7 +7,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - 技術検証（スパイク）: [`spikes/README.md`](spikes/README.md)
 - ライセンス: MIT
 
-状況: Phase 1（MVP）の手順 4 まで。ファイルを開いて簡単な編集、undo / redo、保存（`C-x C-s`）ができる。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。手順は `docs/concept-r4.md` §10-1。
+状況: Phase 1（MVP）の手順 5 まで。ファイルを開いて簡単な編集、undo / redo、保存（`C-x C-s`）ができる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。手順は `docs/concept-r4.md` §10-1。
 
 ## 構成
 

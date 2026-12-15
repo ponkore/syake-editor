@@ -40,6 +40,8 @@ crossterm = "0.29"
 encoding_rs = "0.8.44"
 chardetng = "1.0.0"
 ec4rs = "1.2.0"
+notify = "9.0.0"
+imara-diff = "0.2.0"
 # OS
 libc = "0.2"
 windows = "0.62"

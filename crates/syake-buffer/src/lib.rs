@@ -205,6 +205,12 @@ impl Buffer {
         self.modified_at.set(Some((self.version(), false)));
     }
 
+    /// 基準の内容を `text` にする（外部の変更をマージしたとき。基準の内容はディスクの内容になる）。
+    pub fn set_base_text(&mut self, text: &str) {
+        self.base = Rope::from(text);
+        self.modified_at.set(None);
+    }
+
     /// 基準の内容から変わっているか（未保存の変更があるか）。undo で基準の内容に戻れば `false`。
     pub fn is_modified(&self) -> bool {
         let v = self.version();

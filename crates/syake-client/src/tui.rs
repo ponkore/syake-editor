@@ -20,6 +20,8 @@ enum Input {
     Key(KeyEv),
     Interrupt,
     Resize(u16, u16),
+    /// 端末がフォーカスを得た（バックエンドが外部変更を確かめるきっかけ）
+    Focus,
     Quit,
 }
 
@@ -88,6 +90,7 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String]) -> io::Res
                     if is('g') { Input::Interrupt } else { Input::Key(kev) }
                 }
                 Event::Resize(c, r) => Input::Resize(c, r),
+                Event::FocusGained => Input::Focus,
                 _ => continue,
             };
             if tx.send(msg).is_err() {
@@ -98,9 +101,10 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String]) -> io::Res
 
     terminal::enable_raw_mode()?;
     let mut out = io::stdout();
-    execute!(out, terminal::EnterAlternateScreen)?;
+    // フォーカスの通知は、対応していない端末では何も起きない
+    execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange)?;
     let result = run_session(ep, exe, &mut conn, &mut rx, &mut out, files).await;
-    execute!(out, terminal::LeaveAlternateScreen)?;
+    execute!(out, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
     terminal::disable_raw_mode()?;
     result
 }
@@ -164,6 +168,7 @@ async fn run_session(
                 Some(Input::Key(ev)) => { seq += 1; write_msg(&mut conn.wr, &C2S::Key { seq, ev }).await?; }
                 Some(Input::Interrupt) => { seq += 1; write_msg(&mut conn.wr, &C2S::Interrupt { seq }).await?; }
                 Some(Input::Resize(cols, rows)) => { write_msg(&mut conn.wr, &C2S::Resize { cols, rows }).await?; }
+                Some(Input::Focus) => { write_msg(&mut conn.wr, &C2S::Focus).await?; }
                 Some(Input::Quit) | None => { let _ = write_msg(&mut conn.wr, &C2S::Detach).await; return Ok(()); }
             },
         }

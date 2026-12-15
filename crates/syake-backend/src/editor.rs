@@ -3,7 +3,7 @@
 //! ほかのクライアントが編集しても、同じ文字の前に留まる。描画はバックエンドで行い、
 //! 前に送った画面との差分（変わった行）だけを送る（§4-3-1）。
 //!
-//! Phase 1 の手順 5〜6 で、外部変更への追従、emacs の編集に置き換える。
+//! Phase 1 の手順 6 で、emacs の編集に置き換える。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,19 @@ use std::path::{Path, PathBuf};
 use syake_buffer::{AnchorId, Bias, Buffer};
 
 use crate::file::{self, EditorConfig, Format};
+use crate::merge;
+use crate::watch::DirWatcher;
+
+/// ファイルが消えたと判断するまで待つ時間（rename の直後に作り直す道具があるため）
+const MISSING_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// [`Editor::check_file`] の結果
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recheck {
+    No,
+    /// この時間の後に、もう一度確かめる
+    After(std::time::Duration),
+}
 use syake_protocol::msg::{Frame, Key, KeyEv, Row, Span, TermInfo};
 use unicode_width::UnicodeWidthChar;
 
@@ -50,18 +63,36 @@ pub struct FileState {
     pub disk_hash: Option<u64>,
     /// 読めないバイトを置き換え文字にした（保存すると壊れるので、保存しない）
     pub lossy: bool,
+    /// 外部の変更と未保存の変更が衝突してマージしなかった。そのディスクの内容のハッシュ（同じ内容で何度も知らせない）
+    pub conflict: Option<u64>,
+    /// ディスクから消えた（知らせ済み）
+    pub missing: bool,
+    /// 消えているのを一度見た（少し待ってから確かめ直す）
+    missing_pending: bool,
 }
 
 /// 利用者に尋ねていること（y / n）
 enum Ask {
     /// 大きいファイルやバイナリファイルを開くか
     Open { view: u32, path: String },
+    /// ディスクの内容が外部で変わっているが、上書きして保存するか
+    Overwrite { view: u32 },
+}
+
+impl Ask {
+    fn view(&self) -> u32 {
+        match self {
+            Ask::Open { view, .. } | Ask::Overwrite { view } => *view,
+        }
+    }
 }
 
 pub struct Editor {
     pub buf: Buffer,
     pub file: Option<FileState>,
     ask: Option<Ask>,
+    /// ディレクトリの監視（テストでは None）
+    pub watcher: Option<DirWatcher>,
     pub views: BTreeMap<u32, View>,
     pub message: String,
     /// 直前のコマンドが文字の入力なら、そのビューと、続けて入力した数
@@ -87,6 +118,7 @@ impl Editor {
             buf: Buffer::from_text(WELCOME),
             file: None,
             ask: None,
+            watcher: None,
             views: BTreeMap::new(),
             message: String::new(),
             typing: None,
@@ -148,7 +180,16 @@ impl Editor {
             (false, None) => format!("{path}（新しいファイル。{fmt}）"),
             (false, Some(_)) => format!("{path} を開いた（{} 行、{fmt}）", self.total_lines()),
         };
-        self.file = Some(FileState { path: p.to_path_buf(), format: decoded.format, disk_hash, lossy: decoded.lossy });
+        self.file = Some(FileState {
+            path: p.to_path_buf(),
+            format: decoded.format,
+            disk_hash,
+            lossy: decoded.lossy,
+            conflict: None,
+            missing: false,
+            missing_pending: false,
+        });
+        self.update_watch();
         Ok(())
     }
 
@@ -157,8 +198,8 @@ impl Editor {
         self.message = question;
     }
 
-    /// 保存する（C-x C-s）
-    pub fn save(&mut self) {
+    /// 保存する（C-x C-s）。ディスクの内容が外部で変わっていれば、`force` でなければ上書きするか尋ねる
+    pub fn save(&mut self, view: u32, force: bool) {
         let Some(f) = &self.file else {
             self.message = "ファイルを開いていないので保存しない".into();
             return;
@@ -167,9 +208,17 @@ impl Editor {
             self.message = format!("{} は読み込みのときに壊れた文字があったので、保存しない", self.name());
             return;
         }
-        if !self.buf.is_modified() && f.disk_hash.is_some() {
+        if !self.buf.is_modified() && f.disk_hash.is_some() && !f.missing {
             self.message = "（保存する変更は無い）".into();
             return;
+        }
+        if !force {
+            let disk = std::fs::read(&f.path).ok().map(|b| file::hash(&b));
+            if disk.is_some() && disk != f.disk_hash {
+                self.ask = Some(Ask::Overwrite { view });
+                self.message = format!("{} はディスクで変わっている。上書きして保存する？ (y / n)", self.name());
+                return;
+            }
         }
         // 末尾に改行が無ければ加える（元のファイルか editorconfig に従う）。undo できる 1 つの編集にする
         let len = self.buf.len_bytes();
@@ -192,10 +241,112 @@ impl Editor {
                 let how = if method == file::Method::InPlace { "（その場で書き換えた）" } else { "" };
                 self.message = format!("{} を保存した{how}", f.path.display());
                 self.buf.set_base();
-                self.file.as_mut().expect("上で確かめた").disk_hash = Some(file::hash(&bytes));
+                let f = self.file.as_mut().expect("上で確かめた");
+                (f.disk_hash, f.conflict, f.missing) = (Some(file::hash(&bytes)), None, false);
             }
             Err(e) => self.message = format!("{} を保存できない: {e}", f.path.display()),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 外部変更（§5-14）
+    // -----------------------------------------------------------------------
+
+    /// 監視するディレクトリを、開いているファイルのディレクトリにする
+    fn update_watch(&mut self) {
+        let dir = self.file.as_ref().and_then(|f| f.path.parent()).map(Path::to_path_buf);
+        if let Some(w) = &mut self.watcher {
+            match &dir {
+                Some(d) => w.set(&[d.as_path()]),
+                None => w.set(&[]),
+            }
+        }
+    }
+
+    /// 開いているファイルがディスクで変わっていないか確かめ、変わっていれば反映する。
+    /// 監視のイベント、クライアントの接続、端末のフォーカスをきっかけに呼ぶ。
+    /// ファイルが消えていたら、少し待ってからもう一度確かめる（rename の直後に作り直す道具があるため）
+    pub fn check_file(&mut self) -> Recheck {
+        let Some(f) = &mut self.file else { return Recheck::No };
+        match std::fs::read(&f.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if f.disk_hash.is_none() || f.missing {
+                    // まだ保存していない新しいファイル、または知らせ済み
+                    Recheck::No
+                } else if !f.missing_pending {
+                    f.missing_pending = true;
+                    Recheck::After(MISSING_GRACE)
+                } else {
+                    f.missing_pending = false;
+                    f.missing = true;
+                    log!("{} はディスクから消えた", f.path.display());
+                    self.message =
+                        format!("{} はディスクから消えた（バッファは残す。保存すれば作り直す）", self.name());
+                    Recheck::No
+                }
+            }
+            Err(e) => {
+                log!("{} を読めない: {e}", f.path.display());
+                Recheck::No
+            }
+            Ok(bytes) => {
+                f.missing_pending = false;
+                let h = file::hash(&bytes);
+                if Some(h) == f.disk_hash {
+                    f.missing = false;
+                } else if f.conflict != Some(h) {
+                    self.apply_external(&bytes, h);
+                }
+                Recheck::No
+            }
+        }
+    }
+
+    /// ディスクの内容（ハッシュは `h`）を反映する
+    fn apply_external(&mut self, bytes: &[u8], h: u64) {
+        let path = self.name();
+        let f = self.file.as_mut().expect("呼んだ側で確かめた");
+        let decoded = file::decode(bytes, &EditorConfig::for_path(&f.path));
+        if decoded.lossy {
+            f.conflict = Some(h);
+            self.message = format!("{path} が外部で変わったが、読めないバイトがあるので読み直さない");
+            log!("{}: {}", self.file.as_ref().expect("開いている").path.display(), self.message);
+            return;
+        }
+        let ours = self.buf.text();
+        let modified = self.buf.is_modified();
+        let target = if modified {
+            match merge::merge3(&self.buf.base_text(), &ours, &decoded.text) {
+                Ok(m) => m,
+                Err(c) => {
+                    f.conflict = Some(h);
+                    self.message = format!(
+                        "{path} の外部の変更が、未保存の変更と衝突している（{} か所、{} 行目から）。マージしなかった",
+                        c.count, c.first_line
+                    );
+                    log!("{}: {}", self.file.as_ref().expect("開いている").path.display(), self.message);
+                    return;
+                }
+            }
+        } else {
+            decoded.text.clone()
+        };
+        // 差分を「編集」として適用する（変わっていない部分の Anchor はそのまま残る）。1 つの undo のまとまりにする
+        self.buf.undo_boundary();
+        for (range, text) in merge::changes(&ours, &target).into_iter().rev() {
+            self.buf.edit(range, &text);
+        }
+        self.buf.undo_boundary();
+        self.typing = None;
+        self.buf.set_base_text(&decoded.text);
+        let f = self.file.as_mut().expect("上で確かめた");
+        (f.disk_hash, f.format, f.conflict, f.missing) = (Some(h), decoded.format, None, false);
+        self.message = if modified {
+            format!("{path} の外部の変更をマージした（未保存の変更は残っている）")
+        } else {
+            format!("{path} が外部で変わったので読み直した")
+        };
+        log!("{}: {}", self.file.as_ref().expect("開いている").path.display(), self.message);
     }
 
     /// モードラインに出す名前（emacs のバッファ名と同じく、ファイル名だけ）
@@ -270,14 +421,13 @@ impl Editor {
     }
 
     pub fn key(&mut self, id: u32, seq: u64, ev: &KeyEv) {
-        if let Some(Ask::Open { view, .. }) = &self.ask
-            && *view == id
-        {
-            let Some(Ask::Open { path, .. }) = self.ask.take() else { unreachable!() };
-            if matches!(ev, KeyEv { key: Key::Char('y'), ctrl: false, alt: false }) {
-                self.open(id, &path, true);
-            } else {
-                self.message = format!("{path} を開くのをやめた");
+        if self.ask.as_ref().is_some_and(|a| a.view() == id) {
+            let yes = matches!(ev, KeyEv { key: Key::Char('y'), ctrl: false, alt: false });
+            match self.ask.take().expect("上で確かめた") {
+                Ask::Open { path, .. } if yes => self.open(id, &path, true),
+                Ask::Open { path, .. } => self.message = format!("{path} を開くのをやめた"),
+                Ask::Overwrite { .. } if yes => self.save(id, true),
+                Ask::Overwrite { .. } => self.message = "保存をやめた".into(),
             }
             self.ack(id, seq);
             return;
@@ -303,7 +453,7 @@ impl Editor {
                 self.message = "C-x C-c はクライアントが処理する".into();
             }
             (Some('x'), KeyEv { key: Key::Char('u'), ctrl: false, alt: false }) => self.undo(id),
-            (Some('x'), KeyEv { key: Key::Char('s'), ctrl: true, alt: false }) => self.save(),
+            (Some('x'), KeyEv { key: Key::Char('s'), ctrl: true, alt: false }) => self.save(id, false),
             (Some(_), _) => self.message = "未定義のキー".into(),
             // C-/ と C-_ は、端末によっては C-7 として届く。C-M-_ は redo（emacs 28 の undo-redo）
             (None, KeyEv { key: Key::Char('/' | '_' | '7'), ctrl: true, alt: false }) => self.undo(id),
@@ -407,6 +557,11 @@ impl Editor {
         let name = self.name();
         let modified = if self.buf.is_modified() { "**" } else { "--" };
         let format = self.file.as_ref().map(|f| f.format).unwrap_or_default().label();
+        let flags = match &self.file {
+            Some(f) if f.conflict.is_some() => " [外部の変更と衝突]",
+            Some(f) if f.missing => " [ディスクから消えた]",
+            _ => "",
+        };
         let (line, col) = self.line_col(self.buf.anchor(Buffer::MARKS, self.views.get(&id)?.point));
         let v = self.views.get_mut(&id)?;
         let text_rows = v.text_rows();
@@ -433,7 +588,8 @@ impl Editor {
                 out.push(vec![Span { text: "~".into(), style: 3 }]);
             }
         }
-        let mode = format!(" {modified} {name}  L{} C{}  {total} 行  {format}  clients={clients} ", line + 1, col);
+        let mode =
+            format!(" {modified} {name}{flags}  L{} C{}  {total} 行  {format}  clients={clients} ", line + 1, col);
         let (mut mode, w) = fit(&mode, cols);
         mode.push_str(&" ".repeat(cols.saturating_sub(w)));
         out.push(vec![Span { text: mode, style: 1 }]);
@@ -754,5 +910,98 @@ mod tests {
         // 制御文字は ^@ のように見せる
         let (rows, _) = e.render(1).unwrap();
         assert_eq!(rows[0][0].text, "^@^Aab^M");
+    }
+
+    fn opened(t: &Tmp, name: &str, text: &str) -> (Editor, String) {
+        let p = t.path(name);
+        std::fs::write(&p, text).unwrap();
+        let mut e = ed("");
+        e.open(1, &p, false);
+        (e, p)
+    }
+
+    #[test]
+    fn 外部で変わったら差分を編集として読み直し_ポイントは残る() {
+        let t = Tmp::new("reload");
+        let (mut e, p) = opened(&t, "a.txt", "one\ntwo\nthree\n");
+        // ポイントは "three" の "h" の前
+        e.key(1, 0, &KeyEv::ctrl('n'));
+        e.key(1, 0, &KeyEv::ctrl('n'));
+        e.key(1, 0, &KeyEv::ctrl('f'));
+        assert_eq!(e.check_file(), Recheck::No, "変わっていない");
+        std::fs::write(&p, "ONE\nzero\ntwo\nthree\n").unwrap();
+        e.check_file();
+        assert_eq!(e.buf.text(), "ONE\nzero\ntwo\nthree\n");
+        assert!(e.message.contains("読み直した"), "{}", e.message);
+        assert!(!e.buf.is_modified());
+        let p1 = e.point(1);
+        assert_eq!(e.buf.slice(p1..p1 + 1), "h", "変わっていない行のポイントはそのまま");
+        // 読み直しは 1 回の undo で戻せる（戻すと未保存の変更になる）
+        e.key(1, 0, &KeyEv::ctrl('/'));
+        assert_eq!(e.buf.text(), "one\ntwo\nthree\n");
+        assert!(e.buf.is_modified());
+    }
+
+    #[test]
+    fn 未保存の変更があれば_3_way_マージする() {
+        let t = Tmp::new("merge");
+        let (mut e, p) = opened(&t, "a.txt", "1\n2\n3\n4\n5\n");
+        typing(&mut e, 1, "mine ");
+        std::fs::write(&p, "1\n2\n3\n4\ntheirs\n").unwrap();
+        e.check_file();
+        assert_eq!(e.buf.text(), "mine 1\n2\n3\n4\ntheirs\n");
+        assert!(e.message.contains("マージした"), "{}", e.message);
+        assert!(e.buf.is_modified(), "自分の変更はまだ保存していない");
+        // 保存するとき、ディスクは基準の内容と同じなので尋ねない
+        save(&mut e);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine 1\n2\n3\n4\ntheirs\n");
+        // 自分の保存は外部変更とみなさない
+        e.check_file();
+        assert!(e.message.contains("を保存した"), "{}", e.message);
+    }
+
+    #[test]
+    fn 衝突したらマージせず_保存の前に尋ねる() {
+        let t = Tmp::new("conflict");
+        let (mut e, p) = opened(&t, "a.txt", "1\n2\n3\n");
+        typing(&mut e, 1, "mine");
+        std::fs::write(&p, "theirs\n2\n3\n").unwrap();
+        e.check_file();
+        assert_eq!(e.buf.text(), "mine1\n2\n3\n", "マージしない");
+        assert!(e.message.contains("衝突している（1 か所、1 行目から）"), "{}", e.message);
+        assert!(mode_line(&mut e).contains("[外部の変更と衝突]"));
+        // 同じ内容では何度も知らせない
+        e.message.clear();
+        e.check_file();
+        assert!(e.message.is_empty());
+        // 保存しようとすると尋ねる。n ならやめる、y なら上書きする
+        save(&mut e);
+        assert!(e.message.contains("上書きして保存する？"), "{}", e.message);
+        e.key(1, 0, &KeyEv::ch('n'));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs\n2\n3\n");
+        save(&mut e);
+        e.key(1, 0, &KeyEv::ch('y'));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine1\n2\n3\n");
+        assert!(!mode_line(&mut e).contains("衝突"));
+    }
+
+    #[test]
+    fn 消えたら少し待ってから知らせ_保存すれば作り直す() {
+        let t = Tmp::new("missing");
+        let (mut e, p) = opened(&t, "a.txt", "x\n");
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(e.check_file(), Recheck::After(MISSING_GRACE));
+        // 作り直されていれば、知らせない
+        std::fs::write(&p, "x\n").unwrap();
+        assert_eq!(e.check_file(), Recheck::No);
+        assert!(!mode_line(&mut e).contains("消えた"));
+        std::fs::remove_file(&p).unwrap();
+        e.check_file();
+        assert_eq!(e.check_file(), Recheck::No);
+        assert!(mode_line(&mut e).contains("[ディスクから消えた]"));
+        assert_eq!(e.buf.text(), "x\n", "バッファは残す");
+        save(&mut e);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "x\n");
+        assert!(!mode_line(&mut e).contains("消えた"));
     }
 }

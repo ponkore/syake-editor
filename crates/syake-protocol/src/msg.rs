@@ -98,6 +98,8 @@ pub enum C2S {
     Stats,
     Shutdown,
     Detach,
+    /// 端末がフォーカスを得た（外部変更を確かめるきっかけ。§5-14）
+    Focus,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

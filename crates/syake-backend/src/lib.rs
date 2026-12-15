@@ -20,6 +20,8 @@ macro_rules! log {
 mod editor;
 mod file;
 mod log;
+mod merge;
+mod watch;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -36,7 +38,8 @@ use syake_protocol::msg::{C2S, S2C, Stats, TermInfo};
 use syake_protocol::project::Project;
 use syake_protocol::{APP_VERSION, Handshake, PROTO_VERSION, RAW_SHUTDOWN, sys};
 
-use editor::Editor;
+use editor::{Editor, Recheck};
+use watch::DirWatcher;
 
 /// バックエンドを動かす（`syake backend --project DIR` / `--no-project`。クライアントが起動する）。
 pub fn run(project: Project) -> io::Result<()> {
@@ -87,9 +90,22 @@ struct Shared {
 
 /// 編集スレッドへの入力。
 enum Ev {
-    Connect { id: u32, tx: UnboundedSender<S2C>, term: TermInfo },
-    Msg { id: u32, msg: C2S },
-    Disconnect { id: u32 },
+    Connect {
+        id: u32,
+        tx: UnboundedSender<S2C>,
+        term: TermInfo,
+    },
+    Msg {
+        id: u32,
+        msg: C2S,
+    },
+    Disconnect {
+        id: u32,
+    },
+    /// 監視しているディレクトリで何かが変わった（まとめた後）
+    FsChanged,
+    /// 開いているファイルを確かめ直す（消えていたとき）
+    Recheck,
 }
 
 #[derive(Clone)]
@@ -114,7 +130,8 @@ impl Core {
         });
         let (etx, erx) = mpsc::channel();
         let s = shared.clone();
-        std::thread::Builder::new().name("editor".into()).spawn(move || editor_loop(erx, s))?;
+        let etx2 = etx.clone();
+        std::thread::Builder::new().name("editor".into()).spawn(move || editor_loop(erx, etx2, s))?;
         Ok((Core { shared, etx }, shutdown_rx))
     }
 }
@@ -194,8 +211,25 @@ where
     }
 }
 
-fn editor_loop(erx: mpsc::Receiver<Ev>, shared: Arc<Shared>) {
+fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Shared>) {
     let mut ed = Editor::new();
+    let w = etx.clone();
+    match DirWatcher::new(move |_| {
+        let _ = w.send(Ev::FsChanged);
+    }) {
+        Ok(watcher) => ed.watcher = Some(watcher),
+        Err(e) => log!("ファイルの監視を始められない（外部変更は、フォーカスを得たときなどにだけ確かめる）: {e}"),
+    }
+    // 開いているファイルを確かめる。消えていたら、少し待ってからもう一度
+    let check = |ed: &mut Editor| {
+        if let Recheck::After(d) = ed.check_file() {
+            let etx = etx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(d);
+                let _ = etx.send(Ev::Recheck);
+            });
+        }
+    };
     let mut txs: BTreeMap<u32, UnboundedSender<S2C>> = BTreeMap::new();
     let mut replied_interrupt = 0u64;
     while let Ok(first) = erx.recv() {
@@ -205,6 +239,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, shared: Arc<Shared>) {
             match ev {
                 Ev::Connect { id, tx, term } => {
                     ed.add_view(id, term);
+                    check(&mut ed);
                     let _ =
                         tx.send(S2C::HelloOk { version: APP_VERSION.into(), client_id: id, pid: std::process::id() });
                     txs.insert(id, tx);
@@ -213,7 +248,9 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, shared: Arc<Shared>) {
                     ed.remove_view(id);
                     txs.remove(&id);
                 }
+                Ev::FsChanged | Ev::Recheck => check(&mut ed),
                 Ev::Msg { id, msg } => match msg {
+                    C2S::Focus => check(&mut ed),
                     C2S::Open { path } => ed.open(id, &path, false),
                     C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
                     C2S::Key { seq, ev } => ed.key(id, seq, &ev),
