@@ -1,0 +1,31 @@
+# syake-editor のワークスペース（docs/concept-r4.md §10-2）。
+#
+# クレートの依存の向き（クレート同士の依存も、使うときに加える）:
+#   syake（実行ファイル） → syake-client → syake-protocol
+#                         → syake-backend → syake-protocol、syake-buffer
+# syake-client は syake-buffer と syake-backend に依存しない（クライアントを軽く保つため。§4-2）。
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# スパイクはそれぞれ独立した Cargo プロジェクト。ワークスペースには入れない
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# 当面は最新の安定版に合わせる（§10-2）。Windows 側の 1.99 に合わせた
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+# 依存の版はここで一か所にまとめる。各クレートは `xxx.workspace = true` で使う。
+# 外部の依存は、使うときに加える。版はスパイクで確かめたもの（docs/concept-r4.md §4-7。
+# 一覧は spikes/license-check/Cargo.toml）。加えたら `cargo deny check` を通す
+[workspace.dependencies]
+syake-protocol = { path = "crates/syake-protocol" }
+syake-backend = { path = "crates/syake-backend" }
+syake-client = { path = "crates/syake-client" }
+
+[profile.release]
+codegen-units = 1

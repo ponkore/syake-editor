@@ -1,0 +1,28 @@
+# cargo-about の設定（docs/concept-r4.md §7-4）。リリースのときに `cargo about generate about.hbs` で使う。
+# Cargo の管理外の部分（libghostty-vt など）の扱いと生成の手順は spikes/license-check/README.md
+accepted = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "CC0-1.0",
+  "MPL-2.0",
+  # xxhash-rust（notify 9）だけが使う。deny.toml の例外と同じ
+  "BSL-1.0",
+]
+targets = [
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-freebsd",
+]
+ignore-dev-dependencies = true
+# ビルド時にだけ使うもの（cc、autocfg など）は配布物に入らない
+ignore-build-dependencies = true
+private = { ignore = true }

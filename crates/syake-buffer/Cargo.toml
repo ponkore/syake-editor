@@ -1,0 +1,10 @@
+[package]
+name = "syake-buffer"
+description = "Text buffer of syake: rope, anchors, edit log and undo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

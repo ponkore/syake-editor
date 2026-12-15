@@ -1,0 +1,52 @@
+# cargo-deny の設定（docs/concept-r4.md §7-4）。`cargo deny check` で検査する。
+# まだ外部の依存が無いので「使われていない許可」の警告が出るが、問題ない
+
+[graph]
+# 対応する OS の依存をすべて見る（cfg で切り替わる依存も含める）
+targets = [
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-freebsd",
+]
+
+[licenses]
+# §7-4 の「使ってよい」と「条件付きで使ってよい（MPL-2.0）」
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "CC0-1.0",
+  "MPL-2.0",
+]
+confidence-threshold = 0.93
+# 個別に認めるもの。理由を必ず書く
+exceptions = [
+  # notify 9 のポーリング監視が使うハッシュ。BSL-1.0 は寛容なライセンスで、
+  # バイナリだけを配布する場合は表記の義務も無い。許可リストに BSL-1.0 を
+  # 加えるかは未決（docs/concept-r4.md §8 の A7）なので、このクレートに限って認める
+  { allow = ["BSL-1.0"], crate = "xxhash-rust" },
+]
+
+[licenses.private]
+# publish = false の自分のクレート（et-pty、et-vt など）は対象外
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[advisories]
+yanked = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

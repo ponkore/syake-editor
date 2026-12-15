@@ -1,0 +1,17 @@
+[package]
+name = "syake"
+description = "syake-editor: a lightweight emacs-like editor for the terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "syake"
+path = "src/main.rs"
+
+[dependencies]
+syake-protocol.workspace = true
+syake-client.workspace = true
+syake-backend.workspace = true

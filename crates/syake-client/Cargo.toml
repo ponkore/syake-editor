@@ -1,0 +1,11 @@
+[package]
+name = "syake-client"
+description = "Thin terminal client of syake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# syake-buffer と syake-backend には依存しない（tests/deps.rs で確かめる）
+[dependencies]

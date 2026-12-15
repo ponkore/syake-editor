@@ -28,7 +28,7 @@ Phase 1 で、次のものをスパイクから本体に移す予定（`docs/con
 |---|---|
 | 骨格（接続、起動、版の確認、描画の差分、C-g） | `client-backend/` |
 | Anchor と編集ログ、そのテスト | `anchor-proto/` |
-| `deny.toml`、`about.toml`、表記の生成のスクリプト | `license-check/` |
+| `deny.toml`、`about.toml`、`about.hbs`（**移した**。2026-12-15）。表記の生成のスクリプトと手作業の部分（`third-party/`）はリリースの準備のときに移す | `license-check/` |
 | 計測の道具（回帰の確認に使う） | `editor-baseline/`（スパイクのまま使ってもよい） |
 | VT と PTY（et-vt、et-pty）、シェル統合のスクリプト | `comint-pty/`（Phase 3） |
 
