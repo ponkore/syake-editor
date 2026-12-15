@@ -6,6 +6,7 @@
 //! - Windows: `\\.\pipe\syake-<user>-<key>`。DACL を本人だけにし、リモートからの接続を拒否する。
 //!   二重起動は first_pipe_instance で防ぐ。パイプの名前は全ユーザーで共有されるので、
 //!   クライアントはパイプの所有者が本人かを確かめる（他人が先に同じ名前で待ち構えるのを防ぐ）。
+//!   パイプの所有者は明示して本人にする（昇格した管理者では、既定の所有者が Administrators になるため）。
 //!
 //! `key` はプロジェクトと実行時のフォルダから決める。
 
@@ -313,7 +314,10 @@ mod imp {
 
     impl SecAttrs {
         fn owner_only() -> io::Result<Self> {
-            let sddl = format!("D:P(A;;GA;;;{})", user_sid()?);
+            // 所有者も本人にする。指定しないと、昇格した管理者（GitHub Actions など）では
+            // 所有者が Administrators グループになり、クライアントの確認（owner_is_me）で弾かれる
+            let sid = user_sid()?;
+            let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
             let w = wide(&sddl);
             let mut sd = PSECURITY_DESCRIPTOR::default();
             unsafe {
