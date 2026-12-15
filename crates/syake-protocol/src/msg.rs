@@ -1,10 +1,10 @@
 //! クライアントとバックエンドのメッセージ。形を変えたら [`crate::PROTO_VERSION`] を上げる。
 //!
-//! 画面の表現（[`Frame`]、[`Span`]）は骨格のスパイクのまま。描画を作り込むとき（Phase 1 の手順 6）に見直す。
+//! 画面の表現（[`Frame`]、[`Span`]）は、行ごとの差分と、スタイルの番号（[`style`]）。色やテーマは手順 10 で見直す。
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
     Char(char),
     Enter,
@@ -19,9 +19,11 @@ pub enum Key {
     Home,
     End,
     Esc,
+    /// 前方削除のキー（Delete）
+    Delete,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeyEv {
     pub key: Key,
     pub ctrl: bool,
@@ -102,10 +104,23 @@ pub enum C2S {
     Focus,
 }
 
+/// [`Span`] のスタイルの番号
+pub mod style {
+    pub const TEXT: u8 = 0;
+    pub const MODE_LINE: u8 = 1;
+    pub const ECHO: u8 = 2;
+    /// 折り返しの印（`\`）、制御文字（`^M`）など
+    pub const DIM: u8 = 3;
+    /// リージョン（マークとポイントの間）
+    pub const REGION: u8 = 4;
+    /// ミニバッファのプロンプト
+    pub const PROMPT: u8 = 5;
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     pub text: String,
-    /// 0: 本文 1: モードライン 2: エコー領域 3: バッファの外（~）
+    /// [`style`] の番号
     pub style: u8,
 }
 

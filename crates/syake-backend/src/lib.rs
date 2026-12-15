@@ -212,7 +212,13 @@ where
 }
 
 fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Shared>) {
-    let mut ed = Editor::new();
+    // ファイルを開くときの既定のディレクトリ（プロジェクトのルート。無ければバックエンドの作業ディレクトリ）
+    let dir = if shared.project.is_empty() {
+        std::env::current_dir().unwrap_or_default()
+    } else {
+        std::path::PathBuf::from(&shared.project)
+    };
+    let mut ed = Editor::new(dir);
     let w = etx.clone();
     match DirWatcher::new(move |_| {
         let _ = w.send(Ev::FsChanged);
@@ -222,7 +228,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     }
     // 開いているファイルを確かめる。消えていたら、少し待ってからもう一度
     let check = |ed: &mut Editor| {
-        if let Recheck::After(d) = ed.check_file() {
+        if let Recheck::After(d) = ed.check_files() {
             let etx = etx.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(d);
@@ -251,14 +257,14 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::FsChanged | Ev::Recheck => check(&mut ed),
                 Ev::Msg { id, msg } => match msg {
                     C2S::Focus => check(&mut ed),
-                    C2S::Open { path } => ed.open(id, &path, false),
+                    C2S::Open { path } => ed.find_file(id, std::path::Path::new(&path), false),
                     C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
                     C2S::Key { seq, ev } => ed.key(id, seq, &ev),
                     C2S::Command { seq, name, arg } => {
                         ed.ack(id, seq);
                         match name.as_str() {
                             "debug-busy" => run_busy(&mut ed, &shared, &txs, arg, &mut replied_interrupt),
-                            _ => ed.message = format!("{name} というコマンドは無い"),
+                            _ => ed.echo(id, format!("{name} というコマンドは無い")),
                         }
                     }
                     C2S::Interrupt { seq } => {
@@ -266,7 +272,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                         if seq > replied_interrupt {
                             replied_interrupt = seq;
                             shared.interrupt.store(false, Ordering::SeqCst);
-                            ed.message = "Quit".into();
+                            ed.keyboard_quit(id);
                             if let Some(tx) = txs.get(&id) {
                                 let _ = tx.send(S2C::Interrupted { seq, busy: false, busy_ms: 0 });
                             }
@@ -306,12 +312,12 @@ fn run_busy(ed: &mut Editor, shared: &Shared, txs: &BTreeMap<u32, UnboundedSende
         let seq = shared.interrupt_seq.load(Ordering::SeqCst);
         let who = shared.interrupt_client.load(Ordering::SeqCst);
         *replied = (*replied).max(seq);
-        ed.message = format!("C-g でコマンドを中断した（{el} ms 実行）");
+        ed.echo_all(format!("C-g でコマンドを中断した（{el} ms 実行）"));
         if let Some(tx) = txs.get(&who) {
             let _ = tx.send(S2C::Interrupted { seq, busy: true, busy_ms: el });
         }
     } else {
-        ed.message = format!("コマンドが終わった（{el} ms）");
+        ed.echo_all(format!("コマンドが終わった（{el} ms）"));
     }
 }
 

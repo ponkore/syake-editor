@@ -1,0 +1,569 @@
+//! 編集状態（docs/concept-r4.md §5-1、§5-2）。
+//!
+//! - バッファは全クライアントで共有する。ポイント（カーソル）、表示位置、ミニバッファ、エコー領域は
+//!   クライアント（ビュー）ごとに持つ。ポイントはバッファの Anchor なので、ほかのクライアントが編集しても、
+//!   同じ文字の前に留まる
+//! - マークはバッファごと（emacs と同じ）。kill ring は全体で 1 つ
+//! - 描画はバックエンドで行い、前に送った画面との差分（変わった行）だけを送る（§4-3-1）
+//!
+//! - [`keymap`] … コマンドの一覧とキーバインド
+//! - [`commands`] … 移動と編集のコマンド
+//! - [`minibuf`] … ミニバッファ（文字列の入力、y / n）
+//! - [`files`] … ファイルを開く・保存する、外部変更（§5-14）
+//! - [`render`] … 折り返し、モードライン、差分の描画
+
+mod commands;
+mod files;
+pub mod keymap;
+mod minibuf;
+mod render;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+use syake_buffer::{AnchorId, Bias, Buffer};
+use syake_protocol::msg::{Key, KeyEv, Row, TermInfo};
+
+pub use files::{FileState, Recheck};
+use keymap::{Cmd, Keymap, Lookup};
+use minibuf::Mini;
+use render::Top;
+
+use crate::watch::DirWatcher;
+
+const SCRATCH: &str = "*scratch*";
+const MESSAGES: &str = "*Messages*";
+
+const WELCOME: &str = "\
+syake-editor（Phase 1）
+
+  C-x C-f  ファイルを開く       C-x C-s  保存          C-x b  バッファの切り替え
+  C-x C-c  終了（バックエンドは残る）                   C-g    やめる
+  C-/      undo                 C-M-_    redo          M-x    名前でコマンドを実行
+";
+
+/// 続けて入力した文字を、undo の 1 つのまとまりにする上限（emacs と同じ）
+const UNDO_RUN: usize = 20;
+
+/// kill ring に残す数（emacs の kill-ring-max）
+const KILL_RING_MAX: usize = 120;
+
+/// *Messages* に残す行数（emacs の message-log-max は 1000）
+const MESSAGES_MAX: usize = 1000;
+
+pub struct BufEntry {
+    pub id: u32,
+    pub name: String,
+    pub buf: Buffer,
+    pub file: Option<FileState>,
+    /// このバッファを表示しているビューが無いときのポイント（emacs のバッファのポイント）
+    point: AnchorId,
+    mark: AnchorId,
+    /// マークを置いたことがある
+    mark_set: bool,
+    /// リージョンが有効（transient-mark-mode）
+    pub mark_active: bool,
+    pub read_only: bool,
+}
+
+/// 数引数（C-u、M-数字）
+#[derive(Clone, Copy, Debug, Default)]
+struct Arg {
+    value: Option<i64>,
+    /// C-u の回数（数字が無いとき 4^n）
+    universal: u32,
+    neg: bool,
+}
+
+impl Arg {
+    fn count(&self) -> i64 {
+        // C-u - と M-- は -1（emacs と同じ）
+        let v = self.value.unwrap_or(if self.universal > 0 && !self.neg { 4i64.pow(self.universal) } else { 1 });
+        if self.neg { -v } else { v }
+    }
+
+    fn describe(&self) -> String {
+        match (self.value, self.neg) {
+            (Some(v), true) => format!("C-u -{v}-"),
+            (Some(v), false) => format!("C-u {v}-"),
+            (None, true) => "C-u --".into(),
+            (None, false) => format!("C-u {}-", 4i64.pow(self.universal.max(1))),
+        }
+    }
+}
+
+pub struct View {
+    pub term: TermInfo,
+    /// 表示しているバッファ
+    pub buf: u32,
+    /// バッファごとのポイント（そのバッファの Buffer::MARKS の Anchor）
+    points: HashMap<u32, AnchorId>,
+    /// C-n / C-p で保つ列（表示上の桁）
+    goal: Option<usize>,
+    top: Top,
+    /// 前に送った画面。None なら次は全体を送る
+    last: Option<Vec<Row>>,
+    pub ack: u64,
+    sent_ack: u64,
+    last_cursor: Option<(u16, u16)>,
+    /// 打ちかけのキー（プレフィックス）
+    keys: Vec<KeyEv>,
+    /// ESC を押した（次のキーを M- にする）
+    meta: bool,
+    /// C-q を押した（次のキーをそのまま入れる）
+    quoted: bool,
+    /// C-h k を押した（次のキーのコマンドを見せる）
+    describing: bool,
+    arg: Option<Arg>,
+    /// 直前のコマンド（kill の追記、yank-pop、C-l の繰り返しなどに使う）
+    last_cmd: Option<Cmd>,
+    /// C-l を続けて押した回数
+    recenter_cycle: u8,
+    mini: Option<Mini>,
+    /// エコー領域
+    pub echo: String,
+    /// 直前に表示していたバッファ（C-x b の既定値）
+    prev_buf: Option<u32>,
+}
+
+impl View {
+    fn text_rows(&self) -> usize {
+        (self.term.rows as usize).saturating_sub(2).max(1)
+    }
+}
+
+pub struct Editor {
+    pub bufs: BTreeMap<u32, BufEntry>,
+    next_buf: u32,
+    pub views: BTreeMap<u32, View>,
+    keymap: Keymap,
+    kill_ring: Vec<String>,
+    /// yank-pop で次に使う kill ring の位置
+    yank_idx: usize,
+    /// 直前のコマンドが文字の入力なら、そのビューとバッファと、続けて入力した数
+    typing: Option<(u32, u32, usize)>,
+    /// ディレクトリの監視（テストでは None）
+    pub watcher: Option<DirWatcher>,
+    /// ファイルを開くときの既定のディレクトリ（ファイルの無いバッファで使う。プロジェクトのルート）
+    default_dir: PathBuf,
+    /// ミニバッファの履歴（入力の種類ごと）
+    history: HashMap<&'static str, Vec<String>>,
+}
+
+impl Editor {
+    pub fn new(default_dir: PathBuf) -> Self {
+        let mut ed = Self {
+            bufs: BTreeMap::new(),
+            next_buf: 1,
+            views: BTreeMap::new(),
+            keymap: Keymap::default(),
+            kill_ring: Vec::new(),
+            yank_idx: 0,
+            typing: None,
+            watcher: None,
+            default_dir,
+            history: HashMap::new(),
+        };
+        ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
+        ed
+    }
+
+    // -----------------------------------------------------------------------
+    // バッファ
+    // -----------------------------------------------------------------------
+
+    /// バッファを作る（名前は重ならないようにする）
+    fn create_buffer(&mut self, name: &str, mut buf: Buffer) -> u32 {
+        let id = self.next_buf;
+        self.next_buf += 1;
+        let point = buf.create_anchor(Buffer::MARKS, 0, Bias::Left);
+        let mark = buf.create_anchor(Buffer::MARKS, 0, Bias::Left);
+        let name = self.unique_name(name);
+        let e =
+            BufEntry { id, name, buf, file: None, point, mark, mark_set: false, mark_active: false, read_only: false };
+        self.bufs.insert(id, e);
+        id
+    }
+
+    /// 重ならない名前（`a.txt`、`a.txt<2>` …）
+    fn unique_name(&self, name: &str) -> String {
+        let taken = |n: &str| self.bufs.values().any(|b| b.name == n);
+        if !taken(name) {
+            return name.to_string();
+        }
+        (2..).map(|i| format!("{name}<{i}>")).find(|n| !taken(n)).expect("いつかは空く")
+    }
+
+    pub fn buffer_by_name(&self, name: &str) -> Option<u32> {
+        self.bufs.values().find(|b| b.name == name).map(|b| b.id)
+    }
+
+    /// ビューが表示しているバッファ
+    pub fn cur(&self, id: u32) -> &BufEntry {
+        &self.bufs[&self.views[&id].buf]
+    }
+
+    fn cur_mut(&mut self, id: u32) -> &mut BufEntry {
+        let b = self.views[&id].buf;
+        self.bufs.get_mut(&b).expect("ビューは生きているバッファを表示する")
+    }
+
+    /// ビュー `id` にバッファ `b` を表示する
+    fn switch_to(&mut self, id: u32, b: u32) {
+        let old = self.views[&id].buf;
+        if old == b {
+            return;
+        }
+        // 離れるバッファのポイントを、バッファのポイントとして覚える
+        let p = self.point(id);
+        let e = self.bufs.get_mut(&old).expect("生きている");
+        e.buf.move_anchor(Buffer::MARKS, e.point, p);
+        let e = self.bufs.get_mut(&b).expect("呼んだ側で確かめた");
+        let start = e.buf.anchor(Buffer::MARKS, e.point);
+        let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
+        v.points.entry(b).or_insert_with(|| e.buf.create_anchor(Buffer::MARKS, start, Bias::Left));
+        v.prev_buf = Some(old);
+        v.buf = b;
+        v.goal = None;
+        v.top = Top::default();
+        self.typing = None;
+        let p = self.point(id);
+        self.recenter_if_needed(id, p);
+    }
+
+    /// 別のバッファ（直前に表示していたもの、無ければ最近作ったもの）
+    fn other_buffer(&self, id: u32, except: u32) -> Option<u32> {
+        let v = &self.views[&id];
+        v.prev_buf
+            .filter(|b| *b != except && self.bufs.contains_key(b))
+            .or_else(|| self.bufs.keys().rev().copied().find(|b| *b != except && self.bufs[b].name != MESSAGES))
+            .or_else(|| self.bufs.keys().rev().copied().find(|b| *b != except))
+    }
+
+    /// バッファを閉じる（未保存かどうかは呼んだ側で確かめる）
+    fn kill_buffer_now(&mut self, b: u32) {
+        // 最後の 1 つなら *scratch* を作る（名前は閉じた後で付ける）
+        let new = (self.bufs.len() == 1).then(|| self.create_buffer("", Buffer::new()));
+        let ids: Vec<u32> = self.views.keys().copied().collect();
+        for id in ids {
+            if self.views[&id].buf == b {
+                let other = self.other_buffer(id, b).expect("ほかにもある");
+                self.switch_to(id, other);
+            }
+            let v = self.views.get_mut(&id).expect("ある");
+            v.points.remove(&b);
+            if v.prev_buf == Some(b) {
+                v.prev_buf = None;
+            }
+        }
+        self.bufs.remove(&b);
+        if let Some(n) = new {
+            let name = self.unique_name(SCRATCH);
+            self.bufs.get_mut(&n).expect("作った").name = name;
+        }
+        self.update_watch();
+    }
+
+    pub fn total_lines(&self) -> usize {
+        self.bufs.values().map(|b| b.buf.line_count()).sum()
+    }
+
+    // -----------------------------------------------------------------------
+    // ビュー
+    // -----------------------------------------------------------------------
+
+    pub fn add_view(&mut self, id: u32, term: TermInfo) {
+        let b = self.buffer_by_name(SCRATCH).or_else(|| self.bufs.keys().next().copied()).expect("1 つはある");
+        let e = self.bufs.get_mut(&b).expect("ある");
+        let start = e.buf.anchor(Buffer::MARKS, e.point);
+        let point = e.buf.create_anchor(Buffer::MARKS, start, Bias::Left);
+        let v = View {
+            term,
+            buf: b,
+            points: HashMap::from([(b, point)]),
+            goal: None,
+            top: Top::default(),
+            last: None,
+            ack: 0,
+            sent_ack: 0,
+            last_cursor: None,
+            keys: Vec::new(),
+            meta: false,
+            quoted: false,
+            describing: false,
+            arg: None,
+            last_cmd: None,
+            recenter_cycle: 0,
+            mini: None,
+            echo: String::new(),
+            prev_buf: None,
+        };
+        self.views.insert(id, v);
+    }
+
+    pub fn remove_view(&mut self, id: u32) {
+        let Some(v) = self.views.remove(&id) else { return };
+        for (b, a) in v.points {
+            if let Some(e) = self.bufs.get_mut(&b) {
+                if b == v.buf {
+                    let p = e.buf.anchor(Buffer::MARKS, a);
+                    e.buf.move_anchor(Buffer::MARKS, e.point, p);
+                }
+                e.buf.remove_anchor(Buffer::MARKS, a);
+            }
+        }
+        if self.typing.is_some_and(|t| t.0 == id) {
+            self.typing = None;
+        }
+    }
+
+    pub fn resize(&mut self, id: u32, cols: u16, rows: u16) {
+        if let Some(v) = self.views.get_mut(&id) {
+            (v.term.cols, v.term.rows) = (cols, rows);
+            v.last = None;
+        }
+    }
+
+    pub fn ack(&mut self, id: u32, seq: u64) {
+        if let Some(v) = self.views.get_mut(&id) {
+            v.ack = v.ack.max(seq);
+        }
+    }
+
+    /// ビューのポイント（バイトのオフセット）
+    pub fn point(&self, id: u32) -> usize {
+        let v = &self.views[&id];
+        self.bufs[&v.buf].buf.anchor(Buffer::MARKS, v.points[&v.buf])
+    }
+
+    fn set_point(&mut self, id: u32, offset: usize) {
+        let v = &self.views[&id];
+        let a = v.points[&v.buf];
+        self.bufs.get_mut(&v.buf).expect("生きている").buf.move_anchor(Buffer::MARKS, a, offset);
+    }
+
+    /// (行, 行の中の文字の位置)
+    pub fn line_col(&self, id: u32, offset: usize) -> (usize, usize) {
+        let b = &self.cur(id).buf;
+        let line = b.line_of(offset);
+        (line, b.slice(b.line_start(line)..offset).chars().count())
+    }
+
+    // -----------------------------------------------------------------------
+    // メッセージ
+    // -----------------------------------------------------------------------
+
+    /// ビュー `id` のエコー領域に出し、*Messages* にも残す
+    pub fn echo(&mut self, id: u32, text: impl Into<String>) {
+        let text = text.into();
+        self.log_message(&text);
+        if let Some(v) = self.views.get_mut(&id) {
+            v.echo = text;
+        }
+    }
+
+    /// すべてのビューのエコー領域に出す（外部変更など、どのクライアントの操作でもないもの）
+    pub fn echo_all(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.log_message(&text);
+        for v in self.views.values_mut() {
+            v.echo = text.clone();
+        }
+    }
+
+    /// *Messages* の末尾に加える
+    fn log_message(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let b = match self.buffer_by_name(MESSAGES) {
+            Some(b) => b,
+            None => {
+                let b = self.create_buffer(MESSAGES, Buffer::new());
+                self.bufs.get_mut(&b).expect("作った").read_only = true;
+                b
+            }
+        };
+        let e = &mut self.bufs.get_mut(&b).expect("ある").buf;
+        let end = e.len_bytes();
+        e.edit(end..end, &format!("{text}\n"));
+        if e.line_count() > MESSAGES_MAX + 100 {
+            let cut = e.line_start(e.line_count() - MESSAGES_MAX);
+            e.edit(0..cut, "");
+        }
+        // *Messages* の編集は undo しない
+        e.clear_undo();
+    }
+
+    // -----------------------------------------------------------------------
+    // キー入力
+    // -----------------------------------------------------------------------
+
+    pub fn key(&mut self, id: u32, seq: u64, ev: &KeyEv) {
+        if !self.views.contains_key(&id) {
+            return;
+        }
+        self.ack(id, seq);
+        let ev = keymap::normalize(*ev);
+        let v = self.views.get_mut(&id).expect("上で確かめた");
+        if v.quoted {
+            v.quoted = false;
+            let c = match ev.key {
+                Key::Char(c) if ev.ctrl => char::from_u32(c.to_ascii_uppercase() as u32 & 0x1F),
+                Key::Char(c) => Some(c),
+                Key::Enter => Some('\r'),
+                Key::Tab => Some('\t'),
+                Key::Esc => Some('\x1b'),
+                Key::Backspace => Some('\x7f'),
+                _ => None,
+            };
+            if let Some(c) = c {
+                self.run_with(id, Cmd::SelfInsert, Some(c));
+            }
+            return;
+        }
+        // ESC は次のキーを M- にする（端末によっては Alt を ESC として送る）
+        if ev.key == Key::Esc && !ev.ctrl && !ev.alt && !v.meta {
+            v.meta = true;
+            v.echo = format!("{}ESC-", prefix_echo(v));
+            return;
+        }
+        let ev = if std::mem::take(&mut v.meta) { KeyEv { alt: true, ..ev } } else { ev };
+        if v.mini.is_some() {
+            self.mini_key(id, ev);
+            return;
+        }
+        // 数引数の続き（C-u の後の数字と -、M-数字）
+        if v.keys.is_empty() {
+            let digit = match ev {
+                KeyEv { key: Key::Char(c @ '0'..='9'), ctrl: false, alt } if alt || v.arg.is_some() => Some(c),
+                _ => None,
+            };
+            if let Some(c) = digit {
+                let a = v.arg.get_or_insert_default();
+                a.value = Some(a.value.unwrap_or(0) * 10 + c.to_digit(10).expect("数字") as i64);
+                v.echo = a.describe();
+                return;
+            }
+            if ev == KeyEv::ch('-') && v.arg.is_some_and(|a| a.value.is_none() && !a.neg) {
+                let a = v.arg.as_mut().expect("上で確かめた");
+                a.neg = true;
+                v.echo = a.describe();
+                return;
+            }
+        }
+        v.keys.push(ev);
+        match self.keymap.lookup(&v.keys) {
+            Lookup::Prefix => v.echo = prefix_echo(v),
+            _ if std::mem::take(&mut v.describing) => {
+                let keys = std::mem::take(&mut v.keys);
+                let name = keymap::keys_name(&keys);
+                let cmd = match self.keymap.lookup(&keys) {
+                    Lookup::Command(c) => Some(c),
+                    _ if matches!(ev, KeyEv { key: Key::Char(_), ctrl: false, alt: false }) => Some(Cmd::SelfInsert),
+                    _ => None,
+                };
+                let msg = match cmd {
+                    Some(c) => format!("{name} は {}: {}", c.name(), c.doc()),
+                    None => format!("{name} は未定義"),
+                };
+                self.echo(id, msg);
+            }
+            Lookup::Command(c) => {
+                v.keys.clear();
+                self.run_with(id, c, None);
+            }
+            Lookup::None => {
+                let keys = std::mem::take(&mut v.keys);
+                match ev {
+                    KeyEv { key: Key::Char(c), ctrl: false, alt: false } if keys.len() == 1 => {
+                        self.run_with(id, Cmd::SelfInsert, Some(c));
+                    }
+                    _ => {
+                        v.arg = None;
+                        let name = keymap::keys_name(&keys);
+                        self.echo(id, format!("{name} は未定義"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// コマンドを実行する。`ch` は self-insert-command で入れる文字
+    fn run_with(&mut self, id: u32, cmd: Cmd, ch: Option<char>) {
+        let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
+        let is_arg_cmd = matches!(cmd, Cmd::UniversalArgument | Cmd::DigitArgument | Cmd::NegativeArgument);
+        let arg = if is_arg_cmd { v.arg } else { v.arg.take() };
+        if !is_arg_cmd {
+            v.echo.clear();
+        }
+        let b = v.buf;
+        let version = self.bufs[&b].buf.version();
+        self.before_command(id, cmd);
+        if let Err(msg) = self.exec(id, cmd, arg, ch) {
+            self.echo(id, msg);
+        }
+        let Some(v) = self.views.get_mut(&id) else { return };
+        if !is_arg_cmd {
+            if cmd != Cmd::Recenter {
+                v.recenter_cycle = 0;
+            }
+            v.last_cmd = Some(cmd);
+        }
+        if !matches!(cmd, Cmd::NextLine | Cmd::PreviousLine | Cmd::ScrollUp | Cmd::ScrollDown) {
+            v.goal = None;
+        }
+        // テキストを変えたらリージョンを解く（transient-mark-mode）
+        if let Some(e) = self.bufs.get_mut(&b)
+            && e.buf.version() != version
+            && !matches!(cmd, Cmd::MarkWholeBuffer)
+        {
+            e.mark_active = false;
+        }
+    }
+
+    /// コマンドの前に undo を区切る。続けて入力した文字は UNDO_RUN 文字まで 1 つにまとめる
+    fn before_command(&mut self, id: u32, cmd: Cmd) {
+        let b = self.views[&id].buf;
+        let run = match (cmd, self.typing) {
+            (Cmd::SelfInsert, Some((v, tb, n))) if v == id && tb == b && n < UNDO_RUN => n + 1,
+            (Cmd::SelfInsert, _) => {
+                self.bufs.get_mut(&b).expect("生きている").buf.undo_boundary();
+                1
+            }
+            _ => {
+                self.bufs.get_mut(&b).expect("生きている").buf.undo_boundary();
+                0
+            }
+        };
+        self.typing = (run > 0).then_some((id, b, run));
+        let p = self.point(id);
+        self.bufs.get_mut(&b).expect("生きている").buf.set_undo_point(p);
+    }
+
+    /// C-g: 打ちかけのキー、数引数、ミニバッファ、リージョンをやめる
+    pub fn keyboard_quit(&mut self, id: u32) {
+        let Some(v) = self.views.get_mut(&id) else { return };
+        v.keys.clear();
+        v.arg = None;
+        v.meta = false;
+        v.quoted = false;
+        v.describing = false;
+        v.last_cmd = Some(Cmd::KeyboardQuit);
+        let had_mini = v.mini.take().is_some();
+        self.cur_mut(id).mark_active = false;
+        self.echo(id, if had_mini { "Quit（ミニバッファ）" } else { "Quit" });
+    }
+}
+
+/// 打ちかけのキーの表示（`C-u 4- C-x-`）
+fn prefix_echo(v: &View) -> String {
+    let mut s = v.arg.map(|a| a.describe() + " ").unwrap_or_default();
+    if !v.keys.is_empty() {
+        s.push_str(&keymap::keys_name(&v.keys));
+        s.push('-');
+    }
+    s
+}

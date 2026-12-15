@@ -1,0 +1,484 @@
+//! 画面を作る（折り返し、スクロール、モードライン、エコー領域、ミニバッファ）。
+//!
+//! - 長い行は折り返す（emacs の既定と同じ）。右端の桁に `\` を出す
+//! - タブは 8 桁ごと（emacs の tab-width の既定）。制御文字は `^M` のように 2 桁で見せる
+//! - ポイントが画面の外に出たら、少しだけスクロールする。遠くへ飛んだら、ポイントを中央にする
+
+use syake_buffer::Buffer;
+use syake_protocol::msg::{Frame, Row, Span, style};
+use unicode_width::UnicodeWidthChar;
+
+use super::Editor;
+
+pub const TAB_WIDTH: usize = 8;
+
+/// 表示の先頭（論理行と、その行の中の画面の行）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Top {
+    pub line: usize,
+    pub row: usize,
+}
+
+/// 画面の 1 桁以上を占める表示の単位（1 文字）
+#[derive(Clone, Debug)]
+struct Cell {
+    text: String,
+    width: usize,
+    /// 行の中のバイトのオフセット
+    byte: usize,
+    dim: bool,
+}
+
+/// 行を表示の単位に分ける（タブの展開、制御文字、幅）
+fn cells(line: &str) -> Vec<Cell> {
+    let mut out = Vec::with_capacity(line.len());
+    let mut col = 0;
+    for (byte, c) in line.char_indices() {
+        let cell = if c == '\t' {
+            let n = TAB_WIDTH - col % TAB_WIDTH;
+            Cell { text: " ".repeat(n), width: n, byte, dim: false }
+        } else if c.is_control() {
+            let caret = char::from_u32((c as u32 ^ 0x40) & 0x7F).unwrap_or('?');
+            Cell { text: format!("^{caret}"), width: 2, byte, dim: true }
+        } else {
+            Cell { text: c.to_string(), width: c.width().unwrap_or(0), byte, dim: false }
+        };
+        col += cell.width;
+        out.push(cell);
+    }
+    out
+}
+
+/// 折り返した画面の行（cells の添字の範囲）。テキストに使える幅は `width`（右端の 1 桁は `\` 用）
+fn wrap(cells: &[Cell], width: usize) -> Vec<std::ops::Range<usize>> {
+    let width = width.max(2);
+    let mut rows = Vec::new();
+    let (mut start, mut w) = (0, 0);
+    for (i, c) in cells.iter().enumerate() {
+        if w + c.width > width && i > start {
+            rows.push(start..i);
+            (start, w) = (i, 0);
+        }
+        w += c.width;
+    }
+    rows.push(start..cells.len());
+    rows
+}
+
+/// 1 行の表示の情報
+struct Layout {
+    cells: Vec<Cell>,
+    rows: Vec<std::ops::Range<usize>>,
+}
+
+impl Layout {
+    fn new(line: &str, cols: usize) -> Self {
+        let cells = cells(line);
+        let rows = wrap(&cells, cols.saturating_sub(1));
+        Self { cells, rows }
+    }
+
+    /// 行の中のバイトのオフセットの、(画面の行, 桁)
+    fn pos_of(&self, byte: usize) -> (usize, usize) {
+        let i = self.cells.partition_point(|c| c.byte < byte);
+        for (r, range) in self.rows.iter().enumerate() {
+            if i < range.end || r + 1 == self.rows.len() {
+                let col = self.cells[range.start..i.min(range.end).max(range.start)].iter().map(|c| c.width).sum();
+                return (r, col);
+            }
+        }
+        (0, 0)
+    }
+
+    /// 画面の行 `row` の、桁 `col` にある文字のバイトのオフセット（行より右なら行末）
+    fn byte_at(&self, row: usize, col: usize, line_len: usize) -> usize {
+        let range = &self.rows[row.min(self.rows.len() - 1)];
+        let mut w = 0;
+        for c in &self.cells[range.clone()] {
+            if w + c.width > col {
+                return c.byte;
+            }
+            w += c.width;
+        }
+        // 折り返した行の右端なら、次の画面の行の先頭の手前
+        if row + 1 < self.rows.len() { self.cells[range.end - 1].byte } else { line_len }
+    }
+}
+
+/// 行の中の表示上の桁（C-n / C-p の goal に使う。折り返しは考えない）
+pub fn display_col(line: &str, byte: usize) -> usize {
+    cells(&line[..byte]).iter().map(|c| c.width).sum()
+}
+
+/// 表示上の桁 `col` にある文字のバイトのオフセット
+pub fn byte_at_col(line: &str, col: usize) -> usize {
+    let mut w = 0;
+    for c in cells(line) {
+        if w + c.width > col {
+            return c.byte;
+        }
+        w += c.width;
+    }
+    line.len()
+}
+
+/// 文字列を表示幅 `cols` に収める（モードライン、エコー領域）
+fn fit(s: &str, cols: usize) -> (String, usize) {
+    let mut out = String::new();
+    let mut w = 0;
+    for c in cells(s) {
+        if w + c.width > cols {
+            break;
+        }
+        out.push_str(&c.text);
+        w += c.width;
+    }
+    (out, w)
+}
+
+/// 末尾が `cols` に収まるように、先頭を削る（ミニバッファの長い入力）
+fn fit_tail(s: &str, cols: usize) -> String {
+    let cs = cells(s);
+    let mut w = 0;
+    let mut start = cs.len();
+    while start > 0 && w + cs[start - 1].width <= cols {
+        start -= 1;
+        w += cs[start].width;
+    }
+    cs[start..].iter().map(|c| c.text.as_str()).collect()
+}
+
+impl Editor {
+    fn cols(&self, id: u32) -> usize {
+        (self.views[&id].term.cols as usize).max(4)
+    }
+
+    fn layout(&self, id: u32, line: usize) -> Layout {
+        Layout::new(&self.cur(id).buf.line(line), self.cols(id))
+    }
+
+    fn rows_of(&self, id: u32, line: usize) -> usize {
+        self.layout(id, line).rows.len()
+    }
+
+    /// オフセットの (論理行, 画面の行, 桁)
+    fn screen_pos(&self, id: u32, offset: usize) -> (usize, usize, usize) {
+        let b = &self.cur(id).buf;
+        let line = b.line_of(offset);
+        let (r, c) = self.layout(id, line).pos_of(offset - b.line_start(line));
+        (line, r, c)
+    }
+
+    /// `top` から `n` 画面行先（バッファの末尾で止まる）
+    fn advance(&self, id: u32, mut top: Top, mut n: usize) -> Top {
+        let last = self.cur(id).buf.line_count() - 1;
+        while n > 0 {
+            let rows = self.rows_of(id, top.line);
+            if top.row + 1 < rows {
+                top.row += 1;
+            } else if top.line < last {
+                top = Top { line: top.line + 1, row: 0 };
+            } else {
+                break;
+            }
+            n -= 1;
+        }
+        top
+    }
+
+    /// `top` から `n` 画面行前（バッファの先頭で止まる）
+    fn retreat(&self, id: u32, mut top: Top, mut n: usize) -> Top {
+        while n > 0 {
+            if top.row > 0 {
+                top.row -= 1;
+            } else if top.line > 0 {
+                let line = top.line - 1;
+                top = Top { line, row: self.rows_of(id, line) - 1 };
+            } else {
+                break;
+            }
+            n -= 1;
+        }
+        top
+    }
+
+    /// `top` から `to` まで、画面の行がいくつあるか（`limit` を超えたら打ち切る）
+    fn rows_between(&self, id: u32, top: Top, to: Top, limit: usize) -> usize {
+        if to <= top {
+            return 0;
+        }
+        let mut n = 0;
+        let mut line = top.line;
+        let mut first = top.row;
+        while line < to.line {
+            n += self.rows_of(id, line) - first;
+            if n > limit {
+                return n;
+            }
+            first = 0;
+            line += 1;
+        }
+        n + to.row - first
+    }
+
+    /// ポイントが画面に入るように表示位置を動かす
+    pub(super) fn recenter_if_needed(&mut self, id: u32, point: usize) {
+        let (line, row, _) = self.screen_pos(id, point);
+        let at = Top { line, row };
+        let v = &self.views[&id];
+        let (top, h) = (v.top, v.text_rows());
+        let new_top = if at < top {
+            // 上に出た。遠ければ中央に、近ければその行を先頭に
+            if self.rows_between(id, at, top, h) > h { self.retreat(id, at, h / 2) } else { at }
+        } else {
+            let n = self.rows_between(id, top, at, 2 * h);
+            if n < h {
+                top
+            } else if n < 2 * h {
+                self.advance(id, top, n + 1 - h)
+            } else {
+                self.retreat(id, at, h / 2)
+            }
+        };
+        self.views.get_mut(&id).expect("ある").top = new_top;
+    }
+
+    /// C-l: ポイントの行を中央、上、下へ（続けて押すと順に）
+    pub(super) fn recenter(&mut self, id: u32) {
+        let p = self.point(id);
+        let (line, row, _) = self.screen_pos(id, p);
+        let at = Top { line, row };
+        let v = &self.views[&id];
+        let h = v.text_rows();
+        let cycle = v.recenter_cycle;
+        let top = match cycle % 3 {
+            0 => self.retreat(id, at, h / 2),
+            1 => at,
+            _ => self.retreat(id, at, h - 1),
+        };
+        let v = self.views.get_mut(&id).expect("ある");
+        v.top = top;
+        v.recenter_cycle = cycle + 1;
+    }
+
+    /// C-v / M-v: 画面の行で `delta` だけ表示を動かし、ポイントを画面の中に入れる
+    pub(super) fn scroll(&mut self, id: u32, delta: isize) -> Result<(), String> {
+        let v = &self.views[&id];
+        let (top, h) = (v.top, v.text_rows());
+        let new_top = if delta >= 0 {
+            self.advance(id, top, delta as usize)
+        } else {
+            self.retreat(id, top, delta.unsigned_abs())
+        };
+        if new_top == top {
+            return Err(if delta >= 0 { "バッファの末尾".into() } else { "バッファの先頭".into() });
+        }
+        self.views.get_mut(&id).expect("ある").top = new_top;
+        // ポイントを、画面の中の同じ桁あたりに置く
+        let p = self.point(id);
+        let (line, row, col) = self.screen_pos(id, p);
+        let at = Top { line, row };
+        let target = if at < new_top {
+            Some(new_top)
+        } else if self.rows_between(id, new_top, at, h) >= h {
+            Some(self.advance(id, new_top, h - 1))
+        } else {
+            None
+        };
+        if let Some(t) = target {
+            let b = &self.cur(id).buf;
+            let text = b.line(t.line);
+            let off = b.line_start(t.line) + Layout::new(&text, self.cols(id)).byte_at(t.row, col, text.len());
+            self.set_point(id, off);
+        }
+        Ok(())
+    }
+
+    /// 画面のどの位置にいるか（モードラインの All / Top / Bot / NN%）
+    fn position_label(&self, id: u32) -> String {
+        let v = &self.views[&id];
+        let b = &self.cur(id).buf;
+        let h = v.text_rows();
+        let at_top = v.top == Top::default();
+        let last_line = b.line_count() - 1;
+        let end = Top { line: last_line, row: self.rows_of(id, last_line) - 1 };
+        let at_bottom = self.rows_between(id, v.top, end, h) < h;
+        match (at_top, at_bottom) {
+            (true, true) => "All".into(),
+            (true, false) => "Top".into(),
+            (false, true) => "Bot".into(),
+            _ => {
+                let off = b.line_start(v.top.line);
+                format!("{}%", off * 100 / b.len_bytes().max(1))
+            }
+        }
+    }
+
+    /// ビューの画面を作る（行の内容とカーソルの位置）
+    pub fn render(&mut self, id: u32) -> Option<(Vec<Row>, (u16, u16))> {
+        self.views.get(&id)?;
+        let p = self.point(id);
+        self.recenter_if_needed(id, p);
+        let v = &self.views[&id];
+        let e = self.cur(id);
+        let b = &e.buf;
+        let cols = self.cols(id);
+        let h = v.text_rows();
+        let region = (e.mark_active && e.mark_set).then(|| {
+            let m = b.anchor(Buffer::MARKS, e.mark);
+            m.min(p)..m.max(p)
+        });
+        let mut out: Vec<Row> = Vec::with_capacity(v.term.rows as usize);
+        let mut cursor = (0u16, 0u16);
+        let (mut line, mut row) = (v.top.line, v.top.row);
+        let total = b.line_count();
+        while out.len() < h {
+            if line >= total {
+                out.push(vec![]);
+                continue;
+            }
+            let text = b.line(line);
+            let start = b.line_start(line);
+            let lay = Layout::new(&text, cols);
+            if b.line_of(p) == line {
+                let (r, c) = lay.pos_of(p - start);
+                if r >= row {
+                    cursor = ((c.min(cols - 1)) as u16, (out.len() + r - row) as u16);
+                }
+            }
+            for (r, range) in lay.rows.iter().enumerate().skip(row) {
+                if out.len() >= h {
+                    break;
+                }
+                let mut spans: Vec<Span> = Vec::new();
+                let mut push = |text: &str, st: u8| match spans.last_mut() {
+                    Some(s) if s.style == st => s.text.push_str(text),
+                    _ => spans.push(Span { text: text.to_string(), style: st }),
+                };
+                for c in &lay.cells[range.clone()] {
+                    let off = start + c.byte;
+                    let st = if region.as_ref().is_some_and(|rg| rg.contains(&off)) {
+                        style::REGION
+                    } else if c.dim {
+                        style::DIM
+                    } else {
+                        style::TEXT
+                    };
+                    push(&c.text, st);
+                }
+                if r + 1 < lay.rows.len() {
+                    let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
+                    push(&" ".repeat(cols - 1 - w.min(cols - 1)), style::TEXT);
+                    push("\\", style::DIM);
+                }
+                out.push(spans);
+            }
+            line += 1;
+            row = 0;
+        }
+        // モードライン
+        let e = self.cur(id);
+        let modified = e.buf.is_modified() && (e.file.is_some() || e.name == super::SCRATCH);
+        let state = match (e.read_only, modified) {
+            (false, false) => "--",
+            (false, true) => "**",
+            (true, false) => "%%",
+            (true, true) => "%*",
+        };
+        let flags = match &e.file {
+            Some(f) if f.conflict.is_some() => " [外部の変更と衝突]",
+            Some(f) if f.missing => " [ディスクから消えた]",
+            _ => "",
+        };
+        let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
+        let (line, col) = self.line_col(id, p);
+        let mode =
+            format!("-:{state}-  {}{flags}   {}  L{} C{}{format} ", e.name, self.position_label(id), line + 1, col);
+        let (mut mode, w) = fit(&mode, cols);
+        mode.push_str(&"-".repeat(cols.saturating_sub(w)));
+        out.push(vec![Span { text: mode, style: style::MODE_LINE }]);
+        // エコー領域かミニバッファ
+        let v = &self.views[&id];
+        match &v.mini {
+            Some(m) => {
+                let (prompt, pw) = fit(&m.prompt, cols.saturating_sub(1));
+                let before = &m.text[..m.cursor];
+                let room = cols.saturating_sub(pw + 1);
+                let shown_before = fit_tail(before, room);
+                let bw = fit(&shown_before, room).1;
+                let (after, _) = fit(&m.text[m.cursor..], room - bw);
+                cursor = ((pw + bw) as u16, (out.len()) as u16);
+                out.push(vec![
+                    Span { text: prompt, style: style::PROMPT },
+                    Span { text: shown_before + &after, style: style::TEXT },
+                ]);
+            }
+            None => {
+                let first = v.echo.lines().next().unwrap_or("");
+                out.push(vec![Span { text: fit(first, cols).0, style: style::ECHO }]);
+            }
+        }
+        out.truncate(v.term.rows as usize);
+        Some((out, cursor))
+    }
+
+    /// 前回からの差分のフレームを作る。変化が無ければ None
+    pub fn frame(&mut self, id: u32) -> Option<Frame> {
+        let (rows, cursor) = self.render(id)?;
+        let v = self.views.get_mut(&id)?;
+        let (full, changed) = match &v.last {
+            None => (true, rows.iter().enumerate().map(|(y, r)| (y as u16, r.clone())).collect::<Vec<_>>()),
+            Some(old) => (false, diff_rows(old, &rows)),
+        };
+        if !full && changed.is_empty() && v.ack == v.sent_ack && v.last_cursor == Some(cursor) {
+            return None;
+        }
+        v.last = Some(rows);
+        v.sent_ack = v.ack;
+        v.last_cursor = Some(cursor);
+        Some(Frame { ack: v.ack, full, cursor, rows: changed })
+    }
+
+    /// 表示の先頭（テスト用）
+    #[cfg(test)]
+    pub(super) fn top(&self, id: u32) -> Top {
+        self.views[&id].top
+    }
+}
+
+fn diff_rows(old: &[Row], new: &[Row]) -> Vec<(u16, Row)> {
+    new.iter().enumerate().filter(|(y, r)| old.get(*y) != Some(*r)).map(|(y, r)| (y as u16, r.clone())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn タブと全角と制御文字() {
+        assert_eq!(fit("a\tb", 20), ("a       b".into(), 9));
+        assert_eq!(fit("日本語", 5), ("日本".into(), 4));
+        assert_eq!(fit("a\rb", 10), ("a^Mb".into(), 4));
+        assert_eq!(display_col("a\tb", 2), 8);
+        assert_eq!(byte_at_col("a\tb", 3), 1, "タブの途中はタブの位置");
+        assert_eq!(byte_at_col("日本", 1), 0);
+        assert_eq!(byte_at_col("日本", 2), 3);
+        assert_eq!(fit_tail("abcdef", 3), "def");
+    }
+
+    #[test]
+    fn 折り返し() {
+        // 10 桁の端末では、テキストに 9 桁を使う
+        let l = Layout::new("0123456789abcdefghij", 10);
+        assert_eq!(l.rows, vec![0..9, 9..18, 18..20]);
+        assert_eq!(l.pos_of(9), (1, 0));
+        assert_eq!(l.pos_of(20), (2, 2));
+        assert_eq!(l.byte_at(1, 3, 20), 12);
+        // 全角が右端に入らなければ、次の行へ
+        let l = Layout::new("12345678日", 10);
+        assert_eq!(l.rows, vec![0..8, 8..9]);
+        // ちょうど収まる行は折り返さない
+        assert_eq!(Layout::new("123456789", 10).rows.len(), 1);
+        assert_eq!(Layout::new("", 10).rows, vec![0..0]);
+    }
+}

@@ -129,6 +129,23 @@ impl Buffer {
         offset <= self.len_bytes() && self.rope.is_char_boundary(offset)
     }
 
+    /// `offset` から後ろへ、文字と、その先頭のオフセット。
+    pub fn chars_from(&self, offset: usize) -> impl Iterator<Item = (usize, char)> + '_ {
+        self.rope.byte_slice(offset..).chars().scan(offset, |o, c| {
+            let at = *o;
+            *o += c.len_utf8();
+            Some((at, c))
+        })
+    }
+
+    /// `offset` から前へ、文字と、その先頭のオフセット。
+    pub fn chars_before(&self, offset: usize) -> impl Iterator<Item = (usize, char)> + '_ {
+        self.rope.byte_slice(..offset).chars().rev().scan(offset, |o, c| {
+            *o -= c.len_utf8();
+            Some((*o, c))
+        })
+    }
+
     /// 次の文字の先頭（末尾ならそのまま）。
     pub fn next_char(&self, offset: usize) -> usize {
         let len = self.len_bytes();
@@ -451,6 +468,13 @@ mod tests {
         assert_eq!((b.next_char(3), b.prev_char(6), b.prev_char(0), b.next_char(10)), (6, 3, 0, 10));
         // 「日」は UTF-16 で 1 単位
         assert_eq!((b.to_utf16(6), b.from_utf16(4)), (4, 6));
+    }
+
+    #[test]
+    fn 文字を前後にたどる() {
+        let b = Buffer::from_text("aあb");
+        assert_eq!(b.chars_from(1).collect::<Vec<_>>(), vec![(1, 'あ'), (4, 'b')]);
+        assert_eq!(b.chars_before(4).collect::<Vec<_>>(), vec![(1, 'あ'), (0, 'a')]);
     }
 
     #[test]

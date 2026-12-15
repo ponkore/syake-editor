@@ -1,0 +1,348 @@
+//! コマンドの一覧と、キーバインドの初期値（docs/concept-r4.md §5-2、§8 の B5）。
+//!
+//! キーバインドは emacs の標準に合わせる。従来のキー入力方式（kitty keyboard protocol なし）で
+//! 区別できないキーは使わない。端末からは C-/ と C-_ が C-7 として、C-SPC と C-@ が C-SPC として届くので、
+//! [`normalize`] でそろえてから引く。
+
+use std::collections::HashMap;
+
+use syake_protocol::msg::{Key, KeyEv};
+
+macro_rules! commands {
+    ($($id:ident = $name:literal, $doc:literal;)*) => {
+        /// コマンド。名前は emacs と同じにする（M-x で使う）
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Cmd {
+            $(#[doc = $doc] $id,)*
+        }
+
+        impl Cmd {
+            pub const ALL: &[Cmd] = &[$(Cmd::$id,)*];
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Cmd::$id => $name,)*
+                }
+            }
+
+            pub fn doc(self) -> &'static str {
+                match self {
+                    $(Cmd::$id => $doc,)*
+                }
+            }
+
+            pub fn by_name(name: &str) -> Option<Cmd> {
+                Self::ALL.iter().copied().find(|c| c.name() == name)
+            }
+        }
+    };
+}
+
+commands! {
+    // 移動
+    ForwardChar = "forward-char", "1 文字進む";
+    BackwardChar = "backward-char", "1 文字戻る";
+    NextLine = "next-line", "次の行へ（列を保つ）";
+    PreviousLine = "previous-line", "前の行へ（列を保つ）";
+    BeginningOfLine = "move-beginning-of-line", "行の先頭へ";
+    EndOfLine = "move-end-of-line", "行の末尾へ";
+    BackToIndentation = "back-to-indentation", "行の最初の空白でない文字へ";
+    ForwardWord = "forward-word", "単語の末尾へ進む";
+    BackwardWord = "backward-word", "単語の先頭へ戻る";
+    ForwardParagraph = "forward-paragraph", "段落の後ろへ";
+    BackwardParagraph = "backward-paragraph", "段落の前へ";
+    BeginningOfBuffer = "beginning-of-buffer", "バッファの先頭へ（マークを置く）";
+    EndOfBuffer = "end-of-buffer", "バッファの末尾へ（マークを置く）";
+    ScrollUp = "scroll-up-command", "1 画面先へ";
+    ScrollDown = "scroll-down-command", "1 画面前へ";
+    Recenter = "recenter-top-bottom", "ポイントの行を画面の中央、上、下へ";
+    GotoLine = "goto-line", "指定した行へ";
+    // 編集
+    SelfInsert = "self-insert-command", "打った文字を入れる";
+    Newline = "newline", "改行を入れる";
+    OpenLine = "open-line", "ポイントの後ろに改行を入れる（ポイントは動かない）";
+    InsertTab = "tab-to-tab-stop", "タブを入れる";
+    QuotedInsert = "quoted-insert", "次に打つ文字をそのまま入れる";
+    DeleteChar = "delete-char", "ポイントの文字を消す";
+    DeleteBackwardChar = "delete-backward-char", "ポイントの前の文字を消す";
+    DeleteHorizontalSpace = "delete-horizontal-space", "ポイントの前後の空白を消す";
+    JustOneSpace = "just-one-space", "ポイントの前後の空白を 1 つにする";
+    DeleteIndentation = "delete-indentation", "前の行とつなげる";
+    TransposeChars = "transpose-chars", "前後の文字を入れ替える";
+    UpcaseWord = "upcase-word", "単語を大文字にする";
+    DowncaseWord = "downcase-word", "単語を小文字にする";
+    CapitalizeWord = "capitalize-word", "単語の先頭を大文字にする";
+    // kill と yank
+    KillLine = "kill-line", "行の末尾まで kill する";
+    KillWord = "kill-word", "単語の末尾まで kill する";
+    BackwardKillWord = "backward-kill-word", "単語の先頭まで kill する";
+    KillRegion = "kill-region", "リージョンを kill する";
+    KillRingSave = "kill-ring-save", "リージョンを kill ring に入れる（消さない）";
+    Yank = "yank", "最後に kill したテキストを入れる";
+    YankPop = "yank-pop", "yank したテキストを、kill ring の 1 つ前のものに替える";
+    // マーク
+    SetMark = "set-mark-command", "マークを置く";
+    ExchangePointAndMark = "exchange-point-and-mark", "ポイントとマークを入れ替える";
+    MarkWholeBuffer = "mark-whole-buffer", "バッファ全体をリージョンにする";
+    // undo
+    Undo = "undo", "1 まとまり戻す";
+    UndoRedo = "undo-redo", "undo したものをやり直す";
+    // ファイルとバッファ
+    FindFile = "find-file", "ファイルを開く";
+    SaveBuffer = "save-buffer", "保存する";
+    WriteFile = "write-file", "別の名前で保存する";
+    SaveSomeBuffers = "save-some-buffers", "未保存のバッファを、尋ねながら保存する";
+    SwitchToBuffer = "switch-to-buffer", "バッファを切り替える";
+    KillBuffer = "kill-buffer", "バッファを閉じる";
+    ListBuffers = "list-buffers", "バッファの一覧を見せる";
+    // その他
+    ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
+    KeyboardQuit = "keyboard-quit", "やめる（C-g）";
+    UniversalArgument = "universal-argument", "数引数（4 倍ずつ）";
+    DigitArgument = "digit-argument", "数引数（数字）";
+    NegativeArgument = "negative-argument", "数引数（負）";
+    WhatCursorPosition = "what-cursor-position", "ポイントの文字と位置を見せる";
+    DescribeKey = "describe-key", "次に打つキーのコマンドを見せる";
+}
+
+/// キーバインドの初期値（【案】。§8 の B5）
+const DEFAULT: &[(&str, Cmd)] = &[
+    ("C-f", Cmd::ForwardChar),
+    ("<right>", Cmd::ForwardChar),
+    ("C-b", Cmd::BackwardChar),
+    ("<left>", Cmd::BackwardChar),
+    ("C-n", Cmd::NextLine),
+    ("<down>", Cmd::NextLine),
+    ("C-p", Cmd::PreviousLine),
+    ("<up>", Cmd::PreviousLine),
+    ("C-a", Cmd::BeginningOfLine),
+    ("<home>", Cmd::BeginningOfLine),
+    ("C-e", Cmd::EndOfLine),
+    ("<end>", Cmd::EndOfLine),
+    ("M-m", Cmd::BackToIndentation),
+    ("M-f", Cmd::ForwardWord),
+    ("M-<right>", Cmd::ForwardWord),
+    ("C-<right>", Cmd::ForwardWord),
+    ("M-b", Cmd::BackwardWord),
+    ("M-<left>", Cmd::BackwardWord),
+    ("C-<left>", Cmd::BackwardWord),
+    ("M-}", Cmd::ForwardParagraph),
+    ("C-<down>", Cmd::ForwardParagraph),
+    ("M-{", Cmd::BackwardParagraph),
+    ("C-<up>", Cmd::BackwardParagraph),
+    ("M-<", Cmd::BeginningOfBuffer),
+    ("C-<home>", Cmd::BeginningOfBuffer),
+    ("M->", Cmd::EndOfBuffer),
+    ("C-<end>", Cmd::EndOfBuffer),
+    ("C-v", Cmd::ScrollUp),
+    ("<next>", Cmd::ScrollUp),
+    ("M-v", Cmd::ScrollDown),
+    ("<prior>", Cmd::ScrollDown),
+    ("C-l", Cmd::Recenter),
+    ("M-g g", Cmd::GotoLine),
+    ("M-g M-g", Cmd::GotoLine),
+    ("RET", Cmd::Newline),
+    ("C-m", Cmd::Newline),
+    ("C-j", Cmd::Newline),
+    ("C-o", Cmd::OpenLine),
+    ("TAB", Cmd::InsertTab),
+    ("C-i", Cmd::InsertTab),
+    ("C-q", Cmd::QuotedInsert),
+    ("C-d", Cmd::DeleteChar),
+    ("<delete>", Cmd::DeleteChar),
+    ("DEL", Cmd::DeleteBackwardChar),
+    ("M-\\", Cmd::DeleteHorizontalSpace),
+    ("M-SPC", Cmd::JustOneSpace),
+    ("M-^", Cmd::DeleteIndentation),
+    ("C-t", Cmd::TransposeChars),
+    ("M-u", Cmd::UpcaseWord),
+    ("M-l", Cmd::DowncaseWord),
+    ("M-c", Cmd::CapitalizeWord),
+    ("C-k", Cmd::KillLine),
+    ("M-d", Cmd::KillWord),
+    ("M-DEL", Cmd::BackwardKillWord),
+    ("C-w", Cmd::KillRegion),
+    ("M-w", Cmd::KillRingSave),
+    ("C-y", Cmd::Yank),
+    ("M-y", Cmd::YankPop),
+    ("C-SPC", Cmd::SetMark),
+    ("C-x C-x", Cmd::ExchangePointAndMark),
+    ("C-x h", Cmd::MarkWholeBuffer),
+    ("C-/", Cmd::Undo),
+    ("C-x u", Cmd::Undo),
+    ("C-M-/", Cmd::UndoRedo),
+    ("C-x C-f", Cmd::FindFile),
+    ("C-x C-s", Cmd::SaveBuffer),
+    ("C-x C-w", Cmd::WriteFile),
+    ("C-x s", Cmd::SaveSomeBuffers),
+    ("C-x b", Cmd::SwitchToBuffer),
+    ("C-x k", Cmd::KillBuffer),
+    ("C-x C-b", Cmd::ListBuffers),
+    ("M-x", Cmd::ExecuteExtendedCommand),
+    ("C-g", Cmd::KeyboardQuit),
+    ("C-u", Cmd::UniversalArgument),
+    ("M--", Cmd::NegativeArgument),
+    ("C-x =", Cmd::WhatCursorPosition),
+    ("C-h k", Cmd::DescribeKey),
+];
+
+/// 端末の違いをそろえる（C-/ と C-_ は C-7 として、C-@ は C-SPC として届くことがある）
+pub fn normalize(ev: KeyEv) -> KeyEv {
+    match ev {
+        KeyEv { key: Key::Char('7' | '_'), ctrl: true, alt } => KeyEv { key: Key::Char('/'), ctrl: true, alt },
+        KeyEv { key: Key::Char('@' | '2'), ctrl: true, alt } => KeyEv { key: Key::Char(' '), ctrl: true, alt },
+        ev => ev,
+    }
+}
+
+/// キーの表記（`C-x`、`M-<`、`RET` など）
+pub fn key_name(ev: &KeyEv) -> String {
+    let base = match ev.key {
+        Key::Char(' ') => "SPC".into(),
+        Key::Char(c) => c.to_string(),
+        Key::Enter => "RET".into(),
+        Key::Backspace => "DEL".into(),
+        Key::Tab => "TAB".into(),
+        Key::Esc => "ESC".into(),
+        Key::Left => "<left>".into(),
+        Key::Right => "<right>".into(),
+        Key::Up => "<up>".into(),
+        Key::Down => "<down>".into(),
+        Key::PageUp => "<prior>".into(),
+        Key::PageDown => "<next>".into(),
+        Key::Home => "<home>".into(),
+        Key::End => "<end>".into(),
+        Key::Delete => "<delete>".into(),
+    };
+    format!("{}{}{base}", if ev.ctrl { "C-" } else { "" }, if ev.alt { "M-" } else { "" })
+}
+
+pub fn keys_name(keys: &[KeyEv]) -> String {
+    keys.iter().map(key_name).collect::<Vec<_>>().join(" ")
+}
+
+/// キーの表記を読む（`C-x C-f` の 1 つ分）
+pub(super) fn parse_key(s: &str) -> KeyEv {
+    let (mut ctrl, mut alt, mut rest) = (false, false, s);
+    loop {
+        if let Some(r) = rest.strip_prefix("C-").filter(|r| !r.is_empty()) {
+            (ctrl, rest) = (true, r);
+        } else if let Some(r) = rest.strip_prefix("M-").filter(|r| !r.is_empty()) {
+            (alt, rest) = (true, r);
+        } else {
+            break;
+        }
+    }
+    let key = match rest {
+        "RET" => Key::Enter,
+        "DEL" => Key::Backspace,
+        "TAB" => Key::Tab,
+        "SPC" => Key::Char(' '),
+        "ESC" => Key::Esc,
+        "<left>" => Key::Left,
+        "<right>" => Key::Right,
+        "<up>" => Key::Up,
+        "<down>" => Key::Down,
+        "<prior>" => Key::PageUp,
+        "<next>" => Key::PageDown,
+        "<home>" => Key::Home,
+        "<end>" => Key::End,
+        "<delete>" => Key::Delete,
+        s => {
+            let mut cs = s.chars();
+            match (cs.next(), cs.next()) {
+                (Some(c), None) => Key::Char(c),
+                _ => panic!("キーの表記が不正: {s}"),
+            }
+        }
+    };
+    KeyEv { key, ctrl, alt }
+}
+
+/// 引いた結果
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lookup {
+    Command(Cmd),
+    /// プレフィックス（続きを待つ）
+    Prefix,
+    None,
+}
+
+pub struct Keymap {
+    bindings: HashMap<Vec<KeyEv>, Cmd>,
+    prefixes: HashMap<Vec<KeyEv>, ()>,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        let mut m = Keymap { bindings: HashMap::new(), prefixes: HashMap::new() };
+        for (spec, cmd) in DEFAULT {
+            m.bind(spec, *cmd);
+        }
+        m
+    }
+}
+
+impl Keymap {
+    pub fn bind(&mut self, spec: &str, cmd: Cmd) {
+        let keys: Vec<KeyEv> = spec.split(' ').map(parse_key).collect();
+        for n in 1..keys.len() {
+            self.prefixes.insert(keys[..n].to_vec(), ());
+        }
+        self.bindings.insert(keys, cmd);
+    }
+
+    pub fn lookup(&self, keys: &[KeyEv]) -> Lookup {
+        if let Some(c) = self.bindings.get(keys) {
+            Lookup::Command(*c)
+        } else if self.prefixes.contains_key(keys) {
+            Lookup::Prefix
+        } else {
+            Lookup::None
+        }
+    }
+
+    /// コマンドに割り当てたキー（M-x で実行したときに知らせる）
+    pub fn keys_for(&self, cmd: Cmd) -> Option<String> {
+        let mut v: Vec<_> = self.bindings.iter().filter(|(_, c)| **c == cmd).map(|(k, _)| keys_name(k)).collect();
+        v.sort_by_key(|s| s.len());
+        v.into_iter().next()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 表記を読んで引く() {
+        let m = Keymap::default();
+        let k = |s: &str| s.split(' ').map(parse_key).collect::<Vec<_>>();
+        assert_eq!(m.lookup(&k("C-x")), Lookup::Prefix);
+        assert_eq!(m.lookup(&k("C-x C-f")), Lookup::Command(Cmd::FindFile));
+        assert_eq!(m.lookup(&k("M-g")), Lookup::Prefix);
+        assert_eq!(m.lookup(&k("M-g M-g")), Lookup::Command(Cmd::GotoLine));
+        assert_eq!(m.lookup(&k("C-x C-z")), Lookup::None);
+        assert_eq!(parse_key("C-M-/"), KeyEv { key: Key::Char('/'), ctrl: true, alt: true });
+        assert_eq!(parse_key("M--"), KeyEv { key: Key::Char('-'), ctrl: false, alt: true });
+        assert_eq!(keys_name(&k("C-x C-f")), "C-x C-f");
+        assert_eq!(m.keys_for(Cmd::FindFile).as_deref(), Some("C-x C-f"));
+    }
+
+    #[test]
+    fn 端末の違いをそろえる() {
+        assert_eq!(normalize(KeyEv::ctrl('7')), KeyEv::ctrl('/'));
+        assert_eq!(normalize(KeyEv::ctrl('_')), KeyEv::ctrl('/'));
+        assert_eq!(normalize(KeyEv::ctrl('@')), KeyEv::ctrl(' '));
+    }
+
+    #[test]
+    fn コマンドの名前は重ならない() {
+        let mut names: Vec<_> = Cmd::ALL.iter().map(|c| c.name()).collect();
+        names.sort();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n);
+        assert_eq!(Cmd::by_name("find-file"), Some(Cmd::FindFile));
+    }
+}

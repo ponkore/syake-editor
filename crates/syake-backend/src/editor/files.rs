@@ -1,0 +1,377 @@
+//! ファイルを開く・保存する、外部変更（docs/concept-r4.md §5-14）。
+
+use std::path::{Path, PathBuf};
+
+use syake_buffer::Buffer;
+
+use super::minibuf::YesNo;
+use super::{BufEntry, Editor};
+use crate::file::{self, EditorConfig, Format};
+use crate::merge;
+
+/// ファイルが消えたと判断するまで待つ時間（rename の直後に作り直す道具があるため）
+pub const MISSING_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// [`Editor::check_files`] の結果
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recheck {
+    No,
+    /// この時間の後に、もう一度確かめる
+    After(std::time::Duration),
+}
+
+/// バッファが開いているファイル
+pub struct FileState {
+    pub path: PathBuf,
+    pub format: Format,
+    /// 最後に読み込んだか保存した時点のディスクの中身のハッシュ。まだディスクに無いファイルは None
+    pub disk_hash: Option<u64>,
+    /// 読めないバイトを置き換え文字にした（保存すると壊れるので、保存しない）
+    pub lossy: bool,
+    /// 外部の変更と未保存の変更が衝突してマージしなかった。そのディスクの内容のハッシュ
+    pub conflict: Option<u64>,
+    /// ディスクから消えた（知らせ済み）
+    pub missing: bool,
+    /// 消えているのを一度見た（少し待ってから確かめ直す）
+    missing_pending: bool,
+}
+
+impl FileState {
+    fn new(path: PathBuf, format: Format, disk_hash: Option<u64>, lossy: bool) -> Self {
+        Self { path, format, disk_hash, lossy, conflict: None, missing: false, missing_pending: false }
+    }
+}
+
+/// ファイル名（バッファの名前と、短い知らせに使う）
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// パスを比べられる形にする（シンボリックリンクと、Windows の大文字と小文字）
+fn same_file(a: &Path, b: &Path) -> bool {
+    let canon = |p: &Path| {
+        let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if cfg!(windows) { PathBuf::from(c.to_string_lossy().to_lowercase()) } else { c }
+    };
+    a == b || canon(a) == canon(b)
+}
+
+impl Editor {
+    /// ファイルを開くときの既定のディレクトリ（表示しているバッファのファイルのディレクトリ）
+    pub(super) fn default_directory(&self, id: u32) -> PathBuf {
+        self.cur(id)
+            .file
+            .as_ref()
+            .and_then(|f| f.path.parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.default_dir.clone())
+    }
+
+    /// ミニバッファで入力したパスを、絶対パスにする（`~` を展開する）
+    pub(super) fn expand_path(&self, id: u32, input: &str) -> PathBuf {
+        let p = match input.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+                let home = std::env::home_dir().unwrap_or_default();
+                home.join(rest.trim_start_matches(['/', '\\']))
+            }
+            _ => PathBuf::from(input),
+        };
+        if p.is_absolute() { p } else { self.default_directory(id).join(p) }
+    }
+
+    /// ファイルを開いて、ビュー `id` に表示する。大きいファイルとバイナリファイルは、`force` でなければ尋ねる
+    pub fn find_file(&mut self, id: u32, path: &Path, force: bool) {
+        if !self.views.contains_key(&id) {
+            return;
+        }
+        if let Err(e) = self.try_find_file(id, path, force) {
+            self.echo(id, format!("{} を開けない: {e}", path.display()));
+        }
+    }
+
+    fn try_find_file(&mut self, id: u32, path: &Path, force: bool) -> std::io::Result<()> {
+        // すでに開いていれば、それを表示する
+        if let Some(b) = self.bufs.values().find(|b| b.file.as_ref().is_some_and(|f| same_file(&f.path, path))) {
+            let b = b.id;
+            self.switch_to(id, b);
+            return Ok(());
+        }
+        let ec = EditorConfig::for_path(path);
+        let (decoded, disk_hash) = match std::fs::metadata(path) {
+            Ok(m) if m.is_dir() => return Err(std::io::Error::other("ディレクトリは開けない")),
+            Ok(m) => {
+                let name = file_name(path);
+                if !force && m.len() > file::LARGE_FILE {
+                    let q = format!("{name} は大きい（{} MiB）。開く？ (y / n) ", m.len() >> 20);
+                    self.ask(id, q, YesNo::Open(path.to_path_buf()));
+                    return Ok(());
+                }
+                let bytes = std::fs::read(path)?;
+                if !force && file::looks_binary(&bytes) {
+                    let q = format!("{name} はバイナリファイルらしい。開く？ (y / n) ");
+                    self.ask(id, q, YesNo::Open(path.to_path_buf()));
+                    return Ok(());
+                }
+                (file::decode(&bytes, &ec), Some(file::hash(&bytes)))
+            }
+            // まだ無いファイルは空のバッファにする
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (file::Decoded { text: String::new(), format: ec.new_file_format(), lossy: false }, None)
+            }
+            Err(e) => return Err(e),
+        };
+        let b = self.create_buffer(&file_name(path), Buffer::from_text(&decoded.text));
+        let fmt = decoded.format.label();
+        let lossy = decoded.lossy;
+        self.bufs.get_mut(&b).expect("作った").file =
+            Some(FileState::new(path.to_path_buf(), decoded.format, disk_hash, lossy));
+        self.switch_to(id, b);
+        self.update_watch();
+        let name = &self.bufs[&b].name;
+        let msg = match (lossy, disk_hash) {
+            (true, _) => format!("{name} に読めないバイトがあった。壊さないように、このバッファは保存しない"),
+            (false, None) => format!("{name}（新しいファイル。{fmt}）"),
+            (false, Some(_)) => format!("{name} を開いた（{} 行、{fmt}）", self.bufs[&b].buf.line_count()),
+        };
+        self.echo(id, msg);
+        Ok(())
+    }
+
+    /// 保存する（C-x C-s）。ファイルの無いバッファは、名前を尋ねる。
+    /// ディスクの内容が外部で変わっていれば、`force` でなければ上書きするか尋ねる
+    pub(super) fn save_buffer(&mut self, id: u32, b: u32, force: bool) {
+        let e = &self.bufs[&b];
+        let name = e.name.clone();
+        let Some(f) = &e.file else {
+            if e.name == super::SCRATCH || !e.read_only {
+                self.start_write_file(id);
+            }
+            return;
+        };
+        if f.lossy {
+            self.echo(id, format!("{name} は読み込みのときに壊れた文字があったので、保存しない"));
+            return;
+        }
+        if !e.buf.is_modified() && f.disk_hash.is_some() && !f.missing {
+            self.echo(id, "（保存する変更は無い）");
+            return;
+        }
+        if !force {
+            let disk = std::fs::read(&f.path).ok().map(|bytes| file::hash(&bytes));
+            if disk.is_some() && disk != f.disk_hash {
+                self.ask(
+                    id,
+                    format!("{name} はディスクで変わっている。上書きして保存する？ (y / n) "),
+                    YesNo::Overwrite(b),
+                );
+                return;
+            }
+        }
+        let e = self.bufs.get_mut(&b).expect("ある");
+        let f = e.file.as_ref().expect("上で確かめた");
+        // 末尾に改行が無ければ加える（元のファイルか editorconfig に従う）。undo できる 1 つの編集にする
+        let len = e.buf.len_bytes();
+        if f.format.final_newline && len > 0 && e.buf.slice(e.buf.prev_char(len)..len) != "\n" {
+            e.buf.undo_boundary();
+            e.buf.edit(len..len, "\n");
+            e.buf.undo_boundary();
+            self.typing = None;
+        }
+        let e = &self.bufs[&b];
+        let f = e.file.as_ref().expect("上で確かめた");
+        let bytes = match file::encode(&e.buf.text(), &f.format) {
+            Ok(bytes) => bytes,
+            Err(u) => {
+                let msg = format!("{u} は {} に変換できないので、保存しなかった", f.format.charset.name());
+                self.echo(id, msg);
+                return;
+            }
+        };
+        let path = f.path.clone();
+        match file::write(&path, &bytes) {
+            Ok(method) => {
+                let e = self.bufs.get_mut(&b).expect("ある");
+                e.buf.set_base();
+                let f = e.file.as_mut().expect("上で確かめた");
+                (f.disk_hash, f.conflict, f.missing) = (Some(file::hash(&bytes)), None, false);
+                let how = if method == file::Method::InPlace { "（その場で書き換えた）" } else { "" };
+                self.echo(id, format!("{} を保存した{how}", path.display()));
+            }
+            Err(err) => self.echo(id, format!("{} を保存できない: {err}", path.display())),
+        }
+    }
+
+    /// 別の名前で保存する（C-x C-w）。すでにあるファイルなら、上書きするか尋ねる
+    pub(super) fn write_file(&mut self, id: u32, path: PathBuf, force: bool) {
+        let b = self.views[&id].buf;
+        if path.is_dir() {
+            self.echo(id, format!("{} はディレクトリ", path.display()));
+            return;
+        }
+        let same = self.bufs[&b].file.as_ref().is_some_and(|f| same_file(&f.path, &path));
+        if !force && !same && path.exists() {
+            self.ask(
+                id,
+                format!("{} はすでにある。上書きする？ (y / n) ", file_name(&path)),
+                YesNo::WriteOver(b, path),
+            );
+            return;
+        }
+        let format = match &self.bufs[&b].file {
+            Some(f) => f.format,
+            None => EditorConfig::for_path(&path).new_file_format(),
+        };
+        let name = file_name(&path);
+        let e = self.bufs.get_mut(&b).expect("ある");
+        e.name = String::new();
+        e.file = Some(FileState::new(path, format, None, false));
+        let name = self.unique_name(&name);
+        self.bufs.get_mut(&b).expect("ある").name = name;
+        self.save_buffer(id, b, true);
+        self.update_watch();
+    }
+
+    /// 未保存のファイルのバッファを、1 つずつ尋ねて保存する（C-x s）
+    pub(super) fn save_some_buffers(&mut self, id: u32) {
+        let rest: Vec<u32> = self
+            .bufs
+            .values()
+            .filter(|e| e.file.as_ref().is_some_and(|f| !f.lossy) && e.buf.is_modified())
+            .map(|e| e.id)
+            .collect();
+        self.ask_save_next(id, rest);
+    }
+
+    pub(super) fn ask_save_next(&mut self, id: u32, mut rest: Vec<u32>) {
+        rest.retain(|b| self.bufs.contains_key(b));
+        if rest.is_empty() {
+            self.echo(id, "（保存するバッファは無い）");
+            return;
+        }
+        let b = rest[0];
+        let name = &self.bufs[&b].name;
+        self.ask(id, format!("{name} を保存する？ (y / n) "), YesNo::SaveSome(rest));
+    }
+
+    // -----------------------------------------------------------------------
+    // 外部変更（§5-14）
+    // -----------------------------------------------------------------------
+
+    /// 監視するディレクトリを、開いているファイルのディレクトリにする
+    pub(super) fn update_watch(&mut self) {
+        let mut dirs: Vec<PathBuf> =
+            self.bufs.values().filter_map(|e| e.file.as_ref()?.path.parent().map(Path::to_path_buf)).collect();
+        dirs.sort();
+        dirs.dedup();
+        if let Some(w) = &mut self.watcher {
+            let refs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+            w.set(&refs);
+        }
+    }
+
+    /// 開いているファイルがディスクで変わっていないか確かめ、変わっていれば反映する。
+    /// 監視のイベント、クライアントの接続、端末のフォーカスをきっかけに呼ぶ。
+    /// ファイルが消えていたら、少し待ってからもう一度確かめる（rename の直後に作り直す道具があるため）
+    pub fn check_files(&mut self) -> Recheck {
+        let ids: Vec<u32> = self.bufs.keys().copied().collect();
+        let mut recheck = Recheck::No;
+        for b in ids {
+            if self.check_file(b) != Recheck::No {
+                recheck = Recheck::After(MISSING_GRACE);
+            }
+        }
+        recheck
+    }
+
+    fn check_file(&mut self, b: u32) -> Recheck {
+        let Some(e) = self.bufs.get_mut(&b) else { return Recheck::No };
+        let name = e.name.clone();
+        let Some(f) = &mut e.file else { return Recheck::No };
+        match std::fs::read(&f.path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if f.disk_hash.is_none() || f.missing {
+                    // まだ保存していない新しいファイル、または知らせ済み
+                    Recheck::No
+                } else if !f.missing_pending {
+                    f.missing_pending = true;
+                    Recheck::After(MISSING_GRACE)
+                } else {
+                    f.missing_pending = false;
+                    f.missing = true;
+                    log!("{} はディスクから消えた", f.path.display());
+                    self.echo_all(format!("{name} はディスクから消えた（バッファは残す。保存すれば作り直す）"));
+                    Recheck::No
+                }
+            }
+            Err(err) => {
+                log!("{} を読めない: {err}", f.path.display());
+                Recheck::No
+            }
+            Ok(bytes) => {
+                f.missing_pending = false;
+                let h = file::hash(&bytes);
+                if Some(h) == f.disk_hash {
+                    f.missing = false;
+                } else if f.conflict != Some(h) {
+                    self.apply_external(b, &bytes, h);
+                }
+                Recheck::No
+            }
+        }
+    }
+
+    /// ディスクの内容（ハッシュは `h`）を反映する
+    fn apply_external(&mut self, b: u32, bytes: &[u8], h: u64) {
+        let e = self.bufs.get_mut(&b).expect("呼んだ側で確かめた");
+        let name = e.name.clone();
+        let f = e.file.as_mut().expect("呼んだ側で確かめた");
+        let path = f.path.display().to_string();
+        let decoded = file::decode(bytes, &EditorConfig::for_path(&f.path));
+        if decoded.lossy {
+            f.conflict = Some(h);
+            log!("{path} が外部で変わったが、読めないバイトがある");
+            self.echo_all(format!("{name} が外部で変わったが、読めないバイトがあるので読み直さない"));
+            return;
+        }
+        let ours = e.buf.text();
+        let modified = e.buf.is_modified();
+        let target = if modified {
+            match merge::merge3(&e.buf.base_text(), &ours, &decoded.text) {
+                Ok(m) => m,
+                Err(c) => {
+                    f.conflict = Some(h);
+                    log!("{path} の外部の変更が、未保存の変更と衝突した（{} か所）", c.count);
+                    self.echo_all(format!(
+                        "{name} の外部の変更が、未保存の変更と衝突している（{} か所、{} 行目から）。マージしなかった",
+                        c.count, c.first_line
+                    ));
+                    return;
+                }
+            }
+        } else {
+            decoded.text.clone()
+        };
+        apply_diff(e, &ours, &target);
+        self.typing = None;
+        let e = self.bufs.get_mut(&b).expect("ある");
+        e.buf.set_base_text(&decoded.text);
+        let f = e.file.as_mut().expect("上で確かめた");
+        (f.disk_hash, f.format, f.conflict, f.missing) = (Some(h), decoded.format, None, false);
+        let msg = if modified {
+            format!("{name} の外部の変更をマージした（未保存の変更は残っている）")
+        } else {
+            format!("{name} が外部で変わったので読み直した")
+        };
+        log!("{path}: {msg}");
+        self.echo_all(msg);
+    }
+}
+
+/// 差分を「編集」として適用する（変わっていない部分の Anchor はそのまま残る）。1 つの undo のまとまりにする
+fn apply_diff(e: &mut BufEntry, ours: &str, target: &str) {
+    e.buf.undo_boundary();
+    for (range, text) in merge::changes(ours, target).into_iter().rev() {
+        e.buf.edit(range, &text);
+    }
+    e.buf.undo_boundary();
+}

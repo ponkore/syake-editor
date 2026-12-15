@@ -4,14 +4,14 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
+use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor};
 use crossterm::terminal::{self, ClearType};
 use crossterm::{cursor, execute, queue};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
-use syake_protocol::msg::{C2S, Frame, Key, KeyEv, S2C, TermInfo};
+use syake_protocol::msg::{C2S, Frame, Key, KeyEv, S2C, TermInfo, style};
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
@@ -42,6 +42,7 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
         KeyCode::Home => Key::Home,
         KeyCode::End => Key::End,
         KeyCode::Esc => Key::Esc,
+        KeyCode::Delete => Key::Delete,
         _ => return None,
     };
     Some(KeyEv { key, ctrl, alt })
@@ -56,9 +57,11 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
         queue!(out, cursor::MoveTo(0, *y))?;
         for sp in row {
             match sp.style {
-                1 => queue!(out, SetAttribute(Attribute::Reverse))?,
-                2 => queue!(out, SetForegroundColor(Color::Cyan))?,
-                3 => queue!(out, SetForegroundColor(Color::DarkGrey))?,
+                style::MODE_LINE => queue!(out, SetAttribute(Attribute::Reverse))?,
+                style::ECHO => queue!(out, SetForegroundColor(Color::Cyan))?,
+                style::DIM => queue!(out, SetForegroundColor(Color::DarkGrey))?,
+                style::REGION => queue!(out, SetBackgroundColor(Color::DarkBlue))?,
+                style::PROMPT => queue!(out, SetForegroundColor(Color::Cyan), SetAttribute(Attribute::Bold))?,
                 _ => {}
             }
             queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;

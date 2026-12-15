@@ -1,0 +1,877 @@
+use std::path::{Path, PathBuf};
+
+use syake_buffer::Buffer;
+use syake_protocol::msg::{Key, KeyEv, TermInfo, style};
+
+use super::files::MISSING_GRACE;
+use super::*;
+
+fn term(cols: u16, rows: u16) -> TermInfo {
+    TermInfo { cols, rows, ..Default::default() }
+}
+
+/// `text` を入れたバッファ "t" を、ビュー 1（20 桁 × 6 行）に表示した状態
+fn ed(text: &str) -> Editor {
+    let mut e = Editor::new(std::env::temp_dir());
+    let b = e.create_buffer("t", Buffer::from_text(text));
+    e.add_view(1, term(20, 6));
+    e.switch_to(1, b);
+    e
+}
+
+/// ビュー `id` を加え、バッファ "t" を表示する
+fn view(e: &mut Editor, id: u32) {
+    e.add_view(id, term(20, 6));
+    let b = e.buffer_by_name("t").unwrap();
+    e.switch_to(id, b);
+}
+
+fn text(e: &Editor) -> String {
+    e.cur(1).buf.text()
+}
+
+fn echo(e: &Editor) -> String {
+    e.views[&1].echo.clone()
+}
+
+fn lc(e: &Editor) -> (usize, usize) {
+    e.line_col(1, e.point(1))
+}
+
+/// キーの表記の並び（`"C-x C-f"`）を押す
+fn keys(e: &mut Editor, spec: &str) {
+    for k in spec.split(' ') {
+        let ev = keymap::parse_key(k);
+        e.key(1, 0, &ev);
+    }
+}
+
+fn typing(e: &mut Editor, view: u32, s: &str) {
+    for c in s.chars() {
+        let ev = if c == '\n' { KeyEv::plain(Key::Enter) } else { KeyEv::ch(c) };
+        e.key(view, 0, &ev);
+    }
+}
+
+fn mode_line(e: &mut Editor) -> String {
+    e.resize(1, 100, 6);
+    let (rows, _) = e.render(1).unwrap();
+    rows[rows.len() - 2][0].text.clone()
+}
+
+/// エコー領域かミニバッファの行（100 桁の端末で）
+fn echo_line(e: &mut Editor) -> String {
+    e.resize(1, 100, 6);
+    screen(e)[5].clone()
+}
+
+/// 画面の行（スパンをつないだもの）
+fn screen(e: &mut Editor) -> Vec<String> {
+    let (rows, _) = e.render(1).unwrap();
+    rows.iter().map(|r| r.iter().map(|s| s.text.as_str()).collect()).collect()
+}
+
+// ---------------------------------------------------------------------------
+// 移動と編集
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 挿入と削除と行の結合() {
+    let mut e = ed("ab\ncd\n");
+    keys(&mut e, "C-n");
+    typing(&mut e, 1, "日");
+    assert_eq!(text(&e), "ab\n日cd\n");
+    keys(&mut e, "DEL DEL");
+    assert_eq!(text(&e), "abcd\n");
+    assert_eq!(lc(&e), (0, 2));
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "ab\ncd\n");
+    keys(&mut e, "C-d");
+    assert_eq!(text(&e), "ab\nd\n");
+    keys(&mut e, "C-o");
+    assert_eq!((text(&e), lc(&e)), ("ab\n\nd\n".into(), (1, 0)), "C-o はポイントを動かさない");
+}
+
+#[test]
+fn 上下の移動は列を保つ() {
+    let mut e = ed("abcdef\nx\nabcdef\n");
+    keys(&mut e, "C-e C-n");
+    assert_eq!(lc(&e), (1, 1));
+    keys(&mut e, "C-n");
+    assert_eq!(lc(&e), (2, 6));
+    keys(&mut e, "C-b C-p C-p");
+    assert_eq!(lc(&e), (0, 5), "左右に動いたら、その列を保つ");
+    // タブと全角は表示上の桁で合わせる
+    let mut e = ed("\tx\n日本語\n");
+    keys(&mut e, "C-e C-n");
+    assert_eq!(lc(&e), (1, 3));
+    keys(&mut e, "C-a C-f C-p");
+    assert_eq!(lc(&e), (0, 0), "桁 2 はタブの途中なので、タブの前");
+}
+
+#[test]
+fn 先頭と末尾では止まって知らせる() {
+    let mut e = ed("ab\n");
+    keys(&mut e, "C-b");
+    assert_eq!(echo(&e), "バッファの先頭");
+    keys(&mut e, "C-p");
+    assert_eq!(echo(&e), "バッファの先頭");
+    keys(&mut e, "M->");
+    assert_eq!(e.point(1), 3);
+    keys(&mut e, "C-f");
+    assert_eq!(echo(&e), "バッファの末尾");
+    keys(&mut e, "C-a");
+    assert_eq!(echo(&e), "", "次のコマンドでエコー領域を消す");
+}
+
+#[test]
+fn 単語の移動は文字の種類で区切る() {
+    let mut e = ed("foo_bar  日本語のテキスト。end\n");
+    keys(&mut e, "M-f");
+    assert_eq!(lc(&e), (0, 3));
+    keys(&mut e, "M-f");
+    assert_eq!(lc(&e), (0, 7));
+    keys(&mut e, "M-f");
+    assert_eq!(lc(&e), (0, 12), "漢字の後ろ");
+    keys(&mut e, "M-f M-f");
+    assert_eq!(lc(&e), (0, 17), "ひらがな、カタカナ");
+    keys(&mut e, "M-b M-b");
+    assert_eq!(lc(&e), (0, 12));
+    keys(&mut e, "M-d");
+    assert_eq!(text(&e), "foo_bar  日本語テキスト。end\n");
+    keys(&mut e, "M-DEL");
+    assert_eq!(text(&e), "foo_bar  テキスト。end\n");
+}
+
+#[test]
+fn 段落とバッファの端() {
+    let mut e = ed("a\nb\n\nc\nd\n\n\ne\n");
+    keys(&mut e, "M-}");
+    assert_eq!(lc(&e), (2, 0));
+    keys(&mut e, "M-}");
+    assert_eq!(lc(&e), (5, 0));
+    keys(&mut e, "M-}");
+    assert_eq!(lc(&e), (8, 0), "最後の段落の後ろはバッファの末尾");
+    keys(&mut e, "M-{ M-{");
+    assert_eq!(lc(&e), (2, 0));
+    keys(&mut e, "M-<");
+    assert_eq!(e.point(1), 0);
+    keys(&mut e, "C-x C-x");
+    assert_eq!(lc(&e), (2, 0), "M-< は元の位置にマークを置く");
+}
+
+#[test]
+fn 数引数() {
+    let mut e = ed("abcdefghij\n");
+    keys(&mut e, "C-u C-f");
+    assert_eq!(lc(&e), (0, 4));
+    keys(&mut e, "M-3 C-f");
+    assert_eq!(lc(&e), (0, 7));
+    keys(&mut e, "C-u 2 C-b");
+    assert_eq!(lc(&e), (0, 5));
+    keys(&mut e, "M-- C-f");
+    assert_eq!(lc(&e), (0, 4));
+    keys(&mut e, "C-u 1 2 x");
+    assert_eq!(text(&e), "abcdxxxxxxxxxxxxefghij\n");
+    keys(&mut e, "C-u 3 -");
+    assert_eq!(text(&e).matches('-').count(), 3, "数字の後の - は文字");
+    keys(&mut e, "C-u - C-b");
+    assert_eq!(lc(&e), (0, 20), "C-u の直後の - は負の数引数");
+}
+
+#[test]
+fn 空白と行の結合と入れ替え() {
+    let mut e = ed("a   b\n    c\n");
+    keys(&mut e, "C-f C-f M-SPC");
+    assert_eq!(text(&e), "a b\n    c\n");
+    keys(&mut e, "M-\\");
+    assert_eq!(text(&e), "ab\n    c\n");
+    keys(&mut e, "C-n M-^");
+    assert_eq!((text(&e), lc(&e)), ("ab c\n".into(), (0, 2)));
+    keys(&mut e, "C-t");
+    assert_eq!(text(&e), "a bc\n");
+    keys(&mut e, "C-e C-t");
+    assert_eq!(text(&e), "a cb\n", "行末では前の 2 文字");
+    keys(&mut e, "C-n M-m");
+    let mut e = ed("  \tfoo\n");
+    keys(&mut e, "C-e M-m");
+    assert_eq!(lc(&e), (0, 3));
+}
+
+#[test]
+fn 大文字と小文字() {
+    let mut e = ed("hello world foo\n");
+    keys(&mut e, "M-u");
+    assert_eq!(text(&e), "HELLO world foo\n");
+    keys(&mut e, "M-c");
+    assert_eq!(text(&e), "HELLO World foo\n");
+    keys(&mut e, "M-b M-b M-l");
+    assert_eq!(text(&e), "hello World foo\n");
+    assert_eq!(lc(&e), (0, 5));
+}
+
+#[test]
+fn 読み取り専用のバッファは変えない() {
+    let mut e = ed("x");
+    e.cur_mut(1).read_only = true;
+    typing(&mut e, 1, "a");
+    assert_eq!(text(&e), "x");
+    assert_eq!(echo(&e), "t は読み取り専用");
+    assert!(mode_line(&mut e).contains("-:%%-"));
+}
+
+#[test]
+fn quoted_insert() {
+    let mut e = ed("");
+    keys(&mut e, "C-q C-m C-q TAB C-q ESC");
+    assert_eq!(text(&e), "\r\t\x1b");
+}
+
+// ---------------------------------------------------------------------------
+// kill と yank、マーク
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 続けた_kill_はまとめて_yank_する() {
+    let mut e = ed("one\ntwo\nthree\n");
+    keys(&mut e, "C-k C-k C-k");
+    assert_eq!(text(&e), "\nthree\n");
+    assert_eq!(e.kill_ring, vec!["one\ntwo".to_string()], "C-k を続けると追記する");
+    keys(&mut e, "C-n C-k");
+    assert_eq!(e.kill_ring, vec!["three".to_string(), "one\ntwo".into()], "間に別のコマンドがあれば、新しく入れる");
+    assert_eq!(text(&e), "\n\n");
+    keys(&mut e, "C-y");
+    assert_eq!(text(&e), "\nthree\n");
+    keys(&mut e, "M-y");
+    assert_eq!(text(&e), "\none\ntwo\n");
+    keys(&mut e, "M-y");
+    assert_eq!(text(&e), "\nthree\n", "kill ring を一巡する");
+    keys(&mut e, "C-f M-y");
+    assert_eq!(echo(&e), "直前のコマンドが yank ではない");
+}
+
+#[test]
+fn 空白だけの行末は改行まで_kill_する() {
+    let mut e = ed("ab  \ncd\n");
+    keys(&mut e, "C-f C-f C-k");
+    assert_eq!(text(&e), "abcd\n");
+    let mut e = ed("a\nb\nc\n");
+    keys(&mut e, "C-u 2 C-k");
+    assert_eq!(text(&e), "c\n", "数引数は行の数");
+    keys(&mut e, "C-y");
+    assert_eq!(text(&e), "a\nb\nc\n");
+}
+
+#[test]
+fn リージョンの_kill_と_copy() {
+    let mut e = ed("hello world\n");
+    keys(&mut e, "C-SPC M-f");
+    assert!(e.cur(1).mark_active);
+    let s = screen(&mut e);
+    assert_eq!(s[0], "hello world");
+    let (rows, _) = e.render(1).unwrap();
+    assert_eq!(rows[0][0].style, style::REGION);
+    keys(&mut e, "M-w");
+    assert!(!e.cur(1).mark_active, "コピーしたらリージョンを解く");
+    keys(&mut e, "C-e C-y");
+    assert_eq!(text(&e), "hello worldhello\n");
+    keys(&mut e, "C-a C-SPC C-f C-f C-w");
+    assert_eq!(text(&e), "llo worldhello\n");
+    keys(&mut e, "C-x h");
+    assert_eq!((e.point(1), e.mark(1)), (0, Some(15)));
+    keys(&mut e, "C-g");
+    assert!(!e.cur(1).mark_active);
+    assert_eq!(echo(&e), "Quit");
+}
+
+#[test]
+fn テキストを変えたらリージョンを解く() {
+    let mut e = ed("abc\n");
+    keys(&mut e, "C-SPC C-f");
+    assert!(e.cur(1).mark_active);
+    typing(&mut e, 1, "x");
+    assert!(!e.cur(1).mark_active);
+    keys(&mut e, "C-SPC C-SPC");
+    assert!(!e.cur(1).mark_active, "C-SPC を 2 回で解く");
+}
+
+// ---------------------------------------------------------------------------
+// undo
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 続けた入力は_20_文字ずつ_undo_する() {
+    let mut e = ed("");
+    typing(&mut e, 1, &"a".repeat(25));
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "a".repeat(20));
+    keys(&mut e, "C-_");
+    assert_eq!(text(&e), "");
+    assert_eq!(e.point(1), 0);
+    keys(&mut e, "C-/");
+    assert_eq!(echo(&e), "これ以上 undo できない");
+    // C-M-_ で redo。ポイントは最後の編集の後ろ
+    e.key(1, 0, &KeyEv { key: Key::Char('_'), ctrl: true, alt: true });
+    assert_eq!((text(&e), e.point(1)), ("a".repeat(20), 20));
+}
+
+#[test]
+fn 移動をはさむと_undo_は分かれ_ポイントは編集の前に戻る() {
+    let mut e = ed("hello\n");
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, "!!");
+    keys(&mut e, "C-a");
+    typing(&mut e, 1, ">");
+    keys(&mut e, "C-e C-x u");
+    assert_eq!((text(&e), e.point(1)), ("hello!!\n".into(), 0));
+    keys(&mut e, "C-/");
+    assert_eq!((text(&e), e.point(1)), ("hello\n".into(), 5));
+}
+
+// ---------------------------------------------------------------------------
+// キーの入力
+// ---------------------------------------------------------------------------
+
+#[test]
+fn プレフィックスと未定義のキー() {
+    let mut e = ed("");
+    keys(&mut e, "C-x");
+    assert_eq!(echo(&e), "C-x-");
+    keys(&mut e, "C-z");
+    assert_eq!(echo(&e), "C-x C-z は未定義");
+    keys(&mut e, "C-u");
+    assert_eq!(echo(&e), "C-u 4-");
+    keys(&mut e, "C-x");
+    assert_eq!(echo(&e), "C-u 4- C-x-");
+    keys(&mut e, "C-g");
+    assert!(e.views[&1].keys.is_empty() && e.views[&1].arg.is_none());
+}
+
+#[test]
+fn キーのコマンドを見せる() {
+    let mut e = ed("");
+    keys(&mut e, "C-h k C-x C-f");
+    assert_eq!(echo(&e), "C-x C-f は find-file: ファイルを開く");
+    keys(&mut e, "C-h k a");
+    assert_eq!(echo(&e), "a は self-insert-command: 打った文字を入れる");
+    keys(&mut e, "C-h k C-x C-z");
+    assert_eq!(echo(&e), "C-x C-z は未定義");
+    assert_eq!(text(&e), "", "コマンドは実行しない");
+}
+
+#[test]
+fn esc_は次のキーを_meta_にする() {
+    let mut e = ed("foo bar\n");
+    keys(&mut e, "ESC f");
+    assert_eq!(lc(&e), (0, 3));
+    keys(&mut e, "ESC >");
+    assert_eq!(lc(&e), (1, 0));
+    keys(&mut e, "ESC ESC");
+    // ESC ESC は M-ESC（未定義）
+    assert_eq!(echo(&e), "M-ESC は未定義");
+}
+
+#[test]
+fn m_x_で名前からコマンドを実行する() {
+    let mut e = ed("abc\n");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "move-end-of-line");
+    keys(&mut e, "RET");
+    assert_eq!(lc(&e), (0, 3));
+    assert_eq!(echo(&e), "このコマンドは C-e でも実行できる");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "no-such");
+    keys(&mut e, "RET");
+    assert_eq!(echo(&e), "no-such というコマンドは無い");
+    // 履歴
+    keys(&mut e, "M-x M-p M-p");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "move-end-of-line");
+    keys(&mut e, "M-n");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "no-such");
+    keys(&mut e, "C-g");
+    assert!(e.views[&1].mini.is_none());
+}
+
+#[test]
+fn ミニバッファの編集() {
+    let mut e = ed("1\n2\n3\n4\n");
+    keys(&mut e, "M-g g");
+    typing(&mut e, 1, "13");
+    keys(&mut e, "C-b C-d 2 C-a DEL C-e");
+    let s = screen(&mut e);
+    assert_eq!(s[5], "Goto line（1）: 12");
+    assert_eq!(e.render(1).unwrap().1, (18, 5), "カーソルはミニバッファの中");
+    keys(&mut e, "DEL RET");
+    assert_eq!(lc(&e), (0, 0));
+    assert_eq!(e.mark(1), Some(0));
+    keys(&mut e, "M-3 M-g M-g");
+    assert_eq!(lc(&e), (2, 0), "数引数があれば尋ねない");
+}
+
+// ---------------------------------------------------------------------------
+// 複数のクライアントと複数のバッファ
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ほかのクライアントの編集でポイントがずれない() {
+    let mut e = ed("abc\ndef\n");
+    view(&mut e, 2);
+    // クライアント 2 は "def" の "e" の前にいる
+    e.key(2, 0, &KeyEv::ctrl('n'));
+    e.key(2, 0, &KeyEv::ctrl('f'));
+    assert_eq!(e.line_col(2, e.point(2)), (1, 1));
+    // クライアント 1 が先頭に 3 行入れる
+    typing(&mut e, 1, "x\ny\n\n");
+    let p2 = e.point(2);
+    assert_eq!(e.cur(2).buf.slice(p2..p2 + 1), "e", "同じ文字の前に留まる");
+    assert_eq!(e.line_col(2, p2), (4, 1));
+    // クライアント 2 のいる行を、クライアント 1 が消す
+    keys(&mut e, "C-n C-d C-d C-d C-d");
+    assert_eq!(text(&e), "x\ny\n\nabc\n");
+    assert_eq!(e.line_col(2, e.point(2)), (4, 0), "消された範囲の中にいたら、その位置に寄る");
+    e.remove_view(2);
+    // 残るのは、バッファのポイント、マーク、ビュー 1 のポイント
+    assert_eq!(e.cur(1).buf.anchors(Buffer::MARKS).len(), 3, "去ったクライアントのポイントは消す");
+}
+
+#[test]
+fn バッファを切り替え_閉じる() {
+    let mut e = ed("buffer t\n");
+    keys(&mut e, "C-e");
+    keys(&mut e, "C-x b");
+    assert_eq!(echo_line(&mut e), "Switch to buffer（*scratch*）: ");
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, SCRATCH);
+    // 無い名前なら作る
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "new");
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "new");
+    typing(&mut e, 1, "abc");
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "t");
+    keys(&mut e, "RET");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("t", (0, 8)), "バッファごとのポイントを覚えている");
+    // 別のビューは、閉じたバッファの代わりに別のバッファを表示する
+    view(&mut e, 2);
+    keys(&mut e, "C-x k RET");
+    assert_ne!(e.cur(1).name, "t");
+    assert_ne!(e.cur(2).name, "t");
+    assert!(e.buffer_by_name("t").is_none());
+    // C-x C-b で一覧
+    keys(&mut e, "C-x C-b");
+    assert_eq!(e.cur(1).name, "*Buffer List*");
+    assert!(text(&e).contains("new"), "{}", text(&e));
+    assert!(e.cur(1).read_only);
+}
+
+#[test]
+fn 最後のバッファを閉じたら_scratch_を作る() {
+    let mut e = Editor::new(std::env::temp_dir());
+    e.add_view(1, term(20, 6));
+    keys(&mut e, "C-x k RET");
+    assert_eq!(e.cur(1).name, SCRATCH);
+    assert_eq!(e.bufs.len(), 1);
+}
+
+#[test]
+fn メッセージを_messages_に残す() {
+    let mut e = ed("");
+    keys(&mut e, "C-b");
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, MESSAGES);
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "バッファの先頭\n");
+    typing(&mut e, 1, "x");
+    assert_eq!(text(&e), "バッファの先頭\n*Messages* は読み取り専用\n");
+    assert!(echo(&e).contains("読み取り専用"));
+    assert!(!e.cur(1).buf.can_undo(), "*Messages* の編集は undo しない");
+}
+
+#[test]
+fn 同じ名前のバッファには番号を付ける() {
+    let mut e = ed("");
+    let a = e.create_buffer("a.txt", Buffer::new());
+    let b = e.create_buffer("a.txt", Buffer::new());
+    assert_eq!((e.bufs[&a].name.as_str(), e.bufs[&b].name.as_str()), ("a.txt", "a.txt<2>"));
+}
+
+// ---------------------------------------------------------------------------
+// 描画
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 変わった行だけを送る() {
+    let mut e = ed("one\ntwo\nthree\n");
+    e.resize(1, 40, 6);
+    let f = e.frame(1).unwrap();
+    assert!(f.full);
+    assert_eq!(f.rows.len(), 6);
+    assert!(e.frame(1).is_none(), "変化が無ければ送らない");
+    e.key(1, 1, &KeyEv::ch('X'));
+    let f = e.frame(1).unwrap();
+    assert!(!f.full);
+    assert_eq!(f.ack, 1);
+    // 1 行目とモードライン（C の値が変わる）
+    assert_eq!(f.rows.iter().map(|r| r.0).collect::<Vec<_>>(), vec![0, 4]);
+    // 画面が変わらなくても ack は届ける
+    e.ack(1, 2);
+    let f = e.frame(1).unwrap();
+    assert_eq!((f.ack, f.rows.len()), (2, 0));
+}
+
+#[test]
+fn ビューごとに表示位置を持つ() {
+    let body: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let mut e = ed(&body);
+    view(&mut e, 2);
+    keys(&mut e, "M->");
+    // 遠くへ飛んだら、ポイントを中央にする（emacs と同じ）
+    let (rows, cur) = e.render(1).unwrap();
+    assert_eq!(rows[1][0].text, "line 99");
+    assert!(rows[2].is_empty() && rows[3].is_empty());
+    assert_eq!(cur, (0, 2));
+    let (rows2, _) = e.render(2).unwrap();
+    assert_eq!(rows2[0][0].text, "line 0");
+}
+
+#[test]
+fn 長い行は折り返す() {
+    let mut e = ed("0123456789abcdefghijklmnopqrstuvwxyz\nnext\n");
+    let s = screen(&mut e);
+    assert_eq!(s[0], "0123456789abcdefghi\\");
+    assert_eq!(s[1], "jklmnopqrstuvwxyz");
+    assert_eq!(s[2], "next");
+    keys(&mut e, "C-e");
+    assert_eq!(e.render(1).unwrap().1, (17, 1));
+    // 折り返した行の中でスクロールする
+    let long = "x".repeat(19 * 10);
+    let mut e = ed(&long);
+    keys(&mut e, "C-e");
+    let (_, cur) = e.render(1).unwrap();
+    assert_eq!(cur, (19, 2), "遠くへ動いたので中央にする");
+    assert_eq!(e.top(1), render::Top { line: 0, row: 7 });
+    keys(&mut e, "C-a");
+    e.render(1);
+    assert_eq!(e.top(1), render::Top::default());
+}
+
+#[test]
+fn スクロールと_recenter() {
+    let body: String = (0..100).map(|i| format!("{i}\n")).collect();
+    let mut e = ed(&body);
+    keys(&mut e, "C-v");
+    assert_eq!(e.top(1).line, 2, "4 行の画面なら 2 行ずつ（2 行を残す）");
+    assert_eq!(lc(&e).0, 2, "ポイントは画面の中に入れる");
+    keys(&mut e, "M-v");
+    assert_eq!(e.top(1).line, 0);
+    keys(&mut e, "M-v");
+    assert_eq!(echo(&e), "バッファの先頭");
+    keys(&mut e, "M-5 M-0 C-n C-l");
+    assert_eq!((lc(&e).0, e.top(1).line), (52, 50), "中央");
+    keys(&mut e, "C-l");
+    assert_eq!(e.top(1).line, 52, "上");
+    keys(&mut e, "C-l");
+    assert_eq!(e.top(1).line, 49, "下");
+    // 遠くへ飛んだら中央にする
+    keys(&mut e, "M-<");
+    keys(&mut e, "M-8 M-0 C-n");
+    e.render(1);
+    assert_eq!(e.top(1).line, 78);
+}
+
+#[test]
+fn モードライン() {
+    let mut e = ed("a\nb\n");
+    let m = mode_line(&mut e);
+    assert!(m.starts_with("-:---  t   All  L1 C0 "), "{m}");
+    keys(&mut e, "C-n C-f");
+    assert!(mode_line(&mut e).contains("L2 C1"));
+}
+
+// ---------------------------------------------------------------------------
+// ファイル
+// ---------------------------------------------------------------------------
+
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("syake-editor-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn save(e: &mut Editor) {
+    keys(e, "C-x C-s");
+}
+
+fn open(e: &mut Editor, p: &Path) {
+    e.find_file(1, p, false);
+}
+
+fn opened(t: &Tmp, name: &str, text: &str) -> (Editor, PathBuf) {
+    let p = t.path(name);
+    std::fs::write(&p, text).unwrap();
+    let mut e = ed("");
+    open(&mut e, &p);
+    (e, p)
+}
+
+#[test]
+fn ミニバッファでファイルを開く() {
+    let t = Tmp::new("find");
+    std::fs::write(t.path("a.txt"), "hello\n").unwrap();
+    let mut e = ed("");
+    e.default_dir = t.0.clone();
+    keys(&mut e, "C-x C-f");
+    let m = e.views[&1].mini.as_ref().unwrap();
+    assert_eq!(m.text, format!("{}{}", t.0.display(), std::path::MAIN_SEPARATOR), "既定のディレクトリを入れておく");
+    typing(&mut e, 1, "a.txt");
+    keys(&mut e, "RET");
+    assert_eq!((e.cur(1).name.as_str(), text(&e)), ("a.txt", "hello\n".into()));
+    // 同じファイルをもう一度開くと、そのバッファを表示する
+    keys(&mut e, "C-x b RET");
+    keys(&mut e, "C-x C-f");
+    typing(&mut e, 1, "a.txt");
+    keys(&mut e, "RET");
+    assert_eq!(e.bufs.values().filter(|b| b.name.starts_with("a.txt")).count(), 1);
+    assert_eq!(e.cur(1).name, "a.txt");
+}
+
+#[test]
+fn shift_jis_と_crlf_のファイルを編集して元の形式で保存する() {
+    let t = Tmp::new("sjis");
+    let p = t.path("a.txt");
+    let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode("日本語の文章です。\r\n二行目\r\n");
+    std::fs::write(&p, &bytes).unwrap();
+    let mut e = ed("");
+    open(&mut e, &p);
+    assert_eq!(text(&e), "日本語の文章です。\n二行目\n");
+    let m = mode_line(&mut e);
+    assert!(m.contains("-:---  a.txt") && m.contains("Shift_JIS CRLF"), "{m}");
+    typing(&mut e, 1, "追加");
+    assert!(mode_line(&mut e).contains("-:**-  a.txt"));
+    save(&mut e);
+    assert!(echo(&e).contains("を保存した"), "{}", echo(&e));
+    assert!(mode_line(&mut e).contains("-:---  a.txt"));
+    let (want, _, _) = encoding_rs::SHIFT_JIS.encode("追加日本語の文章です。\r\n二行目\r\n");
+    assert_eq!(std::fs::read(&p).unwrap(), want.into_owned());
+    // Shift_JIS に無い文字は保存しない
+    typing(&mut e, 1, "😀");
+    save(&mut e);
+    assert!(echo(&e).contains("「😀」（U+1F600、1 行目） は Shift_JIS に変換できない"), "{}", echo(&e));
+    assert!(e.cur(1).buf.is_modified());
+}
+
+#[test]
+fn 末尾の改行を加え_undo_できる() {
+    let t = Tmp::new("eol");
+    let (mut e, p) = opened(&t, "b.txt", "a\n");
+    keys(&mut e, "M->");
+    typing(&mut e, 1, "b");
+    save(&mut e);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\n");
+    assert_eq!(text(&e), "a\nb\n", "バッファにも加える");
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "a\nb", "加えた改行は 1 回の undo で戻る");
+    // 元のファイルに末尾の改行が無ければ加えない
+    let (mut e, q) = opened(&t, "c.txt", "x");
+    typing(&mut e, 1, "y");
+    save(&mut e);
+    assert_eq!(std::fs::read_to_string(&q).unwrap(), "yx");
+}
+
+#[test]
+fn 新しいファイルと別の名前での保存() {
+    let t = Tmp::new("new");
+    let p = t.path("new.txt");
+    let mut e = ed("");
+    open(&mut e, &p);
+    assert!(echo(&e).contains("新しいファイル"), "{}", echo(&e));
+    typing(&mut e, 1, "hi");
+    // 未保存の変更があっても、別のファイルを開ける
+    open(&mut e, &t.path("other.txt"));
+    assert_eq!(e.cur(1).name, "other.txt");
+    keys(&mut e, "C-x b RET");
+    save(&mut e);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "hi\n", "新しいファイルは末尾に改行を加える");
+    // C-x C-w: すでにあるファイルなら尋ねる
+    std::fs::write(t.path("w.txt"), "old\n").unwrap();
+    keys(&mut e, "C-x C-w C-a C-k");
+    typing(&mut e, 1, &t.path("w.txt").display().to_string());
+    keys(&mut e, "RET");
+    assert!(echo_line(&mut e).contains("はすでにある"));
+    keys(&mut e, "y");
+    assert_eq!(std::fs::read_to_string(t.path("w.txt")).unwrap(), "hi\n");
+    assert_eq!(e.cur(1).name, "w.txt");
+    assert_eq!(e.cur(1).file.as_ref().unwrap().path, t.path("w.txt"));
+}
+
+#[test]
+fn ファイルの無いバッファの保存は名前を尋ねる() {
+    let t = Tmp::new("noname");
+    let mut e = ed("text");
+    e.default_dir = t.0.clone();
+    save(&mut e);
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().prompt, "Write file: ");
+    typing(&mut e, 1, "~x");
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, "saved.txt");
+    keys(&mut e, "RET");
+    assert_eq!(std::fs::read_to_string(t.path("saved.txt")).unwrap(), "text\n");
+}
+
+#[test]
+fn 未保存のバッファを順に尋ねて保存する() {
+    let t = Tmp::new("some");
+    let (mut e, a) = opened(&t, "a.txt", "a\n");
+    typing(&mut e, 1, "1");
+    let b = t.path("b.txt");
+    std::fs::write(&b, "b\n").unwrap();
+    open(&mut e, &b);
+    typing(&mut e, 1, "2");
+    keys(&mut e, "C-x s");
+    assert!(echo_line(&mut e).contains("a.txt を保存する？"));
+    keys(&mut e, "n");
+    assert!(echo_line(&mut e).contains("b.txt を保存する？"));
+    keys(&mut e, "y");
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "2b\n");
+    assert!(e.views[&1].mini.is_none());
+}
+
+#[test]
+fn 未保存のバッファを閉じるときは尋ねる() {
+    let t = Tmp::new("kill");
+    let (mut e, _) = opened(&t, "a.txt", "a\n");
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-x k RET");
+    assert!(echo_line(&mut e).contains("未保存の変更がある"));
+    keys(&mut e, "n");
+    assert_eq!(e.cur(1).name, "a.txt");
+    keys(&mut e, "C-x k RET y");
+    assert!(e.buffer_by_name("a.txt").is_none());
+}
+
+#[test]
+fn バイナリファイルは尋ねてから開く() {
+    let t = Tmp::new("bin");
+    let p = t.path("x.bin");
+    std::fs::write(&p, b"\x00\x01ab\r").unwrap();
+    let mut e = ed("");
+    open(&mut e, &p);
+    assert!(echo_line(&mut e).contains("バイナリファイルらしい"));
+    keys(&mut e, "z");
+    assert_eq!(echo(&e), "y か n で答えてください");
+    keys(&mut e, "n");
+    assert_eq!(e.cur(1).name, "t");
+    open(&mut e, &p);
+    keys(&mut e, "y");
+    assert_eq!(e.cur(1).name, "x.bin");
+    // 制御文字は ^@ のように見せる
+    assert_eq!(screen(&mut e)[0], "^@^Aab^M");
+}
+
+#[test]
+fn 外部で変わったら差分を編集として読み直し_ポイントは残る() {
+    let t = Tmp::new("reload");
+    let (mut e, p) = opened(&t, "a.txt", "one\ntwo\nthree\n");
+    // ポイントは "three" の "h" の前
+    keys(&mut e, "C-n C-n C-f");
+    assert_eq!(e.check_files(), Recheck::No, "変わっていない");
+    std::fs::write(&p, "ONE\nzero\ntwo\nthree\n").unwrap();
+    e.check_files();
+    assert_eq!(text(&e), "ONE\nzero\ntwo\nthree\n");
+    assert!(echo(&e).contains("読み直した"), "{}", echo(&e));
+    assert!(!e.cur(1).buf.is_modified());
+    let p1 = e.point(1);
+    assert_eq!(e.cur(1).buf.slice(p1..p1 + 1), "h", "変わっていない行のポイントはそのまま");
+    // 読み直しは 1 回の undo で戻せる（戻すと未保存の変更になる）
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "one\ntwo\nthree\n");
+    assert!(e.cur(1).buf.is_modified());
+}
+
+#[test]
+fn 表示していないバッファも外部変更に追従する() {
+    let t = Tmp::new("hidden");
+    let (mut e, p) = opened(&t, "a.txt", "one\n");
+    keys(&mut e, "C-x b RET");
+    std::fs::write(&p, "two\n").unwrap();
+    e.check_files();
+    assert_eq!(e.bufs[&e.buffer_by_name("a.txt").unwrap()].buf.text(), "two\n");
+    assert!(echo(&e).contains("a.txt が外部で変わったので読み直した"));
+}
+
+#[test]
+fn 未保存の変更があれば_3_way_マージする() {
+    let t = Tmp::new("merge");
+    let (mut e, p) = opened(&t, "a.txt", "1\n2\n3\n4\n5\n");
+    typing(&mut e, 1, "mine ");
+    std::fs::write(&p, "1\n2\n3\n4\ntheirs\n").unwrap();
+    e.check_files();
+    assert_eq!(text(&e), "mine 1\n2\n3\n4\ntheirs\n");
+    assert!(echo(&e).contains("マージした"), "{}", echo(&e));
+    assert!(e.cur(1).buf.is_modified(), "自分の変更はまだ保存していない");
+    // 保存するとき、ディスクは基準の内容と同じなので尋ねない
+    save(&mut e);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine 1\n2\n3\n4\ntheirs\n");
+    // 自分の保存は外部変更とみなさない
+    e.check_files();
+    assert!(echo(&e).contains("を保存した"), "{}", echo(&e));
+}
+
+#[test]
+fn 衝突したらマージせず_保存の前に尋ねる() {
+    let t = Tmp::new("conflict");
+    let (mut e, p) = opened(&t, "a.txt", "1\n2\n3\n");
+    typing(&mut e, 1, "mine");
+    std::fs::write(&p, "theirs\n2\n3\n").unwrap();
+    e.check_files();
+    assert_eq!(text(&e), "mine1\n2\n3\n", "マージしない");
+    assert!(echo(&e).contains("衝突している（1 か所、1 行目から）"), "{}", echo(&e));
+    assert!(mode_line(&mut e).contains("[外部の変更と衝突]"));
+    // 同じ内容では何度も知らせない
+    e.views.get_mut(&1).unwrap().echo.clear();
+    e.check_files();
+    assert!(echo(&e).is_empty());
+    // 保存しようとすると尋ねる。n ならやめる、y なら上書きする
+    save(&mut e);
+    assert!(echo_line(&mut e).contains("上書きして保存する？"));
+    keys(&mut e, "n");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs\n2\n3\n");
+    save(&mut e);
+    keys(&mut e, "y");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine1\n2\n3\n");
+    assert!(!mode_line(&mut e).contains("衝突"));
+}
+
+#[test]
+fn 消えたら少し待ってから知らせ_保存すれば作り直す() {
+    let t = Tmp::new("missing");
+    let (mut e, p) = opened(&t, "a.txt", "x\n");
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(e.check_files(), Recheck::After(MISSING_GRACE));
+    // 作り直されていれば、知らせない
+    std::fs::write(&p, "x\n").unwrap();
+    assert_eq!(e.check_files(), Recheck::No);
+    assert!(!mode_line(&mut e).contains("消えた"));
+    std::fs::remove_file(&p).unwrap();
+    e.check_files();
+    assert_eq!(e.check_files(), Recheck::No);
+    assert!(mode_line(&mut e).contains("[ディスクから消えた]"));
+    assert_eq!(text(&e), "x\n", "バッファは残す");
+    save(&mut e);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "x\n");
+    assert!(!mode_line(&mut e).contains("消えた"));
+}
