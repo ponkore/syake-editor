@@ -37,6 +37,9 @@ serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
 # 端末の入出力
 crossterm = "0.29"
+encoding_rs = "0.8.44"
+chardetng = "1.0.0"
+ec4rs = "1.2.0"
 # OS
 libc = "0.2"
 windows = "0.62"

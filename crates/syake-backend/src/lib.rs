@@ -18,6 +18,7 @@ macro_rules! log {
 }
 
 mod editor;
+mod file;
 mod log;
 
 use std::collections::BTreeMap;
@@ -213,11 +214,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, shared: Arc<Shared>) {
                     txs.remove(&id);
                 }
                 Ev::Msg { id, msg } => match msg {
-                    C2S::Open { path } => {
-                        if let Err(e) = ed.open(&path) {
-                            ed.message = format!("{path} を開けない: {e}");
-                        }
-                    }
+                    C2S::Open { path } => ed.open(id, &path, false),
                     C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
                     C2S::Key { seq, ev } => ed.key(id, seq, &ev),
                     C2S::Command { seq, name, arg } => {

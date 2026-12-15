@@ -7,6 +7,8 @@
 //! - [`anchor`] … Anchor（「オフセット ＋ 寄り方」）。位置の順に並べた配列で持つ
 //! - [`Snapshot`] … バックグラウンドの処理に渡すテキストと版。結果の位置は編集ログで現在の版に変換する
 //! - undo の記録（編集ログとは別に持つ。undo と redo を分ける方式）
+//! - 基準の内容（最後に読み込んだか保存した時点の内容。§5-14）。未保存の変更があるかの判断、
+//!   外部変更の 3-way マージの共通の祖先に使う
 //!
 //! 位置の単位はバイトのオフセット。LSP とやりとりするときだけ UTF-16 に変換する。
 //! 行区切りは `\n` だけを想定する（改行コードの変換はファイルの読み書きで行う。§5-14）。
@@ -15,6 +17,7 @@ pub mod anchor;
 pub mod edit;
 mod undo;
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
@@ -42,6 +45,10 @@ pub struct Buffer {
     pins: Vec<(Version, Weak<()>)>,
     history: undo::History,
     compact_limit: usize,
+    /// 基準の内容（Rope の複製なので安い）
+    base: Rope,
+    /// 未保存の変更があるか（版ごとに覚えておく）
+    modified_at: Cell<Option<(Version, bool)>>,
 }
 
 impl Default for Buffer {
@@ -66,6 +73,8 @@ impl Buffer {
             pins: Vec::new(),
             history: undo::History::default(),
             compact_limit: COMPACT_LIMIT,
+            base: Rope::from(text),
+            modified_at: Cell::new(None),
         }
     }
 
@@ -86,9 +95,11 @@ impl Buffer {
         line_count(&self.rope)
     }
 
-    /// 行の内容（行区切りを含まない）。範囲外は空。
+    /// 行の内容（`\n` を含まない）。範囲外は空。
+    ///
+    /// LF と CRLF が混ざったファイルでは、行末の `\r` も含む（表示では `^M` として見せる）。
     pub fn line(&self, i: usize) -> String {
-        if i < self.rope.line_len() { self.rope.line(i).to_string() } else { String::new() }
+        if i < self.line_count() { self.slice(self.line_start(i)..self.line_end(i)) } else { String::new() }
     }
 
     /// 行の先頭のバイトのオフセット。範囲外は末尾。
@@ -182,6 +193,35 @@ impl Buffer {
             self.compact();
         }
         Some(undo::Change { start: e.start, old, new: text.to_string() })
+    }
+
+    // -----------------------------------------------------------------------
+    // 基準の内容
+    // -----------------------------------------------------------------------
+
+    /// いまの内容を基準の内容にする（読み込んだとき、保存したとき）。
+    pub fn set_base(&mut self) {
+        self.base = self.rope.clone();
+        self.modified_at.set(Some((self.version(), false)));
+    }
+
+    /// 基準の内容から変わっているか（未保存の変更があるか）。undo で基準の内容に戻れば `false`。
+    pub fn is_modified(&self) -> bool {
+        let v = self.version();
+        if let Some((at, m)) = self.modified_at.get()
+            && at == v
+        {
+            return m;
+        }
+        // 長さが違えば比べるまでもない。同じなら中身を比べる（版ごとに 1 回だけ）
+        let m = self.rope.byte_len() != self.base.byte_len() || self.rope != self.base;
+        self.modified_at.set(Some((v, m)));
+        m
+    }
+
+    /// 基準の内容。
+    pub fn base_text(&self) -> String {
+        self.base.to_string()
     }
 
     // -----------------------------------------------------------------------
@@ -441,6 +481,32 @@ mod tests {
         b.remove_anchor_set(diag);
         assert_eq!(b.add_anchor_set(), diag, "消した番号は使い回す");
         assert!(b.anchors(diag).is_empty());
+    }
+
+    #[test]
+    fn 基準の内容と比べて未保存かを判断する() {
+        let mut b = Buffer::from_text("abc");
+        assert!(!b.is_modified(), "読み込んだ直後");
+        b.edit(0..1, "x");
+        assert!(b.is_modified());
+        b.edit(0..1, "a");
+        assert!(!b.is_modified(), "手で元に戻した");
+        b.edit(3..3, "d");
+        b.undo();
+        assert!(!b.is_modified(), "undo で元に戻した");
+        b.redo();
+        b.set_base();
+        assert!(!b.is_modified(), "保存した");
+        assert_eq!(b.base_text(), "abcd");
+        b.undo();
+        assert!(b.is_modified(), "保存の後の undo は変更");
+    }
+
+    #[test]
+    fn 混ざった改行の_cr_は行に含める() {
+        let b = Buffer::from_text("a\r\nb\nc");
+        assert_eq!((b.line(0), b.line(1), b.line(2)), ("a\r".into(), "b".into(), "c".into()));
+        assert_eq!(b.line_count(), 3);
     }
 
     #[test]

@@ -3,16 +3,19 @@
 //! ほかのクライアントが編集しても、同じ文字の前に留まる。描画はバックエンドで行い、
 //! 前に送った画面との差分（変わった行）だけを送る（§4-3-1）。
 //!
-//! Phase 1 の手順 4〜6 で、ファイルの読み書き、emacs の編集に置き換える。
+//! Phase 1 の手順 5〜6 で、外部変更への追従、emacs の編集に置き換える。
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use syake_buffer::{AnchorId, Bias, Buffer};
+
+use crate::file::{self, EditorConfig, Format};
 use syake_protocol::msg::{Frame, Key, KeyEv, Row, Span, TermInfo};
 use unicode_width::UnicodeWidthChar;
 
-const WELCOME: &str = "syake-editor（Phase 1 の骨格）\n\nC-x C-c: 終了  C-g: 中断  C-/: undo  C-M-_: redo\n";
+const WELCOME: &str =
+    "syake-editor（Phase 1 の骨格）\n\nC-x C-c: 終了  C-x C-s: 保存  C-g: 中断  C-/: undo  C-M-_: redo\n";
 
 /// 続けて入力した文字を、undo の 1 つのまとまりにする上限（emacs と同じ）
 const UNDO_RUN: usize = 20;
@@ -38,9 +41,27 @@ impl View {
     }
 }
 
+/// 開いているファイル
+pub struct FileState {
+    pub path: PathBuf,
+    pub format: Format,
+    /// 最後に読み込んだか保存した時点のディスクの中身のハッシュ（外部変更の検知に使う。§5-14）。
+    /// まだディスクに無いファイルは None
+    pub disk_hash: Option<u64>,
+    /// 読めないバイトを置き換え文字にした（保存すると壊れるので、保存しない）
+    pub lossy: bool,
+}
+
+/// 利用者に尋ねていること（y / n）
+enum Ask {
+    /// 大きいファイルやバイナリファイルを開くか
+    Open { view: u32, path: String },
+}
+
 pub struct Editor {
     pub buf: Buffer,
-    pub path: Option<PathBuf>,
+    pub file: Option<FileState>,
+    ask: Option<Ask>,
     pub views: BTreeMap<u32, View>,
     pub message: String,
     /// 直前のコマンドが文字の入力なら、そのビューと、続けて入力した数
@@ -64,29 +85,126 @@ impl Editor {
     pub fn new() -> Self {
         Self {
             buf: Buffer::from_text(WELCOME),
-            path: None,
+            file: None,
+            ask: None,
             views: BTreeMap::new(),
             message: String::new(),
             typing: None,
         }
     }
 
-    pub fn open(&mut self, path: &str) -> std::io::Result<()> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
+    /// ファイルを開く（ビュー `view` からの求め）。大きいファイルとバイナリファイルは、`force` でなければ尋ねる
+    pub fn open(&mut self, view: u32, path: &str, force: bool) {
+        if let Err(e) = self.try_open(view, path, force) {
+            self.message = format!("{path} を開けない: {e}");
+        }
+    }
+
+    fn try_open(&mut self, view: u32, path: &str, force: bool) -> std::io::Result<()> {
+        if self.file.as_ref().is_some_and(|f| f.path == Path::new(path)) {
+            return Ok(());
+        }
+        // いまはバッファが 1 つだけなので、未保存の変更があれば捨てない（複数のバッファは手順 6 で作る）
+        if self.file.is_some() && self.buf.is_modified() {
+            self.message =
+                format!("{} に未保存の変更があるので、{path} を開かない（C-x C-s で保存してから）", self.name());
+            return Ok(());
+        }
+        let p = Path::new(path);
+        let ec = EditorConfig::for_path(p);
+        let (decoded, disk_hash) = match std::fs::metadata(p) {
+            Ok(m) if m.is_dir() => return Err(std::io::Error::other("ディレクトリは開けない")),
+            Ok(m) => {
+                if !force && m.len() > file::LARGE_FILE {
+                    self.ask_open(view, path, format!("{path} は大きい（{} MiB）。開く？ (y / n)", m.len() >> 20));
+                    return Ok(());
+                }
+                let bytes = std::fs::read(p)?;
+                if !force && file::looks_binary(&bytes) {
+                    self.ask_open(view, path, format!("{path} はバイナリファイルらしい。開く？ (y / n)"));
+                    return Ok(());
+                }
+                (file::decode(&bytes, &ec), Some(file::hash(&bytes)))
+            }
             // まだ無いファイルは空のバッファにする
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let format = ec.new_file_format();
+                (file::Decoded { text: String::new(), format, lossy: false }, None)
+            }
             Err(e) => return Err(e),
         };
-        self.buf = Buffer::from_text(&text);
-        self.path = Some(PathBuf::from(path));
+        self.buf = Buffer::from_text(&decoded.text);
         self.typing = None;
         for v in self.views.values_mut() {
             v.point = self.buf.create_anchor(Buffer::MARKS, 0, Bias::Left);
             (v.goal, v.top, v.last) = (None, 0, None);
         }
-        self.message = format!("{path} を開いた（{} 行）", self.total_lines());
+        let fmt = decoded.format.label();
+        self.message = match (decoded.lossy, disk_hash) {
+            (true, _) => format!(
+                "{path} に {} として読めないバイトがあった。壊さないように、このバッファは保存しない",
+                decoded.format.charset.name()
+            ),
+            (false, None) => format!("{path}（新しいファイル。{fmt}）"),
+            (false, Some(_)) => format!("{path} を開いた（{} 行、{fmt}）", self.total_lines()),
+        };
+        self.file = Some(FileState { path: p.to_path_buf(), format: decoded.format, disk_hash, lossy: decoded.lossy });
         Ok(())
+    }
+
+    fn ask_open(&mut self, view: u32, path: &str, question: String) {
+        self.ask = Some(Ask::Open { view, path: path.to_string() });
+        self.message = question;
+    }
+
+    /// 保存する（C-x C-s）
+    pub fn save(&mut self) {
+        let Some(f) = &self.file else {
+            self.message = "ファイルを開いていないので保存しない".into();
+            return;
+        };
+        if f.lossy {
+            self.message = format!("{} は読み込みのときに壊れた文字があったので、保存しない", self.name());
+            return;
+        }
+        if !self.buf.is_modified() && f.disk_hash.is_some() {
+            self.message = "（保存する変更は無い）".into();
+            return;
+        }
+        // 末尾に改行が無ければ加える（元のファイルか editorconfig に従う）。undo できる 1 つの編集にする
+        let len = self.buf.len_bytes();
+        if f.format.final_newline && len > 0 && self.buf.slice(self.buf.prev_char(len)..len) != "\n" {
+            self.buf.undo_boundary();
+            self.buf.edit(len..len, "\n");
+            self.buf.undo_boundary();
+            self.typing = None;
+        }
+        let f = self.file.as_ref().expect("上で確かめた");
+        let bytes = match file::encode(&self.buf.text(), &f.format) {
+            Ok(b) => b,
+            Err(u) => {
+                self.message = format!("{u} は {} に変換できないので、保存しなかった", f.format.charset.name());
+                return;
+            }
+        };
+        match file::write(&f.path, &bytes) {
+            Ok(method) => {
+                let how = if method == file::Method::InPlace { "（その場で書き換えた）" } else { "" };
+                self.message = format!("{} を保存した{how}", f.path.display());
+                self.buf.set_base();
+                self.file.as_mut().expect("上で確かめた").disk_hash = Some(file::hash(&bytes));
+            }
+            Err(e) => self.message = format!("{} を保存できない: {e}", f.path.display()),
+        }
+    }
+
+    /// モードラインに出す名前（emacs のバッファ名と同じく、ファイル名だけ）
+    fn name(&self) -> String {
+        self.file
+            .as_ref()
+            .and_then(|f| f.path.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "*scratch*".into())
     }
 
     pub fn total_lines(&self) -> usize {
@@ -152,6 +270,18 @@ impl Editor {
     }
 
     pub fn key(&mut self, id: u32, seq: u64, ev: &KeyEv) {
+        if let Some(Ask::Open { view, .. }) = &self.ask
+            && *view == id
+        {
+            let Some(Ask::Open { path, .. }) = self.ask.take() else { unreachable!() };
+            if matches!(ev, KeyEv { key: Key::Char('y'), ctrl: false, alt: false }) {
+                self.open(id, &path, true);
+            } else {
+                self.message = format!("{path} を開くのをやめた");
+            }
+            self.ack(id, seq);
+            return;
+        }
         let Some(v) = self.views.get(&id) else { return };
         let (page, prefix) = (v.text_rows() as isize, v.prefix);
         let keeps_goal = matches!(
@@ -173,6 +303,7 @@ impl Editor {
                 self.message = "C-x C-c はクライアントが処理する".into();
             }
             (Some('x'), KeyEv { key: Key::Char('u'), ctrl: false, alt: false }) => self.undo(id),
+            (Some('x'), KeyEv { key: Key::Char('s'), ctrl: true, alt: false }) => self.save(),
             (Some(_), _) => self.message = "未定義のキー".into(),
             // C-/ と C-_ は、端末によっては C-7 として届く。C-M-_ は redo（emacs 28 の undo-redo）
             (None, KeyEv { key: Key::Char('/' | '_' | '7'), ctrl: true, alt: false }) => self.undo(id),
@@ -273,13 +404,9 @@ impl Editor {
     pub fn render(&mut self, id: u32) -> Option<(Vec<Row>, (u16, u16))> {
         let total = self.total_lines();
         let clients = self.views.len();
-        // emacs のバッファ名と同じく、ファイル名だけを出す（長いパスでモードラインが切れないように）
-        let name = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "*scratch*".into());
+        let name = self.name();
+        let modified = if self.buf.is_modified() { "**" } else { "--" };
+        let format = self.file.as_ref().map(|f| f.format).unwrap_or_default().label();
         let (line, col) = self.line_col(self.buf.anchor(Buffer::MARKS, self.views.get(&id)?.point));
         let v = self.views.get_mut(&id)?;
         let text_rows = v.text_rows();
@@ -306,7 +433,7 @@ impl Editor {
                 out.push(vec![Span { text: "~".into(), style: 3 }]);
             }
         }
-        let mode = format!(" {name}  L{} C{}  {total} 行  clients={clients} ", line + 1, col);
+        let mode = format!(" {modified} {name}  L{} C{}  {total} 行  {format}  clients={clients} ", line + 1, col);
         let (mut mode, w) = fit(&mode, cols);
         mode.push_str(&" ".repeat(cols.saturating_sub(w)));
         out.push(vec![Span { text: mode, style: 1 }]);
@@ -349,6 +476,16 @@ fn fit(s: &str, cols: usize) -> (String, usize) {
             }
             out.push_str(&" ".repeat(n));
             w += n;
+            continue;
+        }
+        // 制御文字は ^M のように見せる（端末に送ると画面が崩れる）
+        if c.is_control() {
+            if w + 2 > cols {
+                break;
+            }
+            out.push('^');
+            out.push(char::from_u32((c as u32 ^ 0x40) & 0x7F).unwrap_or('?'));
+            w += 2;
             continue;
         }
         let cw = c.width().unwrap_or(0);
@@ -503,5 +640,119 @@ mod tests {
         assert_eq!(cur, (0, 3));
         let (rows2, _) = e.render(2).unwrap();
         assert_eq!(rows2[0][0].text, "line 0");
+    }
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("syake-editor-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+        fn path(&self, name: &str) -> String {
+            self.0.join(name).to_string_lossy().into_owned()
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mode_line(e: &mut Editor) -> String {
+        e.resize(1, 100, 6);
+        let (rows, _) = e.render(1).unwrap();
+        rows[rows.len() - 2][0].text.clone()
+    }
+
+    fn save(e: &mut Editor) {
+        e.key(1, 0, &KeyEv::ctrl('x'));
+        e.key(1, 0, &KeyEv::ctrl('s'));
+    }
+
+    #[test]
+    fn shift_jis_と_crlf_のファイルを編集して元の形式で保存する() {
+        let t = Tmp::new("sjis");
+        let p = t.path("a.txt");
+        let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode("日本語の文章です。\r\n二行目\r\n");
+        std::fs::write(&p, &bytes).unwrap();
+        let mut e = ed("");
+        e.open(1, &p, false);
+        assert_eq!(e.buf.text(), "日本語の文章です。\n二行目\n");
+        let m = mode_line(&mut e);
+        assert!(m.contains("-- a.txt") && m.contains("Shift_JIS CRLF"), "{m}");
+        typing(&mut e, 1, "追加");
+        assert!(mode_line(&mut e).contains("** a.txt"));
+        save(&mut e);
+        assert!(e.message.contains("を保存した"), "{}", e.message);
+        assert!(mode_line(&mut e).contains("-- a.txt"));
+        let (want, _, _) = encoding_rs::SHIFT_JIS.encode("追加日本語の文章です。\r\n二行目\r\n");
+        assert_eq!(std::fs::read(&p).unwrap(), want.into_owned());
+        // Shift_JIS に無い文字は保存しない
+        typing(&mut e, 1, "😀");
+        save(&mut e);
+        assert!(e.message.contains("「😀」（U+1F600、1 行目） は Shift_JIS に変換できない"), "{}", e.message);
+        assert!(e.buf.is_modified());
+    }
+
+    #[test]
+    fn 末尾の改行を加え_undo_できる() {
+        let t = Tmp::new("eol");
+        let p = t.path("b.txt");
+        std::fs::write(&p, "a\n").unwrap();
+        let mut e = ed("");
+        e.open(1, &p, false);
+        e.key(1, 0, &KeyEv::alt('>'));
+        typing(&mut e, 1, "b");
+        save(&mut e);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\n");
+        assert_eq!(e.buf.text(), "a\nb\n", "バッファにも加える");
+        e.key(1, 0, &KeyEv::ctrl('/'));
+        assert_eq!(e.buf.text(), "a\nb", "加えた改行は 1 回の undo で戻る");
+        // 元のファイルに末尾の改行が無ければ加えない
+        let q = t.path("c.txt");
+        std::fs::write(&q, "x").unwrap();
+        save(&mut e);
+        let mut e = ed("");
+        e.open(1, &q, false);
+        typing(&mut e, 1, "y");
+        save(&mut e);
+        assert_eq!(std::fs::read_to_string(&q).unwrap(), "yx");
+    }
+
+    #[test]
+    fn 新しいファイルと_未保存の変更がある間は別のファイルを開かない() {
+        let t = Tmp::new("new");
+        let p = t.path("new.txt");
+        let mut e = ed("");
+        e.open(1, &p, false);
+        assert!(e.message.contains("新しいファイル"), "{}", e.message);
+        typing(&mut e, 1, "hi");
+        e.open(1, &t.path("other.txt"), false);
+        assert!(e.message.contains("未保存の変更がある"), "{}", e.message);
+        assert_eq!(e.name(), "new.txt");
+        save(&mut e);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "hi\n", "新しいファイルは末尾に改行を加える");
+        e.open(1, &t.path("other.txt"), false);
+        assert_eq!(e.name(), "other.txt");
+    }
+
+    #[test]
+    fn バイナリファイルは尋ねてから開く() {
+        let t = Tmp::new("bin");
+        let p = t.path("x.bin");
+        std::fs::write(&p, b"\x00\x01ab\r").unwrap();
+        let mut e = ed("");
+        e.open(1, &p, false);
+        assert!(e.message.contains("バイナリファイルらしい"));
+        e.key(1, 0, &KeyEv::ch('n'));
+        assert!(e.file.is_none());
+        e.open(1, &p, false);
+        e.key(1, 0, &KeyEv::ch('y'));
+        assert_eq!(e.name(), "x.bin");
+        // 制御文字は ^@ のように見せる
+        let (rows, _) = e.render(1).unwrap();
+        assert_eq!(rows[0][0].text, "^@^Aab^M");
     }
 }
