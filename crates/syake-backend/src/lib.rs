@@ -7,6 +7,7 @@
 //! - 編集スレッドは、溜まったメッセージをまとめて処理してから、ビューごとに差分のフレームを
 //!   1 回だけ作って送る（§4-3-1）。Phase 3 で、このスレッドに Steel を載せる
 //! - 標準エラー出力はログファイルにつながっている（クライアントが起動するときに渡す。§4-8）
+//! - 未保存の変更は、編集スレッドが時間を見て自動保存する（§5-14）。止めるときにも書き出す
 //!
 //! このクレートはクライアントから使われない（クライアントを軽く保つため）。
 
@@ -17,6 +18,7 @@ macro_rules! log {
     };
 }
 
+mod autosave;
 mod editor;
 mod file;
 mod log;
@@ -38,6 +40,7 @@ use syake_protocol::msg::{C2S, S2C, Stats, TermInfo};
 use syake_protocol::project::Project;
 use syake_protocol::{APP_VERSION, Handshake, PROTO_VERSION, RAW_SHUTDOWN, sys};
 
+use autosave::AutoSave;
 use editor::{Editor, Recheck};
 use watch::DirWatcher;
 
@@ -55,7 +58,8 @@ async fn serve(ep: Endpoint) -> io::Result<()> {
     };
     endpoint::write_info(&ep, std::process::id(), PROTO_VERSION)?;
     log!("起動した（版 {APP_VERSION}、プロトコル {PROTO_VERSION}）{} {}", ep.project.describe(), ep.address());
-    let (core, mut shutdown_rx) = Core::start(ep.project.root().map(|p| p.display().to_string()).unwrap_or_default())?;
+    let (core, mut shutdown_rx) =
+        Core::start(ep.project.root().map(|p| p.display().to_string()).unwrap_or_default(), true)?;
     let mut next_id = 1u32;
     loop {
         tokio::select! {
@@ -69,6 +73,8 @@ async fn serve(ep: Endpoint) -> io::Result<()> {
             _ = shutdown_rx.recv() => break,
         }
     }
+    // クライアントへの Bye を書き終えるのを少し待つ
+    tokio::time::sleep(Duration::from_millis(50)).await;
     listener.cleanup();
     endpoint::remove_info(&ep);
     log!("終了する");
@@ -85,6 +91,8 @@ struct Shared {
     lines: AtomicU64,
     started: Instant,
     project: String,
+    /// 自動保存をするか（テストではしない。本物の状態のフォルダを使わないように）
+    autosave: bool,
     shutdown: UnboundedSender<()>,
 }
 
@@ -106,7 +114,23 @@ enum Ev {
     FsChanged,
     /// 開いているファイルを確かめ直す（消えていたとき）
     Recheck,
+    /// 止める前に、未保存の変更を自動保存する
+    Shutdown,
 }
+
+/// 止める。未保存の変更を編集スレッドに自動保存させてから止める。
+/// 編集スレッドがコマンドを実行していて答えなければ、待たずに止める
+fn request_shutdown(shared: &Arc<Shared>, etx: &mpsc::Sender<Ev>) {
+    let _ = etx.send(Ev::Shutdown);
+    let s = shared.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(SHUTDOWN_WAIT);
+        log!("編集スレッドが答えないので、自動保存を待たずに終了する");
+        let _ = s.shutdown.send(());
+    });
+}
+
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 struct Core {
@@ -116,7 +140,7 @@ struct Core {
 
 impl Core {
     /// 編集スレッドを起動する。終了の要求は戻り値の受け口に届く。
-    fn start(project: String) -> io::Result<(Core, UnboundedReceiver<()>)> {
+    fn start(project: String, autosave: bool) -> io::Result<(Core, UnboundedReceiver<()>)> {
         let (shutdown, shutdown_rx) = unbounded_channel();
         let shared = Arc::new(Shared {
             interrupt: AtomicBool::new(false),
@@ -126,6 +150,7 @@ impl Core {
             lines: AtomicU64::new(0),
             started: Instant::now(),
             project,
+            autosave,
             shutdown,
         });
         let (etx, erx) = mpsc::channel();
@@ -151,7 +176,7 @@ where
         let mut b = [0u8; 1];
         if s.read_exact(&mut b).await.is_ok() && b[0] == RAW_SHUTDOWN {
             log!("版の違うクライアント（プロトコル {}）から終了を求められた", peer.version);
-            let _ = shared.shutdown.send(());
+            request_shutdown(&shared, &etx);
         }
         return;
     }
@@ -196,7 +221,7 @@ where
                 log!("終了を求められた");
                 let _ = tx.send(S2C::Bye);
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                let _ = shared.shutdown.send(());
+                request_shutdown(&shared, &etx);
             }
             C2S::Detach => break,
             m if connected => {
@@ -218,7 +243,14 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     } else {
         std::path::PathBuf::from(&shared.project)
     };
-    let mut ed = Editor::new(dir);
+    let mut ed = Editor::new(dir.clone());
+    ed.project = (!shared.project.is_empty()).then_some(dir);
+    if shared.autosave {
+        match syake_protocol::dirs::ensure_autosave_dir().and_then(AutoSave::spawn) {
+            Ok(a) => ed.autosave = Some(a),
+            Err(e) => log!("自動保存を始められない（未保存の変更は、バックエンドが落ちると失われる）: {e}"),
+        }
+    }
     let w = etx.clone();
     match DirWatcher::new(move |_| {
         let _ = w.send(Ev::FsChanged);
@@ -238,8 +270,21 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     };
     let mut txs: BTreeMap<u32, UnboundedSender<S2C>> = BTreeMap::new();
     let mut replied_interrupt = 0u64;
-    while let Ok(first) = erx.recv() {
-        let mut batch = vec![first];
+    // 次に自動保存を確かめる時刻
+    let mut deadline: Option<Instant> = None;
+    loop {
+        let first = match deadline {
+            Some(d) => match erx.recv_timeout(d.saturating_duration_since(Instant::now())) {
+                Ok(ev) => Some(ev),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match erx.recv() {
+                Ok(ev) => Some(ev),
+                Err(_) => break,
+            },
+        };
+        let mut batch: Vec<Ev> = first.into_iter().collect();
         batch.extend(erx.try_iter());
         for ev in batch {
             match ev {
@@ -255,6 +300,17 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     txs.remove(&id);
                 }
                 Ev::FsChanged | Ev::Recheck => check(&mut ed),
+                Ev::Shutdown => {
+                    let n = ed.autosave_all();
+                    if n > 0 {
+                        log!("未保存のバッファ {n} 個を自動保存した");
+                    }
+                    // つながっているクライアントにも終わってもらう（落ちたと思って起動し直さないように）
+                    for tx in txs.values() {
+                        let _ = tx.send(S2C::Bye);
+                    }
+                    let _ = shared.shutdown.send(());
+                }
                 Ev::Msg { id, msg } => match msg {
                     C2S::Focus => check(&mut ed),
                     C2S::Open { path } => ed.find_file(id, std::path::Path::new(&path), false),
@@ -282,6 +338,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 },
             }
         }
+        deadline = ed.autosave_tick(Instant::now());
         shared.lines.store(ed.total_lines() as u64, Ordering::SeqCst);
         let ids: Vec<u32> = ed.views.keys().copied().collect();
         for id in ids {
@@ -343,7 +400,7 @@ mod tests {
 
     #[tokio::test]
     async fn 最初の描画とキー入力の_ack() {
-        let (core, _rx) = Core::start(String::new()).unwrap();
+        let (core, _rx) = Core::start(String::new(), false).unwrap();
         let mut c = connect(&core, 1).await;
         assert!(matches!(recv(&mut c).await, S2C::HelloOk { client_id: 1, .. }));
         let S2C::Frame(f) = recv(&mut c).await else { panic!("フレームではない") };
@@ -356,7 +413,7 @@ mod tests {
 
     #[tokio::test]
     async fn c_g_は実行中のコマンドを止める() {
-        let (core, _rx) = Core::start(String::new()).unwrap();
+        let (core, _rx) = Core::start(String::new(), false).unwrap();
         let mut c = connect(&core, 1).await;
         recv(&mut c).await; // HelloOk
         recv(&mut c).await; // 最初のフレーム
@@ -387,7 +444,7 @@ mod tests {
 
     #[tokio::test]
     async fn 版が違えば終了要求だけを受け付ける() {
-        let (core, mut shutdown_rx) = Core::start(String::new()).unwrap();
+        let (core, mut shutdown_rx) = Core::start(String::new(), false).unwrap();
         let (mut c, s) = tokio::io::duplex(1024);
         tokio::spawn(handle_conn(s, 1, core));
         write_handshake(&mut c, Handshake { version: PROTO_VERSION + 1 }).await.unwrap();

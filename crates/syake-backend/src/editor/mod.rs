@@ -22,8 +22,9 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::time::Instant;
 
-use syake_buffer::{AnchorId, Bias, Buffer};
+use syake_buffer::{AnchorId, Bias, Buffer, Version};
 use syake_protocol::msg::{Key, KeyEv, Row, TermInfo};
 
 pub use files::{FileState, Recheck};
@@ -31,6 +32,7 @@ use keymap::{Cmd, Keymap, Lookup};
 use minibuf::Mini;
 use render::Top;
 
+use crate::autosave::{self, AutoSave};
 use crate::watch::DirWatcher;
 
 const SCRATCH: &str = "*scratch*";
@@ -66,6 +68,13 @@ pub struct BufEntry {
     /// リージョンが有効（transient-mark-mode）
     pub mark_active: bool,
     pub read_only: bool,
+    /// 自動保存: 最後に書き出した（または未保存の変更が無かった）ときの版
+    as_version: Version,
+    /// 自動保存: 最後に見た版と、それが変わった時刻
+    seen: Version,
+    changed_at: Option<Instant>,
+    /// このバッファの自動保存のファイルがある（このバックエンドが書いたか、復元した）
+    has_autosave: bool,
 }
 
 /// 数引数（C-u、M-数字）
@@ -150,6 +159,10 @@ pub struct Editor {
     default_dir: PathBuf,
     /// ミニバッファの履歴（入力の種類ごと）
     history: HashMap<&'static str, Vec<String>>,
+    /// 自動保存（テストでは None のことが多い）
+    pub autosave: Option<AutoSave>,
+    /// このバックエンドのプロジェクトのルート（残っている自動保存を知らせるときに使う）
+    pub project: Option<PathBuf>,
 }
 
 impl Editor {
@@ -165,6 +178,8 @@ impl Editor {
             watcher: None,
             default_dir,
             history: HashMap::new(),
+            autosave: None,
+            project: None,
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
         ed
@@ -181,8 +196,22 @@ impl Editor {
         let point = buf.create_anchor(Buffer::MARKS, 0, Bias::Left);
         let mark = buf.create_anchor(Buffer::MARKS, 0, Bias::Left);
         let name = self.unique_name(name);
-        let e =
-            BufEntry { id, name, buf, file: None, point, mark, mark_set: false, mark_active: false, read_only: false };
+        let version = buf.version();
+        let e = BufEntry {
+            id,
+            name,
+            buf,
+            file: None,
+            point,
+            mark,
+            mark_set: false,
+            mark_active: false,
+            read_only: false,
+            as_version: version,
+            seen: version,
+            changed_at: None,
+            has_autosave: false,
+        };
         self.bufs.insert(id, e);
         id
     }
@@ -258,7 +287,11 @@ impl Editor {
                 v.prev_buf = None;
             }
         }
-        self.bufs.remove(&b);
+        let e = self.bufs.remove(&b).expect("呼んだ側で確かめた");
+        // 変更を捨てたので、自動保存も消す
+        if let (true, Some(f), Some(a)) = (e.has_autosave, &e.file, &self.autosave) {
+            a.remove(&f.path);
+        }
         if let Some(n) = new {
             let name = self.unique_name(SCRATCH);
             self.bufs.get_mut(&n).expect("作った").name = name;
@@ -301,6 +334,86 @@ impl Editor {
             prev_buf: None,
         };
         self.views.insert(id, v);
+        let pending = self.pending_autosaves();
+        if !pending.is_empty() {
+            let names: Vec<String> = pending.iter().map(|p| files::file_name(p)).collect();
+            for p in &pending {
+                self.log_message(&format!("自動保存が残っている: {}", p.display()));
+            }
+            let msg = format!("自動保存が残っている: {}（開くと復元するか尋ねる）", names.join("、"));
+            self.views.get_mut(&id).expect("加えた").echo = msg;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 自動保存
+    // -----------------------------------------------------------------------
+
+    /// 未保存のファイルのバッファを、必要なら自動保存する。次に確かめる時刻を返す（無ければ None）
+    pub fn autosave_tick(&mut self, now: Instant) -> Option<Instant> {
+        let a = self.autosave.as_ref()?;
+        let mut next: Option<Instant> = None;
+        for e in self.bufs.values_mut() {
+            let Some(f) = &e.file else { continue };
+            let v = e.buf.version();
+            if v != e.seen {
+                e.seen = v;
+                e.changed_at = Some(now);
+            }
+            if !e.buf.is_modified() {
+                // 保存した、または変更を戻した
+                if std::mem::take(&mut e.has_autosave) {
+                    a.remove(&f.path);
+                }
+                (e.as_version, e.changed_at) = (v, None);
+                continue;
+            }
+            if v == e.as_version {
+                continue;
+            }
+            let due = e.changed_at.unwrap_or(now) + autosave::IDLE;
+            if now >= due || v - e.as_version >= autosave::EDITS {
+                a.write(&f.path, f.disk_hash, e.buf.snapshot());
+                (e.as_version, e.has_autosave) = (v, true);
+            } else {
+                next = Some(next.map_or(due, |n| n.min(due)));
+            }
+        }
+        next
+    }
+
+    /// 未保存の変更をすべて待たずに書き出し、書き終わるまで待つ（バックエンドを止めるとき）。書き出した数を返す
+    pub fn autosave_all(&mut self) -> usize {
+        let Some(a) = &self.autosave else { return 0 };
+        let mut n = 0;
+        for e in self.bufs.values_mut() {
+            let Some(f) = &e.file else { continue };
+            if e.buf.is_modified() && (e.buf.version() != e.as_version || !e.has_autosave) {
+                a.write(&f.path, f.disk_hash, e.buf.snapshot());
+                (e.as_version, e.has_autosave) = (e.buf.version(), true);
+                n += 1;
+            }
+        }
+        a.flush();
+        n
+    }
+
+    /// 残っている自動保存のうち、このプロジェクトのファイルで、まだ開いていないもの
+    fn pending_autosaves(&self) -> Vec<PathBuf> {
+        let Some(a) = &self.autosave else { return Vec::new() };
+        let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let ours = self.project.as_deref().map(canon);
+        let open: Vec<PathBuf> =
+            self.bufs.values().filter_map(|e| Some(autosave::key_path(&e.file.as_ref()?.path))).collect();
+        a.list()
+            .into_iter()
+            .map(|r| r.path)
+            .filter(|p| !open.contains(p))
+            .filter(|p| {
+                let proj = syake_protocol::project::Project::for_file(p).ok();
+                proj.as_ref().and_then(|x| x.root()).map(canon) == ours
+            })
+            .collect()
     }
 
     pub fn remove_view(&mut self, id: u32) {

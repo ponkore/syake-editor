@@ -48,6 +48,8 @@ pub enum YesNo {
     KillModified(u32),
     /// 未保存のバッファを順に保存する（先頭が、いま尋ねているもの）
     SaveSome(Vec<u32>),
+    /// 開いたファイルを自動保存から復元する
+    Recover(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,6 +283,8 @@ impl Editor {
             YesNo::Overwrite(_) | YesNo::WriteOver(..) => self.echo(id, "保存をやめた"),
             YesNo::KillModified(b) if yes && self.bufs.contains_key(&b) => self.kill_buffer_now(b),
             YesNo::KillModified(_) => self.echo(id, "閉じるのをやめた"),
+            YesNo::Recover(b) if yes => self.recover(id, b),
+            YesNo::Recover(_) => self.echo(id, "復元しなかった（自動保存は、このバッファを変更して書き出すまで残る）"),
             YesNo::SaveSome(mut rest) => {
                 let b = rest.remove(0);
                 if yes && self.bufs.contains_key(&b) {

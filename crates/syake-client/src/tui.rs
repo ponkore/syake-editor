@@ -109,7 +109,10 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String]) -> io::Res
     let result = run_session(ep, exe, &mut conn, &mut rx, &mut out, files).await;
     execute!(out, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
     terminal::disable_raw_mode()?;
-    result
+    if let Ok(End::Stopped) = result {
+        eprintln!("バックエンドが止められたので終了した（未保存の変更は自動保存した）");
+    }
+    result.map(|_| ())
 }
 
 /// 接続する。版が違えば、止めて起動し直すかを尋ねる。
@@ -120,7 +123,11 @@ async fn connect_with_restart(ep: &Endpoint, exe: &Path) -> io::Result<Conn> {
             eprintln!(
                 "バックエンドの版が違う（バックエンドはプロトコル {backend_proto}、クライアントは {PROTO_VERSION}）。"
             );
-            eprint!("バックエンドを止めて起動し直しますか？ 未保存の変更は失われます [y/N] ");
+            eprintln!(
+                "止めるとき、自動保存に対応したバックエンドなら未保存の変更を書き出す（開き直すと復元するか尋ねる）。"
+            );
+            eprintln!("対応していない古いバックエンドなら、未保存の変更は失われる。");
+            eprint!("バックエンドを止めて起動し直しますか？ [y/N] ");
             let mut s = String::new();
             io::stdin().read_line(&mut s)?;
             if !s.trim().eq_ignore_ascii_case("y") {
@@ -143,6 +150,14 @@ async fn hello(conn: &mut Conn, files: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+/// セッションの終わり方
+enum End {
+    /// C-x C-c
+    Quit,
+    /// バックエンドが止められた（`syake kill` など）
+    Stopped,
+}
+
 async fn run_session(
     ep: &Endpoint,
     exe: &Path,
@@ -150,17 +165,18 @@ async fn run_session(
     rx: &mut UnboundedReceiver<Input>,
     out: &mut io::Stdout,
     files: &[String],
-) -> io::Result<()> {
+) -> io::Result<End> {
     hello(conn, files).await?;
     let mut seq = 0u64;
     loop {
         tokio::select! {
             m = read_msg::<_, S2C>(&mut conn.rd) => match m {
                 Ok((S2C::Frame(f), _)) => paint(out, &f)?,
-                Ok((S2C::Bye, _)) => return Ok(()),
+                Ok((S2C::Bye, _)) => return Ok(End::Stopped),
                 Ok(_) => {}
                 Err(_) => {
-                    // バックエンドが落ちた。起動し直してつなぎ直す（未保存の変更の復元は §5-14 の自動保存で）
+                    // バックエンドが落ちた。起動し直してつなぎ直す。開き直したファイルに自動保存が残っていれば、
+                    // バックエンドが復元するか尋ねる（§5-14）
                     execute!(out, cursor::MoveTo(0, 0), terminal::Clear(ClearType::All),
                         Print("バックエンドとの接続が切れた。起動し直しています…"))?;
                     *conn = connect_or_spawn(ep, Some(exe)).await?;
@@ -172,7 +188,7 @@ async fn run_session(
                 Some(Input::Interrupt) => { seq += 1; write_msg(&mut conn.wr, &C2S::Interrupt { seq }).await?; }
                 Some(Input::Resize(cols, rows)) => { write_msg(&mut conn.wr, &C2S::Resize { cols, rows }).await?; }
                 Some(Input::Focus) => { write_msg(&mut conn.wr, &C2S::Focus).await?; }
-                Some(Input::Quit) | None => { let _ = write_msg(&mut conn.wr, &C2S::Detach).await; return Ok(()); }
+                Some(Input::Quit) | None => { let _ = write_msg(&mut conn.wr, &C2S::Detach).await; return Ok(End::Quit); }
             },
         }
     }

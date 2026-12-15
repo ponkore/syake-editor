@@ -43,7 +43,7 @@ impl FileState {
 }
 
 /// ファイル名（バッファの名前と、短い知らせに使う）
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
@@ -134,7 +134,45 @@ impl Editor {
             (false, Some(_)) => format!("{name} を開いた（{} 行、{fmt}）", self.bufs[&b].buf.line_count()),
         };
         self.echo(id, msg);
+        self.offer_recover(id, b);
         Ok(())
+    }
+
+    /// 開いたファイルに自動保存が残っていれば、復元するか尋ねる
+    fn offer_recover(&mut self, id: u32, b: u32) {
+        let Some(a) = &self.autosave else { return };
+        let e = &self.bufs[&b];
+        let Some(f) = &e.file else { return };
+        let Some(rec) = a.read(&f.path) else { return };
+        if rec.text == e.buf.text() {
+            // 中身が同じなら、復元するものは無い
+            a.remove(&f.path);
+            return;
+        }
+        let changed =
+            if rec.disk_hash != f.disk_hash { "。その後にファイルが変わっている" } else { "" };
+        let q = format!("{} の自動保存が残っている（{}{changed}）。復元する？ (y / n) ", e.name, rec.ago());
+        self.ask(id, q, YesNo::Recover(b));
+    }
+
+    /// 自動保存から復元する（1 つの undo のまとまりにする。保存するまでディスクは変えない）
+    pub(super) fn recover(&mut self, id: u32, b: u32) {
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        let Some(f) = &e.file else { return };
+        let Some(rec) = self.autosave.as_ref().and_then(|a| a.read(&f.path)) else {
+            self.echo(id, "自動保存が見つからない");
+            return;
+        };
+        let ours = e.buf.text();
+        apply_diff(e, &ours, &rec.text);
+        e.has_autosave = true;
+        self.typing = None;
+        let name = self.bufs[&b].name.clone();
+        log!(
+            "{} を自動保存から復元した",
+            self.bufs[&b].file.as_ref().map(|f| f.path.display().to_string()).unwrap_or_default()
+        );
+        self.echo(id, format!("{name} を自動保存から復元した（まだ保存していない。C-/ で戻せる）"));
     }
 
     /// 保存する（C-x C-s）。ファイルの無いバッファは、名前を尋ねる。
@@ -223,6 +261,10 @@ impl Editor {
         };
         let name = file_name(&path);
         let e = self.bufs.get_mut(&b).expect("ある");
+        // 元のファイルの自動保存は消す（新しい名前で書き出し直す）
+        if let (true, Some(f), Some(a)) = (std::mem::take(&mut e.has_autosave), &e.file, &self.autosave) {
+            a.remove(&f.path);
+        }
         e.name = String::new();
         e.file = Some(FileState::new(path, format, None, false));
         let name = self.unique_name(&name);

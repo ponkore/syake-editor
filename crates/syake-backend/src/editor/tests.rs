@@ -875,3 +875,148 @@ fn 消えたら少し待ってから知らせ_保存すれば作り直す() {
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "x\n");
     assert!(!mode_line(&mut e).contains("消えた"));
 }
+
+// ---------------------------------------------------------------------------
+// 自動保存（§5-14）
+// ---------------------------------------------------------------------------
+
+/// 自動保存をその場で書く設定で、ファイルを開く
+fn with_autosave(t: &Tmp, name: &str, text: &str) -> (Editor, PathBuf, PathBuf) {
+    let dir = t.path("autosave");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = t.path(name);
+    std::fs::write(&p, text).unwrap();
+    let mut e = ed("");
+    e.autosave = Some(crate::autosave::AutoSave::sync(dir.clone()));
+    open(&mut e, &p);
+    (e, p, dir)
+}
+
+fn autosaved(e: &Editor, p: &Path) -> Option<String> {
+    e.autosave.as_ref().unwrap().read(p).map(|r| r.text)
+}
+
+#[test]
+fn 編集が止まってから自動保存し_保存したら消す() {
+    let t = Tmp::new("as-idle");
+    let (mut e, p, _) = with_autosave(&t, "a.txt", "abc\n");
+    let t0 = std::time::Instant::now();
+    assert_eq!(e.autosave_tick(t0), None, "未保存の変更が無ければ何もしない");
+    typing(&mut e, 1, "x");
+    assert_eq!(e.autosave_tick(t0), Some(t0 + crate::autosave::IDLE));
+    assert_eq!(autosaved(&e, &p), None, "まだ書かない");
+    typing(&mut e, 1, "y");
+    let t1 = t0 + std::time::Duration::from_secs(1);
+    assert_eq!(e.autosave_tick(t1), Some(t1 + crate::autosave::IDLE), "編集が続けば延ばす");
+    assert_eq!(e.autosave_tick(t1 + crate::autosave::IDLE), None);
+    assert_eq!(autosaved(&e, &p).as_deref(), Some("xyabc\n"));
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "abc\n", "元のファイルは変えない");
+    save(&mut e);
+    e.autosave_tick(t1 + crate::autosave::IDLE * 2);
+    assert_eq!(autosaved(&e, &p), None, "保存したら消す");
+}
+
+#[test]
+fn 編集を続けても一定の回数で自動保存する() {
+    let t = Tmp::new("as-edits");
+    let (mut e, p, _) = with_autosave(&t, "a.txt", "");
+    let t0 = std::time::Instant::now();
+    for i in 0..crate::autosave::EDITS {
+        typing(&mut e, 1, "a");
+        e.autosave_tick(t0 + std::time::Duration::from_millis(i));
+    }
+    assert_eq!(autosaved(&e, &p).map(|s| s.len()), Some(crate::autosave::EDITS as usize));
+}
+
+#[test]
+fn 変更を戻したり閉じたりしたら自動保存を消す() {
+    let t = Tmp::new("as-undo");
+    let (mut e, p, _) = with_autosave(&t, "a.txt", "abc\n");
+    let t0 = std::time::Instant::now();
+    typing(&mut e, 1, "x");
+    e.autosave_tick(t0);
+    e.autosave_tick(t0 + crate::autosave::IDLE);
+    assert!(autosaved(&e, &p).is_some());
+    keys(&mut e, "C-/");
+    e.autosave_tick(t0 + crate::autosave::IDLE);
+    assert_eq!(autosaved(&e, &p), None, "undo で未保存の変更が無くなった");
+    typing(&mut e, 1, "z");
+    assert_eq!(e.autosave_all(), 1, "止めるときは待たずに書く");
+    assert_eq!(autosaved(&e, &p).as_deref(), Some("zabc\n"));
+    assert_eq!(e.autosave_all(), 0, "書いた版は書き直さない");
+    keys(&mut e, "C-x k RET y");
+    assert_eq!(autosaved(&e, &p), None, "変更を捨てて閉じた");
+}
+
+#[test]
+fn 開いたときに自動保存から復元するか尋ねる() {
+    let t = Tmp::new("as-recover");
+    let (mut e, p, dir) = with_autosave(&t, "a.txt", "one\ntwo\n");
+    keys(&mut e, "M->");
+    typing(&mut e, 1, "three\n");
+    e.autosave_all();
+    // バックエンドが落ちた。新しいバックエンドで開く
+    drop(e);
+    let mut e = ed("");
+    e.autosave = Some(crate::autosave::AutoSave::sync(dir.clone()));
+    e.project = Some(t.0.clone());
+    std::fs::create_dir_all(t.path(".git")).unwrap();
+    e.add_view(2, term(100, 6));
+    assert!(e.views[&2].echo.contains("自動保存が残っている: a.txt"), "{}", e.views[&2].echo);
+    open(&mut e, &p);
+    let l = echo_line(&mut e);
+    assert!(l.contains("a.txt の自動保存が残っている（") && l.contains("秒前）。復元する？"), "{l}");
+    keys(&mut e, "y");
+    assert_eq!(text(&e), "one\ntwo\nthree\n");
+    assert!(e.cur(1).buf.is_modified());
+    assert!(echo(&e).contains("自動保存から復元した"));
+    // 復元は 1 回の undo で戻せる
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "one\ntwo\n");
+    keys(&mut e, "C-M-/");
+    e.autosave_tick(std::time::Instant::now());
+    // 保存すれば消える
+    save(&mut e);
+    e.autosave_tick(std::time::Instant::now());
+    assert_eq!(autosaved(&e, &p), None);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "one\ntwo\nthree\n");
+}
+
+#[test]
+fn 復元しなければ自動保存は残し_ファイルが変わっていれば知らせる() {
+    let t = Tmp::new("as-decline");
+    let (mut e, p, dir) = with_autosave(&t, "a.txt", "one\n");
+    typing(&mut e, 1, "mine ");
+    e.autosave_all();
+    drop(e);
+    std::fs::write(&p, "theirs\n").unwrap();
+    let mut e = ed("");
+    e.autosave = Some(crate::autosave::AutoSave::sync(dir.clone()));
+    open(&mut e, &p);
+    assert!(echo_line(&mut e).contains("その後にファイルが変わっている"));
+    keys(&mut e, "n");
+    assert_eq!(text(&e), "theirs\n");
+    assert!(autosaved(&e, &p).is_some(), "残す");
+    // 中身が同じ自動保存は、尋ねずに消す
+    drop(e);
+    let mut e = ed("");
+    e.autosave = Some(crate::autosave::AutoSave::sync(dir));
+    std::fs::write(&p, "mine one\n").unwrap();
+    open(&mut e, &p);
+    assert!(e.views[&1].mini.is_none());
+    assert_eq!(autosaved(&e, &p), None);
+}
+
+#[test]
+fn 別の名前で保存したら元の自動保存を消す() {
+    let t = Tmp::new("as-write");
+    let (mut e, p, _) = with_autosave(&t, "a.txt", "abc\n");
+    typing(&mut e, 1, "x");
+    e.autosave_all();
+    assert!(autosaved(&e, &p).is_some());
+    let q = t.path("b.txt");
+    e.write_file(1, q.clone(), false);
+    assert_eq!(autosaved(&e, &p), None);
+    assert_eq!(autosaved(&e, &q), None, "保存したので、新しい名前でも残らない");
+    assert_eq!(std::fs::read_to_string(&q).unwrap(), "xabc\n");
+}

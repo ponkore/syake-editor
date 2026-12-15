@@ -3,7 +3,7 @@
 //! | 種類 | Unix（macOS を含む） | Windows |
 //! |---|---|---|
 //! | 実行時（ソケット、ロック、情報ファイル） | `$XDG_RUNTIME_DIR/syake`、無ければ `<一時フォルダ>/syake-<uid>` | `%LOCALAPPDATA%\syake\run` |
-//! | 状態（ログなど） | `$XDG_STATE_HOME/syake`、無ければ `~/.local/state/syake` | `%LOCALAPPDATA%\syake\state` |
+//! | 状態（ログ、自動保存など） | `$XDG_STATE_HOME/syake`、無ければ `~/.local/state/syake` | `%LOCALAPPDATA%\syake\state` |
 //!
 //! 環境変数 `SYAKE_RUNTIME_DIR` と `SYAKE_STATE_DIR` で差し替えられる（テストで、ふだんのバックエンドと
 //! 混ざらないようにするため）。Windows の名前付きパイプの名前も実行時のフォルダから決まるので、
@@ -29,6 +29,19 @@ pub fn state_dir() -> PathBuf {
 /// バックエンドのログのフォルダ（作らない）。
 pub fn log_dir() -> PathBuf {
     state_dir().join("logs")
+}
+
+/// 自動保存のフォルダ（作らない）。
+pub fn autosave_dir() -> PathBuf {
+    state_dir().join("autosave")
+}
+
+/// 自動保存のフォルダを用意する。Unix では 0700 にする（未保存の内容を本人だけが読めるように。§7-2）。
+pub fn ensure_autosave_dir() -> io::Result<PathBuf> {
+    imp::ensure_private(&state_dir(), false)?;
+    let d = autosave_dir();
+    imp::ensure_private(&d, false)?;
+    Ok(d)
 }
 
 /// 実行時のフォルダを用意する。Unix では、所有者が本人で、権限が 0700 でなければエラー
