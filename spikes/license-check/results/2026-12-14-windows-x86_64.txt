@@ -1,0 +1,100 @@
+== license-check スパイクの結果 ==
+OS: windows x86_64
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo: cargo 1.99.1 (5f94df478 2026-08-27)
+cargo deny: cargo-deny 0.22.3
+cargo about: cargo-about 0.9.3
+
+== 1. 依存の数（normal の依存。自分のクレートと path の依存も含む） ==
+  all                        349
+  x86_64-pc-windows-msvc     304
+  aarch64-apple-darwin       297
+  x86_64-unknown-linux-gnu   292
+  x86_64-unknown-freebsd     293
+
+== 2. cargo deny check（advisories、bans、licenses、sources） ==
+  advisories: exit=0 error=0 warning=0 17301 ms
+  => OK
+  bans: exit=0 error=0 warning=13 1313 ms
+    warning[duplicate]: found 2 duplicate entries for crate 'bitflags'
+    warning[duplicate]: found 2 duplicate entries for crate 'compact_str'
+    warning[duplicate]: found 2 duplicate entries for crate 'getrandom'
+    warning[duplicate]: found 4 duplicate entries for crate 'hashbrown'
+    warning[duplicate]: found 2 duplicate entries for crate 'indexmap'
+    warning[duplicate]: found 2 duplicate entries for crate 'lock_api'
+    warning[duplicate]: found 2 duplicate entries for crate 'parking_lot'
+    warning[duplicate]: found 2 duplicate entries for crate 'parking_lot_core'
+    warning[duplicate]: found 2 duplicate entries for crate 'rand_core'
+    warning[duplicate]: found 2 duplicate entries for crate 'syn'
+    warning[duplicate]: found 2 duplicate entries for crate 'unicode-width'
+    warning[duplicate]: found 2 duplicate entries for crate 'windows-link'
+    warning[duplicate]: found 2 duplicate entries for crate 'windows-sys'
+  => OK
+  licenses: exit=0 error=0 warning=0 1345 ms
+  => OK
+  sources: exit=0 error=0 warning=0 1716 ms
+  => OK
+
+== 3. ライセンスの内訳（cargo deny list。複数のライセンスを持つクレートは各行に数える） ==
+  Apache-2.0 (234)
+  Apache-2.0 WITH LLVM-exception (2)
+  BSD-2-Clause (1)
+  BSD-3-Clause (1)
+  BSL-1.0 (2)
+  BlueOak-1.0.0 (1)
+  CC0-1.0 (2)
+  ISC (2)
+  MIT (301)
+  MIT-0 (1)
+  MPL-2.0+ (3)
+  Unicode-3.0 (20)
+  Unlicense (11)
+  Zlib (8)
+  -- 注意して見るもの（OR の選択、例外、条件付きで通っているもの）
+    Apache-2.0 WITH LLVM-exception (2): linux-raw-sys@0.12.1, rustix@1.1.6
+    BSL-1.0 (2): ryu@1.0.23, xxhash-rust@0.8.21
+    BlueOak-1.0.0 (1): anymap3@1.1.0
+    MIT-0 (1): dunce@1.0.5
+    MPL-2.0+ (3): bitmaps@2.1.0, im-rc@15.1.0, sized-chunks@0.6.5
+    Unlicense (11): aho-corasick@1.1.5, byteorder@1.5.1, jiff@1.1.1, jiff-core@1.1.1, jiff-tzdb@1.0.0, jiff-tzdb-platform@1.0.0, memchr@2.8.4, same-file@1.0.6, termcolor@1.4.1, walkdir@2.5.1, winapi-util@
+
+== 4. 例外（deny.toml の exceptions） ==
+  { allow = ["BSL-1.0"], crate = "xxhash-rust" },
+
+== 5. 拒否されることの確認（LGPL の rug を依存に持つクレート） ==
+  exit=4（0 以外が期待どおり）
+    拒否: gmp-mpfr-sys v1.7.1
+    拒否: rug v1.30.0
+  => OK
+
+== 6. cargo about generate（第三者のライセンスの文書） ==
+  exit=0 39001 ms、228631 バイト、本文の節 134 個
+    | MIT License | 295 |
+    | Unicode License v3 | 20 |
+    | Apache License 2.0 | 5 |
+    | Mozilla Public License 2.0 | 3 |
+    | BSD 3-Clause "New" or "Revised" License | 2 |
+    | ISC License | 2 |
+    | zlib License | 2 |
+    | Boost Software License 1.0 | 1 |
+    | Creative Commons Zero v1.0 Universal | 1 |
+  => OK
+
+== 7. libghostty-vt の部品（third-party/ghostty-vt-objects.txt との照合） ==
+  C:\Users\me\Projects\EmbTerm\vendor\ghostty-vt\lib\ghostty-vt-static.lib（13001424 バイト）
+    OK [single]: 部品は一覧と同じ（12 個、メンバー 12 個）
+      .zig-cache\o\52185bc20c66c7d69ce2793b1aeb4526\base64.obj
+      .zig-cache\o\2c3ad08815ab7f6689dd4263943bd85e\codepoint_width.obj
+      .zig-cache\o\0350f3d47f5a2efd9bd598ab132545da\index_of.obj
+      .zig-cache\o\3c9d1c61efb694cb8b148eb6122ae9a9\vt.obj
+      .zig-cache\o\400450c1fa177cc35380cc367efac8f2\wuffs-v0.4.obj
+      .zig-cache\o\a8e1be9feb07c9a3467e7b19073945f0\ghostty-vt-static_zcu.obj
+      C:\Projects\EmbTerm\vendor\zig-cache\o\d6847dfe062d4b144c1b36b695808db4\compiler_rt.obj
+      .zig-cache\o\23724392cfc82cd9f699cd9f514dc94a\simdutf.obj
+      .zig-cache\o\97c814b38966df802448a9875adc917e\abort.obj
+      .zig-cache\o\2bccf21a7b88695c150137ec6fe6e40a\per_target.obj
+      .zig-cache\o\e5796f2f59a71f0e8712076b56042d3b\targets.obj
+      .zig-cache\o\3f6c03481cb7b50437c4c25c4c8cfa49\highway_zcu.obj
+  => OK
+
+== まとめ: 7/7 OK ==

@@ -1,0 +1,79 @@
+# term-adapter スパイクの結果
+日付（UTC）: 2026-12-14
+OS: macos / aarch64
+アダプタ: rex（rex 1.0.1）
+
+== 1. 検出 ==
+  TERM_PROGRAM = rex
+  TERM_PROGRAM_VERSION = 1.0.1
+  WEZTERM_PANE = (なし)
+  TMUX_PANE = (なし)
+  REX_BLOCK = block:01a27426-eab8-7b89-99b2-9c36c0d6663b
+  WEZTERM_UNIX_SOCKET = (なし)
+  WEZTERM_EXECUTABLE = (なし)
+  TMUX = (なし)
+  候補 1: Rex pane=block:01a27426-eab8-7b89-99b2-9c36c0d6663b（TERM_PROGRAM と REX_BLOCK から（内側））
+  採用: rex
+  機能: Caps { can_split: true, can_send_text: true, can_paste: true, can_read_output: true, can_focus: true, can_list_panes: true }
+  自分のペイン: block:01a27426-eab8-7b89-99b2-9c36c0d6663b
+
+== 2. ペインの一覧 ==
+[○] 一覧に自分のペインがある（1 個のペイン）
+    block:01a27426-eab8-7b89-99b2-9c36c0d6663b（自分） active=None size=None title="" label=shell window=window:01a27426-eac9-77ac-80ae-db94dcb1927d
+
+== 3. 分割して受け手（probe）を起動 ==
+[○] 分割: 新しいペイン block:01a27426-eb43-7284-b064-071d0d7c8fb9（47.3 ms）
+[○] probe の起動を get-text で確認（分割から 113.5 ms）
+    分割後のアクティブ: 自分=None probe=None（focus=false で分割）
+[○] タイトル（OSC 0/2）で probe のペインを探せる: ["block:01a27426-eb43-7284-b064-071d0d7c8fb9"]
+    probe: size=None cwd=None label=shell window=window:01a27426-eac9-77ac-80ae-db94dcb1927d
+
+== 4. 読み取り（get-text） ==
+[○] 画面に「GT-ASCII: hello world」がある
+[○] 画面に「GT-JA: 日本語のテキスト」がある
+[○] 画面に「GT-AMB: ─│○※」がある
+[○] 画面に「GT-EMOJI: 🍣🍺」がある
+[○] 画面に「GT-COLOR: red bold-green」がある
+    折り返し（310 文字の行）: 1 行に繋いで返す
+[○] スクロールバックを含めて読める: SB 行 500/500（507 行、12456 B、34.9 ms）
+
+== 5. 送信（send-text） ==
+  形式: [判定] 名前  送ったバイト数  コマンドの時間  到着までの時間  比較
+[○] raw-ascii           6 B    32.0 ms    32.0 ms  一致
+[○] raw-ja             32 B    38.3 ms    38.3 ms  一致
+[○] raw-ctrl            6 B    63.4 ms    63.5 ms  一致
+[○] paste-1line        20 B    92.3 ms    92.3 ms  一致
+[○] paste-ml           18 B    86.0 ms    86.0 ms  一致
+[○] paste-crlf          6 B    77.1 ms    77.1 ms  一致
+[○] paste-tab          14 B    77.4 ms    77.4 ms  一致
+[○] policy-agent       42 B   211.5 ms   211.5 ms  一致
+[○] policy-sqlplus     21 B   213.8 ms   213.9 ms  一致
+[○] paste-64KiB     65598 B    74.7 ms    79.7 ms  一致
+[○] raw-64KiB       65598 B    33.9 ms    39.0 ms  一致
+[—] paste-inject  19 B  到着 76.2 ms  終了マーカー 2 個: 内側のマーカーがそのまま届く（端末は取り除かない。送る側で取り除く必要がある）
+    受信: \e[200~safe\e[201~INJECTED\r\e[201~
+[○] policy-shell(inject を除去)     13 B   112.2 ms   112.3 ms  一致
+  （probe がブラケットペーストを無効にした。画面で確認: 93.1 ms）
+[○] paste-mode-off      3 B    65.5 ms    65.6 ms  一致
+  （probe がブラケットペーストを有効に戻した。画面で確認: 87.7 ms）
+[○] paste-mode-on       1 B    63.7 ms    63.8 ms  一致
+
+== 6. フォーカス ==
+[○] probe にフォーカス（35.8 ms）: 結果=None 一覧の active=None
+[○] 自分に戻す（26.9 ms）: 結果=None 一覧の active=None
+
+== 7. 呼び出しの時間（各 10 回） ==
+  get-text(screen)       n=10  中央値   33.3 ms  p90   37.3 ms  最大   37.8 ms
+  list                   n=10  中央値   37.8 ms  p90   40.2 ms  最大   41.9 ms
+  list(title)            n=20  中央値   33.6 ms  p90   36.7 ms  最大   39.3 ms
+  send(raw)              n=10  中央値   32.4 ms  p90   34.6 ms  最大   35.6 ms
+  size                   n=10  中央値   32.7 ms  p90   35.3 ms  最大   35.6 ms
+  send→到着                n=10  中央値   32.4 ms  p90   34.6 ms  最大   35.6 ms
+
+== 8. 後始末と、無くなったペインへの送信 ==
+[○] probe のペインを閉じる: None
+[○] 一覧から消えた: Ok(true)
+[○] 無くなったペインへの送信はエラー（27.0 ms）: send(raw) が失敗（終了コード 3）: Error: block target "block:01a27426-eb43-7284-b064-071d0d7c8fb9" not found
+
+== まとめ: ○ 29 / × 0 ==
+（scratchpad で実行）

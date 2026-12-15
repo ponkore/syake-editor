@@ -1,0 +1,14 @@
+# libghostty-vt 1.0.0 の静的ライブラリに入っているオブジェクト（拡張子を除いた名前）。
+# third-party/manual.md の表と対応する。macOS は .o、Windows は .obj。
+abort
+base64
+codepoint_width
+compiler_rt
+ghostty-vt-static_zcu
+highway_zcu
+index_of
+per_target
+simdutf
+targets
+vt
+wuffs-v0.4

@@ -1,0 +1,81 @@
+# term-adapter スパイクの結果
+日付（UTC）: 2026-12-14
+OS: macos / aarch64
+アダプタ: tmux（tmux 3.8a）
+
+== 1. 検出 ==
+  TERM_PROGRAM = tmux
+  TERM_PROGRAM_VERSION = 3.8a
+  WEZTERM_PANE = (なし)
+  TMUX_PANE = %0
+  REX_BLOCK = block:01a25d88-1227-7a3d-9ee6-e7912f869bc4
+  WEZTERM_UNIX_SOCKET = (なし)
+  WEZTERM_EXECUTABLE = (なし)
+  TMUX = (あり)
+  候補 1: Tmux pane=%0（TERM_PROGRAM と TMUX_PANE から（内側））
+  候補 2: Rex pane=block:01a25d88-1227-7a3d-9ee6-e7912f869bc4（REX_BLOCK から）
+  採用: tmux
+  機能: Caps { can_split: true, can_send_text: true, can_paste: true, can_read_output: true, can_focus: true, can_list_panes: true }
+  自分のペイン: %0
+
+== 2. ペインの一覧 ==
+[○] 一覧に自分のペインがある（1 個のペイン）
+    %0（自分） active=Some(true) size=Some((200, 50)) title="mac.local" window=spike:0 command=zsh
+
+== 3. 分割して受け手（probe）を起動 ==
+[○] 分割: 新しいペイン %1（12.7 ms）
+[○] probe の起動を get-text で確認（分割から 59.2 ms）
+    分割後のアクティブ: 自分=Some(true) probe=Some(false)（focus=false で分割）
+[○] タイトル（OSC 0/2）で probe のペインを探せる: ["%1"]
+    probe: size=Some((80, 50)) cwd=Some("/Users/me/Projects/syake-editor/spikes/term-adapter") window=spike:0 command=probe
+
+== 4. 読み取り（get-text） ==
+[○] 画面に「GT-ASCII: hello world」がある
+[○] 画面に「GT-JA: 日本語のテキスト」がある
+[○] 画面に「GT-AMB: ─│○※」がある
+[○] 画面に「GT-EMOJI: 🍣🍺」がある
+[○] 画面に「GT-COLOR: red bold-green」がある
+    折り返し（310 文字の行）: 1 行に繋いで返す
+[○] スクロールバックを含めて読める: SB 行 500/500（508 行、12458 B、9.7 ms）
+
+== 5. 送信（send-text） ==
+  形式: [判定] 名前  送ったバイト数  コマンドの時間  到着までの時間  比較
+[○] raw-ascii           6 B     6.8 ms     6.8 ms  一致
+[○] raw-ja             32 B    13.6 ms    13.6 ms  一致
+[○] raw-ctrl            6 B    25.9 ms    25.9 ms  一致
+    補足: 制御文字を含むので send-keys -l で送った
+[○] paste-1line        20 B     6.4 ms     6.4 ms  一致
+[○] paste-ml           18 B    11.4 ms    11.4 ms  一致
+[○] paste-crlf          6 B    27.4 ms    27.5 ms  一致
+[○] paste-tab          14 B    26.7 ms    26.7 ms  一致
+[○] policy-agent       42 B   163.8 ms   163.8 ms  一致
+[○] policy-sqlplus     21 B   173.5 ms   173.5 ms  一致
+[○] paste-64KiB     65598 B    26.0 ms    38.2 ms  一致
+[○] raw-64KiB       65598 B    34.7 ms    43.8 ms  一致
+[—] paste-inject  19 B  到着 25.1 ms  終了マーカー 1 個: 内側のマーカーは端末が取り除いた（または変えた）
+    受信: \e[200~safe^[[201~INJECTED\r\e[201~
+[○] policy-shell(inject を除去)     13 B    34.6 ms    34.7 ms  一致
+  （probe がブラケットペーストを無効にした。画面で確認: 20.1 ms）
+[○] paste-mode-off      3 B     9.3 ms     9.3 ms  一致
+    補足: 制御文字を含むので send-keys -l で送った
+  （probe がブラケットペーストを有効に戻した。画面で確認: 19.7 ms）
+[○] paste-mode-on       1 B     7.2 ms     7.2 ms  一致
+    補足: 制御文字を含むので send-keys -l で送った
+
+== 6. フォーカス ==
+[○] probe にフォーカス（30.3 ms）: 結果=None 一覧の active=Some(true)
+[○] 自分に戻す（11.6 ms）: 結果=None 一覧の active=Some(true)
+
+== 7. 呼び出しの時間（各 10 回） ==
+  get-text(screen)       n=10  中央値   13.4 ms  p90   16.6 ms  最大   19.7 ms
+  list                   n=10  中央値   20.8 ms  p90   28.1 ms  最大   38.1 ms
+  send(raw)              n=10  中央値    9.4 ms  p90    9.8 ms  最大   10.5 ms
+  send→到着                n=10  中央値    9.4 ms  p90    9.8 ms  最大   10.5 ms
+
+== 8. 後始末と、無くなったペインへの送信 ==
+[○] probe のペインを閉じる: None
+[○] 一覧から消えた: Ok(true)
+[○] 無くなったペインへの送信はエラー（19.6 ms）: send(raw) が失敗（終了コード 1）: can't find pane: %1
+
+== まとめ: ○ 29 / × 0 ==
+（scratchpad で実行）

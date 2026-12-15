@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = [".", "crates/et-pty", "crates/et-vt"]
+
+[package]
+name = "comint-pty"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Spike: comint-style shell on PTY (ConPTY) + libghostty-vt"
+
+[dependencies]
+et-pty = { path = "crates/et-pty" }
+et-vt = { path = "crates/et-vt" }
+
+[profile.release]
+codegen-units = 1

@@ -1,0 +1,16 @@
+# ビルド成果物とダウンロードした道具
+target/
+.tools/
+
+# スパイクの作業用データ（計測のたびに作る）
+/spikes/editor-baseline/data/
+
+# 手元にだけ置く過去の文書と生の結果
+_bk/
+
+# OS とエディタ
+.DS_Store
+Thumbs.db
+*~
+\#*\#
+.\#*

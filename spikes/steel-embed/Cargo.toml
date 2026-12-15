@@ -1,0 +1,16 @@
+[package]
+name = "steel-embed"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Spike: embedding Steel (Scheme) as the extension language of syake-editor"
+
+[dependencies]
+# sync feature は有効にしない（Engine はワーカースレッドの中で生成し、そこから動かさない）
+steel-core = "=0.8.3"
+crop = "=0.4.3"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

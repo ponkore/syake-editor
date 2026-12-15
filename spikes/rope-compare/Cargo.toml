@@ -1,0 +1,22 @@
+[package]
+name = "rope-compare"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Spike: compare ropey and crop as the text storage for syake-editor"
+
+[dependencies]
+# 行区切りは LF のみ（unicode_lines / cr_lines を無効化）。
+# 改行コード（CRLF など）はファイルの読み書き時に変換する前提のため。
+ropey = { version = "=1.6.1", default-features = false, features = ["simd"] }
+# UTF-16 の位置変換（LSP 用）を使うため utf16-metric を有効化。
+crop = { version = "=0.4.3", features = ["utf16-metric"] }
+mimalloc = { version = "0.1.52", optional = true }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[features]
+mimalloc = ["dep:mimalloc"]

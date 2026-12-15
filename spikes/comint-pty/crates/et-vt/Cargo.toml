@@ -1,0 +1,23 @@
+[package]
+name = "et-vt"
+description = "libghostty-vt の FFI（使う範囲だけ手書き）と安全なラッパ"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+links = "ghostty-vt"
+
+[dependencies]
+
+# PNG のデコード（Kitty graphics）: Windows は WIC、macOS は ImageIO（T-127）
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+]

@@ -1,0 +1,82 @@
+# term-adapter スパイクの結果
+日付（UTC）: 2026-12-14
+OS: macos / aarch64
+アダプタ: wezterm（wezterm 20260917-114457-b09b56c2）
+
+== 1. 検出 ==
+  TERM_PROGRAM = WezTerm
+  TERM_PROGRAM_VERSION = 20260917-114457-b09b56c2
+  WEZTERM_PANE = 1
+  TMUX_PANE = (なし)
+  REX_BLOCK = block:01a25d88-1227-7a3d-9ee6-e7912f869bc4
+  WEZTERM_UNIX_SOCKET = (あり)
+  WEZTERM_EXECUTABLE = (あり)
+  TMUX = (なし)
+  候補 1: WezTerm pane=1（TERM_PROGRAM と WEZTERM_PANE から（内側））
+  候補 2: Rex pane=block:01a25d88-1227-7a3d-9ee6-e7912f869bc4（REX_BLOCK から）
+  採用: wezterm
+  機能: Caps { can_split: true, can_send_text: true, can_paste: true, can_read_output: true, can_focus: true, can_list_panes: true }
+  自分のペイン: 1
+
+== 2. ペインの一覧 ==
+[○] 一覧に自分のペインがある（2 個のペイン）
+    0 active=Some(true) size=Some((80, 24)) title="me@mac: ~" window=0 tab=0 workspace=default tty=/dev/ttys005
+    1（自分） active=Some(true) size=Some((80, 24)) title="bash" window=0 tab=1 workspace=default tty=/dev/ttys006
+
+== 3. 分割して受け手（probe）を起動 ==
+[○] 分割: 新しいペイン 2（42.1 ms）
+    補足: split-pane の後は新しいペインがアクティブになる。activate-pane で元のペインに戻した
+[○] probe の起動を get-text で確認（分割から 55.1 ms）
+    分割後のアクティブ: 自分=Some(true) probe=Some(false)（focus=false で分割）
+[○] タイトル（OSC 0/2）で probe のペインを探せる: ["2"]
+    probe: size=Some((32, 24)) cwd=Some("file:///Users/me/Projects/syake-editor/spikes/term-adapter/") window=0 tab=1 workspace=default tty=/dev/ttys007
+
+== 4. 読み取り（get-text） ==
+[○] 画面に「GT-ASCII: hello world」がある
+[○] 画面に「GT-JA: 日本語のテキスト」がある
+[○] 画面に「GT-AMB: ─│○※」がある
+[○] 画面に「GT-EMOJI: 🍣🍺」がある
+[○] 画面に「GT-COLOR: red bold-green」がある
+    折り返し（310 文字の行）: 画面の行ごとに分けて返す（10 行。繋げば元に戻る）
+[○] スクロールバックを含めて読める: SB 行 500/500（517 行、12467 B、15.7 ms）
+
+== 5. 送信（send-text） ==
+  形式: [判定] 名前  送ったバイト数  コマンドの時間  到着までの時間  比較
+[○] raw-ascii           6 B    13.0 ms    13.0 ms  一致
+[○] raw-ja             32 B    13.3 ms    13.3 ms  一致
+[○] raw-ctrl            6 B    15.5 ms    15.5 ms  一致
+[○] paste-1line        20 B    18.3 ms    18.3 ms  一致
+[○] paste-ml           18 B    43.0 ms    43.1 ms  一致
+[○] paste-crlf          6 B    30.1 ms    30.1 ms  一致
+[○] paste-tab          14 B    28.6 ms    28.7 ms  一致
+[○] policy-agent       42 B   165.2 ms   165.2 ms  一致
+[○] policy-sqlplus     21 B   167.0 ms   167.0 ms  一致
+[○] paste-64KiB     65598 B    33.5 ms    41.6 ms  一致
+[○] raw-64KiB       65598 B    41.8 ms    41.8 ms  一致
+[—] paste-inject  19 B  到着 32.7 ms  終了マーカー 1 個: 内側のマーカーは端末が取り除いた（または変えた）
+    受信: \e[200~safeINJECTED\r\e[201~
+[○] policy-shell(inject を除去)     13 B    43.0 ms    43.0 ms  一致
+  （probe がブラケットペーストを無効にした。画面で確認: 11.0 ms）
+[○] paste-mode-off      3 B    10.5 ms    10.5 ms  改行の形だけ違う（期待 LF=1 CR=0 CRLF=0 / 受信 LF=0 CR=1 CRLF=0）
+    期待: x\ny
+    受信: x\ry
+  （probe がブラケットペーストを有効に戻した。画面で確認: 19.9 ms）
+[○] paste-mode-on       1 B    15.9 ms    15.9 ms  一致
+
+== 6. フォーカス ==
+[○] probe にフォーカス（21.4 ms）: 結果=None 一覧の active=Some(true)
+[○] 自分に戻す（17.3 ms）: 結果=None 一覧の active=Some(true)
+
+== 7. 呼び出しの時間（各 10 回） ==
+  get-text(screen)       n=10  中央値   17.5 ms  p90   18.2 ms  最大   18.9 ms
+  list                   n=10  中央値   24.7 ms  p90   35.7 ms  最大   41.8 ms
+  send(raw)              n=10  中央値   15.6 ms  p90   17.6 ms  最大   17.7 ms
+  send→到着                n=10  中央値   15.6 ms  p90   17.6 ms  最大   17.7 ms
+
+== 8. 後始末と、無くなったペインへの送信 ==
+[○] probe のペインを閉じる: None
+[○] 一覧から消えた: Ok(true)
+[○] 無くなったペインへの送信はエラー（16.5 ms）: send(raw) が失敗（終了コード 1）: 19:43:48.256  ERROR  wezterm > unexpected response Ok(ErrorResponse(ErrorResponse { reason: "Error: no such pane 2" })); terminating
+
+== まとめ: ○ 29 / × 0 ==
+（scratchpad で実行）

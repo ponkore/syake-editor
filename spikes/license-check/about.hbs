@@ -1,0 +1,25 @@
+# 第三者のライセンス（Cargo の依存）
+
+syake-editor は次のクレートを含みます。ライセンスごとに、使っているクレートと本文を載せます。
+
+## 概要
+
+| ライセンス | クレートの数 |
+|---|---|
+{{#each overview}}
+| {{{name}}} | {{count}} |
+{{/each}}
+
+{{#each licenses}}
+## {{{name}}}（{{id}}）
+
+使っているクレート:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}}（{{crate.repository}}）{{/if}}
+{{/each}}
+
+```text
+{{{text}}}
+```
+
+{{/each}}

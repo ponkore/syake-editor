@@ -1,0 +1,81 @@
+# term-adapter スパイクの結果
+日付（UTC）: 2026-12-14
+OS: windows / x86_64
+アダプタ: wezterm（wezterm 20261213-151505-e404ea20）
+
+== 1. 検出 ==
+  TERM_PROGRAM = WezTerm
+  TERM_PROGRAM_VERSION = 20261213-151505-e404ea20
+  WEZTERM_PANE = 1
+  TMUX_PANE = (なし)
+  REX_BLOCK = (なし)
+  WEZTERM_UNIX_SOCKET = (あり)
+  WEZTERM_EXECUTABLE = (あり)
+  TMUX = (なし)
+  候補 1: WezTerm pane=1（TERM_PROGRAM と WEZTERM_PANE から（内側））
+  採用: wezterm
+  機能: Caps { can_split: true, can_send_text: true, can_paste: true, can_read_output: true, can_focus: true, can_list_panes: true }
+  自分のペイン: 1
+
+== 2. ペインの一覧 ==
+[○] 一覧に自分のペインがある（2 個のペイン）
+    0 active=Some(false) size=Some((152, 36)) title="Yazi: spikes" window=0 tab=0 workspace=default tty=-
+    1（自分） active=Some(true) size=Some((152, 36)) title="" window=0 tab=0 workspace=default tty=-
+
+== 3. 分割して受け手（probe）を起動 ==
+[○] 分割: 新しいペイン 2（236.1 ms）
+    補足: split-pane の後は新しいペインがアクティブになる。activate-pane で元のペインに戻した
+[○] probe の起動を get-text で確認（分割から 267.7 ms）
+    分割後のアクティブ: 自分=Some(true) probe=Some(false)（focus=false で分割）
+[○] タイトル（OSC 0/2）で probe のペインを探せる: ["2"]
+    probe: size=Some((60, 36)) cwd=Some("file:///C:/Users/me/Projects/syake-editor/spikes/term-adapter/") window=0 tab=0 workspace=default tty=-
+
+== 4. 読み取り（get-text） ==
+[○] 画面に「GT-ASCII: hello world」がある
+[○] 画面に「GT-JA: 日本語のテキスト」がある
+[○] 画面に「GT-AMB: ─│○※」がある
+[○] 画面に「GT-EMOJI: 🍣🍺」がある
+[○] 画面に「GT-COLOR: red bold-green」がある
+    折り返し（310 文字の行）: 画面の行ごとに分けて返す（6 行。繋げば元に戻る）
+[○] スクロールバックを含めて読める: SB 行 500/500（513 行、12463 B、34.7 ms）
+
+== 5. 送信（send-text） ==
+  形式: [判定] 名前  送ったバイト数  コマンドの時間  到着までの時間  比較
+[○] raw-ascii           6 B    29.2 ms    29.3 ms  一致
+[○] raw-ja             32 B    38.0 ms    38.1 ms  一致
+[○] raw-ctrl            6 B    28.2 ms    28.4 ms  一致
+[○] paste-1line        20 B    37.9 ms    38.0 ms  一致
+[○] paste-ml           18 B    35.9 ms    36.0 ms  一致
+[○] paste-crlf          6 B    36.1 ms    36.3 ms  一致
+[○] paste-tab          14 B    29.0 ms    29.2 ms  一致
+[○] policy-agent       42 B   167.9 ms   168.1 ms  一致
+[○] policy-sqlplus     21 B   187.4 ms   187.6 ms  一致
+[○] paste-64KiB     65598 B    37.1 ms    97.2 ms  一致
+[○] raw-64KiB       65598 B    79.9 ms    83.0 ms  一致
+[—] paste-inject  19 B  到着 37.5 ms  終了マーカー 1 個: 内側のマーカーは端末が取り除いた（または変えた）
+    受信: \e[200~safeINJECTED\r\e[201~
+[○] policy-shell(inject を除去)     13 B    63.9 ms    64.1 ms  一致
+  （probe がブラケットペーストを無効にした。画面で確認: 28.4 ms）
+[○] paste-mode-off      3 B    37.7 ms    37.8 ms  改行の形だけ違う（期待 LF=1 CR=0 CRLF=0 / 受信 LF=0 CR=0 CRLF=1）
+    期待: x\ny
+    受信: x\r\ny
+  （probe がブラケットペーストを有効に戻した。画面で確認: 28.6 ms）
+[○] paste-mode-on       1 B    35.1 ms    35.3 ms  一致
+
+== 6. フォーカス ==
+[○] probe にフォーカス（29.5 ms）: 結果=None 一覧の active=Some(true)
+[○] 自分に戻す（28.1 ms）: 結果=None 一覧の active=Some(true)
+
+== 7. 呼び出しの時間（各 10 回） ==
+  get-text(screen)       n=10  中央値   27.0 ms  p90   27.6 ms  最大   27.7 ms
+  list                   n=10  中央値   41.9 ms  p90   50.4 ms  最大   54.0 ms
+  send(raw)              n=10  中央値   27.4 ms  p90   29.2 ms  最大   36.2 ms
+  send→到着                n=10  中央値   27.5 ms  p90   29.3 ms  最大   36.3 ms
+
+== 8. 後始末と、無くなったペインへの送信 ==
+[○] probe のペインを閉じる: None
+[○] 一覧から消えた: Ok(true)
+[○] 無くなったペインへの送信はエラー（38.4 ms）: send(raw) が失敗（終了コード 1）: 19:50:10.453  ERROR  wezterm > unexpected response Ok(ErrorResponse(ErrorResponse { reason: "Error: no such pane 2" })); terminating
+
+== まとめ: ○ 29 / × 0 ==
+結果を term-adapter-result-wezterm.txt に保存しました

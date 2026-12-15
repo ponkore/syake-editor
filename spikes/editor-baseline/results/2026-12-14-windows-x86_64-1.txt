@@ -1,0 +1,85 @@
+== editor-baseline スパイクの結果 ==
+OS: windows x86_64
+端末: 疑似端末 120x40、ConPTY、TERM なし
+ファイル: small.rs 69 行、big.rs 9989 行（Rust）
+回数: 起動は各 10 回（その前に 1 回、捨てる回）、キー入力 100 回、ページ送り 20 回、末尾への移動 5 回
+
+== 0. エディタ ==
+  vim: VIM - Vi IMproved 9.2 (2026 Feb 14, compiled Dec  7 2026 03:02:37)（C:\Users\me\scoop\shims\vim.exe、実行ファイル 0.1 MiB）
+  neovim: （--version に失敗: %1 は有効な Win32 アプリケーションではありません。 (os error 193)）（C:\Users\me\Projects\syake-editor\spikes\editor-baseline\.tools/nvim-macos-arm64/bin/nvim、実行ファイル 7.5 MiB）
+  helix: helix 25.07.1 (a05c151b)（C:\Users\me\scoop\shims\hx.exe、実行ファイル 0.1 MiB）
+  syake 骨格（バックエンド無し）: client-backend スパイク（C:\Users\me\Projects\syake-editor\spikes\editor-baseline\../client-backend/target/release\syake-spike.exe、実行ファイル 1.4 MiB）
+  syake 骨格（バックエンド有り）: client-backend スパイク（C:\Users\me\Projects\syake-editor\spikes\editor-baseline\../client-backend/target/release\syake-spike.exe、実行ファイル 1.4 MiB）
+  起動の引数: vim と neovim は --clean -n、helix は -c 空の設定（rust-analyzer を PATH から外す）
+
+== 1. 起動（ミリ秒。中央値 [最小〜最大]。起動の開始から） ==
+  最初の出力 / 本文が見えた / ハイライトされた（3 色以上）/ 出力が 300 ms 止まった、とメモリ（最後の回、1 秒待ってから）
+  small vim                              最初 14.5 [12.5〜22.5] / 本文 103 [85.6〜166] / ハイライト 103 [85.6〜166] / 静止 118 [102〜198]
+        メモリ 37.2 MiB（vim.exe 8.3 MiB ＋ vim.exe 28.9 MiB）
+  small neovim                           最初 — / 本文 — / ハイライト — / 静止 —（失敗 11）
+        メモリ —
+  small helix                            最初 15.9 [13.5〜17.3] / 本文 228 [212〜242] / ハイライト 228 [212〜242] / 静止 228 [212〜242]
+        メモリ 28.2 MiB（hx.exe 8.4 MiB ＋ hx.exe 19.8 MiB）
+  small syake 骨格（バックエンド無し）               最初 20.7 [17.6〜21.9] / 本文 70.2 [66.1〜82.9] / ハイライト — / 静止 70.2 [66.1〜82.9]
+        メモリ 15.4 MiB（syake-spike.exe 7.4 MiB ＋ syake-spike.exe 8.0 MiB）
+  small syake 骨格（バックエンド有り）               最初 18.8 [14.6〜26.0] / 本文 40.2 [24.7〜41.6] / ハイライト — / 静止 40.4 [24.7〜52.8]
+        メモリ 15.4 MiB（syake-spike.exe 7.4 MiB ＋ syake-spike.exe 8.1 MiB）
+
+  big   vim                              最初 19.5 [14.5〜24.5] / 本文 133 [116〜184] / ハイライト 133 [116〜184] / 静止 164 [133〜230]
+        メモリ 37.8 MiB（vim.exe 8.3 MiB ＋ vim.exe 29.5 MiB）
+  big   neovim                           最初 — / 本文 — / ハイライト — / 静止 —（失敗 11）
+        メモリ —
+  big   helix                            最初 16.0 [12.8〜24.1] / 本文 384 [354〜443] / ハイライト 384 [354〜443] / 静止 384 [354〜443]
+        メモリ 44.2 MiB（hx.exe 8.4 MiB ＋ hx.exe 35.8 MiB）
+  big   syake 骨格（バックエンド無し）               最初 22.0 [13.8〜28.4] / 本文 78.9 [56.3〜97.3] / ハイライト — / 静止 78.9 [56.3〜113]
+        メモリ 16.0 MiB（syake-spike.exe 7.4 MiB ＋ syake-spike.exe 8.6 MiB）
+  big   syake 骨格（バックエンド有り）               最初 20.7 [14.7〜26.9] / 本文 40.1 [25.5〜54.4] / ハイライト — / 静止 40.1 [25.5〜54.4]
+        メモリ 16.0 MiB（syake-spike.exe 7.4 MiB ＋ syake-spike.exe 8.6 MiB）
+
+== 2. 操作（big.rs。ミリ秒。送ってから） ==
+  キー入力: 1 行目の下に行を開いて z を 100 回。最初の出力 / 画面に出た / 出力が 30 ms 止まった
+  ページ送り: 先頭から 20 回（vim、neovim、helix は C-f、syake は C-v）。画面が変わった / 出力が 50 ms 止まった
+  末尾への移動: 5 回（vim と neovim は G、helix は ge、syake は M->）。末尾が見えた / ハイライト / 出力が 100 ms 止まった
+  キー入力（small.rs。ファイルの大きさの影響を見る）
+    vim          画面 中央 15.6 / p95 16.3 / 最大 16.5
+    neovim: 失敗
+    helix        画面 中央 1.89 / p95 2.75 / 最大 15.8
+    syake 骨格     画面 中央 0.52 / p95 0.93 / 最大 1.20
+  vim
+    キー入力   最初 中央 0.63 / p95 1.05 / 最大 1.28
+               画面 中央 15.5 / p95 16.1 / 最大 16.5
+               静止 中央 15.5 / p95 16.1 / 最大 16.5
+    ページ送り 画面 中央 15.7 / p95 16.1 / 最大 16.2
+               静止 中央 31.4 / p95 32.0 / 最大 32.4
+    末尾へ     画面 中央 31.3 / p95 32.1 / 最大 32.1
+               ハイライト 中央 31.3 / p95 32.1 / 最大 32.1
+               静止 中央 31.3 / p95 32.1 / 最大 32.1
+    メモリ（操作の後） 38.2 MiB（vim.exe 8.3 MiB ＋ vim.exe 29.9 MiB）
+  neovim: 失敗
+  helix
+    キー入力   最初 中央 82.5 / p95 89.5 / 最大 95.0
+               画面 中央 82.5 / p95 89.5 / 最大 95.0
+               静止 中央 94.3 / p95 110 / 最大 111
+    ページ送り 画面 中央 1.70 / p95 3.10 / 最大 3.63
+               静止 中央 15.6 / p95 16.4 / 最大 16.8
+    末尾へ     画面 中央 15.2 / p95 16.6 / 最大 16.6
+               ハイライト 中央 15.2 / p95 16.6 / 最大 16.6
+               静止 中央 31.9 / p95 32.9 / 最大 32.9
+    メモリ（操作の後） 49.2 MiB（hx.exe 8.3 MiB ＋ hx.exe 40.9 MiB）
+  syake 骨格
+    キー入力   最初 中央 0.59 / p95 1.02 / 最大 1.24
+               画面 中央 0.59 / p95 1.02 / 最大 1.24
+               静止 中央 0.59 / p95 1.02 / 最大 1.24
+    ページ送り 画面 中央 1.04 / p95 1.66 / 最大 1.74
+               静止 中央 15.5 / p95 16.1 / 最大 16.2
+    末尾へ     画面 中央 15.5 / p95 16.4 / 最大 16.4
+               ハイライト —
+               静止 中央 15.5 / p95 16.4 / 最大 16.4
+    メモリ（操作の後） 15.9 MiB（syake-spike.exe 7.5 MiB ＋ syake-spike.exe 8.4 MiB）
+
+== 3. 端末への問い合わせ（起動から終了までに送ってきたもの。測定の側で答えた） ==
+  vim: カーソル位置（CSI 6 n）、画素での大きさ（CSI 14 t）
+  helix: カーソル位置（CSI 6 n）
+  syake 骨格（バックエンド無し）: カーソル位置（CSI 6 n）
+  syake 骨格（バックエンド有り）: カーソル位置（CSI 6 n）
+

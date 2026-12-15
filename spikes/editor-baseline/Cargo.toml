@@ -1,0 +1,28 @@
+[package]
+name = "editor-baseline"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Spike: baseline measurements of vim / neovim / helix (and the syake skeleton)"
+
+[dependencies]
+# 測定用の道具だけが使う（エディタ本体の依存ではない）
+portable-pty = "0.9"
+vt100 = "0.18"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+# ts-bench（tree-sitter の差分の再解析とハイライトの問い合わせの時間）だけが使う
+tree-sitter = { version = "0.27", optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
+streaming-iterator = { version = "0.1", optional = true }
+
+[features]
+default = ["ts-bench"]
+ts-bench = ["dep:tree-sitter", "dep:tree-sitter-rust", "dep:streaming-iterator"]
+
+[[bin]]
+name = "ts-bench"
+required-features = ["ts-bench"]
+
+[profile.release]
+debug = false

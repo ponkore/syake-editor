@@ -1,0 +1,16 @@
+# 改行は LF にそろえる（macOS と Windows でフォルダを共有するため）
+* text=auto eol=lf
+
+# Windows のバッチは CRLF が必要
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# バイナリ
+*.png binary
+*.jpg binary
+*.gz binary
+*.zip binary
+*.lib binary
+*.a binary
+*.dll binary
+*.exe binary

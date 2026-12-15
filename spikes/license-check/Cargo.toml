@@ -1,0 +1,48 @@
+# 構想書 §4-7 で予定している依存をまとめて宣言し、ライセンスを検査するためのクレート。
+# ビルドはしない（cargo-deny と cargo-about は cargo metadata だけを見る）。
+[package]
+name = "syake-deps"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Spike: license check of the planned dependency set of syake-editor"
+
+[dependencies]
+# テキストと編集
+crop = { version = "=0.4.3", features = ["utf16-metric"] }
+unicode-width = "0.2"
+unicode-segmentation = "1"
+regex = "1"
+# 拡張言語（sync feature なし）
+steel-core = "=0.8.3"
+# 非同期、IPC
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros", "process", "fs"] }
+tokio-util = "0.7"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+serde_json = "1"
+# 端末の入出力と描画
+crossterm = "0.29"
+ratatui = "0.30"
+# 構文解析、LSP
+tree-sitter = "0.27"
+lsp-types = "0.97"
+# git
+gix = { version = "0.91", default-features = false, features = ["sha1", "status", "blob-diff", "revision"] }
+# ファイル監視、文字コード、設定
+notify = "9"
+encoding_rs = "0.8"
+chardetng = "0.1"
+toml_edit = "0.25"
+# メモリアロケータ（案。C のビルドが必要）
+mimalloc = "0.1"
+# EmbTerm から取り込む PTY と VT（libghostty-vt は Cargo の管理外。third-party/manual.toml で扱う）
+et-pty = { path = "../comint-pty/crates/et-pty" }
+et-vt = { path = "../comint-pty/crates/et-vt" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Console"] }
