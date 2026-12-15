@@ -9,3 +9,6 @@ publish.workspace = true
 
 # syake-buffer と syake-backend には依存しない（tests/deps.rs で確かめる）
 [dependencies]
+syake-protocol.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+crossterm.workspace = true

@@ -1,0 +1,144 @@
+//! ファイルの置き場所（docs/concept-r4.md §4-8）。
+//!
+//! | 種類 | Unix（macOS を含む） | Windows |
+//! |---|---|---|
+//! | 実行時（ソケット、ロック、情報ファイル） | `$XDG_RUNTIME_DIR/syake`、無ければ `<一時フォルダ>/syake-<uid>` | `%LOCALAPPDATA%\syake\run` |
+//! | 状態（ログなど） | `$XDG_STATE_HOME/syake`、無ければ `~/.local/state/syake` | `%LOCALAPPDATA%\syake\state` |
+//!
+//! 環境変数 `SYAKE_RUNTIME_DIR` と `SYAKE_STATE_DIR` で差し替えられる（テストで、ふだんのバックエンドと
+//! 混ざらないようにするため）。Windows の名前付きパイプの名前も実行時のフォルダから決まるので、
+//! 実行時のフォルダを差し替えれば別のバックエンドになる。
+
+use std::io;
+use std::path::PathBuf;
+
+fn env_dir(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key).filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
+/// 実行時のフォルダ（作らない）。
+pub fn runtime_dir() -> PathBuf {
+    env_dir("SYAKE_RUNTIME_DIR").unwrap_or_else(imp::default_runtime_dir)
+}
+
+/// 状態のフォルダ（作らない）。
+pub fn state_dir() -> PathBuf {
+    env_dir("SYAKE_STATE_DIR").unwrap_or_else(imp::default_state_dir)
+}
+
+/// バックエンドのログのフォルダ（作らない）。
+pub fn log_dir() -> PathBuf {
+    state_dir().join("logs")
+}
+
+/// 実行時のフォルダを用意する。Unix では、所有者が本人で、権限が 0700 でなければエラー
+/// （他人が用意したフォルダにソケットを置かないため。§7-2）。
+pub fn ensure_runtime_dir() -> io::Result<PathBuf> {
+    let d = runtime_dir();
+    imp::ensure_private(&d, true)?;
+    Ok(d)
+}
+
+/// ログのフォルダを用意する。Unix では 0700 にする（本人だけが読めるように。§7-2）。
+pub fn ensure_log_dir() -> io::Result<PathBuf> {
+    imp::ensure_private(&state_dir(), false)?;
+    let d = log_dir();
+    imp::ensure_private(&d, false)?;
+    Ok(d)
+}
+
+#[cfg(unix)]
+mod imp {
+    use super::*;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::path::Path;
+
+    pub fn default_runtime_dir() -> PathBuf {
+        match env_dir("XDG_RUNTIME_DIR") {
+            Some(d) => d.join("syake"),
+            None => std::env::temp_dir().join(format!("syake-{}", unsafe { libc::getuid() })),
+        }
+    }
+
+    pub fn default_state_dir() -> PathBuf {
+        match env_dir("XDG_STATE_HOME") {
+            Some(d) => d.join("syake"),
+            None => std::env::home_dir().unwrap_or_else(std::env::temp_dir).join(".local/state/syake"),
+        }
+    }
+
+    /// strict: 権限が違えばエラー。そうでなければ 0700 に直す
+    pub fn ensure_private(d: &Path, strict: bool) -> io::Result<()> {
+        if !d.exists() {
+            if let Some(parent) = d.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            match std::fs::DirBuilder::new().mode(0o700).create(d) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let m = std::fs::metadata(d)?;
+        let uid = unsafe { libc::getuid() };
+        if m.uid() != uid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} の所有者が本人ではない（uid={}）", d.display(), m.uid()),
+            ));
+        }
+        if m.mode() & 0o077 != 0 {
+            if strict {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} の権限が 0700 ではない（{:o}）", d.display(), m.mode() & 0o777),
+                ));
+            }
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use std::path::Path;
+
+    fn local_app_data() -> PathBuf {
+        env_dir("LOCALAPPDATA").unwrap_or_else(std::env::temp_dir).join("syake")
+    }
+
+    pub fn default_runtime_dir() -> PathBuf {
+        local_app_data().join("run")
+    }
+
+    pub fn default_state_dir() -> PathBuf {
+        local_app_data().join("state")
+    }
+
+    /// `%LOCALAPPDATA%` は本人だけが使えるので、作るだけ
+    pub fn ensure_private(d: &Path, _strict: bool) -> io::Result<()> {
+        std::fs::create_dir_all(d)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn 実行時のフォルダは権限が違えばエラー() {
+        let base = std::env::temp_dir().join(format!("syake-dirs-test-{}", std::process::id()));
+        let d = base.join("run");
+        imp::ensure_private(&d, true).unwrap();
+        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(imp::ensure_private(&d, true).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        // 状態のフォルダは直す
+        imp::ensure_private(&d, false).unwrap();
+        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}

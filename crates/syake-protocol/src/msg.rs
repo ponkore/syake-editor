@@ -1,0 +1,154 @@
+//! クライアントとバックエンドのメッセージ。形を変えたら [`crate::PROTO_VERSION`] を上げる。
+//!
+//! 画面の表現（[`Frame`]、[`Span`]）は骨格のスパイクのまま。描画を作り込むとき（Phase 1 の手順 6）に見直す。
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Backspace,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Esc,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyEv {
+    pub key: Key,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+impl KeyEv {
+    pub fn plain(key: Key) -> Self {
+        Self { key, ctrl: false, alt: false }
+    }
+    pub fn ch(c: char) -> Self {
+        Self::plain(Key::Char(c))
+    }
+    pub fn ctrl(c: char) -> Self {
+        Self { key: Key::Char(c), ctrl: true, alt: false }
+    }
+    pub fn alt(c: char) -> Self {
+        Self { key: Key::Char(c), ctrl: false, alt: true }
+    }
+}
+
+/// クライアントが検出した端末の情報（§4-3-1）。描画はバックエンドで行うので、ビューごとに持つ。
+///
+/// 色数、曖昧幅の文字の幅、背景色（OSC 11）、kitty keyboard protocol の有無は、
+/// 端末に問い合わせて調べる必要があるので、描画を作り込むときに加える。
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct TermInfo {
+    pub cols: u16,
+    pub rows: u16,
+    /// 環境変数 `TERM_PROGRAM`（WezTerm など）
+    pub term_program: Option<String>,
+    /// 環境変数 `COLORTERM`（truecolor など）
+    pub colorterm: Option<String>,
+}
+
+impl TermInfo {
+    /// 大きさ以外を環境変数から埋める。
+    pub fn from_env(cols: u16, rows: u16) -> Self {
+        let var = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
+        Self { cols, rows, term_program: var("TERM_PROGRAM"), colorterm: var("COLORTERM") }
+    }
+}
+
+/// クライアント → バックエンド
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum C2S {
+    Hello {
+        version: String,
+        pid: u32,
+        term: TermInfo,
+    },
+    Open {
+        path: String,
+    },
+    Key {
+        seq: u64,
+        ev: KeyEv,
+    },
+    /// C-g。バックエンドは受け取ったタスクの中ですぐに中断フラグを立てる（編集スレッドを待たない。§4-3）
+    Interrupt {
+        seq: u64,
+    },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
+    /// 名前でコマンドを実行する（M-x 相当）。今は試験用の `debug-busy`（arg ミリ秒、中断フラグを見ながら
+    /// CPU を使い続ける）だけ
+    Command {
+        seq: u64,
+        name: String,
+        arg: u64,
+    },
+    Stats,
+    Shutdown,
+    Detach,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub text: String,
+    /// 0: 本文 1: モードライン 2: エコー領域 3: バッファの外（~）
+    pub style: u8,
+}
+
+pub type Row = Vec<Span>;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// このクライアントのキー入力を、どの seq まで処理したか
+    pub ack: u64,
+    /// true なら画面全体（rows はすべての行）
+    pub full: bool,
+    pub cursor: (u16, u16),
+    /// 変わった行だけ（行番号、内容）
+    pub rows: Vec<(u16, Row)>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub pid: u32,
+    pub proto: u32,
+    pub version: String,
+    /// プロジェクトのルート。プロジェクトなしのバックエンドは空
+    pub project: String,
+    pub clients: u32,
+    pub lines: u64,
+    pub uptime_ms: u64,
+    /// 現在のメモリ（バイト）
+    pub rss: u64,
+}
+
+/// バックエンド → クライアント
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum S2C {
+    HelloOk {
+        version: String,
+        client_id: u32,
+        pid: u32,
+    },
+    Frame(Frame),
+    /// C-g を受けて中断した。busy: 実行中のコマンドを止めたか
+    Interrupted {
+        seq: u64,
+        busy: bool,
+        busy_ms: u64,
+    },
+    Stats(Stats),
+    Bye,
+}

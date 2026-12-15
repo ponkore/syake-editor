@@ -13,10 +13,11 @@ pub enum Command {
         files: Vec<PathBuf>,
         wait: bool,
     },
-    /// `syake backend --project DIR`（内部用）
+    /// `syake backend --project DIR` / `syake backend --no-project`（内部用）。None はプロジェクトなし
     Backend {
-        project: PathBuf,
+        project: Option<PathBuf>,
     },
+    Start,
     List,
     Kill,
     KillAll,
@@ -29,6 +30,7 @@ pub const USAGE: &str = "\
 使い方:
   syake [ファイル...]          ファイルを開く（バックエンドが無ければ起動する）
   syake --wait ファイル...     $EDITOR として、編集が終わるまで待つ
+  syake start                  このプロジェクトのバックエンドを起動しておく
   syake list                   動いているバックエンドの一覧
   syake kill                   このプロジェクトのバックエンドを止める
   syake kill-all               すべてのバックエンドを止める
@@ -45,6 +47,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
         if rest.is_empty() { Ok(cmd) } else { Err(format!("{} は引数を取りません", sub.unwrap_or_default())) }
     };
     match sub {
+        Some("start") => simple(Command::Start),
         Some("list") => simple(Command::List),
         Some("kill") => simple(Command::Kill),
         Some("kill-all") => simple(Command::KillAll),
@@ -56,8 +59,9 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
 
 fn parse_backend(rest: &[OsString]) -> Result<Command, String> {
     match rest {
-        [flag, dir] if flag == "--project" => Ok(Command::Backend { project: PathBuf::from(dir) }),
-        _ => Err("backend には --project DIR を指定してください".into()),
+        [flag, dir] if flag == "--project" => Ok(Command::Backend { project: Some(PathBuf::from(dir)) }),
+        [flag] if flag == "--no-project" => Ok(Command::Backend { project: None }),
+        _ => Err("backend には --project DIR か --no-project を指定してください".into()),
     }
 }
 
@@ -109,12 +113,14 @@ mod tests {
 
     #[test]
     fn サブコマンド() {
+        assert_eq!(p(&["start"]), Ok(Command::Start));
         assert_eq!(p(&["list"]), Ok(Command::List));
         assert_eq!(p(&["kill"]), Ok(Command::Kill));
         assert_eq!(p(&["kill-all"]), Ok(Command::KillAll));
         assert_eq!(p(&["mcp"]), Ok(Command::Mcp));
         assert!(p(&["list", "x"]).is_err());
-        assert_eq!(p(&["backend", "--project", "/p"]), Ok(Command::Backend { project: "/p".into() }));
+        assert_eq!(p(&["backend", "--project", "/p"]), Ok(Command::Backend { project: Some("/p".into()) }));
+        assert_eq!(p(&["backend", "--no-project"]), Ok(Command::Backend { project: None }));
         assert!(p(&["backend"]).is_err());
     }
 

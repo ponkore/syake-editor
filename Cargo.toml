@@ -24,8 +24,22 @@ publish = false
 # 一覧は spikes/license-check/Cargo.toml）。加えたら `cargo deny check` を通す
 [workspace.dependencies]
 syake-protocol = { path = "crates/syake-protocol" }
+syake-buffer = { path = "crates/syake-buffer" }
 syake-backend = { path = "crates/syake-backend" }
 syake-client = { path = "crates/syake-client" }
+
+# テキスト
+crop = { version = "=0.4.3", features = ["utf16-metric"] }
+unicode-width = "0.2"
+# 非同期、IPC（tokio の feature は各クレートで足す）
+tokio = "1"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+# 端末の入出力
+crossterm = "0.29"
+# OS
+libc = "0.2"
+windows = "0.62"
 
 [profile.release]
 codegen-units = 1

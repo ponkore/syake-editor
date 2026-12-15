@@ -1,16 +1,358 @@
 //! プロジェクト単位で常駐するバックエンド（docs/concept-r4.md §4-1〜§4-3-1）。
 //!
-//! Phase 1 で `spikes/client-backend/` から移すもの:
-//! - 接続口での待ち受け、二重起動の防止、本人だけが使える権限（§4-2、§7-2）
-//! - 編集スレッド（コマンドを直列に実行する。Phase 3 で Steel を載せる。§4-3）と C-g の中断フラグ
-//! - 画面の組み立てと差分の転送（§4-3-1）
+//! - 接続ごとに読み取りタスクと書き込みタスクを持つ。読み取りタスクは、受け取ったメッセージを
+//!   編集スレッドのキュー（上限なし）に入れるだけで、待たない
+//! - C-g（`Interrupt`）は、読み取りタスクの中ですぐに中断フラグを立てる。編集スレッドがコマンドを
+//!   実行中でも、キューの後ろに並ばずに効く（§4-3）
+//! - 編集スレッドは、溜まったメッセージをまとめて処理してから、ビューごとに差分のフレームを
+//!   1 回だけ作って送る（§4-3-1）。Phase 3 で、このスレッドに Steel を載せる
+//! - 標準エラー出力はログファイルにつながっている（クライアントが起動するときに渡す。§4-8）
 //!
 //! このクレートはクライアントから使われない（クライアントを軽く保つため）。
 
-use std::io;
-use std::path::Path;
+/// ログに 1 行書く（`format!` と同じ引数）。
+macro_rules! log {
+    ($($arg:tt)*) => {
+        $crate::log::write(&format!($($arg)*))
+    };
+}
 
-/// バックエンドを動かす（`syake backend --project DIR`。クライアントが起動する）。
-pub fn run(project: &Path) -> io::Result<()> {
-    Err(io::Error::other(format!("バックエンドはまだ実装していません（プロジェクト: {}）", project.display())))
+mod editor;
+mod log;
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use syake_protocol::endpoint::{self, Endpoint};
+use syake_protocol::frame::{read_handshake, read_msg, write_handshake, write_msg};
+use syake_protocol::msg::{C2S, S2C, Stats, TermInfo};
+use syake_protocol::project::Project;
+use syake_protocol::{APP_VERSION, Handshake, PROTO_VERSION, RAW_SHUTDOWN, sys};
+
+use editor::Editor;
+
+/// バックエンドを動かす（`syake backend --project DIR` / `--no-project`。クライアントが起動する）。
+pub fn run(project: Project) -> io::Result<()> {
+    let ep = Endpoint::new(project);
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    rt.block_on(serve(ep))
+}
+
+async fn serve(ep: Endpoint) -> io::Result<()> {
+    let Some(mut listener) = endpoint::bind(&ep)? else {
+        log!("ほかのバックエンドが動いているので終了する（{}）", ep.project.describe());
+        return Ok(());
+    };
+    endpoint::write_info(&ep, std::process::id(), PROTO_VERSION)?;
+    log!("起動した（版 {APP_VERSION}、プロトコル {PROTO_VERSION}）{} {}", ep.project.describe(), ep.address());
+    let (core, mut shutdown_rx) = Core::start(ep.project.root().map(|p| p.display().to_string()).unwrap_or_default())?;
+    let mut next_id = 1u32;
+    loop {
+        tokio::select! {
+            conn = listener.accept() => match conn {
+                Ok(s) => {
+                    tokio::spawn(handle_conn(s, next_id, core.clone()));
+                    next_id += 1;
+                }
+                Err(e) => log!("接続を受け付けられない: {e}"),
+            },
+            _ = shutdown_rx.recv() => break,
+        }
+    }
+    listener.cleanup();
+    endpoint::remove_info(&ep);
+    log!("終了する");
+    // 編集スレッドがコマンドの実行中でも終わる
+    std::process::exit(0);
+}
+
+/// 接続のタスクと編集スレッドが共有するもの。
+struct Shared {
+    interrupt: AtomicBool,
+    interrupt_seq: AtomicU64,
+    interrupt_client: AtomicU32,
+    clients: AtomicU32,
+    lines: AtomicU64,
+    started: Instant,
+    project: String,
+    shutdown: UnboundedSender<()>,
+}
+
+/// 編集スレッドへの入力。
+enum Ev {
+    Connect { id: u32, tx: UnboundedSender<S2C>, term: TermInfo },
+    Msg { id: u32, msg: C2S },
+    Disconnect { id: u32 },
+}
+
+#[derive(Clone)]
+struct Core {
+    shared: Arc<Shared>,
+    etx: mpsc::Sender<Ev>,
+}
+
+impl Core {
+    /// 編集スレッドを起動する。終了の要求は戻り値の受け口に届く。
+    fn start(project: String) -> io::Result<(Core, UnboundedReceiver<()>)> {
+        let (shutdown, shutdown_rx) = unbounded_channel();
+        let shared = Arc::new(Shared {
+            interrupt: AtomicBool::new(false),
+            interrupt_seq: AtomicU64::new(0),
+            interrupt_client: AtomicU32::new(0),
+            clients: AtomicU32::new(0),
+            lines: AtomicU64::new(0),
+            started: Instant::now(),
+            project,
+            shutdown,
+        });
+        let (etx, erx) = mpsc::channel();
+        let s = shared.clone();
+        std::thread::Builder::new().name("editor".into()).spawn(move || editor_loop(erx, s))?;
+        Ok((Core { shared, etx }, shutdown_rx))
+    }
+}
+
+async fn handle_conn<S>(mut s: S, id: u32, core: Core)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let Core { shared, etx } = core;
+    // 版の確認（固定の 8 バイト）
+    let Ok(peer) = read_handshake(&mut s).await else { return };
+    if write_handshake(&mut s, Handshake::current()).await.is_err() {
+        return;
+    }
+    if !peer.is_compatible() {
+        // 版が違う。1 バイトの終了要求だけを受け付ける
+        let mut b = [0u8; 1];
+        if s.read_exact(&mut b).await.is_ok() && b[0] == RAW_SHUTDOWN {
+            log!("版の違うクライアント（プロトコル {}）から終了を求められた", peer.version);
+            let _ = shared.shutdown.send(());
+        }
+        return;
+    }
+    let (mut rd, mut wr) = tokio::io::split(s);
+    let (tx, mut rx) = unbounded_channel::<S2C>();
+    tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            let bye = matches!(m, S2C::Bye);
+            if write_msg(&mut wr, &m).await.is_err() || bye {
+                break;
+            }
+        }
+    });
+    let mut connected = false;
+    while let Ok((msg, _)) = read_msg::<_, C2S>(&mut rd).await {
+        match msg {
+            C2S::Hello { term, .. } if !connected => {
+                connected = true;
+                shared.clients.fetch_add(1, Ordering::SeqCst);
+                let _ = etx.send(Ev::Connect { id, tx: tx.clone(), term });
+            }
+            C2S::Interrupt { seq } => {
+                // 優先経路: 編集スレッドを待たずにフラグを立てる
+                shared.interrupt_seq.store(seq, Ordering::SeqCst);
+                shared.interrupt_client.store(id, Ordering::SeqCst);
+                shared.interrupt.store(true, Ordering::SeqCst);
+                let _ = etx.send(Ev::Msg { id, msg: C2S::Interrupt { seq } });
+            }
+            C2S::Stats => {
+                let _ = tx.send(S2C::Stats(Stats {
+                    pid: std::process::id(),
+                    proto: PROTO_VERSION,
+                    version: APP_VERSION.into(),
+                    project: shared.project.clone(),
+                    clients: shared.clients.load(Ordering::SeqCst),
+                    lines: shared.lines.load(Ordering::SeqCst),
+                    uptime_ms: shared.started.elapsed().as_millis() as u64,
+                    rss: sys::rss(),
+                }));
+            }
+            C2S::Shutdown => {
+                log!("終了を求められた");
+                let _ = tx.send(S2C::Bye);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let _ = shared.shutdown.send(());
+            }
+            C2S::Detach => break,
+            m if connected => {
+                let _ = etx.send(Ev::Msg { id, msg: m });
+            }
+            _ => {}
+        }
+    }
+    if connected {
+        shared.clients.fetch_sub(1, Ordering::SeqCst);
+        let _ = etx.send(Ev::Disconnect { id });
+    }
+}
+
+fn editor_loop(erx: mpsc::Receiver<Ev>, shared: Arc<Shared>) {
+    let mut ed = Editor::new();
+    let mut txs: BTreeMap<u32, UnboundedSender<S2C>> = BTreeMap::new();
+    let mut replied_interrupt = 0u64;
+    while let Ok(first) = erx.recv() {
+        let mut batch = vec![first];
+        batch.extend(erx.try_iter());
+        for ev in batch {
+            match ev {
+                Ev::Connect { id, tx, term } => {
+                    ed.add_view(id, term);
+                    let _ =
+                        tx.send(S2C::HelloOk { version: APP_VERSION.into(), client_id: id, pid: std::process::id() });
+                    txs.insert(id, tx);
+                }
+                Ev::Disconnect { id } => {
+                    ed.views.remove(&id);
+                    txs.remove(&id);
+                }
+                Ev::Msg { id, msg } => match msg {
+                    C2S::Open { path } => {
+                        if let Err(e) = ed.open(&path) {
+                            ed.message = format!("{path} を開けない: {e}");
+                        }
+                    }
+                    C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
+                    C2S::Key { seq, ev } => ed.key(id, seq, &ev),
+                    C2S::Command { seq, name, arg } => {
+                        ed.ack(id, seq);
+                        match name.as_str() {
+                            "debug-busy" => run_busy(&mut ed, &shared, &txs, arg, &mut replied_interrupt),
+                            _ => ed.message = format!("{name} というコマンドは無い"),
+                        }
+                    }
+                    C2S::Interrupt { seq } => {
+                        // 実行中のコマンドが無いときの C-g
+                        if seq > replied_interrupt {
+                            replied_interrupt = seq;
+                            shared.interrupt.store(false, Ordering::SeqCst);
+                            ed.message = "Quit".into();
+                            if let Some(tx) = txs.get(&id) {
+                                let _ = tx.send(S2C::Interrupted { seq, busy: false, busy_ms: 0 });
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+        shared.lines.store(ed.total_lines() as u64, Ordering::SeqCst);
+        let ids: Vec<u32> = ed.views.keys().copied().collect();
+        for id in ids {
+            if let (Some(f), Some(tx)) = (ed.frame(id), txs.get(&id)) {
+                let _ = tx.send(S2C::Frame(f));
+            }
+        }
+    }
+}
+
+/// 試験用のコマンド: 中断フラグを見ながら `ms` ミリ秒 CPU を使い続ける（Steel のコマンドやホスト関数の代わり）。
+fn run_busy(ed: &mut Editor, shared: &Shared, txs: &BTreeMap<u32, UnboundedSender<S2C>>, ms: u64, replied: &mut u64) {
+    let start = Instant::now();
+    let end = start + Duration::from_millis(ms);
+    let mut x = 0u64;
+    let mut interrupted = false;
+    while Instant::now() < end {
+        for i in 0..2000u64 {
+            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i));
+        }
+        if shared.interrupt.swap(false, Ordering::SeqCst) {
+            interrupted = true;
+            break;
+        }
+    }
+    let el = start.elapsed().as_millis() as u64;
+    if interrupted {
+        let seq = shared.interrupt_seq.load(Ordering::SeqCst);
+        let who = shared.interrupt_client.load(Ordering::SeqCst);
+        *replied = (*replied).max(seq);
+        ed.message = format!("C-g でコマンドを中断した（{el} ms 実行）");
+        if let Some(tx) = txs.get(&who) {
+            let _ = tx.send(S2C::Interrupted { seq, busy: true, busy_ms: el });
+        }
+    } else {
+        ed.message = format!("コマンドが終わった（{el} ms）");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syake_protocol::msg::{Key, KeyEv};
+    use tokio::io::{AsyncWriteExt, DuplexStream};
+
+    async fn connect(core: &Core, id: u32) -> DuplexStream {
+        let (mut c, s) = tokio::io::duplex(1 << 20);
+        tokio::spawn(handle_conn(s, id, core.clone()));
+        write_handshake(&mut c, Handshake::current()).await.unwrap();
+        assert!(read_handshake(&mut c).await.unwrap().is_compatible());
+        let term = TermInfo { cols: 40, rows: 10, ..Default::default() };
+        write_msg(&mut c, &C2S::Hello { version: "test".into(), pid: 0, term }).await.unwrap();
+        c
+    }
+
+    async fn recv(c: &mut DuplexStream) -> S2C {
+        tokio::time::timeout(Duration::from_secs(5), read_msg::<_, S2C>(c)).await.expect("応答が無い").unwrap().0
+    }
+
+    #[tokio::test]
+    async fn 最初の描画とキー入力の_ack() {
+        let (core, _rx) = Core::start(String::new()).unwrap();
+        let mut c = connect(&core, 1).await;
+        assert!(matches!(recv(&mut c).await, S2C::HelloOk { client_id: 1, .. }));
+        let S2C::Frame(f) = recv(&mut c).await else { panic!("フレームではない") };
+        assert!(f.full);
+        write_msg(&mut c, &C2S::Key { seq: 1, ev: KeyEv::ch('a') }).await.unwrap();
+        let S2C::Frame(f) = recv(&mut c).await else { panic!("フレームではない") };
+        assert_eq!(f.ack, 1);
+        assert!(!f.full);
+    }
+
+    #[tokio::test]
+    async fn c_g_は実行中のコマンドを止める() {
+        let (core, _rx) = Core::start(String::new()).unwrap();
+        let mut c = connect(&core, 1).await;
+        recv(&mut c).await; // HelloOk
+        recv(&mut c).await; // 最初のフレーム
+        write_msg(&mut c, &C2S::Command { seq: 1, name: "debug-busy".into(), arg: 5000 }).await.unwrap();
+        // コマンドの後ろにキー入力を溜める。C-g はその後ろに並ばずに効く
+        for seq in 2..200 {
+            write_msg(&mut c, &C2S::Key { seq, ev: KeyEv::plain(Key::Right) }).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let t = Instant::now();
+        write_msg(&mut c, &C2S::Interrupt { seq: 200 }).await.unwrap();
+        loop {
+            if let S2C::Interrupted { seq, busy, .. } = recv(&mut c).await {
+                assert_eq!((seq, busy), (200, true));
+                break;
+            }
+        }
+        assert!(t.elapsed() < Duration::from_secs(1), "C-g が効くまで {:?}", t.elapsed());
+        // 溜まっていたキー入力は、なくならずに処理される
+        loop {
+            if let S2C::Frame(f) = recv(&mut c).await
+                && f.ack == 199
+            {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn 版が違えば終了要求だけを受け付ける() {
+        let (core, mut shutdown_rx) = Core::start(String::new()).unwrap();
+        let (mut c, s) = tokio::io::duplex(1024);
+        tokio::spawn(handle_conn(s, 1, core));
+        write_handshake(&mut c, Handshake { version: PROTO_VERSION + 1 }).await.unwrap();
+        assert_eq!(read_handshake(&mut c).await.unwrap(), Handshake::current());
+        c.write_all(&[RAW_SHUTDOWN]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), shutdown_rx.recv()).await.unwrap().unwrap();
+    }
 }

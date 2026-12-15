@@ -7,19 +7,32 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - 技術検証（スパイク）: [`spikes/README.md`](spikes/README.md)
 - ライセンス: MIT
 
-状況: Phase 1（MVP）の準備中。ワークスペースの骨組みだけがあり、まだ動かない（`syake --help` と `syake --version` だけ動く）。
+状況: Phase 1（MVP）の手順 2 まで。クライアントとバックエンドの骨格が動く（ファイルを開いて簡単な編集ができる。保存はまだできない）。手順は `docs/concept-r4.md` §10-1。
 
 ## 構成
 
 | フォルダ | 内容 |
 |---|---|
 | `crates/syake` | 実行ファイル。サブコマンドの振り分け（§4-8） |
-| `crates/syake-protocol` | クライアントとバックエンドのメッセージ、接続の最初の 8 バイト（§4-2） |
+| `crates/syake-protocol` | クライアントとバックエンドが共有するもの（メッセージ、接続口、プロジェクトの検出、置き場所） |
 | `crates/syake-buffer` | Rope、Anchor、編集ログ、undo（§4-4、§4-4-1） |
 | `crates/syake-backend` | プロジェクト単位で常駐するバックエンド |
 | `crates/syake-client` | 薄いクライアント。`syake-buffer` と `syake-backend` には依存しない |
 | `docs/` | 基準文書と調査メモ |
 | `spikes/` | Phase 0 の技術検証。それぞれ独立した Cargo プロジェクトで、ワークスペースには入れていない |
+
+## 使い方（いまできること）
+
+```sh
+syake [ファイル]     # 開く。バックエンドが無ければ起動する。C-x C-c で終了（バックエンドは残る）
+syake start          # このプロジェクトのバックエンドを起動しておく
+syake list           # 動いているバックエンドの一覧
+syake kill           # このプロジェクトのバックエンドを止める（kill-all で全部）
+```
+
+- プロジェクトのルートは、開くファイル（無ければカレントディレクトリ）から親へたどって決める。`.syake-project` → `.git` → `.jj` / `.hg` / `.vscode` の順。どれも無ければ「プロジェクトなし」のバックエンドになる
+- バックエンドのログは `~/.local/state/syake/logs/`（Windows は `%LOCALAPPDATA%\syake\state\logs\`）
+- 環境変数 `SYAKE_RUNTIME_DIR` と `SYAKE_STATE_DIR` で、実行時と状態のフォルダを差し替えられる（テストで使う）
 
 ## ビルドとテスト
 

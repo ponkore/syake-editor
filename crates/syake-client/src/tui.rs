@@ -1,0 +1,185 @@
+//! 端末での表示と入力。バックエンドが作った画面の差分を書くだけにする（§4-3-1）。
+
+use std::io::{self, Write};
+use std::path::Path;
+
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
+use crossterm::terminal::{self, ClearType};
+use crossterm::{cursor, execute, queue};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+use syake_protocol::endpoint::Endpoint;
+use syake_protocol::frame::{read_msg, write_msg};
+use syake_protocol::msg::{C2S, Frame, Key, KeyEv, S2C, TermInfo};
+use syake_protocol::{APP_VERSION, PROTO_VERSION};
+
+use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
+
+enum Input {
+    Key(KeyEv),
+    Interrupt,
+    Resize(u16, u16),
+    Quit,
+}
+
+fn map_key(k: KeyEvent) -> Option<KeyEv> {
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = k.modifiers.contains(KeyModifiers::ALT);
+    let key = match k.code {
+        KeyCode::Char(c) => Key::Char(if ctrl { c.to_ascii_lowercase() } else { c }),
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::Esc => Key::Esc,
+        _ => return None,
+    };
+    Some(KeyEv { key, ctrl, alt })
+}
+
+fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
+    queue!(out, cursor::Hide)?;
+    if f.full {
+        queue!(out, terminal::Clear(ClearType::All))?;
+    }
+    for (y, row) in &f.rows {
+        queue!(out, cursor::MoveTo(0, *y))?;
+        for sp in row {
+            match sp.style {
+                1 => queue!(out, SetAttribute(Attribute::Reverse))?,
+                2 => queue!(out, SetForegroundColor(Color::Cyan))?,
+                3 => queue!(out, SetForegroundColor(Color::DarkGrey))?,
+                _ => {}
+            }
+            queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;
+        }
+        queue!(out, terminal::Clear(ClearType::UntilNewLine))?;
+    }
+    queue!(out, cursor::MoveTo(f.cursor.0, f.cursor.1), cursor::Show)?;
+    out.flush()
+}
+
+/// 端末でクライアントを動かす。`file` は絶対パス。
+pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String]) -> io::Result<()> {
+    let mut conn = connect_with_restart(ep, exe).await?;
+
+    let (tx, mut rx) = unbounded_channel::<Input>();
+    std::thread::spawn(move || {
+        let mut prev_cx = false;
+        while let Ok(ev) = event::read() {
+            let msg = match ev {
+                Event::Key(k) if k.kind != KeyEventKind::Release => {
+                    let Some(kev) = map_key(k) else { continue };
+                    let is = |c: char| kev.ctrl && kev.key == Key::Char(c);
+                    // C-x C-c はクライアントで処理する（バックエンドが止まっていても終われるように）
+                    if prev_cx && is('c') {
+                        let _ = tx.send(Input::Quit);
+                        break;
+                    }
+                    prev_cx = is('x');
+                    if is('g') { Input::Interrupt } else { Input::Key(kev) }
+                }
+                Event::Resize(c, r) => Input::Resize(c, r),
+                _ => continue,
+            };
+            if tx.send(msg).is_err() {
+                break;
+            }
+        }
+    });
+
+    terminal::enable_raw_mode()?;
+    let mut out = io::stdout();
+    execute!(out, terminal::EnterAlternateScreen)?;
+    let result = run_session(ep, exe, &mut conn, &mut rx, &mut out, files).await;
+    execute!(out, terminal::LeaveAlternateScreen)?;
+    terminal::disable_raw_mode()?;
+    result
+}
+
+/// 接続する。版が違えば、止めて起動し直すかを尋ねる。
+async fn connect_with_restart(ep: &Endpoint, exe: &Path) -> io::Result<Conn> {
+    match connect_or_spawn(ep, Some(exe)).await {
+        Ok(c) => Ok(c),
+        Err(ConnectError::Mismatch { backend_proto, stream }) => {
+            eprintln!(
+                "バックエンドの版が違う（バックエンドはプロトコル {backend_proto}、クライアントは {PROTO_VERSION}）。"
+            );
+            eprint!("バックエンドを止めて起動し直しますか？ 未保存の変更は失われます [y/N] ");
+            let mut s = String::new();
+            io::stdin().read_line(&mut s)?;
+            if !s.trim().eq_ignore_ascii_case("y") {
+                return Err(io::Error::other("中止した"));
+            }
+            shutdown_mismatched(ep, stream).await?;
+            Ok(connect_or_spawn(ep, Some(exe)).await?)
+        }
+        Err(ConnectError::Io(e)) => Err(e),
+    }
+}
+
+async fn hello(conn: &mut Conn, files: &[String]) -> io::Result<()> {
+    let (cols, rows) = terminal::size()?;
+    let term = TermInfo::from_env(cols, rows);
+    write_msg(&mut conn.wr, &C2S::Hello { version: APP_VERSION.into(), pid: std::process::id(), term }).await?;
+    for f in files {
+        write_msg(&mut conn.wr, &C2S::Open { path: f.clone() }).await?;
+    }
+    Ok(())
+}
+
+async fn run_session(
+    ep: &Endpoint,
+    exe: &Path,
+    conn: &mut Conn,
+    rx: &mut UnboundedReceiver<Input>,
+    out: &mut io::Stdout,
+    files: &[String],
+) -> io::Result<()> {
+    hello(conn, files).await?;
+    let mut seq = 0u64;
+    loop {
+        tokio::select! {
+            m = read_msg::<_, S2C>(&mut conn.rd) => match m {
+                Ok((S2C::Frame(f), _)) => paint(out, &f)?,
+                Ok((S2C::Bye, _)) => return Ok(()),
+                Ok(_) => {}
+                Err(_) => {
+                    // バックエンドが落ちた。起動し直してつなぎ直す（未保存の変更の復元は §5-14 の自動保存で）
+                    execute!(out, cursor::MoveTo(0, 0), terminal::Clear(ClearType::All),
+                        Print("バックエンドとの接続が切れた。起動し直しています…"))?;
+                    *conn = connect_or_spawn(ep, Some(exe)).await?;
+                    hello(conn, files).await?;
+                }
+            },
+            i = rx.recv() => match i {
+                Some(Input::Key(ev)) => { seq += 1; write_msg(&mut conn.wr, &C2S::Key { seq, ev }).await?; }
+                Some(Input::Interrupt) => { seq += 1; write_msg(&mut conn.wr, &C2S::Interrupt { seq }).await?; }
+                Some(Input::Resize(cols, rows)) => { write_msg(&mut conn.wr, &C2S::Resize { cols, rows }).await?; }
+                Some(Input::Quit) | None => { let _ = write_msg(&mut conn.wr, &C2S::Detach).await; return Ok(()); }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn キーの変換() {
+        let k = |code, m| map_key(KeyEvent::new(code, m));
+        assert_eq!(k(KeyCode::Char('G'), KeyModifiers::CONTROL), Some(KeyEv::ctrl('g')));
+        assert_eq!(k(KeyCode::Char('<'), KeyModifiers::ALT), Some(KeyEv::alt('<')));
+        assert_eq!(k(KeyCode::Char('日'), KeyModifiers::NONE), Some(KeyEv::ch('日')));
+        assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), None);
+    }
+}
