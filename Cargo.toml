@@ -11,8 +11,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "grammars/*"]
-# スパイクはそれぞれ独立した Cargo プロジェクト。ワークスペースには入れない
-exclude = ["spikes"]
+# スパイクと計測の道具（tools/bench）はそれぞれ独立した Cargo プロジェクト。ワークスペースには入れない
+exclude = ["spikes", "tools"]
 
 [workspace.package]
 version = "0.1.0"

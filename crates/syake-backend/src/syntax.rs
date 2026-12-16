@@ -4,8 +4,10 @@
 //!   ハイライトの問い合わせのコンパイル（Rust で 20〜30 ms）は、言語ごとに 1 度だけ、裏のスレッドで行う
 //! - ファイルを開いたときの全体の解析も、裏のスレッドで行う（本文はハイライトを待たずに先に描画する）。
 //!   その間の編集は、行と桁つきの編集としてバッファに溜めておき、解析が済んだら構文木に当ててから、差分の再解析をする
-//! - 編集の後は、描画の前に差分の再解析（編集スレッドで。1 ms 未満）をして、画面に見えている範囲だけを問い合わせる。
-//!   ファイル全体の解析や問い合わせは、キー入力のたびにはしない
+//! - 編集の後は、描画の前には構文木の位置をずらすだけ（[`Highlighter::shift`]）にして、画面に見えている範囲だけを
+//!   問い合わせる。差分の再解析（[`Highlighter::sync`]。編集スレッドで。続けて打てば 0.5 ms 前後だが、キーの間が
+//!   空くと CPU が遅い状態から始まるので数 ms かかる）は、描画を送った後に行う。ファイル全体の解析や問い合わせは、
+//!   キー入力のたびにはしない
 //! - ハイライトの名前（`@keyword` など）は、いくつかの色の番号（[`face`]）にまとめる。同じノードに
 //!   いくつも名前が付いたら、問い合わせの中で先に書いた方を採る（色を付けない名前は数えない）。
 //!   入れ子になったら内側の色が勝つ
@@ -192,6 +194,8 @@ enum State {
     Ready {
         grammar: Arc<Grammar>,
         tree: Tree,
+        /// 編集を当てて位置をずらしただけで、まだ再解析していない
+        stale: bool,
     },
     Failed,
 }
@@ -314,7 +318,7 @@ impl Highlighter {
         }
         match p.result {
             Ok((grammar, tree)) => {
-                syn.state = State::Ready { grammar, tree };
+                syn.state = State::Ready { grammar, tree, stale: false };
                 self.sync(syn, buf);
                 Ok(true)
             }
@@ -326,28 +330,36 @@ impl Highlighter {
         }
     }
 
-    /// 溜まった編集を構文木に当てて、差分の再解析をする（描画の前に）
-    pub fn sync(&mut self, syn: &mut Syntax, buf: &mut Buffer) {
-        let State::Ready { grammar, tree } = &mut syn.state else { return };
+    /// 溜まった編集を構文木に当てて、位置をずらすだけ（再解析はしない。描画の前に）。
+    /// キー入力から描画までを短くするため、色は古い構文木のまま（ずらした位置で）付け、
+    /// 再解析は描画を送った後に `sync` で行う（§7-1）
+    pub fn shift(&mut self, syn: &mut Syntax, buf: &mut Buffer) {
+        let State::Ready { tree, stale, .. } = &mut syn.state else { return };
         let edits = buf.take_point_edits();
-        if edits.is_empty() {
-            return;
-        }
         for e in &edits {
             tree.edit(&input_edit(e));
         }
-        if self.parser.set_language(&grammar.language).is_err() {
-            return;
+        *stale |= !edits.is_empty();
+    }
+
+    /// 溜まった編集を構文木に当てて、差分の再解析をする。再解析したら true
+    pub fn sync(&mut self, syn: &mut Syntax, buf: &mut Buffer) -> bool {
+        self.shift(syn, buf);
+        let State::Ready { grammar, tree, stale } = &mut syn.state else { return false };
+        if !*stale || self.parser.set_language(&grammar.language).is_err() {
+            return false;
         }
+        *stale = false;
         if let Some(t) = self.parser.parse_with_options(&mut |b, _| buf.chunk_at(b), Some(tree), None) {
             *tree = t;
         }
+        true
     }
 
     /// 範囲 `range` の、バイトごとの色の番号（構文木がまだ無ければ None）
     pub fn highlight(&self, syn: &Syntax, buf: &Buffer, range: Range<usize>) -> Option<Vec<u8>> {
         match &syn.state {
-            State::Ready { grammar, tree } => Some(grammar.highlight(tree, buf, range)),
+            State::Ready { grammar, tree, .. } => Some(grammar.highlight(tree, buf, range)),
             _ => None,
         }
     }

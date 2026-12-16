@@ -29,7 +29,7 @@ Phase 1 で、次のものをスパイクから本体に移す予定（`docs/con
 | 骨格（接続、起動、版の確認、描画の差分、C-g）。**移した**（2026-12-15。`crates/`）。計測の `bench` は移していない | `client-backend/` |
 | Anchor と編集ログ、そのテスト。**移した**（2026-12-15。`crates/syake-buffer`）。格納は SortedVec だけ。ベンチマークは移していない | `anchor-proto/` |
 | `deny.toml`、`about.toml`、`about.hbs`（**移した**。2026-12-15）。表記の生成のスクリプトと手作業の部分（`third-party/`）はリリースの準備のときに移す | `license-check/` |
-| 計測の道具（回帰の確認に使う） | `editor-baseline/`（スパイクのまま使ってもよい） |
+| 計測の道具（回帰の確認に使う）。**移した**（2026-12-16。`tools/bench/`）。本物の syake を測り、§7-1 の目標と比べる。`ts-bench` は移していない | `editor-baseline/` |
 | VT と PTY（et-vt、et-pty）、シェル統合のスクリプト | `comint-pty/`（Phase 3） |
 
 ## その他

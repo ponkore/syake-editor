@@ -1,7 +1,8 @@
 //! 構文のハイライトを、バッファと描画につなぐ（解析と問い合わせは [`crate::syntax`]）。
 //!
 //! - ファイルを開いたとき（と、名前を変えて保存したとき）に、ファイル名から言語を決めて、裏で解析を始める
-//! - 描画の前に、溜まった編集で差分の再解析をして、画面に見えている範囲だけに色を付ける
+//! - 描画の前には、溜まった編集で構文木の位置をずらすだけにして、画面に見えている範囲だけに色を付ける。
+//!   差分の再解析は描画を送った後に行い、色が変われば描き直す（キー入力から描画までを短くするため。§7-1）
 //! - 文法を読み込めなければ、言語ごとに 1 度だけ知らせて、色を付けずに続ける
 
 use super::Editor;
@@ -50,6 +51,18 @@ impl Editor {
         }
     }
 
+    /// 描画の後で、編集のあったバッファを差分の再解析する。再解析したら true（描き直す）。
+    /// 描画では構文木の位置をずらすだけにして、キー入力から描画までを短くしている（§7-1）
+    pub fn reparse_syntax(&mut self) -> bool {
+        let mut any = false;
+        for e in self.bufs.values_mut() {
+            if let Some(syn) = e.syntax.as_mut() {
+                any |= self.highlighter.sync(syn, &mut e.buf);
+            }
+        }
+        any
+    }
+
     /// テスト用: 裏の解析がすべて済むまで待つ
     #[cfg(test)]
     pub(super) fn wait_syntax(&mut self) {
@@ -82,7 +95,7 @@ impl Editor {
         let (top, h) = (v.top.line, v.text_rows());
         let e = self.bufs.get_mut(&v.buf)?;
         let syn = e.syntax.as_mut()?;
-        self.highlighter.sync(syn, &mut e.buf);
+        self.highlighter.shift(syn, &mut e.buf);
         // 論理行はどれも画面の 1 行以上を占めるので、画面に見える行はこの範囲に入る
         let start = e.buf.line_start(top);
         let end = e.buf.line_start(top + h + 1);

@@ -1,0 +1,18 @@
+# syake の計測の道具（docs/concept-r4.md §7-1、§7-5）。spikes/editor-baseline/ から移した。
+# ワークスペースには入れない（測定用の依存を本体の Cargo.lock と cargo-deny の対象に入れないため）。
+# 使い方は README.md
+[package]
+name = "syake-bench"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Measurements of syake against the targets in docs/concept-r4.md §7-1"
+
+[dependencies]
+portable-pty = "0.9"
+vt100 = "0.18"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+
+[profile.release]
+debug = false

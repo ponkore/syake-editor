@@ -1455,8 +1455,14 @@ fn ed_rust() -> Editor {
     e
 }
 
-/// 画面の行 `row` の、色の付いた部分（文字列と色の番号）
+/// 画面の行 `row` の、色の付いた部分（文字列と色の番号）。編集スレッドと同じく、差分の再解析を済ませてから描く
 fn faces(e: &mut Editor, row: usize) -> Vec<(String, u8)> {
+    e.reparse_syntax();
+    faces_now(e, row)
+}
+
+/// 差分の再解析をせずに描いたときの `faces`（キー入力の直後の描画）
+fn faces_now(e: &mut Editor, row: usize) -> Vec<(String, u8)> {
     let (rows, _) = e.render(1).unwrap();
     rows[row].iter().filter(|s| s.face != face::NONE).map(|s| (s.text.clone(), s.face)).collect()
 }
@@ -1487,6 +1493,12 @@ fn 編集すると差分の再解析で色が変わる() {
     open(&mut e, &p);
     e.wait_syntax();
     typing(&mut e, 1, "// ");
+    // キー入力の直後の描画では再解析をしない。古い構文木の位置をずらして色を付けるので、後ろの行の色はそのまま
+    assert_eq!(faces_now(&mut e, 1), [("struct".to_string(), face::KEYWORD), ("S".into(), face::TYPE)]);
+    assert_eq!(faces_now(&mut e, 0)[0], ("fn".to_string(), face::KEYWORD), "まだ古い色");
+    // 描画の後で再解析すると、色が変わる
+    assert!(e.reparse_syntax());
+    assert!(!e.reparse_syntax(), "編集が無ければ再解析しない");
     assert_eq!(faces(&mut e, 0), [("// fn main() {}".to_string(), face::COMMENT)]);
     assert_eq!(faces(&mut e, 1), [("struct".to_string(), face::KEYWORD), ("S".into(), face::TYPE)]);
     // 複数行のコメントを開くと、後ろの行も変わる

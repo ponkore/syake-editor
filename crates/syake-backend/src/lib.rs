@@ -361,11 +361,20 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         }
         deadline = ed.autosave_tick(Instant::now());
         shared.lines.store(ed.total_lines() as u64, Ordering::SeqCst);
-        let ids: Vec<u32> = ed.views.keys().copied().collect();
-        for id in ids {
-            if let (Some(f), Some(tx)) = (ed.frame(id), txs.get(&id)) {
-                let _ = tx.send(S2C::Frame(f));
-            }
+        send_frames(&mut ed, &txs);
+        // 描画を送ってから差分の再解析をし、色が変われば描き直す（キー入力から描画までを短くするため。§7-1）
+        if ed.reparse_syntax() {
+            send_frames(&mut ed, &txs);
+        }
+    }
+}
+
+/// 変わったビューの描画をクライアントに送る
+fn send_frames(ed: &mut Editor, txs: &BTreeMap<u32, UnboundedSender<S2C>>) {
+    let ids: Vec<u32> = ed.views.keys().copied().collect();
+    for id in ids {
+        if let (Some(f), Some(tx)) = (ed.frame(id), txs.get(&id)) {
+            let _ = tx.send(S2C::Frame(f));
         }
     }
 }

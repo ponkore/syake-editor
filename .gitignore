@@ -2,8 +2,10 @@
 target/
 .tools/
 
-# スパイクの作業用データ（計測のたびに作る）
+# スパイクと計測の道具の作業用データ（計測のたびに作る）と、既定の保存先の結果
 /spikes/editor-baseline/data/
+/tools/bench/data/
+/tools/bench/syake-bench-result-*.txt
 
 # 手元にだけ置く過去の文書と生の結果
 _bk/
