@@ -7,7 +7,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - 技術検証（スパイク）: [`spikes/README.md`](spikes/README.md)
 - ライセンス: MIT
 
-状況: Phase 1（MVP）の手順 11（計測と見直し）の途中。macOS の計測は済み、目標の見直しと Windows の計測が残っている。emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など。vertico ＋ orderless 風の completion 付き）、インクリメンタルサーチ（`C-s` / `C-r`）、モードライン、複数のバッファができる。キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる。TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）。Rust、TOML、JSON、Python は tree-sitter で構文に色を付ける。手順は `docs/concept-r4.md` §10-1。
+状況: Phase 1（MVP）の手順 11（計測と見直し）まで済んだ。macOS と Windows で測り、目標を見直した（macOS のキー入力の p95 などは、静かな状態で測り直してから決める）。emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など。vertico ＋ orderless 風の completion 付き）、インクリメンタルサーチ（`C-s` / `C-r`）、モードライン、複数のバッファができる。キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる。TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）。Rust、TOML、JSON、Python は tree-sitter で構文に色を付ける。手順は `docs/concept-r4.md` §10-1。
 
 ## 構成
 

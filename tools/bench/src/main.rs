@@ -192,15 +192,20 @@ impl Mem {
     fn backend_bytes(&self) -> u64 {
         self.backend.iter().map(|p| p.bytes).sum()
     }
+    fn rss(&self) -> u64 {
+        self.client.iter().chain(&self.backend).map(|p| p.rss).sum()
+    }
+    /// フットプリントの内訳と、参考の RSS
     fn describe(&self) -> String {
         if self.backend.is_empty() {
-            return mem_list(&self.client);
+            return format!("{}、RSS {}", mem_list(&self.client), mem::mib(self.rss()));
         }
         format!(
-            "{}（クライアント {} ＋ バックエンド {}）",
+            "{}（クライアント {} ＋ バックエンド {}）、RSS {}",
             mem::mib(self.client_bytes() + self.backend_bytes()),
             mem::mib(self.client_bytes()),
-            mem::mib(self.backend_bytes())
+            mem::mib(self.backend_bytes()),
+            mem::mib(self.rss())
         )
     }
 }
@@ -390,8 +395,8 @@ fn interactive(ctx: &mut Ctx, ed: &Editor, file: &Path, full: bool) -> Option<In
     Some(r)
 }
 
-/// バックエンドのメモリだけを測る（設定を変えて、内訳を見るため）
-fn backend_memory(ctx: &mut Ctx, ed: &Editor, file: &Path, config: &str) -> Option<u64> {
+/// バックエンドのメモリだけを測る（設定を変えて、内訳を見るため）。フットプリントと RSS
+fn backend_memory(ctx: &mut Ctx, ed: &Editor, file: &Path, config: &str) -> Option<(u64, u64)> {
     ctx.home.set_config(config);
     ctx.kill(ed);
     let mut s = ctx.spawn(ed, file).ok()?;
@@ -401,7 +406,7 @@ fn backend_memory(ctx: &mut Ctx, ed: &Editor, file: &Path, config: &str) -> Opti
     ctx.finish(ed, s);
     ctx.kill(ed);
     ctx.home.set_config("");
-    Some(m.backend_bytes())
+    Some((m.backend_bytes(), m.backend.iter().map(|p| p.rss).sum()))
 }
 
 fn mem_list(v: &[mem::ProcMem]) -> String {
@@ -516,7 +521,10 @@ fn main() {
 
     // 1. 起動
     o.line("== 1. 起動（ミリ秒。中央値 [最小〜最大]。起動の開始から） ==");
-    o.line("  最初の出力 / 本文が見えた / ハイライトされた（3 色以上）/ 出力が 300 ms 止まった、とメモリ（最後の回、1 秒待ってから）");
+    o.line(format!(
+        "  最初の出力 / 本文が見えた / ハイライトされた（3 色以上）/ 出力が 300 ms 止まった、とメモリ（{}。最後の回、1 秒待ってから）",
+        mem::METRIC
+    ));
     let mut big_cold = None;
     let mut big_warm = None;
     let mut small_cold = None;
@@ -643,11 +651,13 @@ fn main() {
     let mut no_syntax = None;
     if let Some(e) = eds.iter().find(|e| e.kind == Kind::SyakeCold) {
         eprintln!("メモリ: syake");
-        o.line("== 3. バックエンドのメモリ（開いて 1 秒待ってから） ==");
+        o.line(format!("== 3. バックエンドのメモリ（{}。開いて 1 秒待ってから） ==", mem::METRIC));
         let hl = backend_memory(&mut ctx, e, &data.join("big.rs"), "");
         no_syntax = backend_memory(&mut ctx, e, &data.join("big.rs"), "syntax.enabled = false\n");
         let small = backend_memory(&mut ctx, e, &data.join("small.rs"), "");
-        let f = |v: Option<u64>| v.map(mem::mib).unwrap_or_else(|| "—".into());
+        let f = |v: Option<(u64, u64)>| {
+            v.map(|(b, rss)| format!("{}（RSS {}）", mem::mib(b), mem::mib(rss))).unwrap_or_else(|| "—".into())
+        };
         o.line(format!("  big.rs、ハイライトあり: {}", f(hl)));
         o.line(format!("  big.rs、ハイライトなし（syntax.enabled = false）: {}", f(no_syntax)));
         o.line(format!("  small.rs、ハイライトあり: {}", f(small)));
@@ -702,11 +712,18 @@ fn main() {
         if let Some(m) = &bc.mem {
             let t = pick(5.0, 10.0);
             let c = to_mib(m.client_bytes());
-            j.add("メモリ: クライアント", format!("{t} MiB 以下"), Some(c), " MiB", |v| v <= t);
-            let t = pick(40.0, 45.0);
+            j.add(
+                &format!("メモリ（{}）: クライアント", mem::METRIC),
+                format!("{t} MiB 以下"),
+                Some(c),
+                " MiB",
+                |v| v <= t,
+            );
+            // 構文木の分（1 万行で約 9 MiB）を見込んで上げた（§8 の A4。2026-12-16）
+            let t = pick(50.0, 55.0);
             let b = to_mib(m.backend_bytes());
             j.add_raw(
-                "メモリ: バックエンド（Steel の分を足す）",
+                &format!("メモリ（{}）: バックエンド（Steel の分を足す）", mem::METRIC),
                 format!("{t} MiB 以下"),
                 format!("{} MiB ＋ {STEEL_MIB} MiB ＝ {} MiB", fmt_opt(Some(b)), fmt_opt(Some(b + STEEL_MIB))),
                 Some(b + STEEL_MIB <= t),
@@ -728,7 +745,7 @@ fn main() {
             };
             o.line(format!("  {mark:<6} {what}: {v}（目標 {target}）"));
         }
-        if let Some(n) = no_syntax {
+        if let Some((n, _)) = no_syntax {
             o.line(format!("  参考: ハイライトなしのバックエンド {}", mem::mib(n)));
         }
         o.line("");
