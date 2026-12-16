@@ -1115,12 +1115,13 @@ fn ファイル名の候補とディレクトリの移動() {
     std::fs::write(t.path("notes.txt"), "notes\n").unwrap();
     let mut e = ed("");
     e.default_dir = t.0.clone();
-    let root = format!("{}/", t.0.display());
+    let sep = std::path::MAIN_SEPARATOR;
+    let root = format!("{}{sep}", t.0.display());
     keys(&mut e, "C-x C-f");
     assert_eq!(selected(&e), None, "ディレクトリまでなら入力そのものを選ぶ");
     typing(&mut e, 1, "su");
     keys(&mut e, "RET");
-    assert_eq!(mini_text(&e), format!("{root}sub/"), "ディレクトリを選ぶと、その中へ進む");
+    assert_eq!(mini_text(&e), format!("{root}sub{sep}"), "ディレクトリを選ぶと、その中へ進む");
     keys(&mut e, "DEL");
     assert_eq!(mini_text(&e), root, "/ の直後の DEL で 1 つ上へ");
     // 無い名前は、一致する候補があっても M-RET で入力そのもので開ける
@@ -1132,7 +1133,7 @@ fn ファイル名の候補とディレクトリの移動() {
     typing(&mut e, 1, "nt");
     assert_eq!(selected(&e), None, "ファイル名には flex を使わない");
     keys(&mut e, "C-a C-k");
-    typing(&mut e, 1, &format!("{root}sub/in"));
+    typing(&mut e, 1, &format!("{root}sub{sep}in"));
     keys(&mut e, "RET");
     assert_eq!(text(&e), "inner\n");
     // // で、その前を捨てる
