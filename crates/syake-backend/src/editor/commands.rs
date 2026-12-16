@@ -13,7 +13,7 @@ use super::render::{byte_at_col, display_col};
 use super::{Arg, Editor, KILL_RING_MAX};
 
 /// 単語の文字の種類（0 は単語の文字ではない）
-fn word_class(c: char) -> u8 {
+pub(super) fn word_class(c: char) -> u8 {
     match c {
         '\u{3041}'..='\u{309F}' => 2,
         '\u{30A0}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}' => 3,
@@ -81,7 +81,7 @@ impl Editor {
         e.mark_set.then(|| e.buf.anchor(Buffer::MARKS, e.mark))
     }
 
-    fn set_mark(&mut self, id: u32, offset: usize, active: bool) {
+    pub(super) fn set_mark(&mut self, id: u32, offset: usize, active: bool) {
         let e = self.cur_mut(id);
         e.buf.move_anchor(Buffer::MARKS, e.mark, offset);
         e.mark_set = true;
@@ -99,7 +99,7 @@ impl Editor {
     // 位置の計算
     // -----------------------------------------------------------------------
 
-    fn forward_word_from(&self, id: u32, p: usize) -> usize {
+    pub(super) fn forward_word_from(&self, id: u32, p: usize) -> usize {
         let mut it = self.buf(id).chars_from(p).skip_while(|(_, c)| word_class(*c) == 0).peekable();
         let Some(&(_, first)) = it.peek() else { return self.buf(id).len_bytes() };
         let class = word_class(first);
@@ -514,6 +514,21 @@ impl Editor {
                 self.read(id, format!("Kill buffer（{name}）: "), "", Some(name), Read::KillBuffer);
             }
             ListBuffers => self.list_buffers(id),
+            RevertBuffer => {
+                let b = self.views[&id].buf;
+                self.revert(id, b, None, false);
+            }
+            RevertBufferWithCodingSystem => {
+                let b = self.views[&id].buf;
+                if self.bufs[&b].file.is_none() {
+                    return Err(format!("{} にはファイルが無い", self.bufs[&b].name));
+                }
+                let name = self.bufs[&b].name.clone();
+                self.read(id, format!("{name} を読み直す文字コード: "), "", None, Read::Coding(b));
+            }
+
+            // --- 検索 ---
+            IsearchForward | IsearchBackward => self.isearch_start(id, cmd == IsearchForward),
 
             // --- その他 ---
             ExecuteExtendedCommand => self.read(id, "M-x ", "", None, Read::Command),

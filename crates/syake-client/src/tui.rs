@@ -62,6 +62,17 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
                 style::DIM => queue!(out, SetForegroundColor(Color::DarkGrey))?,
                 style::REGION => queue!(out, SetBackgroundColor(Color::DarkBlue))?,
                 style::PROMPT => queue!(out, SetForegroundColor(Color::Cyan), SetAttribute(Attribute::Bold))?,
+                style::MATCH => queue!(out, SetBackgroundColor(Color::Magenta), SetForegroundColor(Color::White))?,
+                style::LAZY => queue!(out, SetBackgroundColor(Color::DarkCyan), SetForegroundColor(Color::Black))?,
+                style::SELECTED => queue!(out, SetBackgroundColor(Color::DarkGrey))?,
+                style::CAND_MATCH => queue!(out, SetForegroundColor(Color::Yellow), SetAttribute(Attribute::Bold))?,
+                style::SELECTED_MATCH => queue!(
+                    out,
+                    SetBackgroundColor(Color::DarkGrey),
+                    SetForegroundColor(Color::Yellow),
+                    SetAttribute(Attribute::Bold)
+                )?,
+                style::FAIL => queue!(out, SetBackgroundColor(Color::DarkRed), SetForegroundColor(Color::White))?,
                 _ => {}
             }
             queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;

@@ -9,14 +9,20 @@
 //! - [`keymap`] … コマンドの一覧とキーバインド
 //! - [`commands`] … 移動と編集のコマンド
 //! - [`minibuf`] … ミニバッファ（文字列の入力、y / n）
+//! - [`complete`] … ミニバッファの completion（vertico ＋ orderless 相当）
+//! - [`isearch`] … インクリメンタルサーチ
+//! - [`search`] … 文字列の検索
 //! - [`files`] … ファイルを開く・保存する、外部変更（§5-14）
 //! - [`render`] … 折り返し、モードライン、差分の描画
 
 mod commands;
+mod complete;
 mod files;
+mod isearch;
 pub mod keymap;
 mod minibuf;
 mod render;
+mod search;
 #[cfg(test)]
 mod tests;
 
@@ -75,6 +81,8 @@ pub struct BufEntry {
     changed_at: Option<Instant>,
     /// このバッファの自動保存のファイルがある（このバックエンドが書いたか、復元した）
     has_autosave: bool,
+    /// 最後に表示した順（C-x b の候補の並び）
+    shown_at: u64,
 }
 
 /// 数引数（C-u、M-数字）
@@ -131,6 +139,8 @@ pub struct View {
     /// C-l を続けて押した回数
     recenter_cycle: u8,
     mini: Option<Mini>,
+    /// インクリメンタルサーチ
+    isearch: Option<isearch::Isearch>,
     /// エコー領域
     pub echo: String,
     /// 直前に表示していたバッファ（C-x b の既定値）
@@ -139,7 +149,13 @@ pub struct View {
 
 impl View {
     fn text_rows(&self) -> usize {
-        (self.term.rows as usize).saturating_sub(2).max(1)
+        (self.term.rows as usize).saturating_sub(2 + self.mini_rows()).max(1)
+    }
+
+    /// completion の候補に使う行の数
+    fn mini_rows(&self) -> usize {
+        let avail = complete::available_rows(self.term.rows as usize);
+        self.mini.as_ref().and_then(|m| m.comp.as_ref()).map_or(0, |c| c.height.min(avail))
     }
 }
 
@@ -161,6 +177,10 @@ pub struct Editor {
     history: HashMap<&'static str, Vec<String>>,
     /// 自動保存（テストでは None のことが多い）
     pub autosave: Option<AutoSave>,
+    /// バッファを表示するたびに増やす（BufEntry::shown_at）
+    tick: u64,
+    /// インクリメンタルサーチの文字列の履歴（全体で 1 つ）
+    search_ring: Vec<String>,
     /// このバックエンドのプロジェクトのルート（残っている自動保存を知らせるときに使う）
     pub project: Option<PathBuf>,
 }
@@ -179,6 +199,8 @@ impl Editor {
             default_dir,
             history: HashMap::new(),
             autosave: None,
+            tick: 0,
+            search_ring: Vec::new(),
             project: None,
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
@@ -211,6 +233,7 @@ impl Editor {
             seen: version,
             changed_at: None,
             has_autosave: false,
+            shown_at: 0,
         };
         self.bufs.insert(id, e);
         id
@@ -257,7 +280,10 @@ impl Editor {
         v.buf = b;
         v.goal = None;
         v.top = Top::default();
+        v.isearch = None;
         self.typing = None;
+        self.tick += 1;
+        e.shown_at = self.tick;
         let p = self.point(id);
         self.recenter_if_needed(id, p);
     }
@@ -330,9 +356,12 @@ impl Editor {
             last_cmd: None,
             recenter_cycle: 0,
             mini: None,
+            isearch: None,
             echo: String::new(),
             prev_buf: None,
         };
+        self.tick += 1;
+        self.bufs.get_mut(&b).expect("ある").shown_at = self.tick;
         self.views.insert(id, v);
         let pending = self.pending_autosaves();
         if !pending.is_empty() {
@@ -548,6 +577,10 @@ impl Editor {
             self.mini_key(id, ev);
             return;
         }
+        if v.isearch.is_some() && self.isearch_key(id, ev) {
+            return;
+        }
+        let v = self.views.get_mut(&id).expect("上で確かめた");
         // 数引数の続き（C-u の後の数字と -、M-数字）
         if v.keys.is_empty() {
             let digit = match ev {
@@ -664,6 +697,7 @@ impl Editor {
         v.meta = false;
         v.quoted = false;
         v.describing = false;
+        v.isearch = None;
         v.last_cmd = Some(Cmd::KeyboardQuit);
         let had_mini = v.mini.take().is_some();
         self.cur_mut(id).mark_active = false;

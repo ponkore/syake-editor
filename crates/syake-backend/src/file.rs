@@ -131,6 +131,32 @@ pub fn looks_binary(bytes: &[u8]) -> bool {
 
 pub fn decode(bytes: &[u8], ec: &EditorConfig) -> Decoded {
     let (charset, bom, body) = detect(bytes, ec);
+    finish(charset, bom, body, None, ec)
+}
+
+/// 文字コードを指定して読む（revert-buffer-with-coding-system）。その文字コードの BOM があれば取り除く
+pub fn decode_as(bytes: &[u8], c: Coding, ec: &EditorConfig) -> Decoded {
+    let (bom, body) = match Encoding::for_bom(bytes) {
+        Some((e, n)) if charset_of_encoding(e) == c.charset => (true, &bytes[n..]),
+        _ => (c.bom, bytes),
+    };
+    finish(c.charset, bom, body, c.eol, ec)
+}
+
+fn charset_of_encoding(e: &'static Encoding) -> Charset {
+    if e == encoding_rs::UTF_8 {
+        Charset::Utf8
+    } else if e == encoding_rs::UTF_16LE {
+        Charset::Utf16Le
+    } else if e == encoding_rs::UTF_16BE {
+        Charset::Utf16Be
+    } else {
+        Charset::Other(e)
+    }
+}
+
+/// 文字コードで読み、改行をそろえる（`eol` が None なら多い方にする）
+fn finish(charset: Charset, bom: bool, body: &[u8], eol: Option<Eol>, ec: &EditorConfig) -> Decoded {
     let (text, lossy) = match charset {
         Charset::Utf8 => match std::str::from_utf8(body) {
             Ok(s) => (s.to_string(), false),
@@ -140,9 +166,94 @@ pub fn decode(bytes: &[u8], ec: &EditorConfig) -> Decoded {
         Charset::Utf16Be => decode_with(encoding_rs::UTF_16BE, body),
         Charset::Other(e) => decode_with(e, body),
     };
-    let (text, eol) = normalize_eol(text);
+    let (text, eol) = match eol {
+        None => normalize_eol(text),
+        Some(Eol::Crlf) => (text.replace("\r\n", "\n"), Eol::Crlf),
+        Some(Eol::Lf) => (text, Eol::Lf),
+    };
     let final_newline = ec.final_newline.unwrap_or(text.is_empty() || text.ends_with('\n'));
     Decoded { text, format: Format { charset, bom, eol, final_newline }, lossy }
+}
+
+/// 指定した文字コード（revert-buffer-with-coding-system）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Coding {
+    pub charset: Charset,
+    pub bom: bool,
+    /// None なら中身から決める
+    pub eol: Option<Eol>,
+}
+
+/// 指定できる文字コード（名前は emacs に合わせる）と説明。`-unix`（LF）と `-dos`（CRLF）を付けると改行コードも決める
+const CODINGS: &[(&str, &str)] = &[
+    ("utf-8", "UTF-8（BOM なし）"),
+    ("utf-8-with-signature", "UTF-8（BOM あり）"),
+    ("utf-16le", "UTF-16LE（BOM なし）"),
+    ("utf-16le-with-signature", "UTF-16LE（BOM あり）"),
+    ("utf-16be", "UTF-16BE（BOM なし）"),
+    ("utf-16be-with-signature", "UTF-16BE（BOM あり）"),
+    ("shift_jis", "Shift_JIS（Windows の CP932 の文字を含む）"),
+    ("cp932", "shift_jis と同じ"),
+    ("euc-jp", "EUC-JP"),
+    ("iso-2022-jp", "ISO-2022-JP（JIS）"),
+    ("windows-1252", "西欧（Latin-1 を含む）"),
+    ("gb18030", "中国語（簡体字。GBK を含む）"),
+    ("big5", "中国語（繁体字）"),
+    ("euc-kr", "韓国語"),
+];
+
+/// 名前の別名（emacs の名前など）
+fn coding_alias(name: &str) -> &str {
+    match name {
+        "sjis" | "shift-jis" | "japanese-shift-jis" | "japanese-cp932" | "windows-31j" => "shift_jis",
+        "japanese-iso-8bit" | "eucjp" => "euc-jp",
+        "junet" | "jis" => "iso-2022-jp",
+        "latin-1" | "iso-latin-1" | "iso-8859-1" | "cp1252" => "windows-1252",
+        "gbk" | "chinese-gbk" => "gb18030",
+        "utf-8-bom" | "utf-8-sig" => "utf-8-with-signature",
+        "utf8" => "utf-8",
+        n => n,
+    }
+}
+
+/// 候補に出す名前と説明（改行コードを付けたものも含む）
+pub fn coding_names() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, desc) in CODINGS {
+        out.push((name.to_string(), desc.to_string()));
+        out.push((format!("{name}-unix"), format!("{desc}、改行は LF")));
+        out.push((format!("{name}-dos"), format!("{desc}、改行は CRLF")));
+    }
+    out
+}
+
+/// 文字コードの名前を読む（大文字と小文字は区別しない）
+pub fn parse_coding(name: &str) -> Option<Coding> {
+    let name = name.trim().to_ascii_lowercase();
+    let (base, eol) = if let Some(b) = name.strip_suffix("-unix") {
+        (b, Some(Eol::Lf))
+    } else if let Some(b) = name.strip_suffix("-dos") {
+        (b, Some(Eol::Crlf))
+    } else {
+        (name.as_str(), None)
+    };
+    let (charset, bom) = match coding_alias(base) {
+        "utf-8" => (Charset::Utf8, false),
+        "utf-8-with-signature" => (Charset::Utf8, true),
+        "utf-16le" => (Charset::Utf16Le, false),
+        "utf-16le-with-signature" => (Charset::Utf16Le, true),
+        "utf-16be" => (Charset::Utf16Be, false),
+        "utf-16be-with-signature" => (Charset::Utf16Be, true),
+        "shift_jis" | "cp932" => (Charset::Other(encoding_rs::SHIFT_JIS), false),
+        "euc-jp" => (Charset::Other(encoding_rs::EUC_JP), false),
+        "iso-2022-jp" => (Charset::Other(encoding_rs::ISO_2022_JP), false),
+        "windows-1252" => (Charset::Other(encoding_rs::WINDOWS_1252), false),
+        "gb18030" => (Charset::Other(encoding_rs::GB18030), false),
+        "big5" => (Charset::Other(encoding_rs::BIG5), false),
+        "euc-kr" => (Charset::Other(encoding_rs::EUC_KR), false),
+        _ => return None,
+    };
+    Some(Coding { charset, bom, eol })
 }
 
 fn decode_with(e: &'static Encoding, body: &[u8]) -> (String, bool) {

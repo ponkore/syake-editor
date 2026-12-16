@@ -115,6 +115,18 @@ pub mod style {
     pub const REGION: u8 = 4;
     /// ミニバッファのプロンプト
     pub const PROMPT: u8 = 5;
+    /// インクリメンタルサーチの、いまの一致
+    pub const MATCH: u8 = 6;
+    /// インクリメンタルサーチの、ほかの一致（lazy highlight）
+    pub const LAZY: u8 = 7;
+    /// completion の、選んでいる候補
+    pub const SELECTED: u8 = 8;
+    /// completion の候補の、入力と一致した文字
+    pub const CAND_MATCH: u8 = 9;
+    /// 選んでいる候補の、入力と一致した文字
+    pub const SELECTED_MATCH: u8 = 10;
+    /// インクリメンタルサーチの、見つからない部分
+    pub const FAIL: u8 = 11;
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

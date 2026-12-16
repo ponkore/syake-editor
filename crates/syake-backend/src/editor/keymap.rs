@@ -57,6 +57,9 @@ commands! {
     ScrollDown = "scroll-down-command", "1 画面前へ";
     Recenter = "recenter-top-bottom", "ポイントの行を画面の中央、上、下へ";
     GotoLine = "goto-line", "指定した行へ";
+    // 検索
+    IsearchForward = "isearch-forward", "インクリメンタルサーチ（前へ）";
+    IsearchBackward = "isearch-backward", "インクリメンタルサーチ（後ろへ）";
     // 編集
     SelfInsert = "self-insert-command", "打った文字を入れる";
     Newline = "newline", "改行を入れる";
@@ -95,6 +98,8 @@ commands! {
     SwitchToBuffer = "switch-to-buffer", "バッファを切り替える";
     KillBuffer = "kill-buffer", "バッファを閉じる";
     ListBuffers = "list-buffers", "バッファの一覧を見せる";
+    RevertBuffer = "revert-buffer", "ファイルから読み直す";
+    RevertBufferWithCodingSystem = "revert-buffer-with-coding-system", "文字コードを指定してファイルから読み直す";
     // その他
     ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
     KeyboardQuit = "keyboard-quit", "やめる（C-g）";
@@ -141,6 +146,8 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-l", Cmd::Recenter),
     ("M-g g", Cmd::GotoLine),
     ("M-g M-g", Cmd::GotoLine),
+    ("C-s", Cmd::IsearchForward),
+    ("C-r", Cmd::IsearchBackward),
     ("RET", Cmd::Newline),
     ("C-m", Cmd::Newline),
     ("C-j", Cmd::Newline),
@@ -178,6 +185,8 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x b", Cmd::SwitchToBuffer),
     ("C-x k", Cmd::KillBuffer),
     ("C-x C-b", Cmd::ListBuffers),
+    ("C-x x g", Cmd::RevertBuffer),
+    ("C-x RET r", Cmd::RevertBufferWithCodingSystem),
     ("M-x", Cmd::ExecuteExtendedCommand),
     ("C-g", Cmd::KeyboardQuit),
     ("C-u", Cmd::UniversalArgument),

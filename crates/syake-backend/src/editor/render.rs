@@ -136,6 +136,26 @@ fn fit(s: &str, cols: usize) -> (String, usize) {
     (out, w)
 }
 
+/// 色の違う文字列の並びを、表示幅 `cols` に収める
+fn fit_spans(segs: &[(&str, u8)], cols: usize) -> (Row, usize) {
+    let mut row: Row = Vec::new();
+    let mut w = 0;
+    for (text, st) in segs {
+        let (t, tw) = fit(text, cols - w);
+        if !t.is_empty() {
+            match row.last_mut() {
+                Some(s) if s.style == *st => s.text.push_str(&t),
+                _ => row.push(Span { text: t, style: *st }),
+            }
+        }
+        w += tw;
+        if tw < unicode_width::UnicodeWidthStr::width(*text) {
+            break;
+        }
+    }
+    (row, w)
+}
+
 /// 末尾が `cols` に収まるように、先頭を削る（ミニバッファの長い入力）
 fn fit_tail(s: &str, cols: usize) -> String {
     let cs = cells(s);
@@ -317,6 +337,11 @@ impl Editor {
     /// ビューの画面を作る（行の内容とカーソルの位置）
     pub fn render(&mut self, id: u32) -> Option<(Vec<Row>, (u16, u16))> {
         self.views.get(&id)?;
+        self.isearch_sync(id);
+        // completion の候補の行（選んでいる候補が見えるように、表示の先頭も直す）
+        let v = self.views.get_mut(&id).expect("ある");
+        let avail = super::complete::available_rows(v.term.rows as usize);
+        let cand_rows = v.mini.as_mut().and_then(|m| m.comp.as_mut()).map_or(0, |c| c.rows(avail));
         let p = self.point(id);
         self.recenter_if_needed(id, p);
         let v = &self.views[&id];
@@ -328,6 +353,7 @@ impl Editor {
             let m = b.anchor(Buffer::MARKS, e.mark);
             m.min(p)..m.max(p)
         });
+        let (found, lazy) = v.isearch.as_ref().map(|is| is.highlight()).unwrap_or_default();
         let mut out: Vec<Row> = Vec::with_capacity(v.term.rows as usize);
         let mut cursor = (0u16, 0u16);
         let (mut line, mut row) = (v.top.line, v.top.row);
@@ -340,6 +366,8 @@ impl Editor {
             let text = b.line(line);
             let start = b.line_start(line);
             let lay = Layout::new(&text, cols);
+            let lazy_hits: Vec<std::ops::Range<usize>> =
+                lazy.as_ref().map(|pat| pat.find_all_in(&text).collect()).unwrap_or_default();
             if b.line_of(p) == line {
                 let (r, c) = lay.pos_of(p - start);
                 if r >= row {
@@ -357,8 +385,12 @@ impl Editor {
                 };
                 for c in &lay.cells[range.clone()] {
                     let off = start + c.byte;
-                    let st = if region.as_ref().is_some_and(|rg| rg.contains(&off)) {
+                    let st = if found.as_ref().is_some_and(|rg| rg.contains(&off)) {
+                        style::MATCH
+                    } else if region.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::REGION
+                    } else if lazy_hits.iter().any(|rg| rg.contains(&c.byte)) {
+                        style::LAZY
                     } else if c.dim {
                         style::DIM
                     } else {
@@ -399,24 +431,48 @@ impl Editor {
         out.push(vec![Span { text: mode, style: style::MODE_LINE }]);
         // エコー領域かミニバッファ
         let v = &self.views[&id];
+        let note = (!v.echo.is_empty()).then(|| format!("  [{}]", v.echo.lines().next().unwrap_or("")));
         match &v.mini {
             Some(m) => {
-                let (prompt, pw) = fit(&m.prompt, cols.saturating_sub(1));
+                // vertico と同じく、プロンプトの前に「選んでいる番号/候補の数」を出す
+                let count = m.comp.as_ref().map_or(String::new(), |c| {
+                    let cur = c.sel.map_or("*".to_string(), |s| (s + 1).to_string());
+                    format!("{:<6} ", format!("{cur}/{}", c.shown.len()))
+                });
+                let (prompt, pw) = fit(&(count + &m.prompt), cols.saturating_sub(1));
                 let before = &m.text[..m.cursor];
                 let room = cols.saturating_sub(pw + 1);
                 let shown_before = fit_tail(before, room);
                 let bw = fit(&shown_before, room).1;
-                let (after, _) = fit(&m.text[m.cursor..], room - bw);
+                let (after, aw) = fit(&m.text[m.cursor..], room - bw);
                 cursor = ((pw + bw) as u16, (out.len()) as u16);
-                out.push(vec![
+                let mut row = vec![
                     Span { text: prompt, style: style::PROMPT },
                     Span { text: shown_before + &after, style: style::TEXT },
-                ]);
+                ];
+                if let Some(n) = &note {
+                    row.extend(fit_spans(&[(n, style::DIM)], cols.saturating_sub(pw + bw + aw)).0);
+                }
+                out.push(row);
+                if let Some(c) = &m.comp {
+                    out.extend(candidate_rows(c, cand_rows, cols));
+                }
             }
-            None => {
-                let first = v.echo.lines().next().unwrap_or("");
-                out.push(vec![Span { text: fit(first, cols).0, style: style::ECHO }]);
-            }
+            None => match &v.isearch {
+                Some(is) => {
+                    let (prompt, ok, bad) = is.prompt();
+                    let mut segs = vec![(prompt.as_str(), style::PROMPT), (ok.as_str(), style::TEXT)];
+                    segs.push((bad.as_str(), style::FAIL));
+                    if let Some(n) = &note {
+                        segs.push((n, style::DIM));
+                    }
+                    out.push(fit_spans(&segs, cols).0);
+                }
+                None => {
+                    let first = v.echo.lines().next().unwrap_or("");
+                    out.push(vec![Span { text: fit(first, cols).0, style: style::ECHO }]);
+                }
+            },
         }
         out.truncate(v.term.rows as usize);
         Some((out, cursor))
@@ -444,6 +500,52 @@ impl Editor {
     pub(super) fn top(&self, id: u32) -> Top {
         self.views[&id].top
     }
+}
+
+/// completion の候補の行。候補の右に説明を薄く出す（名前の幅をそろえる）
+fn candidate_rows(c: &super::complete::Comp, h: usize, cols: usize) -> Vec<Row> {
+    use unicode_width::UnicodeWidthStr;
+    let range = c.scroll..(c.scroll + h).min(c.shown.len());
+    let name = |i: usize| {
+        let cand = c.cand(i);
+        if cand.is_dir { format!("{}/", cand.text) } else { cand.text.clone() }
+    };
+    let name_w = range.clone().map(|i| name(i).width()).max().unwrap_or(0).min(cols / 2);
+    let mut rows = Vec::with_capacity(h);
+    for i in c.scroll..c.scroll + h {
+        if i >= c.shown.len() {
+            rows.push(vec![]);
+            continue;
+        }
+        let cand = c.cand(i);
+        let selected = c.sel == Some(i);
+        let (plain, hit) =
+            if selected { (style::SELECTED, style::SELECTED_MATCH) } else { (style::TEXT, style::CAND_MATCH) };
+        let hits = &c.shown[i].1;
+        let mut segs: Vec<(String, u8)> = Vec::new();
+        for (b, ch) in cand.text.char_indices() {
+            let st = if hits.iter().any(|r| r.contains(&b)) { hit } else { plain };
+            match segs.last_mut() {
+                Some((t, s)) if *s == st => t.push(ch),
+                _ => segs.push((ch.to_string(), st)),
+            }
+        }
+        if cand.is_dir {
+            segs.push(("/".into(), plain));
+        }
+        if !cand.annot.is_empty() {
+            let pad = name_w.saturating_sub(name(i).width()) + 2;
+            segs.push((" ".repeat(pad), plain));
+            segs.push((cand.annot.clone(), if selected { style::SELECTED } else { style::DIM }));
+        }
+        let refs: Vec<(&str, u8)> = segs.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+        let (mut row, w) = fit_spans(&refs, cols);
+        if selected && w < cols {
+            row.push(Span { text: " ".repeat(cols - w), style: style::SELECTED });
+        }
+        rows.push(row);
+    }
+    rows
 }
 
 fn diff_rows(old: &[Row], new: &[Row]) -> Vec<(u16, Row)> {

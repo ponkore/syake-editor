@@ -175,6 +175,51 @@ impl Editor {
         self.echo(id, format!("{name} を自動保存から復元した（まだ保存していない。C-/ で戻せる）"));
     }
 
+    /// ファイルから読み直す（revert-buffer）。`coding` があれば、その文字コードで読む。
+    /// 未保存の変更があれば、`force` でなければ尋ねる。差分を編集として適用するので、ポイントは残り、undo できる
+    pub(super) fn revert(&mut self, id: u32, b: u32, coding: Option<file::Coding>, force: bool) {
+        let Some(e) = self.bufs.get(&b) else { return };
+        let name = e.name.clone();
+        let Some(f) = &e.file else {
+            self.echo(id, format!("{name} にはファイルが無い"));
+            return;
+        };
+        if !force && e.buf.is_modified() {
+            let q = format!("{name} の未保存の変更を捨てて読み直す？ (y / n) ");
+            self.ask(id, q, YesNo::Revert(b, coding));
+            return;
+        }
+        let path = f.path.clone();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.echo(id, format!("{} を読めない: {err}", path.display()));
+                return;
+            }
+        };
+        let ec = EditorConfig::for_path(&path);
+        let decoded = match coding {
+            Some(c) => file::decode_as(&bytes, c, &ec),
+            None => file::decode(&bytes, &ec),
+        };
+        let e = self.bufs.get_mut(&b).expect("上で確かめた");
+        let ours = e.buf.text();
+        apply_diff(e, &ours, &decoded.text);
+        e.buf.set_base();
+        let f = e.file.as_mut().expect("上で確かめた");
+        (f.disk_hash, f.format, f.lossy, f.conflict, f.missing) =
+            (Some(file::hash(&bytes)), decoded.format, decoded.lossy, None, false);
+        self.typing = None;
+        let label = decoded.format.label();
+        log!("{} を読み直した（{label}）", path.display());
+        let msg = if decoded.lossy {
+            format!("{name} を {label} で読み直したが、読めないバイトがあった。このバッファは保存しない")
+        } else {
+            format!("{name} を {label} で読み直した")
+        };
+        self.echo(id, msg);
+    }
+
     /// 保存する（C-x C-s）。ファイルの無いバッファは、名前を尋ねる。
     /// ディスクの内容が外部で変わっていれば、`force` でなければ上書きするか尋ねる
     pub(super) fn save_buffer(&mut self, id: u32, b: u32, force: bool) {

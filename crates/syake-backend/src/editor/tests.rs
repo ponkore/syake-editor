@@ -5,6 +5,7 @@ use syake_protocol::msg::{Key, KeyEv, TermInfo, style};
 
 use super::files::MISSING_GRACE;
 use super::*;
+use crate::file;
 
 fn term(cols: u16, rows: u16) -> TermInfo {
     TermInfo { cols, rows, ..Default::default() }
@@ -59,10 +60,11 @@ fn mode_line(e: &mut Editor) -> String {
     rows[rows.len() - 2][0].text.clone()
 }
 
-/// エコー領域かミニバッファの行（100 桁の端末で）
+/// エコー領域かミニバッファの行（100 桁の端末で。completion の候補があれば、その上の行）
 fn echo_line(e: &mut Editor) -> String {
     e.resize(1, 100, 6);
-    screen(e)[5].clone()
+    let s = screen(e);
+    s[e.views[&1].text_rows() + 1].clone()
 }
 
 /// 画面の行（スパンをつないだもの）
@@ -380,14 +382,18 @@ fn m_x_で名前からコマンドを実行する() {
     assert_eq!(lc(&e), (0, 3));
     assert_eq!(echo(&e), "このコマンドは C-e でも実行できる");
     keys(&mut e, "M-x");
-    typing(&mut e, 1, "no-such");
+    typing(&mut e, 1, "zzz");
     keys(&mut e, "RET");
-    assert_eq!(echo(&e), "no-such というコマンドは無い");
+    assert!(e.views[&1].mini.is_some(), "候補に無い名前では決めない");
+    assert!(echo_line(&mut e).contains("[一致する候補が無い]"), "{}", echo_line(&mut e));
+    keys(&mut e, "C-g");
     // 履歴
-    keys(&mut e, "M-x M-p M-p");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "forward-char");
+    keys(&mut e, "RET M-x M-p M-p");
     assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "move-end-of-line");
     keys(&mut e, "M-n");
-    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "no-such");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "forward-char");
     keys(&mut e, "C-g");
     assert!(e.views[&1].mini.is_none());
 }
@@ -439,7 +445,7 @@ fn バッファを切り替え_閉じる() {
     let mut e = ed("buffer t\n");
     keys(&mut e, "C-e");
     keys(&mut e, "C-x b");
-    assert_eq!(echo_line(&mut e), "Switch to buffer（*scratch*）: ");
+    assert!(echo_line(&mut e).ends_with("Switch to buffer（*scratch*）: "), "{}", echo_line(&mut e));
     keys(&mut e, "RET");
     assert_eq!(e.cur(1).name, SCRATCH);
     // 無い名前なら作る
@@ -1019,4 +1025,283 @@ fn 別の名前で保存したら元の自動保存を消す() {
     assert_eq!(autosaved(&e, &p), None);
     assert_eq!(autosaved(&e, &q), None, "保存したので、新しい名前でも残らない");
     assert_eq!(std::fs::read_to_string(&q).unwrap(), "xabc\n");
+}
+
+// ---------------------------------------------------------------------------
+// completion（手順 8）
+// ---------------------------------------------------------------------------
+
+fn mini_text(e: &Editor) -> String {
+    e.views[&1].mini.as_ref().map(|m| m.text.clone()).unwrap_or_default()
+}
+
+fn selected(e: &Editor) -> Option<String> {
+    let c = e.views[&1].mini.as_ref()?.comp.as_ref()?;
+    c.selected().map(|(t, _)| t)
+}
+
+#[test]
+fn m_x_は候補から選ぶ() {
+    let mut e = ed("abc def\n");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "word forw");
+    assert_eq!(selected(&e).as_deref(), Some("forward-word"), "空白で区切った部分がどの順でも含まれれば一致");
+    // 画面: プロンプトの前に番号と数、下に候補（キーと説明を薄く）
+    e.resize(1, 100, 24);
+    let s = screen(&mut e);
+    assert_eq!(s.len(), 24);
+    assert!(s[17].starts_with("-:---  t"), "高さの 1/4 まで（候補は 5 行）: {s:?}");
+    assert!(s[18].starts_with("1/1    M-x word forw"), "{s:?}");
+    assert!(s[19].starts_with("forward-word  M-f  単語の末尾へ進む"), "{s:?}");
+    let (rows, cursor) = e.render(1).unwrap();
+    assert_eq!(cursor, (20, 18), "カーソルはプロンプトの行");
+    assert_eq!(rows[19][0].style, style::SELECTED_MATCH, "選んでいる候補の一致した文字");
+    keys(&mut e, "RET");
+    assert_eq!(lc(&e), (0, 3));
+    // C-n / C-p で選び、TAB で入力に入れる
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "kill");
+    let first = selected(&e).unwrap();
+    keys(&mut e, "C-n");
+    let second = selected(&e).unwrap();
+    assert_ne!(first, second);
+    keys(&mut e, "C-p C-p");
+    assert_eq!(selected(&e), Some(first.clone()), "M-x では入力そのものは選べない");
+    keys(&mut e, "TAB");
+    assert_eq!(mini_text(&e), first);
+    keys(&mut e, "C-g");
+    // 含まれる候補が無ければ、文字の順で探す
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "eobuf");
+    assert_eq!(selected(&e).as_deref(), Some("end-of-buffer"));
+    keys(&mut e, "C-g");
+    // 実行したコマンドを先頭に出す
+    keys(&mut e, "M-x");
+    assert_eq!(selected(&e).as_deref(), Some("forward-word"));
+}
+
+#[test]
+fn バッファの候補は最近表示した順() {
+    let mut e = ed("t\n");
+    let a = e.create_buffer("aaa", Buffer::new());
+    let b = e.create_buffer("bbb", Buffer::new());
+    e.switch_to(1, a);
+    e.switch_to(1, b);
+    keys(&mut e, "C-x b");
+    let c = e.views[&1].mini.as_ref().unwrap().comp.as_ref().unwrap();
+    let names: Vec<_> = (0..c.shown.len()).map(|i| c.cand(i).text.clone()).collect();
+    assert_eq!(names, ["aaa", "t", "*scratch*", "bbb"], "既定（直前のバッファ）が先頭、いまのバッファが最後");
+    // 候補に一致しても、C-p で入力そのものを選べば、その名前のバッファを作る
+    typing(&mut e, 1, "aa");
+    keys(&mut e, "C-p RET");
+    assert_eq!(e.cur(1).name, "aa");
+    // 閉じるバッファは候補から選ぶ
+    keys(&mut e, "C-x k");
+    assert_eq!(selected(&e).as_deref(), Some("aa"), "いまのバッファが先頭");
+    typing(&mut e, 1, "zzz");
+    keys(&mut e, "M-RET");
+    assert!(echo_line(&mut e).contains("[一致する候補が無い]"));
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, "bb");
+    keys(&mut e, "RET");
+    assert!(e.buffer_by_name("bbb").is_none());
+}
+
+#[test]
+fn ファイル名の候補とディレクトリの移動() {
+    let t = Tmp::new("compfile");
+    std::fs::create_dir_all(t.path("sub")).unwrap();
+    std::fs::write(t.path("sub/inner.txt"), "inner\n").unwrap();
+    std::fs::write(t.path("notes.txt"), "notes\n").unwrap();
+    let mut e = ed("");
+    e.default_dir = t.0.clone();
+    let root = format!("{}/", t.0.display());
+    keys(&mut e, "C-x C-f");
+    assert_eq!(selected(&e), None, "ディレクトリまでなら入力そのものを選ぶ");
+    typing(&mut e, 1, "su");
+    keys(&mut e, "RET");
+    assert_eq!(mini_text(&e), format!("{root}sub/"), "ディレクトリを選ぶと、その中へ進む");
+    keys(&mut e, "DEL");
+    assert_eq!(mini_text(&e), root, "/ の直後の DEL で 1 つ上へ");
+    // 無い名前は、一致する候補があっても M-RET で入力そのもので開ける
+    typing(&mut e, 1, "note");
+    assert_eq!(selected(&e), Some(format!("{root}notes.txt")));
+    keys(&mut e, "M-RET");
+    assert_eq!(e.cur(1).name, "note");
+    keys(&mut e, "C-x C-f");
+    typing(&mut e, 1, "nt");
+    assert_eq!(selected(&e), None, "ファイル名には flex を使わない");
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, &format!("{root}sub/in"));
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "inner\n");
+    // // で、その前を捨てる
+    keys(&mut e, "C-x C-f");
+    typing(&mut e, 1, "/");
+    assert_eq!(mini_text(&e), "/");
+    keys(&mut e, "C-g");
+}
+
+// ---------------------------------------------------------------------------
+// インクリメンタルサーチ（手順 8）
+// ---------------------------------------------------------------------------
+
+fn isearch_prompt(e: &mut Editor) -> String {
+    echo_line(e)
+}
+
+#[test]
+fn インクリメンタルサーチ() {
+    let mut e = ed("foo bar\nFoo baz\nfoo\n");
+    keys(&mut e, "C-s");
+    typing(&mut e, 1, "ba");
+    assert_eq!(e.point(1), 6, "一致の末尾");
+    assert_eq!(isearch_prompt(&mut e), "I-search: ba");
+    typing(&mut e, 1, "z");
+    assert_eq!(e.point(1), 15, "延ばすと、同じ位置から探し直す");
+    keys(&mut e, "DEL");
+    assert_eq!(e.point(1), 6, "DEL で 1 つ前の状態へ");
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), 14);
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), 14, "見つからなければ動かない");
+    assert_eq!(isearch_prompt(&mut e), "Failing I-search: ba");
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), 6, "もう一度押すと先頭から");
+    assert_eq!(isearch_prompt(&mut e), "Wrapped I-search: ba");
+    keys(&mut e, "RET");
+    assert!(e.views[&1].isearch.is_none());
+    assert_eq!(e.mark(1), Some(0), "始めた位置にマーク");
+    // 大文字を打てば区別する
+    keys(&mut e, "M-<");
+    keys(&mut e, "C-s");
+    typing(&mut e, 1, "Foo");
+    assert_eq!(e.point(1), 11);
+    keys(&mut e, "C-g");
+    assert_eq!(e.point(1), 0, "C-g で元の位置へ");
+    assert!(e.views[&1].isearch.is_none());
+    // 何も打たずに C-s を 2 回押すと、前回の文字列で探す
+    keys(&mut e, "C-s C-s");
+    assert_eq!(e.point(1), 6);
+    // 見つからない部分を打って C-g を押すと、その部分を消す
+    typing(&mut e, 1, "xx");
+    assert_eq!(isearch_prompt(&mut e), "Failing I-search: baxx");
+    let (rows, _) = e.render(1).unwrap();
+    assert_eq!(rows[5].last().unwrap().style, style::FAIL);
+    keys(&mut e, "C-g");
+    assert_eq!(isearch_prompt(&mut e), "I-search: ba");
+    // ほかのキーは検索を終え、そのキーを実行する
+    keys(&mut e, "C-a");
+    assert!(e.views[&1].isearch.is_none());
+    assert_eq!(e.point(1), 0);
+}
+
+#[test]
+fn 後ろ向きの検索と向きの切り替え() {
+    let mut e = ed("abc abc abc\n");
+    keys(&mut e, "C-e C-r");
+    typing(&mut e, 1, "abc");
+    assert_eq!(e.point(1), 8, "後ろ向きは一致の先頭");
+    assert_eq!(isearch_prompt(&mut e), "I-search backward: abc");
+    keys(&mut e, "C-r");
+    assert_eq!(e.point(1), 4);
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), 7, "向きを変えると、まず同じ一致の反対の端へ");
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), 11);
+    // 前向きで見つからないまま C-r を押すと、いまの位置から後ろ向きに探す
+    keys(&mut e, "RET C-e C-s");
+    typing(&mut e, 1, "abc");
+    assert_eq!(isearch_prompt(&mut e), "Failing I-search: abc");
+    keys(&mut e, "C-r");
+    assert_eq!(e.point(1), 8);
+    assert_eq!(isearch_prompt(&mut e), "I-search backward: abc");
+    keys(&mut e, "C-r");
+    assert_eq!(e.point(1), 4);
+    keys(&mut e, "DEL DEL");
+    assert_eq!(isearch_prompt(&mut e), "Failing I-search: abc", "DEL で向きを変える前に戻る");
+    // 後ろ向きで見つからないまま C-s を押すと、前向きに探す
+    keys(&mut e, "RET M-< C-r");
+    typing(&mut e, 1, "abc");
+    assert_eq!(isearch_prompt(&mut e), "Failing I-search backward: abc");
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), 3);
+    assert_eq!(isearch_prompt(&mut e), "I-search: abc");
+    // C-w でポイントの後ろの単語を加える
+    keys(&mut e, "RET M-< C-s");
+    typing(&mut e, 1, "a");
+    keys(&mut e, "C-w");
+    assert_eq!(isearch_prompt(&mut e), "I-search: abc");
+    keys(&mut e, "M-c");
+    assert!(isearch_prompt(&mut e).contains("[大文字と小文字を区別する]"));
+    keys(&mut e, "C-g");
+}
+
+#[test]
+fn 見えている一致に色を付け_ほかのクライアントの編集に追従する() {
+    let mut e = ed("ab ab ab\n");
+    keys(&mut e, "C-s");
+    typing(&mut e, 1, "ab");
+    let (rows, _) = e.render(1).unwrap();
+    let styles: Vec<(String, u8)> = rows[0].iter().map(|s| (s.text.clone(), s.style)).collect();
+    assert_eq!(
+        styles,
+        vec![
+            ("ab".into(), style::MATCH),
+            (" ".into(), style::TEXT),
+            ("ab".into(), style::LAZY),
+            (" ".into(), style::TEXT),
+            ("ab".into(), style::LAZY),
+        ]
+    );
+    // ほかのクライアントが先頭に入れても、一致の位置は動く
+    view(&mut e, 2);
+    typing(&mut e, 2, "xx");
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), 7, "次の一致（xxab ab| ab）");
+    keys(&mut e, "DEL");
+    assert_eq!(e.point(1), 4, "戻った状態の位置も動いている");
+}
+
+#[test]
+fn 文字コードを指定して読み直す() {
+    let t = Tmp::new("coding");
+    let p = t.path("e.txt");
+    let (bytes, _, _) = encoding_rs::EUC_JP.encode("日本語\r\n");
+    std::fs::write(&p, &bytes).unwrap();
+    let mut e = ed("");
+    open(&mut e, &p);
+    assert_eq!(text(&e), "日本語\n");
+    keys(&mut e, "C-x RET r");
+    typing(&mut e, 1, "windows-1252-unix");
+    keys(&mut e, "RET");
+    let latin = text(&e);
+    assert_ne!(latin, "日本語\n");
+    assert!(latin.ends_with("\r\n"), "-unix なら CR を残す");
+    assert!(mode_line(&mut e).contains("windows-1252 LF"), "{}", mode_line(&mut e));
+    assert!(!e.cur(1).buf.is_modified());
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "日本語\n", "undo できる");
+    // 未保存の変更があれば尋ねる
+    keys(&mut e, "C-x RET r");
+    typing(&mut e, 1, "euc-jp");
+    keys(&mut e, "RET");
+    assert!(echo_line(&mut e).contains("未保存の変更を捨てて読み直す？"), "{}", echo_line(&mut e));
+    keys(&mut e, "n");
+    assert_eq!(text(&e), "日本語\n");
+    keys(&mut e, "C-x RET r");
+    typing(&mut e, 1, "euc-jp");
+    keys(&mut e, "RET y");
+    assert!(mode_line(&mut e).contains("EUC-JP CRLF"), "{}", mode_line(&mut e));
+    assert!(!e.cur(1).buf.is_modified());
+    // 名前の解釈
+    assert_eq!(
+        file::parse_coding("SJIS-unix"),
+        Some(file::Coding {
+            charset: file::Charset::Other(encoding_rs::SHIFT_JIS),
+            bom: false,
+            eol: Some(file::Eol::Lf)
+        })
+    );
+    assert!(file::parse_coding("no-such").is_none());
 }

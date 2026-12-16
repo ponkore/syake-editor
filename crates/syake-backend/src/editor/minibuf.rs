@@ -1,17 +1,24 @@
 //! ミニバッファ（エコー領域での入力）。ビューごとに 1 つ。
 //!
-//! - 文字列の入力: ファイル名、バッファ名、行番号、コマンド名（M-x）。completion は手順 8 で作る
+//! - 文字列の入力: ファイル名、バッファ名、行番号、コマンド名（M-x）、文字コード。
+//!   行番号のほかは completion で候補を見せる（[`super::complete`]）
 //! - y / n: 1 文字で答える（emacs の y-or-n-p）
 //!
 //! 入力中に使えるキー: 文字の入力、DEL、C-d、C-f / C-b、C-a / C-e、C-k、M-DEL、C-y、
-//! M-p / M-n（履歴）、RET（決める）、C-g（やめる）
+//! M-p / M-n（履歴）、RET（決める）、C-g（やめる）。
+//! 候補があるとき（vertico と同じ）: C-n / C-p と上下の矢印（選ぶ）、C-v / M-v と PageDown / PageUp、
+//! M-< / M->、TAB（選んだ候補を入力に入れる）、RET（選んだ候補で決める）、M-RET（入力そのもので決める）。
+//! ファイル名では、ディレクトリを選んで RET を押すとその中へ進み、`/` の直後の DEL で 1 つ上へ戻る。
+//! `//` と `/~/` を打つと、その前を捨てる（emacs の file-name-shadow と同じ）
 
 use std::path::PathBuf;
 
 use syake_protocol::msg::{Key, KeyEv};
 
-use super::Editor;
+use super::complete::{self, Cand, Comp, Source};
 use super::keymap::Cmd;
+use super::{Editor, MESSAGES};
+use crate::file::{self, Coding};
 
 /// 文字列を入力して何をするか
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +29,8 @@ pub enum Read {
     KillBuffer,
     GotoLine,
     Command,
+    /// 文字コードを指定して読み直す（バッファ）
+    Coding(u32),
 }
 
 impl Read {
@@ -31,6 +40,7 @@ impl Read {
             Read::SwitchBuffer | Read::KillBuffer => "buffer",
             Read::GotoLine => "line",
             Read::Command => "command",
+            Read::Coding(_) => "coding",
         }
     }
 }
@@ -50,6 +60,8 @@ pub enum YesNo {
     SaveSome(Vec<u32>),
     /// 開いたファイルを自動保存から復元する
     Recover(u32),
+    /// 未保存の変更を捨てて読み直す（文字コードの指定があれば、その文字コードで）
+    Revert(u32, Option<Coding>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +80,8 @@ pub struct Mini {
     default: Option<String>,
     /// 履歴の中の位置（M-p / M-n）
     hist: Option<usize>,
+    /// completion（行番号と y / n では None）
+    pub comp: Option<Comp>,
 }
 
 impl Mini {
@@ -95,6 +109,7 @@ impl Editor {
         default: Option<String>,
         kind: Read,
     ) {
+        let comp = self.completion_for(id, &kind);
         let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
         v.mini = Some(Mini {
             prompt: prompt.into(),
@@ -103,8 +118,75 @@ impl Editor {
             kind: Kind::Read(kind),
             default,
             hist: None,
+            comp,
         });
         v.echo.clear();
+        self.mini_refresh(id);
+    }
+
+    /// 入力の種類ごとの completion
+    fn completion_for(&self, id: u32, kind: &Read) -> Option<Comp> {
+        let hist = self.history.get(kind.history_key()).map(Vec::as_slice).unwrap_or(&[]);
+        let comp = match kind {
+            Read::FindFile | Read::WriteFile => Comp::files(),
+            Read::SwitchBuffer | Read::KillBuffer => {
+                let cur = self.views[&id].buf;
+                let mut ids: Vec<u32> = self.bufs.keys().copied().collect();
+                // 最近表示した順。切り替えでは既定（直前のバッファ）を先頭に、いまのバッファを最後にする
+                ids.sort_by_key(|b| std::cmp::Reverse(self.bufs[b].shown_at));
+                if *kind == Read::SwitchBuffer {
+                    ids.retain(|b| *b != cur);
+                    if let Some(d) = self.other_buffer(id, cur) {
+                        ids.retain(|b| *b != d);
+                        ids.insert(0, d);
+                    }
+                    ids.push(cur);
+                } else {
+                    ids.retain(|b| *b != cur);
+                    ids.insert(0, cur);
+                }
+                let cands = ids
+                    .iter()
+                    .map(|b| {
+                        let e = &self.bufs[b];
+                        let m = if e.file.is_some() && e.buf.is_modified() { "* " } else { "" };
+                        let f = e.file.as_ref().map(|f| f.path.display().to_string()).unwrap_or_default();
+                        Cand::new(&e.name, format!("{m}{f}"))
+                    })
+                    .filter(|c| *kind == Read::KillBuffer || c.text != MESSAGES || ids.len() == 1)
+                    .collect();
+                Comp::new(Source::Buffers, cands, *kind == Read::KillBuffer, hist)
+            }
+            Read::Command => {
+                let cands = Cmd::ALL
+                    .iter()
+                    .filter(|c| **c != Cmd::SelfInsert)
+                    .map(|c| {
+                        let keys = self.keymap.keys_for(*c).map(|k| format!("{k}  ")).unwrap_or_default();
+                        Cand::new(c.name(), format!("{keys}{}", c.doc()))
+                    })
+                    .collect();
+                Comp::new(Source::Commands, cands, true, hist)
+            }
+            Read::Coding(_) => {
+                let cands = file::coding_names().into_iter().map(|(n, d)| Cand::new(n, d)).collect();
+                Comp::new(Source::Codings, cands, true, hist)
+            }
+            Read::GotoLine => return None,
+        };
+        Some(comp)
+    }
+
+    /// 入力に合わせて候補を絞り込み直す
+    fn mini_refresh(&mut self, id: u32) {
+        let dir = self.default_directory(id);
+        let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
+        let Some(m) = v.mini.as_mut() else { return };
+        let Kind::Read(r) = &m.kind else { return };
+        let hist = self.history.get(r.history_key()).map(Vec::as_slice).unwrap_or(&[]);
+        if let Some(c) = m.comp.as_mut() {
+            c.refresh(&m.text, hist, &dir);
+        }
     }
 
     /// y / n で尋ねる
@@ -117,6 +199,7 @@ impl Editor {
             kind: Kind::YesNo(what),
             default: None,
             hist: None,
+            comp: None,
         });
         v.echo.clear();
     }
@@ -144,12 +227,67 @@ impl Editor {
             self.answer(id, what, yes);
             return;
         }
+        v.echo.clear();
         let ctrl = |c: char| ev == KeyEv::ctrl(c);
         let alt = |c: char| ev == KeyEv::alt(c);
+        let files = m.comp.as_ref().is_some_and(|c| c.source == Source::Files);
+        if let Some(c) = m.comp.as_mut() {
+            let page = c.height.max(1) as isize;
+            let moved = match ev.key {
+                Key::Down => Some(1),
+                Key::Up => Some(-1),
+                Key::PageDown => Some(page),
+                Key::PageUp => Some(-page),
+                _ if ctrl('n') => Some(1),
+                _ if ctrl('p') => Some(-1),
+                _ if ctrl('v') => Some(page),
+                _ if alt('v') => Some(-page),
+                _ => None,
+            };
+            if let Some(d) = moved {
+                c.move_sel(d);
+                return;
+            }
+            if alt('<') {
+                c.first();
+                return;
+            }
+            if alt('>') {
+                c.last();
+                return;
+            }
+            if ev == KeyEv::plain(Key::Tab) {
+                match c.selected() {
+                    Some((text, is_dir)) => {
+                        m.text = text;
+                        if is_dir {
+                            m.text.push(std::path::MAIN_SEPARATOR);
+                        }
+                        m.cursor = m.text.len();
+                    }
+                    None => v.echo = "候補を選んでいない".into(),
+                }
+                self.mini_refresh(id);
+                return;
+            }
+        }
         match ev.key {
-            Key::Enter => self.mini_accept(id),
-            Key::Char(c) if !ev.ctrl && !ev.alt => m.insert(c.encode_utf8(&mut [0; 4])),
-            Key::Tab if !ev.ctrl && !ev.alt => v.echo = "（completion は手順 8 で作る）".into(),
+            Key::Enter if ev.alt => self.mini_accept(id, true),
+            Key::Enter => self.mini_accept(id, false),
+            Key::Char(c) if !ev.ctrl && !ev.alt => {
+                m.insert(c.encode_utf8(&mut [0; 4]));
+                if files && m.cursor == m.text.len() {
+                    shadow_file_name(&mut m.text);
+                    m.cursor = m.text.len();
+                }
+            }
+            Key::Tab if !ev.ctrl && !ev.alt => v.echo = "補う候補は無い".into(),
+            Key::Backspace if files && !ev.alt && m.cursor == m.text.len() && ends_with_sep(&m.text) => {
+                // ディレクトリを 1 つ上へ（vertico-directory-delete-char）
+                let parent = complete::split_dir(&m.text[..m.text.len() - 1]).0.len();
+                m.text.truncate(parent.max(1));
+                m.cursor = m.text.len();
+            }
             Key::Backspace if ev.alt => {
                 let start = word_start(&m.text, m.cursor);
                 m.text.replace_range(start..m.cursor, "");
@@ -170,6 +308,7 @@ impl Editor {
             Key::End => m.cursor = m.text.len(),
             Key::Up => self.mini_history(id, 1),
             Key::Down => self.mini_history(id, -1),
+            Key::Tab => v.echo = "補う候補は無い".into(),
             _ if ctrl('f') => m.cursor = m.next_char(),
             _ if ctrl('b') => m.cursor = m.prev_char(),
             _ if ctrl('a') => m.cursor = 0,
@@ -180,7 +319,7 @@ impl Editor {
             }
             _ if ctrl('k') => m.text.truncate(m.cursor),
             _ if ctrl('g') => self.keyboard_quit(id),
-            _ if ctrl('m') || ctrl('j') => self.mini_accept(id),
+            _ if ctrl('m') || ctrl('j') => self.mini_accept(id, false),
             _ if ctrl('y') => {
                 if let Some(t) = self.kill_ring.first().cloned() {
                     let m = self.views.get_mut(&id).expect("ある").mini.as_mut().expect("ある");
@@ -191,6 +330,7 @@ impl Editor {
             _ if alt('n') => self.mini_history(id, -1),
             _ => v.echo = format!("{} はミニバッファでは使えない", super::keymap::key_name(&ev)),
         }
+        self.mini_refresh(id);
     }
 
     /// 履歴を 1 つ前（`dir` = 1）か後ろ（-1）へ
@@ -216,12 +356,33 @@ impl Editor {
         }
     }
 
-    /// RET: 入力を決める
-    fn mini_accept(&mut self, id: u32) {
+    /// RET: 入力を決める。候補を選んでいれば、その候補で決める（`as_input` なら入力そのもので決める）
+    fn mini_accept(&mut self, id: u32, as_input: bool) {
         let v = self.views.get_mut(&id).expect("ある");
+        let m = v.mini.as_mut().expect("ある");
+        let selected = m.comp.as_ref().filter(|_| !as_input).and_then(Comp::selected);
+        let text = match selected {
+            // ディレクトリを選んだら、その中へ進む（vertico-directory-enter）
+            Some((dir, true)) => {
+                m.text = dir + std::path::MAIN_SEPARATOR_STR;
+                m.cursor = m.text.len();
+                self.mini_refresh(id);
+                return;
+            }
+            Some((text, false)) => text,
+            None if m.text.is_empty() => m.default.clone().unwrap_or_default(),
+            None => m.text.clone(),
+        };
+        if let Some(c) = &m.comp
+            && c.require_match
+            && !c.is_candidate(&text)
+            && !text.is_empty()
+        {
+            v.echo = "一致する候補が無い".into();
+            return;
+        }
         let m = v.mini.take().expect("ある");
         let Kind::Read(r) = m.kind else { return };
-        let text = if m.text.is_empty() { m.default.unwrap_or_default() } else { m.text };
         if !text.is_empty() {
             let h = self.history.entry(r.history_key()).or_default();
             h.retain(|x| *x != text);
@@ -270,6 +431,10 @@ impl Editor {
                 }
                 None => self.echo(id, format!("{text} というコマンドは無い")),
             },
+            Read::Coding(b) => match file::parse_coding(&text) {
+                Some(c) => self.revert(id, b, Some(c), false),
+                None => self.echo(id, format!("{text} という文字コードは無い")),
+            },
         }
     }
 
@@ -285,6 +450,8 @@ impl Editor {
             YesNo::KillModified(_) => self.echo(id, "閉じるのをやめた"),
             YesNo::Recover(b) if yes => self.recover(id, b),
             YesNo::Recover(_) => self.echo(id, "復元しなかった（自動保存は、このバッファを変更して書き出すまで残る）"),
+            YesNo::Revert(b, c) if yes => self.revert(id, b, c, true),
+            YesNo::Revert(..) => self.echo(id, "読み直すのをやめた"),
             YesNo::SaveSome(mut rest) => {
                 let b = rest.remove(0);
                 if yes && self.bufs.contains_key(&b) {
@@ -310,6 +477,24 @@ impl Editor {
         } else {
             self.kill_buffer_now(b);
         }
+    }
+}
+
+/// 区切りで終わっているか
+fn ends_with_sep(s: &str) -> bool {
+    s.ends_with('/') || (cfg!(windows) && s.ends_with('\\'))
+}
+
+/// `//` と `/~/` を打ったら、その前を捨てる（emacs の file-name-shadow と同じ）
+fn shadow_file_name(text: &mut String) {
+    if !ends_with_sep(text) {
+        return;
+    }
+    let body = &text[..text.len() - 1];
+    if body.len() > 1 && ends_with_sep(body) {
+        *text = text[text.len() - 1..].to_string();
+    } else if body.len() > 2 && body.ends_with('~') && ends_with_sep(&body[..body.len() - 1]) {
+        *text = text[text.len() - 2..].to_string();
     }
 }
 
