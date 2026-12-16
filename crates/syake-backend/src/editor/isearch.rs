@@ -40,7 +40,7 @@ pub struct Isearch {
     start: usize,
     /// 打ったキーごとの状態（DEL で戻る）。最後が、いまの状態
     stack: Vec<State>,
-    /// M-c で決めた、大文字と小文字を区別するか（None なら打った文字から決める）
+    /// 大文字と小文字を区別するか（M-c か、設定の search.case_fold で決めたもの。None なら打った文字から決める）
     case_sensitive: Option<bool>,
 }
 
@@ -93,7 +93,12 @@ impl Editor {
         let b = v.buf;
         let version = self.bufs[&b].buf.version();
         let st = State { pat: String::new(), forward, found: None, failing: false, wrapped: false, point: p };
-        v.isearch = Some(Isearch { buf: b, version, start: p, stack: vec![st], case_sensitive: None });
+        let case_sensitive = match self.global.case_fold.as_str() {
+            "ignore" => Some(false),
+            "respect" => Some(true),
+            _ => None,
+        };
+        v.isearch = Some(Isearch { buf: b, version, start: p, stack: vec![st], case_sensitive });
         v.echo.clear();
     }
 

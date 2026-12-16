@@ -42,6 +42,8 @@ chardetng = "1.0.0"
 ec4rs = "1.2.0"
 notify = "9.0.0"
 imara-diff = "0.2.0"
+# 設定（TOML。コメントを保ったまま書き換えられる。§4-6）
+toml_edit = "0.25"
 # OS
 libc = "0.2"
 windows = "0.62"

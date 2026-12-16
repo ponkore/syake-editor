@@ -4,10 +4,14 @@
 //! |---|---|---|
 //! | 実行時（ソケット、ロック、情報ファイル） | `$XDG_RUNTIME_DIR/syake`、無ければ `<一時フォルダ>/syake-<uid>` | `%LOCALAPPDATA%\syake\run` |
 //! | 状態（ログ、自動保存など） | `$XDG_STATE_HOME/syake`、無ければ `~/.local/state/syake` | `%LOCALAPPDATA%\syake\state` |
+//! | 設定 | `$XDG_CONFIG_HOME/syake`、無ければ `~/.config/syake` | `%APPDATA%\syake` |
 //!
-//! 環境変数 `SYAKE_RUNTIME_DIR` と `SYAKE_STATE_DIR` で差し替えられる（テストで、ふだんのバックエンドと
+//! 環境変数 `SYAKE_RUNTIME_DIR`、`SYAKE_STATE_DIR` で差し替えられる（テストで、ふだんのバックエンドと
 //! 混ざらないようにするため）。Windows の名前付きパイプの名前も実行時のフォルダから決まるので、
 //! 実行時のフォルダを差し替えれば別のバックエンドになる。
+//!
+//! 設定のフォルダは、環境変数 `SYAKE_CONFIG_DIR` があればそこにする（設定は `$SYAKE_CONFIG_DIR/config.toml`）。
+//! 空なら設定していないものとみなす
 
 use std::io;
 use std::path::PathBuf;
@@ -24,6 +28,11 @@ pub fn runtime_dir() -> PathBuf {
 /// 状態のフォルダ（作らない）。
 pub fn state_dir() -> PathBuf {
     env_dir("SYAKE_STATE_DIR").unwrap_or_else(imp::default_state_dir)
+}
+
+/// 設定のフォルダ（作らない）。
+pub fn config_dir() -> PathBuf {
+    env_dir("SYAKE_CONFIG_DIR").unwrap_or_else(imp::default_config_dir)
 }
 
 /// バックエンドのログのフォルダ（作らない）。
@@ -70,6 +79,13 @@ mod imp {
         match env_dir("XDG_RUNTIME_DIR") {
             Some(d) => d.join("syake"),
             None => std::env::temp_dir().join(format!("syake-{}", unsafe { libc::getuid() })),
+        }
+    }
+
+    pub fn default_config_dir() -> PathBuf {
+        match env_dir("XDG_CONFIG_HOME") {
+            Some(d) => d.join("syake"),
+            None => std::env::home_dir().unwrap_or_else(std::env::temp_dir).join(".config/syake"),
         }
     }
 
@@ -128,6 +144,10 @@ mod imp {
 
     pub fn default_state_dir() -> PathBuf {
         local_app_data().join("state")
+    }
+
+    pub fn default_config_dir() -> PathBuf {
+        env_dir("APPDATA").unwrap_or_else(std::env::temp_dir).join("syake")
     }
 
     /// `%LOCALAPPDATA%` は本人だけが使えるので、作るだけ

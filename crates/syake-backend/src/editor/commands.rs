@@ -10,7 +10,7 @@ use syake_buffer::Buffer;
 use super::keymap::Cmd;
 use super::minibuf::Read;
 use super::render::{byte_at_col, display_col};
-use super::{Arg, Editor, KILL_RING_MAX};
+use super::{Arg, Editor};
 
 /// 単語の文字の種類（0 は単語の文字ではない）
 pub(super) fn word_class(c: char) -> u8 {
@@ -158,7 +158,7 @@ impl Editor {
         let b = self.buf(id);
         let line = b.line_of(p);
         let text = b.line(line);
-        let col = display_col(&text, p - b.line_start(line));
+        let col = display_col(&text, p - b.line_start(line), self.metrics(id));
         let goal = self.views[&id].goal.unwrap_or(col);
         let last = b.line_count() - 1;
         let target = (line as i64 + delta).clamp(0, last as i64) as usize;
@@ -169,7 +169,7 @@ impl Editor {
             self.views.get_mut(&id).expect("ある").goal = Some(goal);
             return Err(if delta > 0 { "バッファの末尾".into() } else { "バッファの先頭".into() });
         } else {
-            b.line_start(target) + byte_at_col(&b.line(target), goal)
+            b.line_start(target) + byte_at_col(&b.line(target), goal, self.metrics(id))
         };
         self.set_point(id, off);
         self.views.get_mut(&id).expect("ある").goal = Some(goal);
@@ -200,7 +200,7 @@ impl Editor {
             }
         } else if !text.is_empty() {
             self.kill_ring.insert(0, text);
-            self.kill_ring.truncate(KILL_RING_MAX);
+            self.kill_ring.truncate(self.global.kill_ring_max);
         }
     }
 
@@ -527,6 +527,26 @@ impl Editor {
                 self.read(id, format!("{name} を読み直す文字コード: "), "", None, Read::Coding(b));
             }
 
+            // --- 設定 ---
+            DescribeSettings => self.describe_settings(id),
+            FindConfigFile | FindProjectConfigFile => {
+                let i = if cmd == FindConfigFile { 0 } else { 1 };
+                let Some(p) = self.config_paths.get(i).cloned() else {
+                    return Err(if i == 0 {
+                        "設定のファイルを使っていない".into()
+                    } else {
+                        "プロジェクトが無いので、プロジェクトの設定は無い".into()
+                    });
+                };
+                self.find_config_file(id, &p);
+            }
+            ReloadConfig => {
+                if self.config_paths.is_empty() {
+                    return Err("設定のファイルを使っていない".into());
+                }
+                self.reload_config(Some(id));
+            }
+
             // --- 検索 ---
             IsearchForward | IsearchBackward => self.isearch_start(id, cmd == IsearchForward),
 
@@ -594,22 +614,28 @@ impl Editor {
             let pad = 26usize.saturating_sub(unicode_width::UnicodeWidthStr::width(e.name.as_str()));
             text.push_str(&format!(" {m}{r} {}{} {:>6}  {file}\n", e.name, " ".repeat(pad), e.buf.len_bytes()));
         }
-        let b = match self.buffer_by_name(NAME) {
+        self.show_text(id, NAME, &text);
+    }
+
+    /// 読み取り専用のバッファ `name` に `text` を入れて表示する（あれば中身を入れ替える）
+    pub(super) fn show_text(&mut self, id: u32, name: &str, text: &str) {
+        let b = match self.buffer_by_name(name) {
             Some(b) => {
                 let e = self.bufs.get_mut(&b).expect("ある");
                 let len = e.buf.len_bytes();
-                e.buf.edit(0..len, &text);
+                e.buf.edit(0..len, text);
                 e.buf.clear_undo();
                 e.buf.set_base();
                 b
             }
             None => {
-                let b = self.create_buffer(NAME, Buffer::from_text(&text));
+                let b = self.create_buffer(name, Buffer::from_text(text));
                 self.bufs.get_mut(&b).expect("作った").read_only = true;
                 b
             }
         };
         self.switch_to(id, b);
+        self.set_point(id, 0);
     }
 }
 

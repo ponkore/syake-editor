@@ -1306,3 +1306,139 @@ fn 文字コードを指定して読み直す() {
     );
     assert!(file::parse_coding("no-such").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// 設定（手順 9）
+// ---------------------------------------------------------------------------
+
+/// 設定のファイル `config.toml` を `text` にして読んだ状態
+fn with_config(t: &Tmp, text: &str) -> (Editor, PathBuf) {
+    let p = t.path("config.toml");
+    std::fs::write(&p, text).unwrap();
+    let mut e = ed("a\tb\n");
+    e.set_config_paths(vec![p.clone()]);
+    (e, p)
+}
+
+#[test]
+fn 設定を保存したら読み直し_エラーなら前の設定のまま() {
+    let t = Tmp::new("cfg-reload");
+    let (mut e, p) = with_config(&t, "[editor]\ntab_width = 4\n");
+    assert_eq!(screen(&mut e)[0], "a   b");
+    // 書き換えると読み直す（監視やフォーカスのきっかけで check_config が呼ばれる）
+    std::fs::write(&p, "[editor]\ntab_width = 2\n[keys]\n\"C-z\" = \"move-end-of-line\"\n").unwrap();
+    e.check_config();
+    assert_eq!(echo(&e), "設定を読み直した");
+    assert_eq!(screen(&mut e)[0], "a b");
+    keys(&mut e, "C-z");
+    assert_eq!(lc(&e), (0, 3), "キーバインドも変わる");
+    // エラーがあれば、どれも当てはめない
+    std::fs::write(&p, "[editor]\ntab_width = 3\nkill_ring_max = \"x\"\n").unwrap();
+    e.check_config();
+    let dir = t.0.file_name().unwrap().to_string_lossy().into_owned();
+    let msg = format!(
+        "設定のエラー（前の設定のまま）: {dir}/config.toml:3:17: editor.kill_ring_max: 整数を書く（string が書いてある）"
+    );
+    assert_eq!(echo(&e), msg, "エコー領域には短い名前");
+    let full = format!("{}:3:17:", p.display());
+    assert!(e.bufs.values().any(|b| b.name == MESSAGES && b.buf.text().contains(&full)), "*Messages* にはフルパス");
+    assert_eq!(e.views[&1].settings.tab_width, 2);
+    keys(&mut e, "C-a C-z");
+    assert_eq!(lc(&e), (0, 3));
+    // 同じ中身なら、何度も知らせない
+    keys(&mut e, "C-a");
+    e.check_config();
+    assert_eq!(echo(&e), "");
+    // ファイルを消せば既定に戻る
+    std::fs::remove_file(&p).unwrap();
+    e.check_config();
+    assert_eq!(e.views[&1].settings.tab_width, 8);
+}
+
+#[test]
+fn 起動のときの設定のエラーは最初のクライアントに知らせる() {
+    let t = Tmp::new("cfg-startup");
+    let p = t.path("config.toml");
+    std::fs::write(&p, "[editor]\nno_such = 1\n").unwrap();
+    let mut e = Editor::new(t.0.clone());
+    e.set_config_paths(vec![p.clone()]);
+    e.add_view(1, term(100, 6));
+    assert!(echo(&e).contains("editor.no_such という設定は無い"), "{}", echo(&e));
+}
+
+#[test]
+fn 端末のプロファイルはビューごと() {
+    let t = Tmp::new("cfg-profile");
+    let text = "[profile.wez]\nwhen = { term = \"wezterm\" }\n[profile.wez.display]\nambiguous_width = 2\n";
+    let (mut e, _) = with_config(&t, text);
+    e.add_view(2, TermInfo { cols: 20, rows: 6, term_program: Some("WezTerm".into()), colorterm: None });
+    assert_eq!(e.views[&1].settings.ambiguous_width, 1);
+    assert_eq!(e.views[&2].settings.ambiguous_width, 2);
+    assert_eq!(e.global.ambiguous_width, 1);
+}
+
+#[test]
+fn ファイルの文字コードの設定() {
+    let t = Tmp::new("cfg-files");
+    let text = "[files]\ncharset = \"windows-1252\"\nnew_file_coding = \"utf-8-dos\"\n";
+    let (mut e, _) = with_config(&t, text);
+    let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode("日本語\n");
+    std::fs::write(t.path("a.txt"), &bytes).unwrap();
+    open(&mut e, &t.path("a.txt"));
+    assert!(mode_line(&mut e).contains("windows-1252 LF"), "推測より先に試す: {}", mode_line(&mut e));
+    open(&mut e, &t.path("new.txt"));
+    assert!(mode_line(&mut e).contains("UTF-8 CRLF"), "{}", mode_line(&mut e));
+}
+
+#[test]
+fn 検索と自動保存の設定() {
+    let t = Tmp::new("cfg-misc");
+    let (mut e, _) = with_config(&t, "[search]\ncase_fold = \"respect\"\n[autosave]\nenabled = false\n");
+    let n = e.cur(1).buf.len_bytes();
+    e.cur_mut(1).buf.edit(0..n, "Foo foo\n");
+    keys(&mut e, "C-s");
+    typing(&mut e, 1, "foo");
+    assert_eq!(e.point(1), 7, "小文字だけでも区別する");
+    keys(&mut e, "RET");
+    // 自動保存しない
+    let a = t.path("as");
+    std::fs::create_dir_all(&a).unwrap();
+    e.autosave = Some(crate::autosave::AutoSave::sync(a.clone()));
+    let f = t.path("f.txt");
+    std::fs::write(&f, "x\n").unwrap();
+    open(&mut e, &f);
+    typing(&mut e, 1, "y");
+    let t0 = Instant::now();
+    e.autosave_tick(t0);
+    assert_eq!(e.autosave_tick(t0 + std::time::Duration::from_secs(60)), None);
+    assert_eq!(std::fs::read_dir(&a).unwrap().count(), 0);
+}
+
+#[test]
+fn 設定のファイルを開くと雛形を入れ_保存すれば読む() {
+    let t = Tmp::new("cfg-template");
+    let p = t.path("sub/config.toml");
+    let mut e = ed("");
+    e.set_config_paths(vec![p.clone()]);
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "find-config-file");
+    keys(&mut e, "RET");
+    assert!(text(&e).starts_with("# syake-editor の設定"), "{}", text(&e));
+    assert!(echo(&e).contains("雛形を入れた"));
+    // tab_width のコメントを外して保存する
+    let s = text(&e);
+    let at = s.find("# tab_width = 8").unwrap();
+    e.cur_mut(1).buf.edit(at..at + "# tab_width = 8".len(), "tab_width = 4");
+    let at = s.find("# [editor]").unwrap();
+    e.cur_mut(1).buf.edit(at..at + 2, "");
+    save(&mut e);
+    assert_eq!(e.views[&1].settings.tab_width, 4, "保存したら読み直す");
+    // 一覧
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "describe-settings");
+    keys(&mut e, "RET");
+    let s = text(&e);
+    assert!(s.contains("editor.tab_width = 4    （config.toml:"), "{s}");
+    assert!(s.contains("editor.kill_ring_max = 120    （既定）"), "{s}");
+    assert!(e.cur(1).read_only);
+}

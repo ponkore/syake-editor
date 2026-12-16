@@ -107,6 +107,11 @@ commands! {
     DigitArgument = "digit-argument", "数引数（数字）";
     NegativeArgument = "negative-argument", "数引数（負）";
     WhatCursorPosition = "what-cursor-position", "ポイントの文字と位置を見せる";
+    // 設定
+    DescribeSettings = "describe-settings", "設定の一覧と、いまの値を見せる";
+    FindConfigFile = "find-config-file", "ユーザーの設定のファイルを開く（無ければ雛形を入れる）";
+    FindProjectConfigFile = "find-project-config-file", "プロジェクトの設定のファイルを開く（無ければ雛形を入れる）";
+    ReloadConfig = "reload-config", "設定を読み直す（ふだんは保存すれば読み直す）";
     DescribeKey = "describe-key", "次に打つキーのコマンドを見せる";
 }
 
@@ -230,8 +235,22 @@ pub fn keys_name(keys: &[KeyEv]) -> String {
     keys.iter().map(key_name).collect::<Vec<_>>().join(" ")
 }
 
-/// キーの表記を読む（`C-x C-f` の 1 つ分）
+/// キーの表記を読む（`C-x C-f` の 1 つ分）。表記が不正なら panic する（組み込みの表記に使う）
 pub(super) fn parse_key(s: &str) -> KeyEv {
+    try_parse_key(s).unwrap_or_else(|| panic!("キーの表記が不正: {s}"))
+}
+
+/// キーの並びの表記（`C-x C-f`）を読む。端末の違いもそろえる（`C-_` は `C-/`）
+pub fn parse_keys(spec: &str) -> Result<Vec<KeyEv>, String> {
+    let keys: Option<Vec<KeyEv>> = spec.split_whitespace().map(|k| try_parse_key(k).map(normalize)).collect();
+    match keys {
+        Some(k) if !k.is_empty() => Ok(k),
+        _ => Err(format!("キーの表記が不正: \"{spec}\"（例: \"C-x C-f\"、\"M-<\"、\"<f5>\" は使えない）")),
+    }
+}
+
+/// キーの表記を読む（`C-x C-f` の 1 つ分）
+fn try_parse_key(s: &str) -> Option<KeyEv> {
     let (mut ctrl, mut alt, mut rest) = (false, false, s);
     loop {
         if let Some(r) = rest.strip_prefix("C-").filter(|r| !r.is_empty()) {
@@ -261,11 +280,11 @@ pub(super) fn parse_key(s: &str) -> KeyEv {
             let mut cs = s.chars();
             match (cs.next(), cs.next()) {
                 (Some(c), None) => Key::Char(c),
-                _ => panic!("キーの表記が不正: {s}"),
+                _ => return None,
             }
         }
     };
-    KeyEv { key, ctrl, alt }
+    Some(KeyEv { key, ctrl, alt })
 }
 
 /// 引いた結果
@@ -299,6 +318,38 @@ impl Keymap {
             self.prefixes.insert(keys[..n].to_vec(), ());
         }
         self.bindings.insert(keys, cmd);
+    }
+
+    /// 設定からの割り当て（`cmd` が None なら外す）。プレフィックスと重なるものは受け付けない
+    /// （`C-x` にコマンドを割り当てると `C-x C-f` などが使えなくなるため。emacs と同じ）
+    pub fn set(&mut self, keys: &[KeyEv], cmd: Option<Cmd>) -> Result<(), String> {
+        let Some(cmd) = cmd else {
+            self.bindings.remove(keys);
+            self.rebuild_prefixes();
+            return Ok(());
+        };
+        if let Some(n) = (1..keys.len()).find(|n| self.bindings.contains_key(&keys[..*n])) {
+            return Err(format!(
+                "{} はコマンドなので、{} はプレフィックスにできない",
+                keys_name(&keys[..n]),
+                keys_name(keys)
+            ));
+        }
+        if self.prefixes.contains_key(keys) {
+            return Err(format!("{} はプレフィックスなので、コマンドを割り当てられない", keys_name(keys)));
+        }
+        self.bindings.insert(keys.to_vec(), cmd);
+        self.rebuild_prefixes();
+        Ok(())
+    }
+
+    fn rebuild_prefixes(&mut self) {
+        self.prefixes.clear();
+        for keys in self.bindings.keys() {
+            for n in 1..keys.len() {
+                self.prefixes.insert(keys[..n].to_vec(), ());
+            }
+        }
     }
 
     pub fn lookup(&self, keys: &[KeyEv]) -> Lookup {
@@ -336,6 +387,25 @@ mod tests {
         assert_eq!(parse_key("M--"), KeyEv { key: Key::Char('-'), ctrl: false, alt: true });
         assert_eq!(keys_name(&k("C-x C-f")), "C-x C-f");
         assert_eq!(m.keys_for(Cmd::FindFile).as_deref(), Some("C-x C-f"));
+    }
+
+    #[test]
+    fn 設定からの割り当て() {
+        let mut m = Keymap::default();
+        let k = |s: &str| parse_keys(s).unwrap();
+        m.set(&k("C-x C-g"), Some(Cmd::KeyboardQuit)).unwrap();
+        assert_eq!(m.lookup(&k("C-x C-g")), Lookup::Command(Cmd::KeyboardQuit));
+        m.set(&k("C-x C-f"), None).unwrap();
+        assert_eq!(m.lookup(&k("C-x C-f")), Lookup::None);
+        assert!(m.set(&k("C-x"), Some(Cmd::Undo)).unwrap_err().contains("プレフィックス"));
+        assert!(m.set(&k("C-f C-g"), Some(Cmd::Undo)).unwrap_err().contains("C-f はコマンド"));
+        // M-g の割り当てを全部外せば、M-g はプレフィックスでなくなる
+        m.set(&k("M-g g"), None).unwrap();
+        m.set(&k("M-g M-g"), None).unwrap();
+        assert_eq!(m.lookup(&k("M-g")), Lookup::None);
+        assert_eq!(parse_keys("C-_").unwrap(), k("C-/"));
+        assert!(parse_keys("C-x <f5>").is_err());
+        assert!(parse_keys("").is_err());
     }
 
     #[test]

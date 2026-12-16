@@ -19,6 +19,7 @@ macro_rules! log {
 }
 
 mod autosave;
+mod config;
 mod editor;
 mod file;
 mod log;
@@ -91,8 +92,8 @@ struct Shared {
     lines: AtomicU64,
     started: Instant,
     project: String,
-    /// 自動保存をするか（テストではしない。本物の状態のフォルダを使わないように）
-    autosave: bool,
+    /// ユーザーのフォルダ（自動保存、設定）を使うか（テストでは使わない。本物のフォルダに触れないように）
+    user_dirs: bool,
     shutdown: UnboundedSender<()>,
 }
 
@@ -140,7 +141,7 @@ struct Core {
 
 impl Core {
     /// 編集スレッドを起動する。終了の要求は戻り値の受け口に届く。
-    fn start(project: String, autosave: bool) -> io::Result<(Core, UnboundedReceiver<()>)> {
+    fn start(project: String, user_dirs: bool) -> io::Result<(Core, UnboundedReceiver<()>)> {
         let (shutdown, shutdown_rx) = unbounded_channel();
         let shared = Arc::new(Shared {
             interrupt: AtomicBool::new(false),
@@ -150,7 +151,7 @@ impl Core {
             lines: AtomicU64::new(0),
             started: Instant::now(),
             project,
-            autosave,
+            user_dirs,
             shutdown,
         });
         let (etx, erx) = mpsc::channel();
@@ -245,7 +246,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     };
     let mut ed = Editor::new(dir.clone());
     ed.project = (!shared.project.is_empty()).then_some(dir);
-    if shared.autosave {
+    if shared.user_dirs {
         match syake_protocol::dirs::ensure_autosave_dir().and_then(AutoSave::spawn) {
             Ok(a) => ed.autosave = Some(a),
             Err(e) => log!("自動保存を始められない（未保存の変更は、バックエンドが落ちると失われる）: {e}"),
@@ -258,8 +259,17 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         Ok(watcher) => ed.watcher = Some(watcher),
         Err(e) => log!("ファイルの監視を始められない（外部変更は、フォーカスを得たときなどにだけ確かめる）: {e}"),
     }
+    // 設定（ユーザー → プロジェクト）。監視を始めてから読む（設定のフォルダも監視する）
+    if shared.user_dirs {
+        let mut paths = vec![syake_protocol::dirs::config_dir().join("config.toml")];
+        if let Some(root) = &ed.project {
+            paths.push(root.join(".syake").join("config.toml"));
+        }
+        ed.set_config_paths(paths);
+    }
     // 開いているファイルを確かめる。消えていたら、少し待ってからもう一度
     let check = |ed: &mut Editor| {
+        ed.check_config();
         if let Recheck::After(d) = ed.check_files() {
             let etx = etx.clone();
             std::thread::spawn(move || {

@@ -174,6 +174,8 @@ impl Editor {
             }
             Read::GotoLine => return None,
         };
+        let mut comp = comp;
+        comp.max_rows = self.views[&id].settings.completion_rows;
         Some(comp)
     }
 

@@ -16,7 +16,7 @@
 //! - [`render`] … 折り返し、モードライン、差分の描画
 
 mod commands;
-mod complete;
+pub(crate) mod complete;
 mod files;
 mod isearch;
 pub mod keymap;
@@ -39,6 +39,7 @@ use minibuf::Mini;
 use render::Top;
 
 use crate::autosave::{self, AutoSave};
+use crate::config::{self, Config, Ctx, Settings};
 use crate::watch::DirWatcher;
 
 const SCRATCH: &str = "*scratch*";
@@ -55,8 +56,8 @@ syake-editor（Phase 1）
 /// 続けて入力した文字を、undo の 1 つのまとまりにする上限（emacs と同じ）
 const UNDO_RUN: usize = 20;
 
-/// kill ring に残す数（emacs の kill-ring-max）
-const KILL_RING_MAX: usize = 120;
+/// kill ring に残す数の既定値（emacs の kill-ring-max。設定の editor.kill_ring_max）
+pub(crate) const KILL_RING_MAX: usize = 120;
 
 /// *Messages* に残す行数（emacs の message-log-max は 1000）
 const MESSAGES_MAX: usize = 1000;
@@ -145,6 +146,8 @@ pub struct View {
     pub echo: String,
     /// 直前に表示していたバッファ（C-x b の既定値）
     prev_buf: Option<u32>,
+    /// このビューの設定（端末のプロファイルを当てはめたもの）
+    pub settings: Settings,
 }
 
 impl View {
@@ -181,6 +184,15 @@ pub struct Editor {
     tick: u64,
     /// インクリメンタルサーチの文字列の履歴（全体で 1 つ）
     search_ring: Vec<String>,
+    /// 設定のファイル（ユーザー、プロジェクトの順。テストでは空）
+    config_paths: Vec<PathBuf>,
+    config: Config,
+    /// 最後に読もうとしたときの、設定のファイルの中身のハッシュ（エラーでも、同じ中身なら読み直さない）
+    config_seen: Vec<(PathBuf, Option<u64>)>,
+    /// 起動のときの設定のエラー（最初につないだクライアントに知らせる）
+    config_error: Option<String>,
+    /// 全体の設定（term の条件の無いプロファイルまでを当てはめたもの）
+    pub global: Settings,
     /// このバックエンドのプロジェクトのルート（残っている自動保存を知らせるときに使う）
     pub project: Option<PathBuf>,
 }
@@ -201,6 +213,11 @@ impl Editor {
             autosave: None,
             tick: 0,
             search_ring: Vec::new(),
+            config_paths: Vec::new(),
+            config: Config::default(),
+            config_seen: Vec::new(),
+            config_error: None,
+            global: Settings::default(),
             project: None,
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
@@ -334,6 +351,7 @@ impl Editor {
     // -----------------------------------------------------------------------
 
     pub fn add_view(&mut self, id: u32, term: TermInfo) {
+        let settings = self.config.resolve(&Ctx::for_term(term.term_program.as_deref())).0;
         let b = self.buffer_by_name(SCRATCH).or_else(|| self.bufs.keys().next().copied()).expect("1 つはある");
         let e = self.bufs.get_mut(&b).expect("ある");
         let start = e.buf.anchor(Buffer::MARKS, e.point);
@@ -359,6 +377,7 @@ impl Editor {
             isearch: None,
             echo: String::new(),
             prev_buf: None,
+            settings,
         };
         self.tick += 1;
         self.bufs.get_mut(&b).expect("ある").shown_at = self.tick;
@@ -372,6 +391,150 @@ impl Editor {
             let msg = format!("自動保存が残っている: {}（開くと復元するか尋ねる）", names.join("、"));
             self.views.get_mut(&id).expect("加えた").echo = msg;
         }
+        if let Some(msg) = self.config_error.take() {
+            self.views.get_mut(&id).expect("加えた").echo = msg;
+        }
+    }
+
+    /// 描画の幅の決め方（ビューの設定から）
+    fn metrics(&self, id: u32) -> render::Metrics {
+        let s = &self.views[&id].settings;
+        render::Metrics { tab: s.tab_width, cjk: s.ambiguous_width == 2 }
+    }
+
+    // -----------------------------------------------------------------------
+    // 設定（§4-6）
+    // -----------------------------------------------------------------------
+
+    /// 設定のファイルを決めて読む（バックエンドの起動のとき）
+    pub fn set_config_paths(&mut self, paths: Vec<PathBuf>) {
+        self.config_paths = paths;
+        self.reload_config(None);
+        self.update_watch();
+    }
+
+    /// 設定のファイルが変わっていれば読み直す（ファイルの監視、フォーカス、保存をきっかけに）
+    pub fn check_config(&mut self) {
+        if !self.config_paths.is_empty() && config::file_hashes(&self.config_paths) != self.config_seen {
+            self.reload_config(None);
+            // 設定のフォルダが後から作られたら、そこも監視する
+            self.update_watch();
+        }
+    }
+
+    /// 設定を読み直して当てはめる。エラーがあれば、どれも当てはめずに知らせる（`id` が無ければ全員に）
+    pub(super) fn reload_config(&mut self, id: Option<u32>) {
+        self.config_seen = config::file_hashes(&self.config_paths);
+        let startup = self.views.is_empty();
+        let msg = match Config::load(&self.config_paths) {
+            Ok(cfg) => {
+                self.keymap = cfg.keymap().expect("読み込むときに確かめた");
+                self.config = cfg;
+                self.apply_settings();
+                let files: Vec<String> = self
+                    .config
+                    .files
+                    .iter()
+                    .filter(|(_, h)| h.is_some())
+                    .map(|(p, _)| p.display().to_string())
+                    .collect();
+                log!("設定を読んだ: {}", if files.is_empty() { "（ファイルは無い）".into() } else { files.join("、") });
+                if startup {
+                    return;
+                }
+                "設定を読み直した".to_string()
+            }
+            Err(errs) => {
+                for e in &errs {
+                    log!("設定のエラー: {e}");
+                    self.log_message(&format!("設定のエラー: {e}"));
+                }
+                let more = if errs.len() > 1 {
+                    format!("ほか {} か所。*Messages* を見る", errs.len() - 1)
+                } else {
+                    String::new()
+                };
+                let msg = format!("設定のエラー（前の設定のまま）: {}{more}", errs[0].short());
+                if startup {
+                    self.config_error = Some(msg);
+                    return;
+                }
+                msg
+            }
+        };
+        match id {
+            Some(id) => self.echo(id, msg),
+            None => self.echo_all(msg),
+        }
+    }
+
+    /// 設定の一覧と、いまの値（*Settings*。設定の一覧から作る）
+    fn describe_settings(&mut self, id: u32) {
+        let v = &self.views[&id];
+        let (s, origins) = self.config.resolve(&Ctx::for_term(v.term.term_program.as_deref()));
+        let term = v.term.term_program.clone().unwrap_or_else(|| "（不明）".into());
+        let mut text = format!(
+            "設定（M-x find-config-file で開く。保存すると、すぐに反映する）\n\n\
+             OS: {}  端末（TERM_PROGRAM）: {term}\n読むファイル:\n",
+            std::env::consts::OS
+        );
+        for p in &self.config_paths {
+            let state = if p.exists() { "" } else { "（無い）" };
+            text.push_str(&format!("  {}{state}\n", p.display()));
+        }
+        if self.config_paths.is_empty() {
+            text.push_str("  （設定のファイルを使っていない）\n");
+        }
+        for spec in config::SCHEMA {
+            let value = s.get(spec.key).expect("一覧にある");
+            let from = origins.iter().find(|(k, _)| *k == spec.key).map_or("既定".to_string(), |(_, at)| at.clone());
+            let def = Settings::default().get(spec.key).expect("一覧にある");
+            let range = match spec.check {
+                config::Check::Range(lo, hi) => format!("{lo}〜{hi}。"),
+                config::Check::OneOf(xs) => format!("{}。", xs.join(" / ")),
+                config::Check::Coding { .. } => "文字コードの名前（C-x RET r と同じ）。".into(),
+                config::Check::Any => String::new(),
+            };
+            let scope =
+                if spec.scope == config::Scope::View { "端末のプロファイルで変えられる。" } else { "" };
+            text.push_str(&format!(
+                "\n{} = {value}    （{from}）\n    {}。{range}{scope}既定は {def}\n",
+                spec.key, spec.doc
+            ));
+        }
+        text.push_str("\nキーバインドは [keys] に書く（\"C-z\" = \"undo\"）。いまの割り当ては C-h k で見られる\n");
+        self.show_text(id, "*Settings*", &text);
+    }
+
+    /// 設定のファイルを開く。無ければフォルダを作り、雛形を入れる（保存するまでファイルは作らない）
+    fn find_config_file(&mut self, id: u32, path: &std::path::Path) {
+        let existed = path.exists();
+        if let Some(dir) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            self.echo(id, format!("{} を作れない: {e}", dir.display()));
+            return;
+        }
+        self.find_file(id, path, false);
+        let e = self.cur(id);
+        if !existed && e.file.as_ref().is_some_and(|f| f.path == path) && e.buf.is_empty() {
+            self.cur_mut(id).buf.edit(0..0, &config::template());
+            self.set_point(id, 0);
+            let name = files::file_name(path);
+            self.echo(id, format!("{name} は無いので雛形を入れた（保存すると作る）"));
+        }
+        self.update_watch();
+    }
+
+    /// 設定を、全体とそれぞれのビューに当てはめる
+    fn apply_settings(&mut self) {
+        self.global = self.config.resolve(&Ctx::global()).0;
+        for v in self.views.values_mut() {
+            v.settings = self.config.resolve(&Ctx::for_term(v.term.term_program.as_deref())).0;
+            // タブの幅などが変われば、画面全体を描き直す
+            v.last = None;
+        }
+        self.kill_ring.truncate(self.global.kill_ring_max);
     }
 
     // -----------------------------------------------------------------------
@@ -381,6 +544,9 @@ impl Editor {
     /// 未保存のファイルのバッファを、必要なら自動保存する。次に確かめる時刻を返す（無ければ None）
     pub fn autosave_tick(&mut self, now: Instant) -> Option<Instant> {
         let a = self.autosave.as_ref()?;
+        let enabled = self.global.autosave;
+        let idle = std::time::Duration::from_secs(self.global.autosave_idle_secs);
+        let edits = self.global.autosave_edits;
         let mut next: Option<Instant> = None;
         for e in self.bufs.values_mut() {
             let Some(f) = &e.file else { continue };
@@ -397,11 +563,11 @@ impl Editor {
                 (e.as_version, e.changed_at) = (v, None);
                 continue;
             }
-            if v == e.as_version {
+            if v == e.as_version || !enabled {
                 continue;
             }
-            let due = e.changed_at.unwrap_or(now) + autosave::IDLE;
-            if now >= due || v - e.as_version >= autosave::EDITS {
+            let due = e.changed_at.unwrap_or(now) + idle;
+            if now >= due || v - e.as_version >= edits {
                 a.write(&f.path, f.disk_hash, e.buf.snapshot());
                 (e.as_version, e.has_autosave) = (v, true);
             } else {

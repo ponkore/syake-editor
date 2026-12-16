@@ -7,7 +7,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - 技術検証（スパイク）: [`spikes/README.md`](spikes/README.md)
 - ライセンス: MIT
 
-状況: Phase 1（MVP）の手順 8 まで。emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など。vertico ＋ orderless 風の completion 付き）、インクリメンタルサーチ（`C-s` / `C-r`）、モードライン、複数のバッファができる。キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる。手順は `docs/concept-r4.md` §10-1。
+状況: Phase 1（MVP）の手順 9 まで。emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など。vertico ＋ orderless 風の completion 付き）、インクリメンタルサーチ（`C-s` / `C-r`）、モードライン、複数のバッファができる。キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる。TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）。手順は `docs/concept-r4.md` §10-1。
 
 ## 構成
 
@@ -33,6 +33,8 @@ syake kill           # このプロジェクトのバックエンドを止める
 - プロジェクトのルートは、開くファイル（無ければカレントディレクトリ）から親へたどって決める。`.syake-project` → `.git` → `.jj` / `.hg` / `.vscode` の順。どれも無ければ「プロジェクトなし」のバックエンドになる
 - バックエンドのログは `~/.local/state/syake/logs/`（Windows は `%LOCALAPPDATA%\syake\state\logs\`）
 - 自動保存は `~/.local/state/syake/autosave/`（Windows は `%LOCALAPPDATA%\syake\state\autosave\`）。元のファイルの隣には置かない
+- 設定は `~/.config/syake/config.toml`（Windows は `%APPDATA%\syake\config.toml`）と、プロジェクトの `.syake/config.toml`。`M-x find-config-file` で開くと、すべての設定をコメントにした雛形が入る。いまの値は `M-x describe-settings` で見られる
+- 環境変数 `SYAKE_CONFIG_DIR` があれば、ユーザーの設定は `$SYAKE_CONFIG_DIR/config.toml` にする。バックエンドは起動したときの環境変数を使うので、動いているバックエンドに変更を反映するには `syake kill` で止めてから開き直す
 - 環境変数 `SYAKE_RUNTIME_DIR` と `SYAKE_STATE_DIR` で、実行時と状態のフォルダを差し替えられる（テストで使う）
 
 ## ビルドとテスト

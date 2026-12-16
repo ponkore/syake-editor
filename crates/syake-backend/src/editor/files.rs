@@ -57,6 +57,24 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 impl Editor {
+    /// ファイルの editorconfig。文字コードの指定が無ければ、設定の files.charset を使う
+    /// （どちらも、その文字コードとして読めなければ中身から推測する）
+    fn editorconfig(&self, path: &Path) -> EditorConfig {
+        let mut ec = EditorConfig::for_path(path);
+        if ec.charset.is_none()
+            && let Some(c) = file::parse_coding(&self.global.charset)
+        {
+            ec.charset = Some((c.charset, c.bom));
+        }
+        ec
+    }
+
+    /// 新しいファイルの形式（editorconfig、無ければ設定の files.new_file_coding）
+    fn new_file_format(&self, path: &Path) -> file::Format {
+        let d = file::parse_coding(&self.global.new_file_coding).expect("読み込むときに確かめた");
+        EditorConfig::for_path(path).new_file_format_or(d)
+    }
+
     /// ファイルを開くときの既定のディレクトリ（表示しているバッファのファイルのディレクトリ）
     pub(super) fn default_directory(&self, id: u32) -> PathBuf {
         self.cur(id)
@@ -96,12 +114,12 @@ impl Editor {
             self.switch_to(id, b);
             return Ok(());
         }
-        let ec = EditorConfig::for_path(path);
+        let ec = self.editorconfig(path);
         let (decoded, disk_hash) = match std::fs::metadata(path) {
             Ok(m) if m.is_dir() => return Err(std::io::Error::other("ディレクトリは開けない")),
             Ok(m) => {
                 let name = file_name(path);
-                if !force && m.len() > file::LARGE_FILE {
+                if !force && m.len() > self.global.large_file_mib << 20 {
                     let q = format!("{name} は大きい（{} MiB）。開く？ (y / n) ", m.len() >> 20);
                     self.ask(id, q, YesNo::Open(path.to_path_buf()));
                     return Ok(());
@@ -116,7 +134,7 @@ impl Editor {
             }
             // まだ無いファイルは空のバッファにする
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                (file::Decoded { text: String::new(), format: ec.new_file_format(), lossy: false }, None)
+                (file::Decoded { text: String::new(), format: self.new_file_format(path), lossy: false }, None)
             }
             Err(e) => return Err(e),
         };
@@ -197,7 +215,7 @@ impl Editor {
                 return;
             }
         };
-        let ec = EditorConfig::for_path(&path);
+        let ec = self.editorconfig(&path);
         let decoded = match coding {
             Some(c) => file::decode_as(&bytes, c, &ec),
             None => file::decode(&bytes, &ec),
@@ -279,6 +297,10 @@ impl Editor {
                 (f.disk_hash, f.conflict, f.missing) = (Some(file::hash(&bytes)), None, false);
                 let how = if method == file::Method::InPlace { "（その場で書き換えた）" } else { "" };
                 self.echo(id, format!("{} を保存した{how}", path.display()));
+                // 設定のファイルなら、監視を待たずに読み直す
+                if self.config_paths.contains(&path) {
+                    self.check_config();
+                }
             }
             Err(err) => self.echo(id, format!("{} を保存できない: {err}", path.display())),
         }
@@ -302,7 +324,7 @@ impl Editor {
         }
         let format = match &self.bufs[&b].file {
             Some(f) => f.format,
-            None => EditorConfig::for_path(&path).new_file_format(),
+            None => self.new_file_format(&path),
         };
         let name = file_name(&path);
         let e = self.bufs.get_mut(&b).expect("ある");
@@ -348,6 +370,8 @@ impl Editor {
     pub(super) fn update_watch(&mut self) {
         let mut dirs: Vec<PathBuf> =
             self.bufs.values().filter_map(|e| e.file.as_ref()?.path.parent().map(Path::to_path_buf)).collect();
+        // 設定のファイルのフォルダ（あれば。保存したら読み直す）
+        dirs.extend(self.config_paths.iter().filter_map(|p| p.parent()).filter(|d| d.is_dir()).map(Path::to_path_buf));
         dirs.sort();
         dirs.dedup();
         if let Some(w) = &mut self.watcher {
@@ -409,11 +433,12 @@ impl Editor {
 
     /// ディスクの内容（ハッシュは `h`）を反映する
     fn apply_external(&mut self, b: u32, bytes: &[u8], h: u64) {
+        let ec = self.editorconfig(&self.bufs[&b].file.as_ref().expect("呼んだ側で確かめた").path);
         let e = self.bufs.get_mut(&b).expect("呼んだ側で確かめた");
         let name = e.name.clone();
         let f = e.file.as_mut().expect("呼んだ側で確かめた");
         let path = f.path.display().to_string();
-        let decoded = file::decode(bytes, &EditorConfig::for_path(&f.path));
+        let decoded = file::decode(bytes, &ec);
         if decoded.lossy {
             f.conflict = Some(h);
             log!("{path} が外部で変わったが、読めないバイトがある");

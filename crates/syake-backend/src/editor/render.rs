@@ -10,7 +10,19 @@ use unicode_width::UnicodeWidthChar;
 
 use super::Editor;
 
-pub const TAB_WIDTH: usize = 8;
+/// 表示の幅の決め方（設定から。タブの幅と、幅が曖昧な文字の幅）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Metrics {
+    pub tab: usize,
+    /// 幅が曖昧な文字を 2 桁にする
+    pub cjk: bool,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Self { tab: 8, cjk: false }
+    }
+}
 
 /// 表示の先頭（論理行と、その行の中の画面の行）
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,18 +42,19 @@ struct Cell {
 }
 
 /// 行を表示の単位に分ける（タブの展開、制御文字、幅）
-fn cells(line: &str) -> Vec<Cell> {
+fn cells(line: &str, m: Metrics) -> Vec<Cell> {
     let mut out = Vec::with_capacity(line.len());
     let mut col = 0;
     for (byte, c) in line.char_indices() {
         let cell = if c == '\t' {
-            let n = TAB_WIDTH - col % TAB_WIDTH;
+            let n = m.tab - col % m.tab;
             Cell { text: " ".repeat(n), width: n, byte, dim: false }
         } else if c.is_control() {
             let caret = char::from_u32((c as u32 ^ 0x40) & 0x7F).unwrap_or('?');
             Cell { text: format!("^{caret}"), width: 2, byte, dim: true }
         } else {
-            Cell { text: c.to_string(), width: c.width().unwrap_or(0), byte, dim: false }
+            let w = if m.cjk { c.width_cjk() } else { c.width() };
+            Cell { text: c.to_string(), width: w.unwrap_or(0), byte, dim: false }
         };
         col += cell.width;
         out.push(cell);
@@ -72,8 +85,8 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(line: &str, cols: usize) -> Self {
-        let cells = cells(line);
+    fn new(line: &str, cols: usize, m: Metrics) -> Self {
+        let cells = cells(line, m);
         let rows = wrap(&cells, cols.saturating_sub(1));
         Self { cells, rows }
     }
@@ -106,14 +119,19 @@ impl Layout {
 }
 
 /// 行の中の表示上の桁（C-n / C-p の goal に使う。折り返しは考えない）
-pub fn display_col(line: &str, byte: usize) -> usize {
-    cells(&line[..byte]).iter().map(|c| c.width).sum()
+pub fn display_col(line: &str, byte: usize, m: Metrics) -> usize {
+    width_of(&line[..byte], m)
+}
+
+/// 表示の幅
+fn width_of(s: &str, m: Metrics) -> usize {
+    cells(s, m).iter().map(|c| c.width).sum()
 }
 
 /// 表示上の桁 `col` にある文字のバイトのオフセット
-pub fn byte_at_col(line: &str, col: usize) -> usize {
+pub fn byte_at_col(line: &str, col: usize, m: Metrics) -> usize {
     let mut w = 0;
-    for c in cells(line) {
+    for c in cells(line, m) {
         if w + c.width > col {
             return c.byte;
         }
@@ -123,10 +141,10 @@ pub fn byte_at_col(line: &str, col: usize) -> usize {
 }
 
 /// 文字列を表示幅 `cols` に収める（モードライン、エコー領域）
-fn fit(s: &str, cols: usize) -> (String, usize) {
+fn fit(s: &str, cols: usize, m: Metrics) -> (String, usize) {
     let mut out = String::new();
     let mut w = 0;
-    for c in cells(s) {
+    for c in cells(s, m) {
         if w + c.width > cols {
             break;
         }
@@ -137,11 +155,11 @@ fn fit(s: &str, cols: usize) -> (String, usize) {
 }
 
 /// 色の違う文字列の並びを、表示幅 `cols` に収める
-fn fit_spans(segs: &[(&str, u8)], cols: usize) -> (Row, usize) {
+fn fit_spans(segs: &[(&str, u8)], cols: usize, m: Metrics) -> (Row, usize) {
     let mut row: Row = Vec::new();
     let mut w = 0;
     for (text, st) in segs {
-        let (t, tw) = fit(text, cols - w);
+        let (t, tw) = fit(text, cols - w, m);
         if !t.is_empty() {
             match row.last_mut() {
                 Some(s) if s.style == *st => s.text.push_str(&t),
@@ -149,7 +167,7 @@ fn fit_spans(segs: &[(&str, u8)], cols: usize) -> (Row, usize) {
             }
         }
         w += tw;
-        if tw < unicode_width::UnicodeWidthStr::width(*text) {
+        if tw < width_of(text, m) {
             break;
         }
     }
@@ -157,8 +175,8 @@ fn fit_spans(segs: &[(&str, u8)], cols: usize) -> (Row, usize) {
 }
 
 /// 末尾が `cols` に収まるように、先頭を削る（ミニバッファの長い入力）
-fn fit_tail(s: &str, cols: usize) -> String {
-    let cs = cells(s);
+fn fit_tail(s: &str, cols: usize, m: Metrics) -> String {
+    let cs = cells(s, m);
     let mut w = 0;
     let mut start = cs.len();
     while start > 0 && w + cs[start - 1].width <= cols {
@@ -174,7 +192,7 @@ impl Editor {
     }
 
     fn layout(&self, id: u32, line: usize) -> Layout {
-        Layout::new(&self.cur(id).buf.line(line), self.cols(id))
+        Layout::new(&self.cur(id).buf.line(line), self.cols(id), self.metrics(id))
     }
 
     fn rows_of(&self, id: u32, line: usize) -> usize {
@@ -308,7 +326,8 @@ impl Editor {
         if let Some(t) = target {
             let b = &self.cur(id).buf;
             let text = b.line(t.line);
-            let off = b.line_start(t.line) + Layout::new(&text, self.cols(id)).byte_at(t.row, col, text.len());
+            let off = b.line_start(t.line)
+                + Layout::new(&text, self.cols(id), self.metrics(id)).byte_at(t.row, col, text.len());
             self.set_point(id, off);
         }
         Ok(())
@@ -348,6 +367,7 @@ impl Editor {
         let e = self.cur(id);
         let b = &e.buf;
         let cols = self.cols(id);
+        let mt = self.metrics(id);
         let h = v.text_rows();
         let region = (e.mark_active && e.mark_set).then(|| {
             let m = b.anchor(Buffer::MARKS, e.mark);
@@ -365,7 +385,7 @@ impl Editor {
             }
             let text = b.line(line);
             let start = b.line_start(line);
-            let lay = Layout::new(&text, cols);
+            let lay = Layout::new(&text, cols, mt);
             let lazy_hits: Vec<std::ops::Range<usize>> =
                 lazy.as_ref().map(|pat| pat.find_all_in(&text).collect()).unwrap_or_default();
             if b.line_of(p) == line {
@@ -426,7 +446,7 @@ impl Editor {
         let (line, col) = self.line_col(id, p);
         let mode =
             format!("-:{state}-  {}{flags}   {}  L{} C{}{format} ", e.name, self.position_label(id), line + 1, col);
-        let (mut mode, w) = fit(&mode, cols);
+        let (mut mode, w) = fit(&mode, cols, mt);
         mode.push_str(&"-".repeat(cols.saturating_sub(w)));
         out.push(vec![Span { text: mode, style: style::MODE_LINE }]);
         // エコー領域かミニバッファ
@@ -439,23 +459,23 @@ impl Editor {
                     let cur = c.sel.map_or("*".to_string(), |s| (s + 1).to_string());
                     format!("{:<6} ", format!("{cur}/{}", c.shown.len()))
                 });
-                let (prompt, pw) = fit(&(count + &m.prompt), cols.saturating_sub(1));
+                let (prompt, pw) = fit(&(count + &m.prompt), cols.saturating_sub(1), mt);
                 let before = &m.text[..m.cursor];
                 let room = cols.saturating_sub(pw + 1);
-                let shown_before = fit_tail(before, room);
-                let bw = fit(&shown_before, room).1;
-                let (after, aw) = fit(&m.text[m.cursor..], room - bw);
+                let shown_before = fit_tail(before, room, mt);
+                let bw = fit(&shown_before, room, mt).1;
+                let (after, aw) = fit(&m.text[m.cursor..], room - bw, mt);
                 cursor = ((pw + bw) as u16, (out.len()) as u16);
                 let mut row = vec![
                     Span { text: prompt, style: style::PROMPT },
                     Span { text: shown_before + &after, style: style::TEXT },
                 ];
                 if let Some(n) = &note {
-                    row.extend(fit_spans(&[(n, style::DIM)], cols.saturating_sub(pw + bw + aw)).0);
+                    row.extend(fit_spans(&[(n, style::DIM)], cols.saturating_sub(pw + bw + aw), mt).0);
                 }
                 out.push(row);
                 if let Some(c) = &m.comp {
-                    out.extend(candidate_rows(c, cand_rows, cols));
+                    out.extend(candidate_rows(c, cand_rows, cols, mt));
                 }
             }
             None => match &v.isearch {
@@ -466,11 +486,11 @@ impl Editor {
                     if let Some(n) = &note {
                         segs.push((n, style::DIM));
                     }
-                    out.push(fit_spans(&segs, cols).0);
+                    out.push(fit_spans(&segs, cols, mt).0);
                 }
                 None => {
                     let first = v.echo.lines().next().unwrap_or("");
-                    out.push(vec![Span { text: fit(first, cols).0, style: style::ECHO }]);
+                    out.push(vec![Span { text: fit(first, cols, mt).0, style: style::ECHO }]);
                 }
             },
         }
@@ -503,14 +523,13 @@ impl Editor {
 }
 
 /// completion の候補の行。候補の右に説明を薄く出す（名前の幅をそろえる）
-fn candidate_rows(c: &super::complete::Comp, h: usize, cols: usize) -> Vec<Row> {
-    use unicode_width::UnicodeWidthStr;
+fn candidate_rows(c: &super::complete::Comp, h: usize, cols: usize, mt: Metrics) -> Vec<Row> {
     let range = c.scroll..(c.scroll + h).min(c.shown.len());
     let name = |i: usize| {
         let cand = c.cand(i);
         if cand.is_dir { format!("{}/", cand.text) } else { cand.text.clone() }
     };
-    let name_w = range.clone().map(|i| name(i).width()).max().unwrap_or(0).min(cols / 2);
+    let name_w = range.clone().map(|i| width_of(&name(i), mt)).max().unwrap_or(0).min(cols / 2);
     let mut rows = Vec::with_capacity(h);
     for i in c.scroll..c.scroll + h {
         if i >= c.shown.len() {
@@ -534,12 +553,12 @@ fn candidate_rows(c: &super::complete::Comp, h: usize, cols: usize) -> Vec<Row> 
             segs.push(("/".into(), plain));
         }
         if !cand.annot.is_empty() {
-            let pad = name_w.saturating_sub(name(i).width()) + 2;
+            let pad = name_w.saturating_sub(width_of(&name(i), mt)) + 2;
             segs.push((" ".repeat(pad), plain));
             segs.push((cand.annot.clone(), if selected { style::SELECTED } else { style::DIM }));
         }
         let refs: Vec<(&str, u8)> = segs.iter().map(|(t, s)| (t.as_str(), *s)).collect();
-        let (mut row, w) = fit_spans(&refs, cols);
+        let (mut row, w) = fit_spans(&refs, cols, mt);
         if selected && w < cols {
             row.push(Span { text: " ".repeat(cols - w), style: style::SELECTED });
         }
@@ -556,31 +575,38 @@ fn diff_rows(old: &[Row], new: &[Row]) -> Vec<(u16, Row)> {
 mod tests {
     use super::*;
 
+    const M: Metrics = Metrics { tab: 8, cjk: false };
+
     #[test]
     fn タブと全角と制御文字() {
-        assert_eq!(fit("a\tb", 20), ("a       b".into(), 9));
-        assert_eq!(fit("日本語", 5), ("日本".into(), 4));
-        assert_eq!(fit("a\rb", 10), ("a^Mb".into(), 4));
-        assert_eq!(display_col("a\tb", 2), 8);
-        assert_eq!(byte_at_col("a\tb", 3), 1, "タブの途中はタブの位置");
-        assert_eq!(byte_at_col("日本", 1), 0);
-        assert_eq!(byte_at_col("日本", 2), 3);
-        assert_eq!(fit_tail("abcdef", 3), "def");
+        assert_eq!(fit("a\tb", 20, M), ("a       b".into(), 9));
+        assert_eq!(fit("日本語", 5, M), ("日本".into(), 4));
+        assert_eq!(fit("a\rb", 10, M), ("a^Mb".into(), 4));
+        assert_eq!(display_col("a\tb", 2, M), 8);
+        assert_eq!(byte_at_col("a\tb", 3, M), 1, "タブの途中はタブの位置");
+        assert_eq!(byte_at_col("日本", 1, M), 0);
+        assert_eq!(byte_at_col("日本", 2, M), 3);
+        assert_eq!(fit_tail("abcdef", 3, M), "def");
+        // タブの幅と、幅が曖昧な文字（設定）
+        let m4 = Metrics { tab: 4, cjk: true };
+        assert_eq!(display_col("a\tb", 2, m4), 4);
+        assert_eq!(fit("○x", 10, M), ("○x".into(), 2));
+        assert_eq!(fit("○x", 10, m4), ("○x".into(), 3));
     }
 
     #[test]
     fn 折り返し() {
         // 10 桁の端末では、テキストに 9 桁を使う
-        let l = Layout::new("0123456789abcdefghij", 10);
+        let l = Layout::new("0123456789abcdefghij", 10, M);
         assert_eq!(l.rows, vec![0..9, 9..18, 18..20]);
         assert_eq!(l.pos_of(9), (1, 0));
         assert_eq!(l.pos_of(20), (2, 2));
         assert_eq!(l.byte_at(1, 3, 20), 12);
         // 全角が右端に入らなければ、次の行へ
-        let l = Layout::new("12345678日", 10);
+        let l = Layout::new("12345678日", 10, M);
         assert_eq!(l.rows, vec![0..8, 8..9]);
         // ちょうど収まる行は折り返さない
-        assert_eq!(Layout::new("123456789", 10).rows.len(), 1);
-        assert_eq!(Layout::new("", 10).rows, vec![0..0]);
+        assert_eq!(Layout::new("123456789", 10, M).rows.len(), 1);
+        assert_eq!(Layout::new("", 10, M).rows, vec![0..0]);
     }
 }

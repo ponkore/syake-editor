@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use super::search::{Pattern, smart_fold};
 
-/// 候補を並べる行の数の上限（vertico-count）
+/// 候補を並べる行の数の上限の既定値（vertico-count。設定の completion.max_rows）
 pub const MAX_ROWS: usize = 10;
 
 /// 端末の高さ `rows` のうち、候補に使える行の数。ミニバッファ（プロンプトと候補）は高さの 1/4 まで
@@ -65,6 +65,8 @@ pub struct Comp {
     pub scroll: usize,
     /// 表示する行の数
     pub height: usize,
+    /// 行の数の上限（設定から）
+    pub max_rows: usize,
     /// 最後に絞り込んだ入力
     last: Option<String>,
 }
@@ -149,6 +151,7 @@ impl Comp {
             sel: None,
             scroll: 0,
             height: 0,
+            max_rows: MAX_ROWS,
             last: None,
         }
     }
@@ -195,7 +198,7 @@ impl Comp {
         self.shown = shown;
         self.scroll = 0;
         self.sel = if self.shown.is_empty() || (self.source == Source::Files && q.is_empty()) { None } else { Some(0) };
-        self.height = self.height.max(self.shown.len().min(MAX_ROWS));
+        self.height = self.height.max(self.shown.len().min(self.max_rows));
     }
 
     pub fn cand(&self, shown_idx: usize) -> &Cand {

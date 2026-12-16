@@ -105,10 +105,17 @@ impl EditorConfig {
         }
     }
 
-    /// 新しいファイルの形式
+    /// 新しいファイルの形式（指定が無ければ UTF-8、LF）
+    #[cfg(test)]
     pub fn new_file_format(&self) -> Format {
-        let (charset, bom) = self.charset.unwrap_or((Charset::Utf8, false));
-        Format { charset, bom, eol: self.eol.unwrap_or(Eol::Lf), final_newline: self.final_newline.unwrap_or(true) }
+        self.new_file_format_or(Coding { charset: Charset::Utf8, bom: false, eol: None })
+    }
+
+    /// 新しいファイルの形式。editorconfig に指定が無ければ `d`（設定の files.new_file_coding）に従う
+    pub fn new_file_format_or(&self, d: Coding) -> Format {
+        let (charset, bom) = self.charset.unwrap_or((d.charset, d.bom));
+        let eol = self.eol.or(d.eol).unwrap_or(Eol::Lf);
+        Format { charset, bom, eol, final_newline: self.final_newline.unwrap_or(true) }
     }
 }
 
