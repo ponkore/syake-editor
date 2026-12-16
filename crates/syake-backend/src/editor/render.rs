@@ -5,7 +5,7 @@
 //! - ポイントが画面の外に出たら、少しだけスクロールする。遠くへ飛んだら、ポイントを中央にする
 
 use syake_buffer::Buffer;
-use syake_protocol::msg::{Frame, Row, Span, style};
+use syake_protocol::msg::{Frame, Row, Span, face, style};
 use unicode_width::UnicodeWidthChar;
 
 use super::Editor;
@@ -163,7 +163,7 @@ fn fit_spans(segs: &[(&str, u8)], cols: usize, m: Metrics) -> (Row, usize) {
         if !t.is_empty() {
             match row.last_mut() {
                 Some(s) if s.style == *st => s.text.push_str(&t),
-                _ => row.push(Span { text: t, style: *st }),
+                _ => row.push(Span::new(t, *st)),
             }
         }
         w += tw;
@@ -363,6 +363,10 @@ impl Editor {
         let cand_rows = v.mini.as_mut().and_then(|m| m.comp.as_mut()).map_or(0, |c| c.rows(avail));
         let p = self.point(id);
         self.recenter_if_needed(id, p);
+        let hl = self.highlight_view(id);
+        let face_at = |off: usize| {
+            hl.as_ref().and_then(|(start, fs)| fs.get(off.checked_sub(*start)?).copied()).unwrap_or(face::NONE)
+        };
         let v = &self.views[&id];
         let e = self.cur(id);
         let b = &e.buf;
@@ -399,9 +403,9 @@ impl Editor {
                     break;
                 }
                 let mut spans: Vec<Span> = Vec::new();
-                let mut push = |text: &str, st: u8| match spans.last_mut() {
-                    Some(s) if s.style == st => s.text.push_str(text),
-                    _ => spans.push(Span { text: text.to_string(), style: st }),
+                let mut push = |text: &str, st: u8, f: u8| match spans.last_mut() {
+                    Some(s) if s.style == st && s.face == f => s.text.push_str(text),
+                    _ => spans.push(Span { text: text.to_string(), style: st, face: f }),
                 };
                 for c in &lay.cells[range.clone()] {
                     let off = start + c.byte;
@@ -416,12 +420,12 @@ impl Editor {
                     } else {
                         style::TEXT
                     };
-                    push(&c.text, st);
+                    push(&c.text, st, if c.dim { face::NONE } else { face_at(off) });
                 }
                 if r + 1 < lay.rows.len() {
                     let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
-                    push(&" ".repeat(cols - 1 - w.min(cols - 1)), style::TEXT);
-                    push("\\", style::DIM);
+                    push(&" ".repeat(cols - 1 - w.min(cols - 1)), style::TEXT, face::NONE);
+                    push("\\", style::DIM, face::NONE);
                 }
                 out.push(spans);
             }
@@ -444,11 +448,17 @@ impl Editor {
         };
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
         let (line, col) = self.line_col(id, p);
-        let mode =
-            format!("-:{state}-  {}{flags}   {}  L{} C{}{format} ", e.name, self.position_label(id), line + 1, col);
+        let lang = e.lang.map(|l| format!("  ({})", l.label)).unwrap_or_default();
+        let mode = format!(
+            "-:{state}-  {}{flags}   {}  L{} C{}{lang}{format} ",
+            e.name,
+            self.position_label(id),
+            line + 1,
+            col
+        );
         let (mut mode, w) = fit(&mode, cols, mt);
         mode.push_str(&"-".repeat(cols.saturating_sub(w)));
-        out.push(vec![Span { text: mode, style: style::MODE_LINE }]);
+        out.push(vec![Span::new(mode, style::MODE_LINE)]);
         // エコー領域かミニバッファ
         let v = &self.views[&id];
         let note = (!v.echo.is_empty()).then(|| format!("  [{}]", v.echo.lines().next().unwrap_or("")));
@@ -466,10 +476,7 @@ impl Editor {
                 let bw = fit(&shown_before, room, mt).1;
                 let (after, aw) = fit(&m.text[m.cursor..], room - bw, mt);
                 cursor = ((pw + bw) as u16, (out.len()) as u16);
-                let mut row = vec![
-                    Span { text: prompt, style: style::PROMPT },
-                    Span { text: shown_before + &after, style: style::TEXT },
-                ];
+                let mut row = vec![Span::new(prompt, style::PROMPT), Span::new(shown_before + &after, style::TEXT)];
                 if let Some(n) = &note {
                     row.extend(fit_spans(&[(n, style::DIM)], cols.saturating_sub(pw + bw + aw), mt).0);
                 }
@@ -490,7 +497,7 @@ impl Editor {
                 }
                 None => {
                     let first = v.echo.lines().next().unwrap_or("");
-                    out.push(vec![Span { text: fit(first, cols, mt).0, style: style::ECHO }]);
+                    out.push(vec![Span::new(fit(first, cols, mt).0, style::ECHO)]);
                 }
             },
         }
@@ -560,7 +567,7 @@ fn candidate_rows(c: &super::complete::Comp, h: usize, cols: usize, mt: Metrics)
         let refs: Vec<(&str, u8)> = segs.iter().map(|(t, s)| (t.as_str(), *s)).collect();
         let (mut row, w) = fit_spans(&refs, cols, mt);
         if selected && w < cols {
-            row.push(Span { text: " ".repeat(cols - w), style: style::SELECTED });
+            row.push(Span::new(" ".repeat(cols - w), style::SELECTED));
         }
         rows.push(row);
     }

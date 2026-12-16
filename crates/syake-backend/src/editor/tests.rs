@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use syake_buffer::Buffer;
-use syake_protocol::msg::{Key, KeyEv, TermInfo, style};
+use syake_protocol::msg::{Key, KeyEv, TermInfo, face, style};
 
 use super::files::MISSING_GRACE;
 use super::*;
@@ -1441,4 +1441,115 @@ fn 設定のファイルを開くと雛形を入れ_保存すれば読む() {
     assert!(s.contains("editor.tab_width = 4    （config.toml:"), "{s}");
     assert!(s.contains("editor.kill_ring_max = 120    （既定）"), "{s}");
     assert!(e.cur(1).read_only);
+}
+
+// ---------------------------------------------------------------------------
+// 構文のハイライト（手順 10）
+// ---------------------------------------------------------------------------
+
+/// Rust の文法を読み込んだことにしたエディタ（40 桁 × 8 行）
+fn ed_rust() -> Editor {
+    let mut e = ed("");
+    e.highlighter.insert("rust", crate::syntax::tests::rust_grammar());
+    e.resize(1, 40, 8);
+    e
+}
+
+/// 画面の行 `row` の、色の付いた部分（文字列と色の番号）
+fn faces(e: &mut Editor, row: usize) -> Vec<(String, u8)> {
+    let (rows, _) = e.render(1).unwrap();
+    rows[row].iter().filter(|s| s.face != face::NONE).map(|s| (s.text.clone(), s.face)).collect()
+}
+
+#[test]
+fn ファイルを開くと裏で解析し_色を付ける() {
+    let t = Tmp::new("hl-open");
+    let p = t.path("a.rs");
+    std::fs::write(&p, "fn main() {\n    // c\n}\n").unwrap();
+    let mut e = ed_rust();
+    open(&mut e, &p);
+    e.wait_syntax();
+    assert_eq!(faces(&mut e, 0), [("fn".to_string(), face::KEYWORD), ("main".into(), face::FUNCTION)]);
+    assert_eq!(faces(&mut e, 1), [("// c".to_string(), face::COMMENT)]);
+    // リージョンの中でも構文の色は残る（スタイルと重ねる）
+    keys(&mut e, "C-SPC C-f C-f");
+    let (rows, _) = e.render(1).unwrap();
+    assert_eq!((rows[0][0].text.as_str(), rows[0][0].style, rows[0][0].face), ("fn", style::REGION, face::KEYWORD));
+    assert!(mode_line(&mut e).contains("L1 C2  (Rust)"), "{}", mode_line(&mut e));
+}
+
+#[test]
+fn 編集すると差分の再解析で色が変わる() {
+    let t = Tmp::new("hl-edit");
+    let p = t.path("a.rs");
+    std::fs::write(&p, "fn main() {}\nstruct S;\n").unwrap();
+    let mut e = ed_rust();
+    open(&mut e, &p);
+    e.wait_syntax();
+    typing(&mut e, 1, "// ");
+    assert_eq!(faces(&mut e, 0), [("// fn main() {}".to_string(), face::COMMENT)]);
+    assert_eq!(faces(&mut e, 1), [("struct".to_string(), face::KEYWORD), ("S".into(), face::TYPE)]);
+    // 複数行のコメントを開くと、後ろの行も変わる
+    keys(&mut e, "C-/ M-<");
+    typing(&mut e, 1, "/*");
+    assert_eq!(faces(&mut e, 1), [("struct S;".to_string(), face::COMMENT)]);
+    keys(&mut e, "C-/");
+    assert_eq!(faces(&mut e, 0)[0], ("fn".to_string(), face::KEYWORD));
+    // 外部の変更（差分を編集として当てる）にも追従する
+    std::fs::write(&p, "fn main() {}\nconst N: u8 = 1;\n").unwrap();
+    e.check_files();
+    assert_eq!(faces(&mut e, 1)[0], ("const".to_string(), face::KEYWORD));
+    assert!(faces(&mut e, 1).contains(&("1".to_string(), face::CONSTANT)));
+}
+
+#[test]
+fn 設定で色を付けないようにできる() {
+    let t = Tmp::new("hl-config");
+    let (mut e, cfg) = with_config(&t, "[syntax]\nenabled = false\n");
+    e.highlighter.insert("rust", crate::syntax::tests::rust_grammar());
+    let p = t.path("a.rs");
+    std::fs::write(&p, "fn main() {}\n").unwrap();
+    open(&mut e, &p);
+    e.wait_syntax();
+    assert!(faces(&mut e, 0).is_empty());
+    assert!(mode_line(&mut e).contains("(Rust)"), "言語はわかる");
+    std::fs::write(&cfg, "[syntax]\nenabled = true\n").unwrap();
+    e.check_config();
+    e.wait_syntax();
+    assert_eq!(faces(&mut e, 0)[0], ("fn".to_string(), face::KEYWORD));
+    std::fs::write(&cfg, "").unwrap();
+    e.check_config();
+    assert_eq!(faces(&mut e, 0)[0], ("fn".to_string(), face::KEYWORD), "既定は色を付ける");
+}
+
+#[test]
+fn 文法を読み込めなければ_言語ごとに一度だけ知らせる() {
+    let t = Tmp::new("hl-missing");
+    let mut e = ed("");
+    e.highlighter = crate::syntax::Highlighter::new(vec![t.path("grammars")]);
+    for n in ["a.json", "b.json"] {
+        std::fs::write(t.path(n), "{}\n").unwrap();
+    }
+    open(&mut e, &t.path("a.json"));
+    e.wait_syntax();
+    assert!(echo(&e).starts_with("JSON の文法を読み込めないので、色を付けない: "), "{}", echo(&e));
+    assert!(echo(&e).contains("syake_grammar_json"), "{}", echo(&e));
+    open(&mut e, &t.path("b.json"));
+    e.wait_syntax();
+    assert!(echo(&e).starts_with("b.json を開いた"), "{}", echo(&e));
+    let m = e.buffer_by_name(MESSAGES).unwrap();
+    assert_eq!(e.bufs[&m].buf.text().matches("JSON の文法を読み込めない").count(), 1);
+    assert!(mode_line(&mut e).contains("(JSON)"));
+}
+
+#[test]
+fn 名前を変えて保存すると言語が変わる() {
+    let t = Tmp::new("hl-rename");
+    let (mut e, _) = opened(&t, "a.txt", "fn main() {}\n");
+    e.highlighter.insert("rust", crate::syntax::tests::rust_grammar());
+    assert!(!mode_line(&mut e).contains('('));
+    e.write_file(1, t.path("a.rs"), false);
+    e.wait_syntax();
+    assert!(mode_line(&mut e).contains("(Rust)"));
+    assert_eq!(faces(&mut e, 0)[0], ("fn".to_string(), face::KEYWORD));
 }

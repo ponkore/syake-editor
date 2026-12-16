@@ -9,6 +9,7 @@
 //! - undo の記録（編集ログとは別に持つ。undo と redo を分ける方式）
 //! - 基準の内容（最後に読み込んだか保存した時点の内容。§5-14）。未保存の変更があるかの判断、
 //!   外部変更の 3-way マージの共通の祖先に使う
+//! - 行と桁つきの編集（[`PointEdit`]）。tree-sitter の構文木を編集に合わせるのに使う（§7-1）
 //!
 //! 位置の単位はバイトのオフセット。LSP とやりとりするときだけ UTF-16 に変換する。
 //! 行区切りは `\n` だけを想定する（改行コードの変換はファイルの読み書きで行う。§5-14）。
@@ -30,6 +31,21 @@ pub use edit::{Bias, Edit, EditLog, Version};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AnchorSetId(u32);
 
+/// 行と桁で表した位置（桁は行の先頭からのバイト数。tree-sitter の Point と同じ）
+pub type Point = (usize, usize);
+
+/// 行と桁つきの編集（tree-sitter の InputEdit と同じ形）。位置は、その編集の直前の内容での位置。
+/// `new_end` と `new_end_point` だけは、編集の後の内容での位置
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointEdit {
+    pub start: usize,
+    pub old_end: usize,
+    pub new_end: usize,
+    pub start_point: Point,
+    pub old_end_point: Point,
+    pub new_end_point: Point,
+}
+
 /// 編集ログがこの件数を超えたら、使用中のスナップショットが必要としない古い編集を捨てる。
 const COMPACT_LIMIT: usize = 4096;
 
@@ -49,6 +65,8 @@ pub struct Buffer {
     base: Rope,
     /// 未保存の変更があるか（版ごとに覚えておく）
     modified_at: Cell<Option<(Version, bool)>>,
+    /// 行と桁つきの編集を溜めているなら、その列（[`Buffer::track_points`]）
+    point_edits: Option<Vec<PointEdit>>,
 }
 
 impl Default for Buffer {
@@ -75,6 +93,7 @@ impl Buffer {
             compact_limit: COMPACT_LIMIT,
             base: Rope::from(text),
             modified_at: Cell::new(None),
+            point_edits: None,
         }
     }
 
@@ -165,6 +184,17 @@ impl Buffer {
         b
     }
 
+    /// オフセットの行と桁（桁は行の先頭からのバイト数）。
+    pub fn point_of(&self, offset: usize) -> Point {
+        let line = self.line_of(offset);
+        (line, offset - self.line_start(line))
+    }
+
+    /// `offset` から、その位置を含む断片の終わりまでのバイト（tree-sitter に少しずつ渡す）。末尾なら空。
+    pub fn chunk_at(&self, offset: usize) -> &[u8] {
+        chunk_at(&self.rope, offset)
+    }
+
     /// UTF-16 のオフセットへ（LSP とのやりとり用）。
     pub fn to_utf16(&self, offset: usize) -> usize {
         self.rope.utf16_code_unit_of_byte(offset)
@@ -201,7 +231,19 @@ impl Buffer {
         }
         let old = self.slice(range.clone());
         let e = Edit { start: range.start, old_len: range.len(), new_len: text.len() };
+        let points = self.point_edits.is_some().then(|| (self.point_of(range.start), self.point_of(range.end)));
         self.rope.replace(range, text);
+        if let Some((start_point, old_end_point)) = points {
+            let new_end_point = self.point_of(e.new_end());
+            self.point_edits.get_or_insert_default().push(PointEdit {
+                start: e.start,
+                old_end: e.old_end(),
+                new_end: e.new_end(),
+                start_point,
+                old_end_point,
+                new_end_point,
+            });
+        }
         self.log.push(e);
         for s in self.sets.iter_mut().flatten() {
             s.apply_edit(&e);
@@ -397,11 +439,43 @@ impl Buffer {
         self.log.compact(keep_from);
     }
 
+    // -----------------------------------------------------------------------
+    // 行と桁つきの編集
+    // -----------------------------------------------------------------------
+
+    /// 行と桁つきの編集を、これから溜める（`true`。それまで溜めたものは捨てる）か、溜めるのをやめる（`false`）。
+    /// 構文木を持っている間だけ溜める
+    pub fn track_points(&mut self, on: bool) {
+        self.point_edits = on.then(Vec::new);
+    }
+
+    /// 溜めた行と桁つきの編集を取り出す（溜めるのは続ける）。
+    pub fn take_point_edits(&mut self) -> Vec<PointEdit> {
+        self.point_edits.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// 溜めている行と桁つきの編集の数。
+    pub fn pending_point_edits(&self) -> usize {
+        self.point_edits.as_ref().map_or(0, Vec::len)
+    }
+
     /// テスト用: 編集ログを切り詰める件数を変える。
     #[doc(hidden)]
     pub fn set_compact_limit(&mut self, n: usize) {
         self.compact_limit = n;
     }
+}
+
+/// `offset` から、その位置を含む断片の終わりまでのバイト。`offset` が文字の途中でもよい
+/// （crop の切り出しは文字の境界でしかできないので、手前の境界から切り出して、余分を除く）
+fn chunk_at(rope: &Rope, offset: usize) -> &[u8] {
+    let offset = offset.min(rope.byte_len());
+    let mut b = offset;
+    while !rope.is_char_boundary(b) {
+        b -= 1;
+    }
+    let chunk = rope.byte_slice(b..).chunks().next().unwrap_or("");
+    &chunk.as_bytes()[(offset - b).min(chunk.len())..]
 }
 
 fn line_count(rope: &Rope) -> usize {
@@ -443,6 +517,11 @@ impl Snapshot {
     /// テキストの断片を順に（tree-sitter や検索に渡すため）。
     pub fn chunks(&self) -> impl Iterator<Item = &str> {
         self.rope.chunks()
+    }
+
+    /// `offset` から、その位置を含む断片の終わりまでのバイト（tree-sitter に少しずつ渡す）。末尾なら空。
+    pub fn chunk_at(&self, offset: usize) -> &[u8] {
+        chunk_at(&self.rope, offset)
     }
 }
 
@@ -576,6 +655,57 @@ mod tests {
         assert_eq!(b.text(), "abcdef");
         assert_eq!(b.anchor(Buffer::MARKS, m), 2, "削除の中にあった Anchor は戻らない");
         assert_eq!(b.version(), 2, "undo も編集ログに載る");
+    }
+
+    #[test]
+    fn 行と桁つきの編集を溜める() {
+        let mut b = Buffer::from_text("ab\n日本\n");
+        b.edit(0..0, "x");
+        assert!(b.take_point_edits().is_empty(), "溜めると決めるまでは溜めない");
+        b.track_points(true);
+        // 「本」（4 行目の 3 バイト目から）を 2 行に置き換える
+        b.edit(7..10, "c\nde");
+        b.undo();
+        let es = b.take_point_edits();
+        assert_eq!(
+            es[0],
+            PointEdit {
+                start: 7,
+                old_end: 10,
+                new_end: 11,
+                start_point: (1, 3),
+                old_end_point: (1, 6),
+                new_end_point: (2, 2),
+            }
+        );
+        assert_eq!((es[1].start, es[1].old_end, es[1].new_end), (7, 11, 10), "undo も載る");
+        assert_eq!((es[1].old_end_point, es[1].new_end_point), ((2, 2), (1, 6)));
+        assert!(b.take_point_edits().is_empty());
+        b.track_points(false);
+        b.edit(0..0, "y");
+        assert_eq!(b.pending_point_edits(), 0);
+    }
+
+    #[test]
+    fn 位置からの断片() {
+        let mut b = Buffer::from_text(&"あいう".repeat(2000));
+        b.edit(3..3, "x");
+        let text = b.text();
+        // どの位置からでも、断片をつなげば残りの全部になる（文字の途中からでもよい）
+        for start in [0, 1, 3, 4, 5, 3000, text.len() - 1, text.len()] {
+            let mut got = Vec::new();
+            let mut at = start;
+            loop {
+                let c = b.chunk_at(at);
+                if c.is_empty() {
+                    break;
+                }
+                got.extend_from_slice(c);
+                at += c.len();
+            }
+            assert_eq!(got, text.as_bytes()[start..], "{start} から");
+        }
+        assert_eq!(b.snapshot().chunk_at(4), b.chunk_at(4));
     }
 
     #[test]

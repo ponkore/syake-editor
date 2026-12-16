@@ -18,6 +18,10 @@ ec4rs.workspace = true
 notify.workspace = true
 imara-diff.workspace = true
 toml_edit.workspace = true
+syake-grammar.workspace = true
+tree-sitter.workspace = true
+tree-sitter-language.workspace = true
+libloading.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -27,3 +31,5 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_Fil
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
+# 構文のハイライトのテストは、動的ライブラリではなく、テストに直接リンクした Rust の文法を使う
+syake-grammar-rust.workspace = true

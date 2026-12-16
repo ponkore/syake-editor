@@ -40,8 +40,12 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      # 文法のライブラリ（grammars/）は cargo build で実行ファイルの隣にできる（cargo test では作られない）。
+      # それを読み込むテストは #[ignore] にしてあるので、作ってから --include-ignored で実行する
+      - name: build
+        run: cargo build --locked
       - name: test
-        run: cargo test --locked
+        run: cargo test --locked -- --include-ignored
 
   deny:
     runs-on: ubuntu-latest

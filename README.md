@@ -7,7 +7,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - 技術検証（スパイク）: [`spikes/README.md`](spikes/README.md)
 - ライセンス: MIT
 
-状況: Phase 1（MVP）の手順 9 まで。emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など。vertico ＋ orderless 風の completion 付き）、インクリメンタルサーチ（`C-s` / `C-r`）、モードライン、複数のバッファができる。キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる。TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）。手順は `docs/concept-r4.md` §10-1。
+状況: Phase 1（MVP）の手順 10 まで。emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など。vertico ＋ orderless 風の completion 付き）、インクリメンタルサーチ（`C-s` / `C-r`）、モードライン、複数のバッファができる。キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる。TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）。Rust、TOML、JSON、Python は tree-sitter で構文に色を付ける。手順は `docs/concept-r4.md` §10-1。
 
 ## 構成
 
@@ -18,6 +18,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 | `crates/syake-buffer` | Rope、Anchor、編集ログ、undo（§4-4、§4-4-1） |
 | `crates/syake-backend` | プロジェクト単位で常駐するバックエンド |
 | `crates/syake-client` | 薄いクライアント。`syake-buffer` と `syake-backend` には依存しない |
+| `grammars/` | tree-sitter の文法。1 つずつ動的ライブラリにし、バックエンドが実行時に読み込む（`grammars/abi` が取り決め） |
 | `docs/` | 基準文書と調査メモ |
 | `spikes/` | Phase 0 の技術検証。それぞれ独立した Cargo プロジェクトで、ワークスペースには入れていない |
 
@@ -46,6 +47,9 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
+- 文法のライブラリ（`libsyake_grammar_rust.dylib`、Windows は `syake_grammar_rust.dll` など）は、ワークスペースのルートで `cargo build` すると実行ファイルと同じフォルダにできる。`cargo build -p syake` や `cargo run` だけでは作られない（無ければ「文法を読み込めないので、色を付けない」と出て、色を付けずに動く）
+- 文法のライブラリを読み込むテストは `#[ignore]` にしてある。`cargo build` の後に `cargo test -- --include-ignored` で実行する（CI はそうしている）
+
 ライセンスの検査（docs/concept-r4.md §7-4）。依存を加えたら必ず通す。
 
 ```sh
@@ -53,7 +57,7 @@ cargo install cargo-deny@0.22.3 --locked   # 初回だけ
 cargo deny check
 ```
 
-CI（`.github/workflows/ci.yml`）は、main への push と pull request で、上の検査を macOS と Windows で行う（`cargo deny check` は Linux で 1 回）。
+CI（`.github/workflows/ci.yml`）は、main への push と pull request で、上の検査を macOS と Windows で行う（テストは `--include-ignored` で。`cargo deny check` は Linux で 1 回）。
 
 ## macOS と Windows でフォルダを共有する場合
 

@@ -175,6 +175,8 @@ settings! {
         "編集が止まってから自動保存するまでの秒数";
     autosave_edits: u64 = crate::autosave::EDITS, "autosave.edits", Global, Check::Range(1, 1_000_000),
         "編集を続けていても、この回数ごとに自動保存する";
+    syntax: bool = true, "syntax.enabled", Global, Check::Any,
+        "tree-sitter で構文に色を付ける（文法のある言語だけ。いまは Rust、TOML、JSON、Python）";
 }
 
 pub fn spec(key: &str) -> Option<&'static Spec> {

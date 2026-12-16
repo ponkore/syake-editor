@@ -8,6 +8,7 @@
 //!   1 回だけ作って送る（§4-3-1）。Phase 3 で、このスレッドに Steel を載せる
 //! - 標準エラー出力はログファイルにつながっている（クライアントが起動するときに渡す。§4-8）
 //! - 未保存の変更は、編集スレッドが時間を見て自動保存する（§5-14）。止めるときにも書き出す
+//! - 構文の全体の解析は裏のスレッドで行い、済んだら編集スレッドを起こして描き直す（§7-1）
 //!
 //! このクレートはクライアントから使われない（クライアントを軽く保つため）。
 
@@ -24,6 +25,7 @@ mod editor;
 mod file;
 mod log;
 mod merge;
+mod syntax;
 mod watch;
 
 use std::collections::BTreeMap;
@@ -115,6 +117,8 @@ enum Ev {
     FsChanged,
     /// 開いているファイルを確かめ直す（消えていたとき）
     Recheck,
+    /// 裏の構文の解析が済んだ
+    Syntax,
     /// 止める前に、未保存の変更を自動保存する
     Shutdown,
 }
@@ -259,6 +263,12 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         Ok(watcher) => ed.watcher = Some(watcher),
         Err(e) => log!("ファイルの監視を始められない（外部変更は、フォーカスを得たときなどにだけ確かめる）: {e}"),
     }
+    // 構文のハイライト。文法のライブラリは実行ファイルと同じフォルダから読み込む
+    ed.highlighter = syntax::Highlighter::new(syntax::Highlighter::default_dirs());
+    let w = etx.clone();
+    ed.highlighter.set_wake(Arc::new(move || {
+        let _ = w.send(Ev::Syntax);
+    }));
     // 設定（ユーザー → プロジェクト）。監視を始めてから読む（設定のフォルダも監視する）
     if shared.user_dirs {
         let mut paths = vec![syake_protocol::dirs::config_dir().join("config.toml")];
@@ -310,6 +320,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     txs.remove(&id);
                 }
                 Ev::FsChanged | Ev::Recheck => check(&mut ed),
+                Ev::Syntax => ed.poll_syntax(),
                 Ev::Shutdown => {
                     let n = ed.autosave_all();
                     if n > 0 {

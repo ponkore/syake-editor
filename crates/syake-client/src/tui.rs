@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
-use syake_protocol::msg::{C2S, Frame, Key, KeyEv, S2C, TermInfo, style};
+use syake_protocol::msg::{C2S, Frame, Key, KeyEv, S2C, TermInfo, face, style};
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
@@ -48,6 +48,21 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
     Some(KeyEv { key, ctrl, alt })
 }
 
+/// 構文の色。端末の 16 色のうち、どの配色でも読みやすい通常の 8 色を使う（テーマは §5-13 で作る）。
+/// リージョンの背景（暗い青）と重ならないようにしている
+fn face_color(f: u8) -> Option<Color> {
+    Some(match f {
+        face::COMMENT => Color::DarkGrey,
+        face::STRING => Color::DarkGreen,
+        face::KEYWORD => Color::DarkMagenta,
+        face::FUNCTION => Color::DarkCyan,
+        face::TYPE => Color::DarkYellow,
+        face::CONSTANT => Color::DarkRed,
+        face::ATTRIBUTE => Color::Blue,
+        _ => return None,
+    })
+}
+
 fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
     queue!(out, cursor::Hide)?;
     if f.full {
@@ -56,6 +71,10 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
     for (y, row) in &f.rows {
         queue!(out, cursor::MoveTo(0, *y))?;
         for sp in row {
+            // 構文の色を付けてから、スタイルの色で上書きする（リージョンは背景だけなので、構文の色が残る）
+            if let Some(c) = face_color(sp.face) {
+                queue!(out, SetForegroundColor(c))?;
+            }
             match sp.style {
                 style::MODE_LINE => queue!(out, SetAttribute(Attribute::Reverse))?,
                 style::ECHO => queue!(out, SetForegroundColor(Color::Cyan))?,

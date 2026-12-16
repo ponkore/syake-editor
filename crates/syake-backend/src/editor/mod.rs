@@ -13,11 +13,13 @@
 //! - [`isearch`] … インクリメンタルサーチ
 //! - [`search`] … 文字列の検索
 //! - [`files`] … ファイルを開く・保存する、外部変更（§5-14）
+//! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、モードライン、差分の描画
 
 mod commands;
 pub(crate) mod complete;
 mod files;
+mod highlight;
 mod isearch;
 pub mod keymap;
 mod minibuf;
@@ -40,6 +42,7 @@ use render::Top;
 
 use crate::autosave::{self, AutoSave};
 use crate::config::{self, Config, Ctx, Settings};
+use crate::syntax::{Highlighter, Lang, Syntax};
 use crate::watch::DirWatcher;
 
 const SCRATCH: &str = "*scratch*";
@@ -84,6 +87,10 @@ pub struct BufEntry {
     has_autosave: bool,
     /// 最後に表示した順（C-x b の候補の並び）
     shown_at: u64,
+    /// 言語（ファイル名から決める。モードラインに出す）
+    pub lang: Option<&'static Lang>,
+    /// 構文の解析の状態（色を付けるときだけ）
+    syntax: Option<Syntax>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -195,6 +202,8 @@ pub struct Editor {
     pub global: Settings,
     /// このバックエンドのプロジェクトのルート（残っている自動保存を知らせるときに使う）
     pub project: Option<PathBuf>,
+    /// 構文のハイライト（文法を探す場所は、編集スレッドが決める。テストでは探さない）
+    pub(crate) highlighter: Highlighter,
 }
 
 impl Editor {
@@ -219,6 +228,7 @@ impl Editor {
             config_error: None,
             global: Settings::default(),
             project: None,
+            highlighter: Highlighter::new(Vec::new()),
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
         ed
@@ -251,6 +261,8 @@ impl Editor {
             changed_at: None,
             has_autosave: false,
             shown_at: 0,
+            lang: None,
+            syntax: None,
         };
         self.bufs.insert(id, e);
         id
@@ -535,6 +547,7 @@ impl Editor {
             v.last = None;
         }
         self.kill_ring.truncate(self.global.kill_ring_max);
+        self.apply_syntax_setting();
     }
 
     // -----------------------------------------------------------------------

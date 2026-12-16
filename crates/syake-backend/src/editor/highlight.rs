@@ -1,0 +1,91 @@
+//! 構文のハイライトを、バッファと描画につなぐ（解析と問い合わせは [`crate::syntax`]）。
+//!
+//! - ファイルを開いたとき（と、名前を変えて保存したとき）に、ファイル名から言語を決めて、裏で解析を始める
+//! - 描画の前に、溜まった編集で差分の再解析をして、画面に見えている範囲だけに色を付ける
+//! - 文法を読み込めなければ、言語ごとに 1 度だけ知らせて、色を付けずに続ける
+
+use super::Editor;
+use crate::syntax::{self, Parsed};
+
+impl Editor {
+    /// バッファの言語をファイル名から決め、変わったら構文の解析を始め直す
+    pub(super) fn set_language(&mut self, b: u32) {
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        let lang = e.file.as_ref().and_then(|f| syntax::detect(&f.path));
+        if e.lang != lang {
+            e.lang = lang;
+            self.restart_syntax(b);
+        }
+    }
+
+    /// 設定と言語に合わせて、構文の解析を始めるか、やめる
+    fn restart_syntax(&mut self, b: u32) {
+        let enabled = self.global.syntax;
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        e.syntax = None;
+        e.buf.track_points(false);
+        if let Some(lang) = e.lang
+            && enabled
+            && self.highlighter.available(lang)
+        {
+            e.syntax = Some(self.highlighter.start(lang, b, &mut e.buf));
+        }
+    }
+
+    /// 設定（syntax.enabled）を当てはめる
+    pub(super) fn apply_syntax_setting(&mut self) {
+        let ids: Vec<u32> = self.bufs.keys().copied().collect();
+        for b in ids {
+            let e = &self.bufs[&b];
+            if (self.global.syntax && e.lang.is_some()) != e.syntax.is_some() {
+                self.restart_syntax(b);
+            }
+        }
+    }
+
+    /// 裏の解析が済んでいれば受け取る（編集スレッドが起こされたとき。描画の前にも）
+    pub fn poll_syntax(&mut self) {
+        for p in self.highlighter.poll() {
+            self.finish_syntax(p);
+        }
+    }
+
+    /// テスト用: 裏の解析がすべて済むまで待つ
+    #[cfg(test)]
+    pub(super) fn wait_syntax(&mut self) {
+        for p in self.highlighter.wait() {
+            self.finish_syntax(p);
+        }
+    }
+
+    fn finish_syntax(&mut self, p: Parsed) {
+        let b = p.buf;
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        let Some(syn) = e.syntax.as_mut() else { return };
+        let lang = syn.lang;
+        let Err(err) = self.highlighter.finish(syn, p, &mut e.buf) else { return };
+        log!("{} の文法を読み込めない: {err}", lang.label);
+        if !self.highlighter.report_once(lang) {
+            return;
+        }
+        let msg = format!("{} の文法を読み込めないので、色を付けない: {err}", lang.label);
+        self.log_message(&msg);
+        for v in self.views.values_mut().filter(|v| v.buf == b) {
+            v.echo = msg.clone();
+        }
+    }
+
+    /// 画面に見えている範囲の構文の色（範囲の先頭のオフセットと、バイトごとの色の番号）
+    pub(super) fn highlight_view(&mut self, id: u32) -> Option<(usize, Vec<u8>)> {
+        self.poll_syntax();
+        let v = &self.views[&id];
+        let (top, h) = (v.top.line, v.text_rows());
+        let e = self.bufs.get_mut(&v.buf)?;
+        let syn = e.syntax.as_mut()?;
+        self.highlighter.sync(syn, &mut e.buf);
+        // 論理行はどれも画面の 1 行以上を占めるので、画面に見える行はこの範囲に入る
+        let start = e.buf.line_start(top);
+        let end = e.buf.line_start(top + h + 1);
+        Some((start, self.highlighter.highlight(syn, &e.buf, start..end)?))
+    }
+}

@@ -143,6 +143,7 @@ impl Editor {
         let lossy = decoded.lossy;
         self.bufs.get_mut(&b).expect("作った").file =
             Some(FileState::new(path.to_path_buf(), decoded.format, disk_hash, lossy));
+        self.set_language(b);
         self.switch_to(id, b);
         self.update_watch();
         let name = &self.bufs[&b].name;
@@ -336,6 +337,7 @@ impl Editor {
         e.file = Some(FileState::new(path, format, None, false));
         let name = self.unique_name(&name);
         self.bufs.get_mut(&b).expect("ある").name = name;
+        self.set_language(b);
         self.save_buffer(id, b, true);
         self.update_watch();
     }

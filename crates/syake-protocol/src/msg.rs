@@ -1,6 +1,7 @@
 //! クライアントとバックエンドのメッセージ。形を変えたら [`crate::PROTO_VERSION`] を上げる。
 //!
-//! 画面の表現（[`Frame`]、[`Span`]）は、行ごとの差分と、スタイルの番号（[`style`]）。色やテーマは手順 10 で見直す。
+//! 画面の表現（[`Frame`]、[`Span`]）は、行ごとの差分と、スタイルの番号（[`style`]）と構文の色の番号（[`face`]）。
+//! 実際の色はクライアントが決める。テーマ（§5-13）はまだ無い
 
 use serde::{Deserialize, Serialize};
 
@@ -129,11 +130,42 @@ pub mod style {
     pub const FAIL: u8 = 11;
 }
 
+/// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
+///
+/// [`style`] と重ねて使う。クライアントは構文の色を付けてから、スタイルの色で上書きする
+/// （リージョンは背景だけを変えるので、構文の色が残る）。
+pub mod face {
+    pub const NONE: u8 = 0;
+    /// comment
+    pub const COMMENT: u8 = 1;
+    /// string、character
+    pub const STRING: u8 = 2;
+    /// keyword、variable.builtin（self など）
+    pub const KEYWORD: u8 = 3;
+    /// function、method
+    pub const FUNCTION: u8 = 4;
+    /// type、constructor、module。JSON のキー（string.special.key）
+    pub const TYPE: u8 = 5;
+    /// constant、number、boolean、escape、string.special（TOML の日時など）
+    pub const CONSTANT: u8 = 6;
+    /// attribute、label、function.macro
+    pub const ATTRIBUTE: u8 = 7;
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     pub text: String,
     /// [`style`] の番号
     pub style: u8,
+    /// [`face`] の番号
+    pub face: u8,
+}
+
+impl Span {
+    /// 構文の色の無い Span
+    pub fn new(text: impl Into<String>, style: u8) -> Self {
+        Self { text: text.into(), style, face: face::NONE }
+    }
 }
 
 pub type Row = Vec<Span>;

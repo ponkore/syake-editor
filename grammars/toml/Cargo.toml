@@ -1,0 +1,16 @@
+[package]
+name = "syake-grammar-toml"
+description = "The tree-sitter grammar for TOML, built as a library that syake loads at run time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# cdylib はバックエンドが実行時に読み込む。rlib はバックエンドのテストが直接リンクする
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+syake-grammar.workspace = true
+tree-sitter-toml-ng.workspace = true

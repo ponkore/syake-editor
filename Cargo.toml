@@ -2,12 +2,15 @@
 #
 # クレートの依存の向き（クレート同士の依存も、使うときに加える）:
 #   syake（実行ファイル） → syake-client → syake-protocol
-#                         → syake-backend → syake-protocol、syake-buffer
+#                         → syake-backend → syake-protocol、syake-buffer、syake-grammar
 # syake-client は syake-buffer と syake-backend に依存しない（クライアントを軽く保つため。§4-2）。
+# grammars/ の下は tree-sitter の文法（1 つずつ動的ライブラリにする）。バックエンドが実行時に読み込むので、
+# 依存にはしない（バックエンドのテストだけが Rust の文法を直接リンクする）。`cargo build` で実行ファイルと
+# 同じフォルダにできる（`cargo build -p syake` や `cargo test` では作られない）。
 
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "grammars/*"]
 # スパイクはそれぞれ独立した Cargo プロジェクト。ワークスペースには入れない
 exclude = ["spikes"]
 
@@ -27,6 +30,8 @@ syake-protocol = { path = "crates/syake-protocol" }
 syake-buffer = { path = "crates/syake-buffer" }
 syake-backend = { path = "crates/syake-backend" }
 syake-client = { path = "crates/syake-client" }
+syake-grammar = { path = "grammars/abi" }
+syake-grammar-rust = { path = "grammars/rust" }
 
 # テキスト
 crop = { version = "=0.4.3", features = ["utf16-metric"] }
@@ -44,6 +49,14 @@ notify = "9.0.0"
 imara-diff = "0.2.0"
 # 設定（TOML。コメントを保ったまま書き換えられる。§4-6）
 toml_edit = "0.25"
+# 構文解析（§7-1）。文法は grammars/ の下で 1 つずつ動的ライブラリにし、実行時に読み込む
+tree-sitter = "0.27"
+tree-sitter-language = "0.1"
+libloading = "0.9"
+tree-sitter-rust = "0.24"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-json = "0.24"
+tree-sitter-python = "0.25"
 # OS
 libc = "0.2"
 windows = "0.62"

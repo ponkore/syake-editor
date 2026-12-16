@@ -1,0 +1,8 @@
+[package]
+name = "syake-grammar"
+description = "The interface between syake and the tree-sitter grammars it loads at run time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
