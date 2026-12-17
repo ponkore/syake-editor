@@ -49,7 +49,7 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
 }
 
 /// 構文の色。端末の 16 色のうち、どの配色でも読みやすい通常の 8 色を使う（テーマは §5-13 で作る）。
-/// リージョンの背景（暗い青）と重ならないようにしている
+/// リージョンの背景（暗い青）と重ならないようにしている。差分の色は、構文の色と区別できるように明るい色にする
 fn face_color(f: u8) -> Option<Color> {
     Some(match f {
         face::COMMENT => Color::DarkGrey,
@@ -59,6 +59,9 @@ fn face_color(f: u8) -> Option<Color> {
         face::TYPE => Color::DarkYellow,
         face::CONSTANT => Color::DarkRed,
         face::ATTRIBUTE => Color::Blue,
+        face::DIFF_ADDED => Color::Green,
+        face::DIFF_REMOVED => Color::Red,
+        face::DIFF_HUNK => Color::Cyan,
         _ => return None,
     })
 }
@@ -74,6 +77,9 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
             // 構文の色を付けてから、スタイルの色で上書きする（リージョンは背景だけなので、構文の色が残る）
             if let Some(c) = face_color(sp.face) {
                 queue!(out, SetForegroundColor(c))?;
+            }
+            if sp.face == face::DIFF_HEADER {
+                queue!(out, SetAttribute(Attribute::Bold))?;
             }
             match sp.style {
                 style::MODE_LINE => queue!(out, SetAttribute(Attribute::Reverse))?,

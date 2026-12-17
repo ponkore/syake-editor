@@ -13,11 +13,13 @@
 //! - [`isearch`] … インクリメンタルサーチ
 //! - [`search`] … 文字列の検索
 //! - [`files`] … ファイルを開く・保存する、外部変更（§5-14）
+//! - [`diff`] … 差分の画面（「前回見た時点から」の差分、未保存の変更。§5-3 の 2）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、モードライン、差分の描画
 
 mod commands;
 pub(crate) mod complete;
+mod diff;
 mod files;
 mod highlight;
 mod isearch;
@@ -91,6 +93,14 @@ pub struct BufEntry {
     pub lang: Option<&'static Lang>,
     /// 構文の解析の状態（色を付けるときだけ）
     syntax: Option<Syntax>,
+    /// 差分のバッファなら、その情報
+    diff: Option<diff::DiffBuf>,
+    /// 確認済みにした時刻（autosave::now_ms）。None ならファイルを開いた時点のまま
+    reviewed_at: Option<u64>,
+    /// 確認済みにした回数（差分のバッファが古いかの判断に使う）
+    reviewed_gen: u64,
+    /// 確認済みにした後に、外部の変更を反映した（モードラインに出す）
+    pub unreviewed_external: bool,
 }
 
 /// 数引数（C-u、M-数字）
@@ -174,6 +184,8 @@ pub struct Editor {
     next_buf: u32,
     pub views: BTreeMap<u32, View>,
     keymap: Keymap,
+    /// 差分のバッファの中だけで使うキー
+    diff_keymap: Keymap,
     kill_ring: Vec<String>,
     /// yank-pop で次に使う kill ring の位置
     yank_idx: usize,
@@ -213,6 +225,7 @@ impl Editor {
             next_buf: 1,
             views: BTreeMap::new(),
             keymap: Keymap::default(),
+            diff_keymap: Keymap::from_table(keymap::DIFF_KEYS),
             kill_ring: Vec::new(),
             yank_idx: 0,
             typing: None,
@@ -263,6 +276,10 @@ impl Editor {
             shown_at: 0,
             lang: None,
             syntax: None,
+            diff: None,
+            reviewed_at: None,
+            reviewed_gen: 0,
+            unreviewed_external: false,
         };
         self.bufs.insert(id, e);
         id
@@ -780,12 +797,17 @@ impl Editor {
             }
         }
         v.keys.push(ev);
-        match self.keymap.lookup(&v.keys) {
+        let in_diff = self.bufs[&v.buf].diff.is_some();
+        let lookup = |keys: &[KeyEv]| match in_diff.then(|| self.diff_keymap.lookup(keys)) {
+            Some(Lookup::Command(c)) => Lookup::Command(c),
+            _ => self.keymap.lookup(keys),
+        };
+        match lookup(&v.keys) {
             Lookup::Prefix => v.echo = prefix_echo(v),
             _ if std::mem::take(&mut v.describing) => {
                 let keys = std::mem::take(&mut v.keys);
                 let name = keymap::keys_name(&keys);
-                let cmd = match self.keymap.lookup(&keys) {
+                let cmd = match lookup(&keys) {
                     Lookup::Command(c) => Some(c),
                     _ if matches!(ev, KeyEv { key: Key::Char(_), ctrl: false, alt: false }) => Some(Cmd::SelfInsert),
                     _ => None,

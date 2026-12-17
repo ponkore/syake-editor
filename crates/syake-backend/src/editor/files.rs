@@ -469,12 +469,18 @@ impl Editor {
         self.typing = None;
         let e = self.bufs.get_mut(&b).expect("ある");
         e.buf.set_base_text(&decoded.text);
+        // 確認するまでモードラインに出す（C-x C-d で何が変わったかを見る。§5-3 の 2）
+        e.unreviewed_external = true;
         let f = e.file.as_mut().expect("上で確かめた");
         (f.disk_hash, f.format, f.conflict, f.missing) = (Some(h), decoded.format, None, false);
+        let see = match self.keymap.keys_for(super::keymap::Cmd::DiffSinceReviewed) {
+            Some(k) => format!("{k} で変更を見る"),
+            None => "M-x diff-since-reviewed で変更を見る".into(),
+        };
         let msg = if modified {
-            format!("{name} の外部の変更をマージした（未保存の変更は残っている）")
+            format!("{name} の外部の変更をマージした（未保存の変更は残っている。{see}）")
         } else {
-            format!("{name} が外部で変わったので読み直した")
+            format!("{name} が外部で変わったので読み直した（{see}）")
         };
         log!("{path}: {msg}");
         self.echo_all(msg);

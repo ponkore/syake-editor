@@ -100,6 +100,14 @@ commands! {
     ListBuffers = "list-buffers", "バッファの一覧を見せる";
     RevertBuffer = "revert-buffer", "ファイルから読み直す";
     RevertBufferWithCodingSystem = "revert-buffer-with-coding-system", "文字コードを指定してファイルから読み直す";
+    QuitWindow = "quit-window", "このバッファの表示をやめて、前のバッファに戻る";
+    // 差分（§5-3 の 2）
+    DiffSinceReviewed = "diff-since-reviewed", "前回見た時点（確認済みにした時点）からの変更を見せる";
+    DiffBufferWithFile = "diff-buffer-with-file", "未保存の変更（ディスクの内容との差分）を見せる";
+    MarkReviewed = "mark-reviewed", "いまの内容を確認済みにする（前回見た時点を、いまにする）";
+    DiffHunkNext = "diff-hunk-next", "差分の、次の変更の塊へ";
+    DiffHunkPrev = "diff-hunk-prev", "差分の、前の変更の塊へ";
+    DiffGotoSource = "diff-goto-source", "差分の行の、元のバッファの位置へ";
     // その他
     ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
     KeyboardQuit = "keyboard-quit", "やめる（C-g）";
@@ -192,12 +200,27 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x C-b", Cmd::ListBuffers),
     ("C-x x g", Cmd::RevertBuffer),
     ("C-x RET r", Cmd::RevertBufferWithCodingSystem),
+    // emacs の C-x C-d（list-directory）は作らないので、差分に使う
+    ("C-x C-d", Cmd::DiffSinceReviewed),
     ("M-x", Cmd::ExecuteExtendedCommand),
     ("C-g", Cmd::KeyboardQuit),
     ("C-u", Cmd::UniversalArgument),
     ("M--", Cmd::NegativeArgument),
     ("C-x =", Cmd::WhatCursorPosition),
     ("C-h k", Cmd::DescribeKey),
+];
+
+/// 差分のバッファの中だけで使うキー（emacs の diff-mode と special-mode に合わせる）。
+/// ほかのキーは、ふつうのキーバインドで引く
+pub const DIFF_KEYS: &[(&str, Cmd)] = &[
+    ("n", Cmd::DiffHunkNext),
+    ("p", Cmd::DiffHunkPrev),
+    ("RET", Cmd::DiffGotoSource),
+    ("r", Cmd::MarkReviewed),
+    ("g", Cmd::RevertBuffer),
+    ("q", Cmd::QuitWindow),
+    ("SPC", Cmd::ScrollUp),
+    ("DEL", Cmd::ScrollDown),
 ];
 
 /// 端末の違いをそろえる（C-/ と C-_ は C-7 として、C-@ は C-SPC として届くことがある）
@@ -303,15 +326,20 @@ pub struct Keymap {
 
 impl Default for Keymap {
     fn default() -> Self {
-        let mut m = Keymap { bindings: HashMap::new(), prefixes: HashMap::new() };
-        for (spec, cmd) in DEFAULT {
-            m.bind(spec, *cmd);
-        }
-        m
+        Self::from_table(DEFAULT)
     }
 }
 
 impl Keymap {
+    /// 表から作る（差分のバッファのキーなど）
+    pub fn from_table(table: &[(&str, Cmd)]) -> Self {
+        let mut m = Keymap { bindings: HashMap::new(), prefixes: HashMap::new() };
+        for (spec, cmd) in table {
+            m.bind(spec, *cmd);
+        }
+        m
+    }
+
     pub fn bind(&mut self, spec: &str, cmd: Cmd) {
         let keys: Vec<KeyEv> = spec.split(' ').map(parse_key).collect();
         for n in 1..keys.len() {

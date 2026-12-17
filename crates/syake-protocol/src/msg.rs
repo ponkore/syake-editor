@@ -150,6 +150,14 @@ pub mod face {
     pub const CONSTANT: u8 = 6;
     /// attribute、label、function.macro
     pub const ATTRIBUTE: u8 = 7;
+    /// 差分の、加えた行（§5-3 の 2。git の差分マーカーにも使う）
+    pub const DIFF_ADDED: u8 = 8;
+    /// 差分の、消した行
+    pub const DIFF_REMOVED: u8 = 9;
+    /// 差分の、変更の塊の見出し（`@@ -1,3 +1,4 @@`）
+    pub const DIFF_HUNK: u8 = 10;
+    /// 差分の、ファイルの見出し（`---` / `+++`）
+    pub const DIFF_HEADER: u8 = 11;
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

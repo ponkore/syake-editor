@@ -9,6 +9,8 @@
 //! - undo の記録（編集ログとは別に持つ。undo と redo を分ける方式）
 //! - 基準の内容（最後に読み込んだか保存した時点の内容。§5-14）。未保存の変更があるかの判断、
 //!   外部変更の 3-way マージの共通の祖先に使う
+//! - 確認済みの内容（利用者が最後に確認済みにした時点の内容。最初は読み込んだ時点）。「前回見た時点から」の
+//!   差分に使う（§5-3 の 2）
 //! - 行と桁つきの編集（[`PointEdit`]）。tree-sitter の構文木を編集に合わせるのに使う（§7-1）
 //!
 //! 位置の単位はバイトのオフセット。LSP とやりとりするときだけ UTF-16 に変換する。
@@ -65,6 +67,8 @@ pub struct Buffer {
     base: Rope,
     /// 未保存の変更があるか（版ごとに覚えておく）
     modified_at: Cell<Option<(Version, bool)>>,
+    /// 確認済みの内容（Rope の複製なので安い）
+    reviewed: Rope,
     /// 行と桁つきの編集を溜めているなら、その列（[`Buffer::track_points`]）
     point_edits: Option<Vec<PointEdit>>,
 }
@@ -93,6 +97,7 @@ impl Buffer {
             compact_limit: COMPACT_LIMIT,
             base: Rope::from(text),
             modified_at: Cell::new(None),
+            reviewed: Rope::from(text),
             point_edits: None,
         }
     }
@@ -287,6 +292,25 @@ impl Buffer {
     /// 基準の内容。
     pub fn base_text(&self) -> String {
         self.base.to_string()
+    }
+
+    // -----------------------------------------------------------------------
+    // 確認済みの内容（§5-3 の 2）
+    // -----------------------------------------------------------------------
+
+    /// いまの内容を確認済みの内容にする。
+    pub fn set_reviewed(&mut self) {
+        self.reviewed = self.rope.clone();
+    }
+
+    /// 確認済みの内容。
+    pub fn reviewed_text(&self) -> String {
+        self.reviewed.to_string()
+    }
+
+    /// 確認済みの内容から変わっているか。
+    pub fn differs_from_reviewed(&self) -> bool {
+        self.rope.byte_len() != self.reviewed.byte_len() || self.rope != self.reviewed
     }
 
     // -----------------------------------------------------------------------
@@ -609,6 +633,21 @@ mod tests {
         assert_eq!(b.base_text(), "abcd");
         b.undo();
         assert!(b.is_modified(), "保存の後の undo は変更");
+    }
+
+    #[test]
+    fn 確認済みの内容は保存とは別に持つ() {
+        let mut b = Buffer::from_text("abc");
+        assert!(!b.differs_from_reviewed(), "読み込んだ時点が最初の確認済みの内容");
+        b.edit(3..3, "d");
+        b.set_base();
+        assert!(b.differs_from_reviewed(), "保存しても確認済みにはならない");
+        assert_eq!(b.reviewed_text(), "abc");
+        b.set_reviewed();
+        assert!(!b.differs_from_reviewed());
+        b.undo();
+        assert!(b.differs_from_reviewed());
+        assert_eq!(b.reviewed_text(), "abcd");
     }
 
     #[test]

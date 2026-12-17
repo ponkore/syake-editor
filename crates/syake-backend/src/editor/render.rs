@@ -259,8 +259,19 @@ impl Editor {
         n + to.row - first
     }
 
+    /// 表示の先頭を、いまのバッファと端末の幅で正しい位置に収める（端末の幅が変わって折り返しの行が減った、
+    /// ほかのクライアントが行を消した、中身を入れ替えた、など）
+    fn clamp_top(&mut self, id: u32) {
+        let top = self.views[&id].top;
+        let last = self.cur(id).buf.line_count() - 1;
+        let line = top.line.min(last);
+        let row = if line == top.line { top.row.min(self.rows_of(id, line) - 1) } else { 0 };
+        self.views.get_mut(&id).expect("ある").top = Top { line, row };
+    }
+
     /// ポイントが画面に入るように表示位置を動かす
     pub(super) fn recenter_if_needed(&mut self, id: u32, point: usize) {
+        self.clamp_top(id);
         let (line, row, _) = self.screen_pos(id, point);
         let at = Top { line, row };
         let v = &self.views[&id];
@@ -392,6 +403,8 @@ impl Editor {
             let lay = Layout::new(&text, cols, mt);
             let lazy_hits: Vec<std::ops::Range<usize>> =
                 lazy.as_ref().map(|pat| pat.find_all_in(&text).collect()).unwrap_or_default();
+            // 差分のバッファは、行ごとに色を付ける
+            let line_face = e.diff.as_ref().and_then(|d| d.faces.get(line).copied()).unwrap_or(face::NONE);
             if b.line_of(p) == line {
                 let (r, c) = lay.pos_of(p - start);
                 if r >= row {
@@ -420,7 +433,12 @@ impl Editor {
                     } else {
                         style::TEXT
                     };
-                    push(&c.text, st, if c.dim { face::NONE } else { face_at(off) });
+                    let f = match face_at(off) {
+                        _ if c.dim => face::NONE,
+                        face::NONE => line_face,
+                        f => f,
+                    };
+                    push(&c.text, st, f);
                 }
                 if r + 1 < lay.rows.len() {
                     let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
@@ -444,7 +462,12 @@ impl Editor {
         let flags = match &e.file {
             Some(f) if f.conflict.is_some() => " [外部の変更と衝突]",
             Some(f) if f.missing => " [ディスクから消えた]",
-            _ => "",
+            Some(_) if e.unreviewed_external => " [未確認の外部の変更]",
+            _ => match &e.diff {
+                Some(d) if !self.bufs.contains_key(&d.source) => " [元のバッファが無い]",
+                Some(d) if self.diff_is_stale(d) => " [古い。g で作り直す]",
+                _ => "",
+            },
         };
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
         let (line, col) = self.line_col(id, p);

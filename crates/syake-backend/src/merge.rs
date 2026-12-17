@@ -1,5 +1,7 @@
-//! 行単位の差分と 3-way マージ（docs/concept-r4.md §5-14）。差分は imara-diff（Histogram）で取る。
+//! 行単位の差分と 3-way マージ（docs/concept-r4.md §5-14）。差分は imara-diff（Histogram）で取る
+//! （§8 の B6。2026-12-17 に決めた）。
 //!
+//! - [`line_hunks`] … 変わった行の範囲の列。差分の画面（§5-3 の 2）に使う
 //! - [`changes`] … 古いテキストを新しいテキストにする置き換えの列。外部変更の読み直しで、
 //!   バッファに「編集」として適用する（変わっていない部分の Anchor をそのまま残すため）
 //! - [`merge3`] … 共通の祖先（基準の内容）、自分（バッファ）、相手（ディスク）の 3-way マージ。
@@ -19,8 +21,9 @@ fn line_starts(s: &str) -> Vec<usize> {
     v
 }
 
-/// 行の範囲の差分（`before` の行の範囲 → `after` の行の範囲）
-fn hunks(before: &str, after: &str) -> Vec<(Range<usize>, Range<usize>)> {
+/// 行の範囲の差分（`before` の行の範囲 → `after` の行の範囲）。前から順に並ぶ。
+/// 行は `\n` で区切る（末尾の改行の無い最後の行も 1 行）
+pub fn line_hunks(before: &str, after: &str) -> Vec<(Range<usize>, Range<usize>)> {
     let input = InternedInput::new(before, after);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
@@ -33,7 +36,7 @@ fn hunks(before: &str, after: &str) -> Vec<(Range<usize>, Range<usize>)> {
 /// 適用するときは後ろから行う（前の置き換えで、後ろのオフセットがずれないように）
 pub fn changes(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
     let (ol, nl) = (line_starts(old), line_starts(new));
-    hunks(old, new)
+    line_hunks(old, new)
         .into_iter()
         .map(|(b, a)| (ol[b.start]..ol[b.end], new[nl[a.start]..nl[a.end]].to_string()))
         .collect()
@@ -59,8 +62,8 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<String, Conflict> 
     let (bl, ol, tl) = (line_starts(base), line_starts(ours), line_starts(theirs));
     // (祖先の行の範囲, 変えた側の行の範囲, 0 = 自分 / 1 = 相手)
     let mut all: Vec<(Range<usize>, Range<usize>, usize)> = Vec::new();
-    all.extend(hunks(base, ours).into_iter().map(|(b, a)| (b, a, 0)));
-    all.extend(hunks(base, theirs).into_iter().map(|(b, a)| (b, a, 1)));
+    all.extend(line_hunks(base, ours).into_iter().map(|(b, a)| (b, a, 0)));
+    all.extend(line_hunks(base, theirs).into_iter().map(|(b, a)| (b, a, 1)));
     all.sort_by_key(|(b, _, side)| (b.start, b.end, *side));
 
     let texts = [ours, theirs];

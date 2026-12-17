@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use syake_buffer::Buffer;
 
+use super::diff::DiffKind;
 use super::keymap::Cmd;
 use super::minibuf::Read;
 use super::render::{byte_at_col, display_col};
@@ -514,10 +515,21 @@ impl Editor {
                 self.read(id, format!("Kill buffer（{name}）: "), "", Some(name), Read::KillBuffer);
             }
             ListBuffers => self.list_buffers(id),
+            // 差分のバッファでは、差分を作り直す（diff-mode の g と同じ）
+            RevertBuffer if self.cur(id).diff.is_some() => self.refresh_diff(id)?,
             RevertBuffer => {
                 let b = self.views[&id].buf;
                 self.revert(id, b, None, false);
             }
+            QuitWindow => self.quit_window(id),
+
+            // --- 差分 ---
+            DiffSinceReviewed => self.show_diff(id, DiffKind::Reviewed)?,
+            DiffBufferWithFile => self.show_diff(id, DiffKind::File)?,
+            MarkReviewed => self.mark_reviewed(id),
+            DiffHunkNext => self.diff_hunk_move(id, n)?,
+            DiffHunkPrev => self.diff_hunk_move(id, -n)?,
+            DiffGotoSource => self.diff_goto_source(id)?,
             RevertBufferWithCodingSystem => {
                 let b = self.views[&id].buf;
                 if self.bufs[&b].file.is_none() {

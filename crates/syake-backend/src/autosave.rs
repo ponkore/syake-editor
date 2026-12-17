@@ -43,14 +43,18 @@ pub struct Record {
 impl Record {
     /// どれだけ前に書き出したか（`3 分前`）
     pub fn ago(&self) -> String {
-        let now = now_ms();
-        let s = now.saturating_sub(self.time_ms) / 1000;
-        match s {
-            0..60 => format!("{s} 秒前"),
-            60..3600 => format!("{} 分前", s / 60),
-            3600..86_400 => format!("{} 時間前", s / 3600),
-            _ => format!("{} 日前", s / 86_400),
-        }
+        ago(self.time_ms)
+    }
+}
+
+/// 時刻（[`now_ms`] の値）が、どれだけ前か（`3 分前`）
+pub fn ago(time_ms: u64) -> String {
+    let s = now_ms().saturating_sub(time_ms) / 1000;
+    match s {
+        0..60 => format!("{s} 秒前"),
+        60..3600 => format!("{} 分前", s / 60),
+        3600..86_400 => format!("{} 時間前", s / 3600),
+        _ => format!("{} 日前", s / 86_400),
     }
 }
 

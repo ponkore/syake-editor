@@ -1565,3 +1565,164 @@ fn 名前を変えて保存すると言語が変わる() {
     assert!(mode_line(&mut e).contains("(Rust)"));
     assert_eq!(faces(&mut e, 0)[0], ("fn".to_string(), face::KEYWORD));
 }
+
+// ---------------------------------------------------------------------------
+// 差分（§5-3 の 2）
+// ---------------------------------------------------------------------------
+
+/// 差分のバッファの、見出しより後の行
+fn diff_body(e: &Editor) -> Vec<String> {
+    let t = text(e);
+    t.lines().skip(4).map(String::from).collect()
+}
+
+#[test]
+fn 外部の変更を前回見た時点からの差分で見る() {
+    let t = Tmp::new("diff-reviewed");
+    let (mut e, p) = opened(&t, "a.txt", "one\ntwo\nthree\n");
+    keys(&mut e, "C-x C-d");
+    assert!(echo(&e).contains("前回見た時点（開いた時点）から変わっていない"), "{}", echo(&e));
+    // エージェントが書き換えた
+    std::fs::write(&p, "one\nTWO\nthree\nfour\n").unwrap();
+    e.check_files();
+    assert!(echo(&e).contains("C-x C-d で変更を見る"), "{}", echo(&e));
+    assert!(mode_line(&mut e).contains("[未確認の外部の変更]"));
+    keys(&mut e, "C-x C-d");
+    assert_eq!(e.cur(1).name, "*diff a.txt*");
+    assert!(e.cur(1).read_only);
+    assert!(text(&e).starts_with("a.txt: 前回見た時点（開いた時点）からの変更\n"), "{}", text(&e));
+    assert_eq!(diff_body(&e), ["@@ -1,3 +1,4 @@", " one", "-two", "+TWO", " three", "+four"]);
+    assert_eq!(lc(&e).0, 4, "最初の変更の塊の見出しにいる");
+    // 色（行ごと）
+    e.resize(1, 100, 20);
+    keys(&mut e, "M-<");
+    let (rows, _) = e.render(1).unwrap();
+    let face_of = |start: &str| {
+        rows.iter()
+            .find(|r| r.iter().map(|s| s.text.as_str()).collect::<String>().starts_with(start))
+            .map(|r| r[0].face)
+    };
+    assert_eq!(face_of("a.txt: "), Some(face::DIFF_HEADER));
+    assert_eq!(face_of("+++ "), Some(face::DIFF_HEADER));
+    assert_eq!(face_of("@@ "), Some(face::DIFF_HUNK));
+    assert_eq!(face_of("-two"), Some(face::DIFF_REMOVED));
+    assert_eq!(face_of("+TWO"), Some(face::DIFF_ADDED));
+    assert_eq!(face_of(" one"), Some(face::NONE));
+    e.resize(1, 20, 6);
+    // 自分の編集も差分に出る（確認済みにするまで）
+    keys(&mut e, "q");
+    assert_eq!(e.cur(1).name, "a.txt");
+    keys(&mut e, "M-> x");
+    keys(&mut e, "C-x C-d");
+    // 末尾に改行の無い行を加えた
+    assert_eq!(diff_body(&e)[5..], ["+four", "+x", "\\ ファイルの末尾に改行が無い"]);
+    // r で確認済みにすると、差分は無くなり、モードラインの印も消える
+    keys(&mut e, "r");
+    assert!(echo(&e).contains("a.txt を確認済みにした"), "{}", echo(&e));
+    assert_eq!(diff_body(&e), ["（変更は無い）"]);
+    keys(&mut e, "q");
+    assert!(!mode_line(&mut e).contains("未確認"));
+    keys(&mut e, "C-x C-d");
+    assert!(echo(&e).contains("前回見た時点（0 秒前に確認済み）から変わっていない"), "{}", echo(&e));
+    // 保存しても確認済みにはならない
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "one\nTWO\nthree\nfour\n");
+}
+
+#[test]
+fn 差分の塊を移動し_元の位置へ飛ぶ() {
+    let t = Tmp::new("diff-goto");
+    let old: String = (1..=20).map(|i| format!("line{i}\n")).collect();
+    let (mut e, p) = opened(&t, "a.txt", &old);
+    std::fs::write(&p, old.replace("line3\n", "LINE3\n").replace("line15\n", "LINE15\n")).unwrap();
+    e.check_files();
+    keys(&mut e, "C-x C-d");
+    let first = lc(&e).0;
+    keys(&mut e, "n");
+    let second = lc(&e).0;
+    assert!(second > first);
+    assert_eq!(e.cur(1).buf.line(second), "@@ -12,7 +12,7 @@");
+    keys(&mut e, "n");
+    assert_eq!(echo(&e), "これより後に変更は無い");
+    keys(&mut e, "p");
+    assert_eq!(lc(&e).0, first);
+    // 見出しの上の RET は、最初に変わった行へ
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "a.txt");
+    assert_eq!(lc(&e), (2, 0));
+    // 加えた行の上の RET は、同じ桁へ。差分を作った後に元のバッファを変えても、編集ログで追う
+    keys(&mut e, "C-x b RET");
+    assert_eq!(e.cur(1).name, "*diff a.txt*");
+    keys(&mut e, "C-x b RET M-< C-o C-x b RET");
+    assert!(mode_line(&mut e).contains("[古い。g で作り直す]"), "{}", mode_line(&mut e));
+    keys(&mut e, "n C-n C-n C-n C-n C-n C-f C-f C-f");
+    assert_eq!(e.cur(1).buf.line(lc(&e).0), "+LINE15");
+    keys(&mut e, "RET");
+    assert_eq!(lc(&e), (15, 2), "1 行入れたので、1 行下");
+    // g で作り直すと、古いの印は消える
+    keys(&mut e, "C-x b RET g");
+    assert!(!mode_line(&mut e).contains("古い"));
+    // 差分のバッファは変えられない。ふつうのキーも使える
+    keys(&mut e, "C-d");
+    assert!(echo(&e).contains("読み取り専用"), "{}", echo(&e));
+}
+
+#[test]
+fn 未保存の変更をディスクの内容と比べる() {
+    let t = Tmp::new("diff-file");
+    let (mut e, _) = opened(&t, "a.txt", "a\nb\n");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "diff-buffer-with-file\n");
+    assert_eq!(echo(&e), "a.txt に未保存の変更は無い");
+    keys(&mut e, "C-k");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "diff-buffer-with-file\n");
+    assert!(text(&e).starts_with("a.txt: 未保存の変更\n"), "{}", text(&e));
+    assert!(text(&e).contains("（ディスク）\n"), "{}", text(&e));
+    assert_eq!(diff_body(&e), ["@@ -1,2 +1,2 @@", "-a", "+", " b"]);
+    // 保存すると古くなる
+    keys(&mut e, "q");
+    save(&mut e);
+    keys(&mut e, "C-x b RET");
+    assert!(mode_line(&mut e).contains("[古い。g で作り直す]"));
+    keys(&mut e, "g");
+    assert_eq!(diff_body(&e), ["（変更は無い）"]);
+    // ファイルの無いバッファ
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "*scratch*\n");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "diff-buffer-with-file\n");
+    assert_eq!(echo(&e), "*scratch* にはファイルが無い");
+}
+
+#[test]
+fn 元のバッファを閉じたら差分のバッファで知らせる() {
+    let t = Tmp::new("diff-killed");
+    let (mut e, _) = opened(&t, "a.txt", "a\n");
+    keys(&mut e, "x C-x C-d");
+    let a = e.buffer_by_name("a.txt").unwrap();
+    e.bufs.get_mut(&a).unwrap().buf.set_base();
+    e.kill_buffer_now(a);
+    let d = e.buffer_by_name("*diff a.txt*").unwrap();
+    e.switch_to(1, d);
+    assert!(mode_line(&mut e).contains("[元のバッファが無い]"));
+    keys(&mut e, "C-n RET");
+    assert_eq!(echo(&e), "元のバッファは閉じられた");
+    keys(&mut e, "g");
+    assert_eq!(echo(&e), "元のバッファは閉じられた");
+}
+
+#[test]
+fn 端末の幅が広がって折り返しが減っても表示位置は壊れない() {
+    let mut e = ed(&"x".repeat(100));
+    // 20 桁では 6 行に折り返す。その 5 行目から表示している
+    e.views.get_mut(&1).unwrap().top = render::Top { line: 0, row: 4 };
+    e.resize(1, 200, 6);
+    e.render(1).unwrap();
+    assert_eq!(e.top(1), render::Top { line: 0, row: 0 });
+    // ほかのクライアントが行を消して、表示の先頭の行が無くなった
+    let mut e = ed("1\n2\n3\n4\n5\n6\n7\n8\n");
+    e.views.get_mut(&1).unwrap().top = render::Top { line: 7, row: 0 };
+    e.cur_mut(1).buf.edit(0..16, "");
+    e.render(1).unwrap();
+    assert_eq!(e.top(1).line, 0);
+}
