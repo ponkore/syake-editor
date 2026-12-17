@@ -517,6 +517,7 @@ impl Editor {
             ListBuffers => self.list_buffers(id),
             // 差分のバッファでは、差分を作り直す（diff-mode の g と同じ）
             RevertBuffer if self.cur(id).diff.is_some() => self.refresh_diff(id)?,
+            RevertBuffer if self.cur(id).log.is_some() => self.vc_log_refresh(id)?,
             RevertBuffer => {
                 let b = self.views[&id].buf;
                 self.revert(id, b, None, false);
@@ -536,6 +537,25 @@ impl Editor {
             DiffHunkNext => self.diff_hunk_move(id, n)?,
             DiffHunkPrev => self.diff_hunk_move(id, -n)?,
             DiffGotoSource => self.diff_goto_source(id)?,
+
+            // --- git ---
+            VcDiff => self.vc_diff(id)?,
+            VcNextChange => self.vc_change_move(id, n)?,
+            VcPreviousChange => self.vc_change_move(id, -n)?,
+            VcPrintLog => self.vc_print_log(id)?,
+            VcLogShow => self.vc_log_show(id)?,
+            VcAnnotate => self.vc_annotate(id)?,
+            DisplayLineNumbersMode => {
+                let e = self.cur(id);
+                if e.file.is_none() && e.name != super::SCRATCH {
+                    return Err(format!("{} には行番号を出さない（ファイルと *scratch* だけ）", e.name));
+                }
+                let on = self.gutter(id).numbers.is_none();
+                let e = self.cur_mut(id);
+                e.line_numbers = Some(on);
+                let name = e.name.clone();
+                self.echo(id, format!("{name} の行番号を{}", if on { "出した" } else { "消した" }));
+            }
             RevertBufferWithCodingSystem => {
                 let b = self.views[&id].buf;
                 if self.bufs[&b].file.is_none() {

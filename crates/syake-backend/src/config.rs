@@ -177,6 +177,10 @@ settings! {
         "編集を続けていても、この回数ごとに自動保存する";
     syntax: bool = true, "syntax.enabled", Global, Check::Any,
         "tree-sitter で構文に色を付ける（文法のある言語だけ。いまは Rust、TOML、JSON、Python）";
+    gutter_git: bool = true, "gutter.git", View, Check::Any,
+        "行の左に、git の HEAD からの変更の印（+ 加えた、~ 変えた、- 消した）の列を出す（git のリポジトリのファイルだけ）";
+    gutter_line_numbers: bool = false, "gutter.line_numbers", View, Check::Any,
+        "行の左に、行番号の列を出す（M-x display-line-numbers-mode で、バッファごとに切り替えられる）";
 }
 
 pub fn spec(key: &str) -> Option<&'static Spec> {

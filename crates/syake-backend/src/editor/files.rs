@@ -144,6 +144,7 @@ impl Editor {
         self.bufs.get_mut(&b).expect("作った").file =
             Some(FileState::new(path.to_path_buf(), decoded.format, disk_hash, lossy));
         self.set_language(b);
+        self.git_attach(b);
         self.switch_to(id, b);
         self.update_watch();
         let name = &self.bufs[&b].name;
@@ -229,6 +230,8 @@ impl Editor {
         (f.disk_hash, f.format, f.lossy, f.conflict, f.missing) =
             (Some(file::hash(&bytes)), decoded.format, decoded.lossy, None, false);
         self.typing = None;
+        // 文字コードを変えたかもしれないので、HEAD の内容も読み直す
+        self.git_refresh(b);
         let label = decoded.format.label();
         log!("{} を読み直した（{label}）", path.display());
         let msg = if decoded.lossy {
@@ -338,6 +341,7 @@ impl Editor {
         let name = self.unique_name(&name);
         self.bufs.get_mut(&b).expect("ある").name = name;
         self.set_language(b);
+        self.git_attach(b);
         self.save_buffer(id, b, true);
         self.update_watch();
     }
@@ -374,6 +378,8 @@ impl Editor {
             self.bufs.values().filter_map(|e| e.file.as_ref()?.path.parent().map(Path::to_path_buf)).collect();
         // 設定のファイルのフォルダ（あれば。保存したら読み直す）
         dirs.extend(self.config_paths.iter().filter_map(|p| p.parent()).filter(|d| d.is_dir()).map(Path::to_path_buf));
+        // git のリポジトリのフォルダ（コミットや checkout で HEAD が変わったら、差分マーカーを作り直す）
+        dirs.extend(self.git_dirs());
         dirs.sort();
         dirs.dedup();
         if let Some(w) = &mut self.watcher {

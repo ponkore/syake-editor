@@ -4,8 +4,11 @@
 //!   `mark-reviewed` で、いまの内容にする）と、いまのバッファの差分。エージェントが何を変えたかを確かめる
 //! - 未保存の変更（`diff-buffer-with-file`）: 基準の内容（最後に読み込んだか保存した時点）との差分
 //!
-//! どちらも unified diff の形で、読み取り専用のバッファ（`*diff 名前*`）に色を付けて出す。git の差分
-//! （Phase 2 の手順 4）も同じ画面を使う。差分のバッファでは 1 文字のキーが使える（[`super::keymap::DIFF_KEYS`]）。
+//! - HEAD からの変更（`vc-diff`。§5-7）: git の HEAD の内容と、いまのバッファの差分
+//! - コミットの変更（ファイルの履歴から選ぶ。§5-7）: そのコミットで、このファイルをどう変えたか
+//!
+//! どれも unified diff の形で、読み取り専用のバッファ（`*diff 名前*`）に色を付けて出す。
+//! 差分のバッファでは 1 文字のキーが使える（[`super::keymap::DIFF_KEYS`]）。
 //! 差分は作った時点のもの。元のバッファが変わったら、モードラインに「古い」と出し、`g` で作り直す。
 
 use syake_buffer::{Bias, Buffer, Version};
@@ -24,6 +27,10 @@ pub(super) enum DiffKind {
     Reviewed,
     /// 基準の内容（ディスク） → いまの内容
     File,
+    /// git の HEAD の内容 → いまの内容
+    Head,
+    /// あるコミットでの変更（作り直すことは無い）
+    Commit,
 }
 
 /// 差分のバッファの情報
@@ -153,13 +160,15 @@ impl Editor {
         let other = match kind {
             DiffKind::Reviewed => e.reviewed_gen,
             DiffKind::File => e.file.as_ref().and_then(|f| f.disk_hash).unwrap_or(0),
+            DiffKind::Head => e.git.as_ref().map_or(0, |g| g.base_gen),
+            DiffKind::Commit => return Some((0, 0)),
         };
         Some((e.buf.version(), other))
     }
 
-    /// 差分のバッファが古いか（元のバッファが変わった、確認済みにした、保存した、閉じた）
+    /// 差分のバッファが古いか（元のバッファが変わった、確認済みにした、保存した、HEAD が変わった、閉じた）
     pub(super) fn diff_is_stale(&self, d: &DiffBuf) -> bool {
-        self.diff_basis(d.source, d.kind) != Some(d.basis)
+        d.kind != DiffKind::Commit && self.diff_basis(d.source, d.kind) != Some(d.basis)
     }
 
     /// 差分を作って見せる（C-x C-d、diff-buffer-with-file）。変更が無ければ、知らせるだけにする
@@ -169,15 +178,21 @@ impl Editor {
         if kind == DiffKind::File && e.file.is_none() {
             return Err(format!("{} にはファイルが無い", e.name));
         }
+        if kind == DiffKind::Head {
+            self.head_text(source)?;
+        }
         let changed = match kind {
             DiffKind::Reviewed => e.buf.differs_from_reviewed(),
             DiffKind::File => e.buf.is_modified(),
+            DiffKind::Head => *self.head_text(source)? != *e.buf.text(),
+            DiffKind::Commit => true,
         };
-        let from_source = self.diff_of(id).is_none();
+        let from_source = self.diff_of(id).is_none_or(|d| d.kind != kind);
         if !changed && from_source {
             let msg = match kind {
                 DiffKind::Reviewed => format!("{} は、前回見た時点（{}）から変わっていない", e.name, reviewed_label(e)),
                 DiffKind::File => format!("{} に未保存の変更は無い", e.name),
+                _ => format!("{} は HEAD（{}）から変わっていない", e.name, self.head_label(source)),
             };
             return Err(msg);
         }
@@ -193,19 +208,42 @@ impl Editor {
             DiffKind::Reviewed => (
                 e.buf.reviewed_text(),
                 format!("{}: 前回見た時点（{}）からの変更", e.name, reviewed_label(e)),
-                "確認済み",
+                "確認済み".to_string(),
                 "いま",
             ),
-            DiffKind::File => (e.buf.base_text(), format!("{}: 未保存の変更", e.name), "ディスク", "バッファ"),
+            DiffKind::File => (e.buf.base_text(), format!("{}: 未保存の変更", e.name), "ディスク".into(), "バッファ"),
+            DiffKind::Head | DiffKind::Commit => {
+                let head = self.head_label(source);
+                let old = self.head_text(source).map(|t| t.to_string()).unwrap_or_default();
+                (old, format!("{}: HEAD（{head}）からの変更", e.name), format!("HEAD {head}"), "いま")
+            }
         };
         let label = e.file.as_ref().map_or(e.name.clone(), |f| f.path.display().to_string());
-        let u = unified(&old, &new, CONTEXT);
-        let header = [
+        let help = match kind {
+            DiffKind::Reviewed => "n / p: 次 / 前の変更  RET: その位置へ  r: 確認済みにする  g: 作り直す  q: 戻る",
+            _ => "n / p: 次 / 前の変更  RET: その位置へ  g: 作り直す  q: 戻る",
+        };
+        let header = vec![
             (title, face::DIFF_HEADER),
-            ("n / p: 次 / 前の変更  RET: その位置へ  r: 確認済みにする  g: 作り直す  q: 戻る".into(), face::COMMENT),
+            (help.into(), face::COMMENT),
             (format!("--- {label}（{from}）"), face::DIFF_HEADER),
             (format!("+++ {label}（{to}）"), face::DIFF_HEADER),
         ];
+        self.put_diff(id, source, kind, header, (&old, &new), first);
+    }
+
+    /// 差分のバッファに、見出し `header` と、`texts`（前、後）の差分を入れて表示する。`first` なら最初の変更へ動く。
+    /// コミットの差分のほかは、後の内容は元のバッファのいまの内容（RET で飛べる）
+    pub(super) fn put_diff(
+        &mut self,
+        id: u32,
+        source: u32,
+        kind: DiffKind,
+        header: Vec<(String, u8)>,
+        (old, new): (&str, &str),
+        first: bool,
+    ) {
+        let u = unified(old, new, CONTEXT);
         let skip = header.len();
         let mut text: String = header.iter().map(|(t, _)| format!("{t}\n")).collect();
         let mut faces: Vec<u8> = header.iter().map(|(_, f)| *f).collect();
@@ -217,11 +255,12 @@ impl Editor {
         }
         // 飛ぶ先は、行の先頭のオフセットも覚える（元のバッファが変わっても、編集ログで追える）
         let starts: Vec<usize> = std::iter::once(0).chain(new.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        let jump = kind != DiffKind::Commit;
         for (k, line) in u.lines.iter().enumerate() {
             text.push_str(line);
             text.push('\n');
             faces.push(u.faces[k]);
-            targets.push(u.targets[k].map(|(l, keep)| (l, starts[l.min(starts.len() - 1)], keep)));
+            targets.push(u.targets[k].filter(|_| jump).map(|(l, keep)| (l, starts[l.min(starts.len() - 1)], keep)));
         }
         let hunks = u.hunks.iter().map(|h| h + skip).collect::<Vec<_>>();
         let basis = self.diff_basis(source, kind).expect("ある");
@@ -269,8 +308,14 @@ impl Editor {
     pub(super) fn refresh_diff(&mut self, id: u32) -> Result<(), String> {
         let d = self.diff_of(id).ok_or("差分のバッファではない")?;
         let (source, kind) = (d.source, d.kind);
+        if kind == DiffKind::Commit {
+            return Err("コミットの差分は変わらないので、作り直さない".into());
+        }
         if !self.bufs.contains_key(&source) {
             return Err("元のバッファは閉じられた".into());
+        }
+        if kind == DiffKind::Head {
+            self.head_text(source)?;
         }
         self.fill_diff(id, source, kind, false);
         Ok(())
@@ -308,6 +353,9 @@ impl Editor {
     pub(super) fn diff_goto_source(&mut self, id: u32) -> Result<(), String> {
         let d = self.diff_of(id).ok_or("差分のバッファではない")?;
         let line = self.buf_line(id);
+        if d.kind == DiffKind::Commit {
+            return Err("コミットの差分からは、元のバッファへ移れない".into());
+        }
         let Some((src_line, start, keep)) = d.targets.get(line).copied().flatten() else {
             return Err("変更の行の上で押す".into());
         };
@@ -335,6 +383,10 @@ impl Editor {
 
     /// いまの内容を確認済みにする（差分のバッファなら、その元を。差分のバッファは作り直す）
     pub(super) fn mark_reviewed(&mut self, id: u32) {
+        if self.diff_of(id).is_some_and(|d| d.kind == DiffKind::Commit) {
+            self.echo(id, "コミットの差分では、確認済みにできない");
+            return;
+        }
         let source = self.diff_source(id);
         let e = self.bufs.get_mut(&source).expect("生きている");
         e.buf.set_reviewed();
@@ -348,10 +400,12 @@ impl Editor {
         self.echo(id, format!("{name} を確認済みにした"));
     }
 
-    /// 前のバッファに戻る（q）
+    /// 前のバッファに戻る（q）。履歴のバッファからは、元のバッファへ戻る
+    /// （履歴 → コミットの差分 → q → 履歴 → q で、差分に戻らないように）
     pub(super) fn quit_window(&mut self, id: u32) {
         let cur = self.views[&id].buf;
-        if let Some(b) = self.other_buffer(id, cur) {
+        let source = self.bufs[&cur].log.as_ref().map(|l| l.source).filter(|s| self.bufs.contains_key(s));
+        if let Some(b) = source.or_else(|| self.other_buffer(id, cur)) {
             self.switch_to(id, b);
         }
     }

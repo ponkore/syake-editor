@@ -16,8 +16,9 @@
 //! - [`diff`] … 差分の画面（「前回見た時点から」の差分、未保存の変更。§5-3 の 2）
 //! - [`server`] … `$EDITOR` として待つクライアント（`syake --wait`。§5-3 の 4）
 //! - [`send`] … 端末のほかのペインへ送る（`@path#L10-20` の文脈送り、リージョンの send。§5-3 の 3、§5-5）
+//! - [`vc`] … git の差分マーカー、ファイルの履歴、blame（§5-7）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
-//! - [`render`] … 折り返し、モードライン、差分の描画
+//! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
 mod commands;
 pub(crate) mod complete;
@@ -33,6 +34,7 @@ mod send;
 mod server;
 #[cfg(test)]
 mod tests;
+mod vc;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -106,6 +108,12 @@ pub struct BufEntry {
     reviewed_gen: u64,
     /// 確認済みにした後に、外部の変更を反映した（モードラインに出す）
     pub unreviewed_external: bool,
+    /// git の状態（git のリポジトリのファイルだけ）
+    git: Option<vc::GitInfo>,
+    /// 履歴のバッファなら、その情報
+    log: Option<vc::LogBuf>,
+    /// 行番号の列を出すか（display-line-numbers-mode。None なら設定に従う）
+    line_numbers: Option<bool>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -193,6 +201,8 @@ pub struct Editor {
     keymap: Keymap,
     /// 差分のバッファの中だけで使うキー
     diff_keymap: Keymap,
+    /// 履歴のバッファの中だけで使うキー
+    log_keymap: Keymap,
     kill_ring: Vec<String>,
     /// yank-pop で次に使う kill ring の位置
     yank_idx: usize,
@@ -229,6 +239,8 @@ pub struct Editor {
     pub(crate) term: crate::term::TermJobs,
     /// 送り先のペインの記憶（テストでは書き出さない）
     pub(crate) send_targets: send::Targets,
+    /// git の処理（編集スレッドが用意する。テストでは、指定しなければ使わない）
+    pub(crate) git: crate::git::GitJobs,
 }
 
 impl Editor {
@@ -239,6 +251,7 @@ impl Editor {
             views: BTreeMap::new(),
             keymap: Keymap::default(),
             diff_keymap: Keymap::from_table(keymap::DIFF_KEYS),
+            log_keymap: Keymap::from_table(keymap::LOG_KEYS),
             kill_ring: Vec::new(),
             yank_idx: 0,
             typing: None,
@@ -258,6 +271,7 @@ impl Editor {
             finished: Vec::new(),
             term: Default::default(),
             send_targets: Default::default(),
+            git: Default::default(),
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
         ed
@@ -296,6 +310,9 @@ impl Editor {
             reviewed_at: None,
             reviewed_gen: 0,
             unreviewed_external: false,
+            git: None,
+            log: None,
+            line_numbers: None,
         };
         self.bufs.insert(id, e);
         id
@@ -816,8 +833,16 @@ impl Editor {
             }
         }
         v.keys.push(ev);
-        let in_diff = self.bufs[&v.buf].diff.is_some();
-        let lookup = |keys: &[KeyEv]| match in_diff.then(|| self.diff_keymap.lookup(keys)) {
+        // 差分と履歴のバッファでは、そのバッファだけのキーを先に引く
+        let e = &self.bufs[&v.buf];
+        let local = if e.diff.is_some() {
+            Some(&self.diff_keymap)
+        } else if e.log.is_some() {
+            Some(&self.log_keymap)
+        } else {
+            None
+        };
+        let lookup = |keys: &[KeyEv]| match local.map(|m| m.lookup(keys)) {
             Some(Lookup::Command(c)) => Lookup::Command(c),
             _ => self.keymap.lookup(keys),
         };

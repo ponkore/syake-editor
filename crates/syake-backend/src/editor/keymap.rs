@@ -116,6 +116,14 @@ commands! {
     DiffHunkNext = "diff-hunk-next", "差分の、次の変更の塊へ";
     DiffHunkPrev = "diff-hunk-prev", "差分の、前の変更の塊へ";
     DiffGotoSource = "diff-goto-source", "差分の行の、元のバッファの位置へ";
+    // git（§5-7）
+    VcDiff = "vc-diff", "git の HEAD からの変更を見せる";
+    VcNextChange = "diff-hl-next-hunk", "git の差分マーカーの、次の変更へ";
+    VcPreviousChange = "diff-hl-previous-hunk", "git の差分マーカーの、前の変更へ";
+    VcPrintLog = "vc-print-log", "ファイルの履歴（git log --follow）を見せる";
+    VcLogShow = "log-view-diff", "履歴の、ポイントの行のコミットの変更を見せる";
+    VcAnnotate = "vc-annotate", "blame（行ごとのコミット、日付、作者）の列を出す / 消す";
+    DisplayLineNumbersMode = "display-line-numbers-mode", "このバッファの行番号の列を出す / 消す";
     // その他
     ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
     KeyboardQuit = "keyboard-quit", "やめる（C-g）";
@@ -210,6 +218,12 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x RET r", Cmd::RevertBufferWithCodingSystem),
     // emacs の C-x C-d（list-directory）は作らないので、差分に使う
     ("C-x C-d", Cmd::DiffSinceReviewed),
+    // git（emacs の vc と diff-hl のキー）
+    ("C-x v =", Cmd::VcDiff),
+    ("C-x v ]", Cmd::VcNextChange),
+    ("C-x v [", Cmd::VcPreviousChange),
+    ("C-x v l", Cmd::VcPrintLog),
+    ("C-x v g", Cmd::VcAnnotate),
     ("C-x #", Cmd::ServerEdit),
     ("C-c C-a", Cmd::SendContextToAgent),
     ("C-c C-r", Cmd::SendRegion),
@@ -224,6 +238,19 @@ const DEFAULT: &[(&str, Cmd)] = &[
 
 /// 差分のバッファの中だけで使うキー（emacs の diff-mode と special-mode に合わせる）。
 /// ほかのキーは、ふつうのキーバインドで引く
+/// 履歴のバッファのキー（emacs の log-view-mode に合わせる）
+pub const LOG_KEYS: &[(&str, Cmd)] = &[
+    ("n", Cmd::NextLine),
+    ("p", Cmd::PreviousLine),
+    ("RET", Cmd::VcLogShow),
+    ("d", Cmd::VcLogShow),
+    ("=", Cmd::VcLogShow),
+    ("g", Cmd::RevertBuffer),
+    ("q", Cmd::QuitWindow),
+    ("SPC", Cmd::ScrollUp),
+    ("DEL", Cmd::ScrollDown),
+];
+
 pub const DIFF_KEYS: &[(&str, Cmd)] = &[
     ("n", Cmd::DiffHunkNext),
     ("p", Cmd::DiffHunkPrev),

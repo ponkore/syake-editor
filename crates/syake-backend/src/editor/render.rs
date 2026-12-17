@@ -3,12 +3,39 @@
 //! - 長い行は折り返す（emacs の既定と同じ）。右端の桁に `\` を出す
 //! - タブは 8 桁ごと（emacs の tab-width の既定）。制御文字は `^M` のように 2 桁で見せる
 //! - ポイントが画面の外に出たら、少しだけスクロールする。遠くへ飛んだら、ポイントを中央にする
+//! - ガター（行の左の帯。§5-7）は、いくつかの列を並べる場所。左から blame、行番号、git の差分マーカー。
+//!   本文はガターの幅だけ右にずれる。本文の幅は [`Editor::cols`] の 1 か所で決める（折り返し、カーソルの桁、
+//!   スクロールは、どれもこの幅を使う）。幅が変われば、すべての行が変わるので、全部を送り直すことになる
 
 use syake_buffer::Buffer;
 use syake_protocol::msg::{Frame, Row, Span, face, style};
 use unicode_width::UnicodeWidthChar;
 
 use super::Editor;
+use super::vc::{self, BLAME_WIDTH};
+use crate::git::MarkKind;
+
+/// ガターを出しても、本文にこれだけの幅を残す（狭い端末ではガターを出さない）
+const MIN_TEXT_COLS: usize = 20;
+
+/// ガター（行の左の帯。§5-7）の列。左から blame、行番号、git の差分マーカーの順に並べる。
+/// LSP の診断の印（Phase 2 の手順 7）も、ここに列として加える
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Gutter {
+    /// blame（コミット、日付、作者）
+    pub blame: bool,
+    /// 行番号（数字の桁数。行数で変わる）
+    pub numbers: Option<usize>,
+    /// git の差分マーカー（印は 1 桁）
+    pub mark: bool,
+}
+
+impl Gutter {
+    /// 幅。どの列も、後ろに 1 桁空ける
+    pub fn width(&self) -> usize {
+        (if self.blame { BLAME_WIDTH } else { 0 }) + self.numbers.map_or(0, |d| d + 1) + if self.mark { 2 } else { 0 }
+    }
+}
 
 /// 表示の幅の決め方（設定から。タブの幅と、幅が曖昧な文字の幅）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +145,16 @@ impl Layout {
     }
 }
 
+/// 10 進の桁数
+fn digits(mut n: usize) -> usize {
+    let mut d = 1;
+    while n >= 10 {
+        n /= 10;
+        d += 1;
+    }
+    d
+}
+
 /// 行の中の表示上の桁（C-n / C-p の goal に使う。折り返しは考えない）
 pub fn display_col(line: &str, byte: usize, m: Metrics) -> usize {
     width_of(&line[..byte], m)
@@ -187,8 +224,33 @@ fn fit_tail(s: &str, cols: usize, m: Metrics) -> String {
 }
 
 impl Editor {
-    fn cols(&self, id: u32) -> usize {
+    /// 端末の幅
+    fn term_cols(&self, id: u32) -> usize {
         (self.views[&id].term.cols as usize).max(4)
+    }
+
+    /// 本文に使える幅（端末の幅からガターの幅を引いたもの。折り返し、カーソルの桁、スクロールはこれを使う）
+    fn cols(&self, id: u32) -> usize {
+        (self.term_cols(id) - self.gutter(id).width()).max(4)
+    }
+
+    /// ビューのガターの列。ファイルと *scratch* のバッファだけに出す（*Messages*、ミニバッファ、差分や履歴の
+    /// バッファには出さない）
+    pub(super) fn gutter(&self, id: u32) -> Gutter {
+        let v = &self.views[&id];
+        let e = &self.bufs[&v.buf];
+        if e.file.is_none() && e.name != super::SCRATCH {
+            return Gutter::default();
+        }
+        let s = &v.settings;
+        let git = e.git.as_ref();
+        let numbers = e.line_numbers.unwrap_or(s.gutter_line_numbers);
+        let g = Gutter {
+            blame: git.is_some_and(|g| g.blame_on),
+            numbers: numbers.then(|| digits(e.buf.line_count()).max(2)),
+            mark: git.is_some() && s.gutter_git,
+        };
+        if (v.term.cols as usize) < g.width() + MIN_TEXT_COLS { Gutter::default() } else { g }
     }
 
     fn layout(&self, id: u32, line: usize) -> Layout {
@@ -382,8 +444,30 @@ impl Editor {
         let e = self.cur(id);
         let b = &e.buf;
         let cols = self.cols(id);
+        let tcols = self.term_cols(id);
         let mt = self.metrics(id);
         let h = v.text_rows();
+        // ガター。画面に入りうる行（折り返しが無ければ h 行）の印と blame を先に決める
+        let gut = self.gutter(id);
+        let gw = gut.width();
+        let shown = v.top.line..(v.top.line + h).min(b.line_count());
+        let marks = if gut.mark || gut.blame { self.mark_lines(v.buf) } else { Vec::new() };
+        let mut mark_at: Vec<Option<MarkKind>> = vec![None; shown.len()];
+        if gut.mark {
+            for m in &marks {
+                for l in m.lines.start.max(shown.start)..m.lines.end.min(shown.end) {
+                    let slot = &mut mark_at[l - shown.start];
+                    // 消した印より、加えた・変えた印を先に見せる
+                    if slot.is_none() || m.kind != MarkKind::Removed {
+                        *slot = Some(m.kind);
+                    }
+                }
+            }
+        }
+        let blame = if gut.blame { self.blame_lines(v.buf, shown.clone(), &marks) } else { Vec::new() };
+        // 前の行の blame（同じコミットが続けば出さない）
+        let mut prev_blame: Option<Option<Option<crate::git::ObjectId>>> = None;
+        let point_line = b.line_of(p);
         let region = (e.mark_active && e.mark_set).then(|| {
             let m = b.anchor(Buffer::MARKS, e.mark);
             m.min(p)..m.max(p)
@@ -403,19 +487,57 @@ impl Editor {
             let lay = Layout::new(&text, cols, mt);
             let lazy_hits: Vec<std::ops::Range<usize>> =
                 lazy.as_ref().map(|pat| pat.find_all_in(&text).collect()).unwrap_or_default();
-            // 差分のバッファは、行ごとに色を付ける
-            let line_face = e.diff.as_ref().and_then(|d| d.faces.get(line).copied()).unwrap_or(face::NONE);
-            if b.line_of(p) == line {
+            // 差分と履歴のバッファは、行ごとに色を付ける
+            let line_face = e
+                .diff
+                .as_ref()
+                .map(|d| &d.faces)
+                .or(e.log.as_ref().map(|l| &l.faces))
+                .and_then(|fs| fs.get(line).copied())
+                .unwrap_or(face::NONE);
+            if point_line == line {
                 let (r, c) = lay.pos_of(p - start);
                 if r >= row {
-                    cursor = ((c.min(cols - 1)) as u16, (out.len() + r - row) as u16);
+                    cursor = ((gw + c.min(cols - 1)) as u16, (out.len() + r - row) as u16);
                 }
             }
+            // この行の blame（前の行と同じコミットなら出さない）
+            let blame_cell = gut.blame.then(|| {
+                let c = blame.get(line - shown.start).cloned().flatten();
+                let id = c.as_ref().map(|c| c.as_ref().map(|c| c.id));
+                let same = prev_blame == Some(id);
+                prev_blame = Some(id);
+                match (same, blame.is_empty()) {
+                    (false, false) => vc::blame_cell(c.as_ref().map(Option::as_ref)),
+                    _ => (" ".repeat(BLAME_WIDTH), face::NONE),
+                }
+            });
+            let mark = mark_at.get(line - shown.start).copied().flatten();
             for (r, range) in lay.rows.iter().enumerate().skip(row) {
                 if out.len() >= h {
                     break;
                 }
                 let mut spans: Vec<Span> = Vec::new();
+                if gw > 0 {
+                    // 折り返した 2 行目からは空ける
+                    let first = r == 0;
+                    if let Some((text, f)) = &blame_cell {
+                        let text = if first { text.clone() } else { " ".repeat(BLAME_WIDTH) };
+                        spans.push(Span { text, style: style::TEXT, face: *f });
+                    }
+                    if let Some(d) = gut.numbers {
+                        let text = if first { format!("{:>d$} ", line + 1) } else { " ".repeat(d + 1) };
+                        let st = if line == point_line { style::TEXT } else { style::DIM };
+                        spans.push(Span::new(text, st));
+                    }
+                    if gut.mark {
+                        let (g, f) = match mark.filter(|_| first) {
+                            Some(k) => vc::mark_glyph(k),
+                            None => (" ", face::NONE),
+                        };
+                        spans.push(Span { text: format!("{g} "), style: style::TEXT, face: f });
+                    }
+                }
                 let mut push = |text: &str, st: u8, f: u8| match spans.last_mut() {
                     Some(s) if s.style == st && s.face == f => s.text.push_str(text),
                     _ => spans.push(Span { text: text.to_string(), style: st, face: f }),
@@ -479,8 +601,8 @@ impl Editor {
             line + 1,
             col
         );
-        let (mut mode, w) = fit(&mode, cols, mt);
-        mode.push_str(&"-".repeat(cols.saturating_sub(w)));
+        let (mut mode, w) = fit(&mode, tcols, mt);
+        mode.push_str(&"-".repeat(tcols.saturating_sub(w)));
         out.push(vec![Span::new(mode, style::MODE_LINE)]);
         // エコー領域かミニバッファ
         let v = &self.views[&id];
@@ -492,20 +614,20 @@ impl Editor {
                     let cur = c.sel.map_or("*".to_string(), |s| (s + 1).to_string());
                     format!("{:<6} ", format!("{cur}/{}", c.shown.len()))
                 });
-                let (prompt, pw) = fit(&(count + &m.prompt), cols.saturating_sub(1), mt);
+                let (prompt, pw) = fit(&(count + &m.prompt), tcols.saturating_sub(1), mt);
                 let before = &m.text[..m.cursor];
-                let room = cols.saturating_sub(pw + 1);
+                let room = tcols.saturating_sub(pw + 1);
                 let shown_before = fit_tail(before, room, mt);
                 let bw = fit(&shown_before, room, mt).1;
                 let (after, aw) = fit(&m.text[m.cursor..], room - bw, mt);
                 cursor = ((pw + bw) as u16, (out.len()) as u16);
                 let mut row = vec![Span::new(prompt, style::PROMPT), Span::new(shown_before + &after, style::TEXT)];
                 if let Some(n) = &note {
-                    row.extend(fit_spans(&[(n, style::DIM)], cols.saturating_sub(pw + bw + aw), mt).0);
+                    row.extend(fit_spans(&[(n, style::DIM)], tcols.saturating_sub(pw + bw + aw), mt).0);
                 }
                 out.push(row);
                 if let Some(c) = &m.comp {
-                    out.extend(candidate_rows(c, cand_rows, cols, mt));
+                    out.extend(candidate_rows(c, cand_rows, tcols, mt));
                 }
             }
             None => match &v.isearch {
@@ -516,11 +638,11 @@ impl Editor {
                     if let Some(n) = &note {
                         segs.push((n, style::DIM));
                     }
-                    out.push(fit_spans(&segs, cols, mt).0);
+                    out.push(fit_spans(&segs, tcols, mt).0);
                 }
                 None => {
                     let first = v.echo.lines().next().unwrap_or("");
-                    out.push(vec![Span::new(fit(first, cols, mt).0, style::ECHO)]);
+                    out.push(vec![Span::new(fit(first, tcols, mt).0, style::ECHO)]);
                 }
             },
         }

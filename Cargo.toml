@@ -51,6 +51,8 @@ chardetng = "1.0.0"
 ec4rs = "1.2.0"
 notify = "9.0.0"
 imara-diff = "0.2.0"
+# git（§5-7）。HEAD の内容、ファイルの履歴、blame を読む。git のコマンドは使わない
+gix = { version = "0.91", default-features = false, features = ["sha1", "blame"] }
 # 設定（TOML。コメントを保ったまま書き換えられる。§4-6）
 toml_edit = "0.25"
 # 構文解析（§7-1）。文法は grammars/ の下で 1 つずつ動的ライブラリにし、実行時に読み込む

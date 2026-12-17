@@ -23,6 +23,7 @@ mod autosave;
 mod config;
 mod editor;
 mod file;
+mod git;
 mod log;
 mod merge;
 mod syntax;
@@ -122,6 +123,8 @@ enum Ev {
     Syntax,
     /// ターミナルアダプタの呼び出しが済んだ
     Term,
+    /// git の裏の処理が済んだ
+    Git,
     /// 止める前に、未保存の変更を自動保存する
     Shutdown,
 }
@@ -280,6 +283,14 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         Ok(t) => ed.term = t,
         Err(e) => log!("ターミナルアダプタのスレッドを起動できない: {e}"),
     }
+    // git（gix で読む処理は専用のスレッドで行う。§5-7）
+    let w = etx.clone();
+    match git::GitJobs::spawn(Arc::new(move || {
+        let _ = w.send(Ev::Git);
+    })) {
+        Ok(g) => ed.git = g,
+        Err(e) => log!("git のスレッドを起動できない（差分マーカー、履歴、blame は使えない）: {e}"),
+    }
     if shared.user_dirs {
         ed.send_targets = editor::Targets::load(syake_protocol::dirs::send_targets_file(), shared.project.clone());
     }
@@ -294,6 +305,8 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     // 開いているファイルを確かめる。消えていたら、少し待ってからもう一度
     let check = |ed: &mut Editor| {
         ed.check_config();
+        // コミットや checkout で HEAD が変わったかもしれない
+        ed.git_refresh_all();
         if let Recheck::After(d) = ed.check_files() {
             let etx = etx.clone();
             std::thread::spawn(move || {
@@ -336,6 +349,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::FsChanged | Ev::Recheck => check(&mut ed),
                 Ev::Syntax => ed.poll_syntax(),
                 Ev::Term => ed.poll_term(),
+                Ev::Git => ed.poll_git(),
                 Ev::Shutdown => {
                     let n = ed.autosave_all();
                     if n > 0 {
@@ -380,7 +394,11 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 let _ = tx.send(S2C::WaitDone { aborted });
             }
         }
-        deadline = ed.autosave_tick(Instant::now());
+        let now = Instant::now();
+        deadline = match (ed.autosave_tick(now), ed.git_tick(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         shared.lines.store(ed.total_lines() as u64, Ordering::SeqCst);
         send_frames(&mut ed, &txs);
         // 描画を送ってから差分の再解析をし、色が変われば描き直す（キー入力から描画までを短くするため。§7-1）

@@ -2011,3 +2011,223 @@ fn 端末の外や_ファイルでないバッファからは送らない() {
     e.poll_term();
     assert!(echo(&e).starts_with("送り先にできるペインが WezTerm に無い"), "{}", echo(&e));
 }
+
+// ---------------------------------------------------------------------------
+// git（§5-7）
+// ---------------------------------------------------------------------------
+
+/// git のコマンドで、テスト用のリポジトリを操作する（利用者の git の設定は読まない）
+fn git(t: &Tmp, args: &[&str], date: &str) {
+    let cfg = t.path(".gitconfig-empty");
+    if !cfg.exists() {
+        std::fs::write(&cfg, "").unwrap();
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(t.path("repo"))
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", &cfg)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Tester")
+        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Tester")
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .expect("git のコマンドが要る");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `files` をコミットしたリポジトリ（`repo` の下）
+fn repo(name: &str, files: &[(&str, &str)]) -> Tmp {
+    let t = Tmp::new(name);
+    std::fs::create_dir_all(t.path("repo")).unwrap();
+    git(&t, &["init", "-q", "-b", "main"], "2026-12-01T10:00:00+09:00");
+    for (f, text) in files {
+        std::fs::write(t.path("repo").join(f), text).unwrap();
+    }
+    git(&t, &["add", "."], "2026-12-01T10:00:00+09:00");
+    git(&t, &["commit", "-q", "-m", "最初"], "2026-12-01T10:00:00+09:00");
+    t
+}
+
+/// git を使うエディタで、リポジトリのファイル `name` を開く（作業ツリーの内容は `text`。40 桁 × 10 行）
+fn ed_git(t: &Tmp, name: &str, text: &str) -> Editor {
+    let p = t.path("repo").join(name);
+    std::fs::write(&p, text).unwrap();
+    let mut e = ed("");
+    e.git = crate::git::GitJobs::inline();
+    e.resize(1, 40, 10);
+    open(&mut e, &p);
+    settle(&mut e);
+    e
+}
+
+/// 裏の処理を済ませる（差分マーカーを作るまでの待ち時間も過ぎたことにする）
+fn settle(e: &mut Editor) {
+    // 編集を見た時刻を記録させてから、待ち時間を過ぎたことにする
+    e.git_tick(std::time::Instant::now());
+    for _ in 0..3 {
+        e.poll_git();
+        e.git_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    }
+    e.poll_git();
+}
+
+#[test]
+fn 差分マーカーは_head_との差分を_anchor_に載せる() {
+    let t = repo("git-marks", &[("a.txt", "1\n2\n3\n4\n5\n")]);
+    // 2 行目を変え、3 行目の後ろに加え、末尾の 5 を消した
+    let mut e = ed_git(&t, "a.txt", "1\nB\n3\nnew\n4\n");
+    assert_eq!(&screen(&mut e)[..6], ["  1", "~ B", "  3", "+ new", "- 4", "  "]);
+    // カーソルは、ガターの幅だけ右
+    assert_eq!(e.render(1).unwrap().1, (2, 0));
+    // 先頭に行を加えても、作り直す前から印は同じ行に付いたまま
+    typing(&mut e, 1, "x\n");
+    assert_eq!(&screen(&mut e)[..4], ["  x", "  1", "~ B", "  3"]);
+    // 待ち時間の前は作り直さない
+    e.git_tick(std::time::Instant::now());
+    e.poll_git();
+    assert_eq!(screen(&mut e)[0], "  x");
+    settle(&mut e);
+    assert_eq!(&screen(&mut e)[..3], ["+ x", "  1", "~ B"]);
+    // 次 / 前の変更へ
+    keys(&mut e, "M-< C-x v ]");
+    assert_eq!(lc(&e).0, 2);
+    // 続いている印（加えた new と、その後ろの消した印）は 1 つの変更
+    keys(&mut e, "C-x v ]");
+    assert_eq!(lc(&e).0, 4);
+    keys(&mut e, "C-x v ]");
+    assert_eq!(echo(&e), "これより後に変更は無い");
+    keys(&mut e, "C-x v [");
+    assert_eq!(lc(&e).0, 2);
+}
+
+#[test]
+fn ガターの幅を引いた幅で折り返す() {
+    let t = repo("git-wrap", &[("a.txt", "x\n")]);
+    let mut e = ed_git(&t, "a.txt", "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ\n");
+    e.resize(1, 24, 6);
+    // 24 桁のうち 2 桁がガター。本文は 22 桁で、右端の 1 桁は折り返しの印
+    let s = screen(&mut e);
+    assert_eq!(s[0], "~ 0123456789abcdefghijk\\");
+    assert_eq!(s[1], "  lmnopqrstuvwxyzABCDEF\\", "折り返した行には印を出さない");
+    keys(&mut e, "C-e");
+    assert_eq!(e.render(1).unwrap().1, (2 + 4, 2));
+    // 狭い端末ではガターを出さない（本文に 20 桁を残す）
+    e.resize(1, 22, 6);
+    let w = e.gutter(1).width();
+    e.resize(1, 21, 6);
+    assert_eq!((w, e.gutter(1).width()), (2, 0));
+}
+
+#[test]
+fn リポジトリの外ではガターを出さず_行番号は切り替えられる() {
+    let t = Tmp::new("git-outside");
+    let p = t.path("a.txt");
+    std::fs::write(&p, "a\nb\n").unwrap();
+    let mut e = ed("");
+    e.git = crate::git::GitJobs::inline();
+    e.resize(1, 40, 10);
+    open(&mut e, &p);
+    settle(&mut e);
+    assert_eq!(screen(&mut e)[0], "a");
+    keys(&mut e, "C-n");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "display-line-numbers-mode\n");
+    assert_eq!(&screen(&mut e)[..3], [" 1 a", " 2 b", " 3 "]);
+    // ポイントの行の番号は目立たせる
+    let (rows, cursor) = e.render(1).unwrap();
+    assert_eq!((rows[1][0].style, rows[0][0].style, cursor), (style::TEXT, style::DIM, (3, 1)));
+    // *Messages* には出さない
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "*Messages*\n");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "display-line-numbers-mode\n");
+    assert!(echo(&e).contains("には行番号を出さない"), "{}", echo(&e));
+    assert_eq!(e.gutter(1).width(), 0);
+}
+
+#[test]
+fn head_からの差分と_head_が変わったとき() {
+    let t = repo("git-head", &[("a.txt", "1\n2\n")]);
+    let mut e = ed_git(&t, "a.txt", "1\n2\n");
+    keys(&mut e, "C-x v =");
+    assert!(echo(&e).contains("a.txt は HEAD（"), "{}", echo(&e));
+    keys(&mut e, "M-> RET");
+    typing(&mut e, 1, "3");
+    keys(&mut e, "C-x v =");
+    let s = text(&e);
+    assert!(s.starts_with("a.txt: HEAD（") && s.contains("\n+3\n"), "{s}");
+    keys(&mut e, "q C-x C-s");
+    settle(&mut e);
+    assert_eq!(&screen(&mut e)[2..4], ["+ ", "+ 3"]);
+    // 外でコミットした（フォーカスやフォルダの監視をきっかけに読み直す）
+    git(&t, &["commit", "-q", "-am", "3 を加えた"], "2026-12-02T10:00:00+09:00");
+    e.git_refresh_all();
+    settle(&mut e);
+    assert_eq!(&screen(&mut e)[2..4], ["  ", "  3"]);
+    // リポジトリに無いファイル
+    let mut e = ed_git(&t, "new.txt", "x\n");
+    assert_eq!(screen(&mut e)[0], "  x", "印は出さないが、列はある");
+    keys(&mut e, "C-x v =");
+    assert!(echo(&e).contains("HEAD に無い"), "{}", echo(&e));
+}
+
+#[test]
+fn 履歴は改名をたどり_コミットの変更を見せる() {
+    let t = repo("git-log", &[("old.txt", "a\nb\nc\n")]);
+    std::fs::write(t.path("repo").join("old.txt"), "a\nB\nc\n").unwrap();
+    git(&t, &["commit", "-q", "-am", "b を変えた"], "2026-12-02T10:00:00+09:00");
+    git(&t, &["mv", "old.txt", "new.txt"], "2026-12-03T10:00:00+09:00");
+    git(&t, &["commit", "-q", "-m", "名前を変えた"], "2026-12-03T10:00:00+09:00");
+    let mut e = ed_git(&t, "new.txt", "a\nB\nc\n");
+    keys(&mut e, "C-x v l");
+    e.poll_git();
+    assert_eq!(e.cur(1).name, "*log new.txt*");
+    let s = text(&e);
+    let s: Vec<&str> = s.lines().collect();
+    assert_eq!(s[0], "new.txt の履歴（新しい順。3 件）");
+    assert!(s[3].ends_with(" 2026-12-03 Tester     名前を変えた（old.txt から改名）"), "{s:?}");
+    assert!(s[4].ends_with(" 2026-12-02 Tester     b を変えた"), "{s:?}");
+    assert_eq!(lc(&e).0, 3, "最初のコミットの行");
+    // 2 つ目のコミットの変更
+    keys(&mut e, "n RET");
+    e.poll_git();
+    let text = text(&e);
+    assert!(text.contains("    b を変えた\n"), "{text}");
+    assert!(text.contains("--- old.txt（") && text.contains("+++ old.txt（"), "{text}");
+    assert!(text.contains("-b\n+B\n"), "{text}");
+    keys(&mut e, "RET");
+    assert_eq!(echo(&e), "コミットの差分からは、元のバッファへ移れない");
+    // q で履歴へ、もう一度 q で元のバッファへ
+    keys(&mut e, "q");
+    assert_eq!(e.cur(1).name, "*log new.txt*");
+    keys(&mut e, "q");
+    assert_eq!(e.cur(1).name, "new.txt");
+}
+
+#[test]
+fn blame_の列は_いまの行に合わせる() {
+    let t = repo("git-blame", &[("a.txt", "a\nb\nc\n")]);
+    std::fs::write(t.path("repo").join("a.txt"), "a\nB\nc\n").unwrap();
+    git(&t, &["commit", "-q", "-am", "b を変えた"], "2026-12-02T10:00:00+09:00");
+    // 先頭に 1 行加えた
+    let mut e = ed_git(&t, "a.txt", "x\na\nB\nc\n");
+    e.resize(1, 60, 10);
+    keys(&mut e, "C-x v g");
+    e.poll_git();
+    let s = screen(&mut e);
+    assert!(s[0].starts_with("未コミット") && s[0].ends_with("+ x"), "{s:?}");
+    assert!(s[1].contains(" 2026-12-01 Tester ") && s[1].ends_with("  a"), "{s:?}");
+    assert!(s[2].contains(" 2026-12-02 Tester ") && s[2].ends_with("  B"), "{s:?}");
+    assert!(s[3].contains(" 2026-12-01 Tester "), "{s:?}");
+    assert_eq!(s[4].trim(), "", "末尾の改行の後ろには出さない");
+    // blame のある行から履歴を開くと、そのコミットの行へ
+    keys(&mut e, "C-n C-n C-x v l");
+    e.poll_git();
+    assert_eq!(lc(&e).0, 3);
+    keys(&mut e, "q C-x v g");
+    assert!(!screen(&mut e)[1].contains("Tester"));
+}

@@ -7,7 +7,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - 技術検証（スパイク）: [`spikes/README.md`](spikes/README.md)
 - ライセンス: MIT
 
-状況: Phase 1（MVP）の手順 11（計測と見直し）まで済んだ。macOS と Windows で測り、目標を見直した（macOS のキー入力の p95 などは、静かな状態で測り直してから決める）。Phase 2 は手順 3（ターミナルアダプタ。`C-c C-a` でエージェントに `@path#L10-20` を送る）まで済んだ（順序は `docs/concept-r4.md` §10-3）。emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など。vertico ＋ orderless 風の completion 付き）、インクリメンタルサーチ（`C-s` / `C-r`）、モードライン、複数のバッファができる。キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。何が変わったかは `C-x C-d` で、前回見た時点（確認済みにした時点）からの差分として見られる。`EDITOR="syake --wait"` にすれば、git のコミットメッセージや Claude Code の Ctrl-G から呼べる（`C-x #` で保存して戻る）。WezTerm、tmux、Rex の中では、`C-c C-a` でファイルとリージョンの行を `@path#L10-20` の形でエージェントのペインに送れる（`C-c C-r` はシェルのペインへ。送り先のペインは最初に選び、記憶する）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる。TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）。Rust、TOML、JSON、Python は tree-sitter で構文に色を付ける。手順は `docs/concept-r4.md` §10-1。
+状況: Phase 1（MVP）の手順 11（計測と見直し）まで済んだ。macOS と Windows で測り、目標を見直した（macOS のキー入力の p95 などは、静かな状態で測り直してから決める）。Phase 2 は手順 4（ガターと git の差分マーカー、履歴、blame）まで済んだ（順序は `docs/concept-r4.md` §10-3）。emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など。vertico ＋ orderless 風の completion 付き）、インクリメンタルサーチ（`C-s` / `C-r`）、モードライン、複数のバッファができる。キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる。外部でファイルが変わったら読み直す（未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる）。何が変わったかは `C-x C-d` で、前回見た時点（確認済みにした時点）からの差分として見られる。`EDITOR="syake --wait"` にすれば、git のコミットメッセージや Claude Code の Ctrl-G から呼べる（`C-x #` で保存して戻る）。WezTerm、tmux、Rex の中では、`C-c C-a` でファイルとリージョンの行を `@path#L10-20` の形でエージェントのペインに送れる（`C-c C-r` はシェルのペインへ。送り先のペインは最初に選び、記憶する）。git のリポジトリのファイルは、HEAD から変えた行の左に印（`+` `~` `-`）を出す。`C-x v =` で HEAD からの差分、`C-x v l` でファイルの履歴（改名もたどる）、`C-x v g` で blame の列を見られる（git のコマンドは使わず、gix で読む）。文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる。TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）。Rust、TOML、JSON、Python は tree-sitter で構文に色を付ける。手順は `docs/concept-r4.md` §10-1。
 
 ## 構成
 
@@ -16,7 +16,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 | `crates/syake` | 実行ファイル。サブコマンドの振り分け（§4-8） |
 | `crates/syake-protocol` | クライアントとバックエンドが共有するもの（メッセージ、接続口、プロジェクトの検出、置き場所） |
 | `crates/syake-buffer` | Rope、Anchor、編集ログ、undo（§4-4、§4-4-1） |
-| `crates/syake-backend` | プロジェクト単位で常駐するバックエンド |
+| `crates/syake-backend` | プロジェクト単位で常駐するバックエンド（git は gix で読む） |
 | `crates/syake-client` | 薄いクライアント。`syake-buffer` と `syake-backend` には依存しない |
 | `crates/syake-term` | ターミナルアダプタ（WezTerm、tmux、Rex の CLI を呼ぶ。`spikes/term-adapter/` から移した） |
 | `grammars/` | tree-sitter の文法。1 つずつ動的ライブラリにし、バックエンドが実行時に読み込む（`grammars/abi` が取り決め） |
