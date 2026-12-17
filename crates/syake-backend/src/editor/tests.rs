@@ -2355,3 +2355,60 @@ fn 差分を重ねるのはファイルと_scratch_だけ() {
     keys(&mut e, "C-u C-c C-d");
     assert!(echo(&e).contains("にはファイルが無い") || echo(&e).contains("リポジトリの中に無い"), "{}", echo(&e));
 }
+
+// ---------------------------------------------------------------------------
+// ファイラー（§5-8）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ファイラーをクライアントに頼み_選んだファイルを開く() {
+    let t = Tmp::new("filer");
+    let (mut e, p) = opened(&t, "a.txt", "aaa\n");
+    let b = t.path("b.txt");
+    let c = t.path("c.txt");
+    std::fs::write(&b, "bbb\n").unwrap();
+    std::fs::write(&c, "ccc\n").unwrap();
+    // いまのファイルから始める
+    keys(&mut e, "C-x d");
+    let reqs = std::mem::take(&mut e.filer_requests);
+    assert_eq!(reqs.len(), 1);
+    assert_eq!((reqs[0].0, &reqs[0].1.program, &reqs[0].1.start), (1, &"yazi".to_string(), &p));
+    // 終わるまでは、もう一度は頼まない
+    keys(&mut e, "C-x d");
+    assert_eq!(echo(&e), "ファイラーはもう動いている");
+    assert!(e.filer_requests.is_empty());
+    // 選んだファイルをすべて開き、最後のものを見せる
+    e.filer_done(1, vec![b.display().to_string(), c.display().to_string()], None);
+    assert_eq!(text(&e), "ccc\n");
+    assert_eq!(echo(&e), "2 個のファイルを開いた（C-x b で切り替える）");
+    assert!(e.buffer_by_name("b.txt").is_some());
+    // 何も選ばなかった
+    keys(&mut e, "C-x d");
+    e.filer_done(1, vec![], None);
+    assert_eq!(echo(&e), "ファイルを選ばなかった");
+    assert_eq!(text(&e), "ccc\n");
+    // 起動できなかった
+    keys(&mut e, "C-x d");
+    e.filer_done(1, vec![], Some("yazi が見つからない（PATH に無い）".into()));
+    assert!(echo(&e).starts_with("ファイラーを起動できない: yazi が見つからない"), "{}", echo(&e));
+    // フォルダを 1 つだけ選んだら、そのフォルダで開き直す
+    keys(&mut e, "C-x d");
+    e.filer_requests.clear();
+    let dir = t.path("sub");
+    std::fs::create_dir_all(&dir).unwrap();
+    e.filer_done(1, vec![dir.display().to_string()], None);
+    assert_eq!(e.filer_requests.pop().unwrap().1.start, dir);
+    // ほかのファイルと一緒に選んだフォルダは開かない
+    e.filer_done(1, vec![dir.display().to_string(), b.display().to_string()], None);
+    assert!(echo(&e).contains("1 個のファイルを開いた"), "{}", echo(&e));
+    assert_eq!(text(&e), "bbb\n");
+    // C-u ならプロジェクトのルートから。ファイルの無いバッファなら既定のディレクトリから
+    e.project = Some(t.path("root"));
+    keys(&mut e, "C-u C-x d");
+    assert_eq!(e.filer_requests.pop().unwrap().1.start, t.path("root"));
+    e.filer_done(1, vec![], None);
+    let tb = e.buffer_by_name("t").unwrap();
+    e.switch_to(1, tb);
+    keys(&mut e, "C-x d");
+    assert!(e.filer_requests.pop().unwrap().1.start.is_dir());
+}

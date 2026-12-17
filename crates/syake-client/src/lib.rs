@@ -5,6 +5,7 @@
 //! 運用のコマンド（`start` / `list` / `kill` / `kill-all`）もここに置く。
 
 pub mod conn;
+mod filer;
 mod tui;
 
 use std::io;

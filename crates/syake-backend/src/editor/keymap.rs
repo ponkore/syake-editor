@@ -125,6 +125,7 @@ commands! {
     VcAnnotate = "vc-annotate", "blame（行ごとのコミット、日付、作者）の列を出す / 消す";
     DisplayLineNumbersMode = "display-line-numbers-mode", "このバッファの行番号の列を出す / 消す";
     DiffOverlayMode = "diff-overlay-mode", "前回見た時点からの差分を、バッファの中に重ねる / やめる（C-u で HEAD から）";
+    Filer = "filer", "ファイラー（yazi）で選んだファイルを開く（C-u ならプロジェクトのルートから）";
     // その他
     ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
     KeyboardQuit = "keyboard-quit", "やめる（C-g）";
@@ -213,6 +214,7 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x C-w", Cmd::WriteFile),
     ("C-x s", Cmd::SaveSomeBuffers),
     ("C-x b", Cmd::SwitchToBuffer),
+    ("C-x d", Cmd::Filer),
     ("C-x k", Cmd::KillBuffer),
     ("C-x C-b", Cmd::ListBuffers),
     ("C-x x g", Cmd::RevertBuffer),

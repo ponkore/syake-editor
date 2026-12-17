@@ -363,6 +363,11 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 }
                 Ev::Msg { id, msg } => match msg {
                     C2S::Focus => check(&mut ed),
+                    C2S::FilerDone { paths, error } => {
+                        // ファイラーでファイルを動かしたかもしれないので、外部変更も確かめる
+                        check(&mut ed);
+                        ed.filer_done(id, paths, error);
+                    }
                     C2S::Open { path, wait } => ed.open_file(id, std::path::Path::new(&path), wait),
                     C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
                     C2S::Key { seq, ev } => ed.key(id, seq, &ev),
@@ -386,6 +391,12 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     }
                     _ => {}
                 },
+            }
+        }
+        // ファイラーの起動をクライアントに頼む
+        for (id, r) in std::mem::take(&mut ed.filer_requests) {
+            if let Some(tx) = txs.get(&id) {
+                let _ = tx.send(S2C::RunFiler { program: r.program, start: r.start.display().to_string() });
             }
         }
         // --wait の編集が終わったクライアントに知らせる（クライアントは終了する）
@@ -527,6 +538,39 @@ mod tests {
         loop {
             if let S2C::WaitDone { aborted } = recv(&mut c).await {
                 assert!(!aborted);
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn c_x_d_でファイラーを頼み_選んだファイルを開く() {
+        let dir = std::env::temp_dir().join(format!("syake-backend-filer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chosen.txt");
+        std::fs::write(&path, "えらんだ\n").unwrap();
+        let (core, _rx) = Core::start(String::new(), false).unwrap();
+        let mut c = connect(&core, 1).await;
+        for (seq, ev) in [(1, KeyEv::ctrl('x')), (2, KeyEv::ch('d'))] {
+            write_msg(&mut c, &C2S::Key { seq, ev }).await.unwrap();
+        }
+        let start = loop {
+            if let S2C::RunFiler { program, start } = recv(&mut c).await {
+                assert!(!program.is_empty());
+                break start;
+            }
+        };
+        assert!(std::path::Path::new(&start).is_absolute(), "{start}");
+        let done = C2S::FilerDone { paths: vec![path.display().to_string()], error: None };
+        write_msg(&mut c, &done).await.unwrap();
+        // クライアントは続けて大きさを送る（すべて描き直してもらう）
+        write_msg(&mut c, &C2S::Resize { cols: 40, rows: 10 }).await.unwrap();
+        loop {
+            if let S2C::Frame(f) = recv(&mut c).await
+                && f.full
+                && f.rows.iter().any(|(_, r)| r.iter().any(|s| s.text.contains("えらんだ")))
+            {
                 break;
             }
         }

@@ -124,6 +124,12 @@ pub enum C2S {
     Detach,
     /// 端末がフォーカスを得た（外部変更を確かめるきっかけ。§5-14）
     Focus,
+    /// [`S2C::RunFiler`] のファイラーが終わった。`paths` は選んだファイル（絶対パス。選ばなければ空）。
+    /// 起動できなかったら `error`
+    FilerDone {
+        paths: Vec<String>,
+        error: Option<String>,
+    },
 }
 
 /// [`Span`] のスタイルの番号
@@ -249,5 +255,12 @@ pub enum S2C {
     /// （M-x server-edit-abort。クライアントは 0 でない終了コードで終わる）
     WaitDone {
         aborted: bool,
+    },
+    /// ファイラー（yazi）を、このクライアントの端末で動かす（§5-8）。クライアントは画面を明け渡して
+    /// `program --chooser-file <一時ファイル> <start>` を実行し、終わったら [`C2S::FilerDone`] を返す
+    RunFiler {
+        program: String,
+        /// 始める場所（ファイルなら、そのフォルダでそのファイルにカーソルを置く）
+        start: String,
     },
 }

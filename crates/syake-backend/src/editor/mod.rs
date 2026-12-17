@@ -19,12 +19,14 @@
 //! - [`vc`] … git の差分マーカー、ファイルの履歴、blame（§5-7）
 //! - [`marks`] … 基準といまの内容の差分の塊を Anchor に載せたもの（git の差分マーカーと、重ねる差分が使う）
 //! - [`overlay`] … 差分をファイルの中に重ねる表示（§5-3 の 2）
+//! - [`filer`] … ファイラー（yazi）で選んだファイルを開く（§5-8）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
 mod commands;
 pub(crate) mod complete;
 mod diff;
+pub mod filer;
 mod files;
 mod highlight;
 mod isearch;
@@ -186,6 +188,8 @@ pub struct View {
     pub settings: Settings,
     /// `--wait` で開いて、編集が終わるのを待っているファイル
     wait: Vec<server::WaitFile>,
+    /// クライアントにファイラーを頼んで、終わるのを待っている
+    filer_pending: bool,
 }
 
 impl View {
@@ -241,6 +245,8 @@ pub struct Editor {
     pub(crate) highlighter: Highlighter,
     /// `--wait` の編集が終わったビューと、取りやめたか（編集スレッドがクライアントに知らせる）
     pub finished: Vec<(u32, bool)>,
+    /// クライアントに頼むファイラーの起動（ビューと頼み。編集スレッドがクライアントに送る）
+    pub filer_requests: Vec<(u32, filer::FilerRequest)>,
     /// ターミナルアダプタの呼び出し（編集スレッドが用意する。テストでは偽物の端末を使う）
     pub(crate) term: crate::term::TermJobs,
     /// 送り先のペインの記憶（テストでは書き出さない）
@@ -275,6 +281,7 @@ impl Editor {
             project: None,
             highlighter: Highlighter::new(Vec::new()),
             finished: Vec::new(),
+            filer_requests: Vec::new(),
             term: Default::default(),
             send_targets: Default::default(),
             git: Default::default(),
@@ -450,6 +457,7 @@ impl Editor {
             prev_buf: None,
             settings,
             wait: Vec::new(),
+            filer_pending: false,
         };
         self.tick += 1;
         self.bufs.get_mut(&b).expect("ある").shown_at = self.tick;

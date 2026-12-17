@@ -181,6 +181,8 @@ settings! {
         "行の左に、git の HEAD からの変更の印（+ 加えた、~ 変えた、- 消した）の列を出す（git のリポジトリのファイルだけ）";
     gutter_line_numbers: bool = false, "gutter.line_numbers", View, Check::Any,
         "行の左に、行番号の列を出す（M-x display-line-numbers-mode で、バッファごとに切り替えられる）";
+    filer_program: String = "yazi".into(), "filer.program", Global, Check::Any,
+        "C-x d で使うファイラー（yazi）の実行ファイル。PATH から探す。yazi と同じく --chooser-file を受け付けるもの";
 }
 
 pub fn spec(key: &str) -> Option<&'static Spec> {

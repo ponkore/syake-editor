@@ -2,6 +2,9 @@
 
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor};
@@ -15,6 +18,15 @@ use syake_protocol::msg::{C2S, Frame, Key, KeyEv, S2C, TermInfo, face, style};
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
+use crate::filer::{self, Gate};
+
+/// キーを読むスレッドとの取り決め
+struct Reader {
+    /// ファイラーが端末を使っている間、止める
+    gate: Arc<Gate>,
+    /// 読むスレッドが動いている（終わっていれば、止めるのを待たない）
+    alive: Arc<AtomicBool>,
+}
 
 enum Input {
     Key(KeyEv),
@@ -129,9 +141,22 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     let mut conn = connect_with_restart(ep, exe).await?;
 
     let (tx, mut rx) = unbounded_channel::<Input>();
+    let reader = Reader { gate: Arc::new(Gate::default()), alive: Arc::new(AtomicBool::new(true)) };
+    let (gate, alive) = (reader.gate.clone(), reader.alive.clone());
     std::thread::spawn(move || {
         let mut prev_cx = false;
-        while let Ok(ev) = event::read() {
+        let mut last_key = Instant::now();
+        loop {
+            // ファイラーが端末を使う間は読まない。待つ時間を区切って、止めてほしいと言われたかを確かめる
+            gate.checkpoint();
+            let wait = if last_key.elapsed() < filer::FAST_WINDOW { filer::POLL_FAST } else { filer::POLL_SLOW };
+            match event::poll(wait) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => break,
+            }
+            let Ok(ev) = event::read() else { break };
+            last_key = Instant::now();
             let msg = match ev {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     let Some(kev) = map_key(k) else { continue };
@@ -152,13 +177,14 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
                 break;
             }
         }
+        alive.store(false, Ordering::SeqCst);
     });
 
     terminal::enable_raw_mode()?;
     let mut out = io::stdout();
     // フォーカスの通知は、対応していない端末では何も起きない
     execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange)?;
-    let result = run_session(ep, exe, &mut conn, &mut rx, &mut out, files, wait).await;
+    let result = run_session(ep, exe, &mut conn, &mut rx, &reader, &mut out, files, wait).await;
     execute!(out, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
     terminal::disable_raw_mode()?;
     match result? {
@@ -167,6 +193,23 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
         End::Quit | End::WaitDone { aborted: false } => {}
     }
     Ok(())
+}
+
+/// 端末をファイラーに明け渡して動かし、終わったら戻す。外側の `Err` は端末を戻せなかったとき
+fn run_filer(
+    out: &mut io::Stdout,
+    reader: &Reader,
+    program: &str,
+    start: &str,
+) -> io::Result<Result<Vec<String>, String>> {
+    reader.gate.pause(reader.alive.load(Ordering::SeqCst));
+    execute!(out, event::DisableFocusChange, terminal::LeaveAlternateScreen, cursor::Show)?;
+    terminal::disable_raw_mode()?;
+    let result = filer::choose_files(program, start);
+    terminal::enable_raw_mode()?;
+    execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange, terminal::Clear(ClearType::All))?;
+    reader.gate.resume();
+    Ok(result)
 }
 
 /// 接続する。版が違えば、止めて起動し直すかを尋ねる。
@@ -214,11 +257,13 @@ enum End {
     WaitDone { aborted: bool },
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_session(
     ep: &Endpoint,
     exe: &Path,
     conn: &mut Conn,
     rx: &mut UnboundedReceiver<Input>,
+    reader: &Reader,
     out: &mut io::Stdout,
     files: &[String],
     wait: bool,
@@ -233,6 +278,16 @@ async fn run_session(
                 Ok((S2C::WaitDone { aborted }, _)) => {
                     let _ = write_msg(&mut conn.wr, &C2S::Detach).await;
                     return Ok(End::WaitDone { aborted });
+                }
+                Ok((S2C::RunFiler { program, start }, _)) => {
+                    let (paths, error) = match run_filer(out, reader, &program, &start)? {
+                        Ok(p) => (p, None),
+                        Err(e) => (Vec::new(), Some(e)),
+                    };
+                    write_msg(&mut conn.wr, &C2S::FilerDone { paths, error }).await?;
+                    // 画面をすべて描き直してもらう（ファイラーの間に大きさが変わったかもしれない）
+                    let (cols, rows) = terminal::size()?;
+                    write_msg(&mut conn.wr, &C2S::Resize { cols, rows }).await?;
                 }
                 Ok(_) => {}
                 Err(_) => {

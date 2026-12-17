@@ -64,7 +64,7 @@ impl Editor {
     }
 
     /// ファイルを開いているバッファ
-    fn buffer_of_path(&self, path: &Path) -> Option<u32> {
+    pub(super) fn buffer_of_path(&self, path: &Path) -> Option<u32> {
         self.bufs.values().find(|e| e.file.as_ref().is_some_and(|f| same_file(&f.path, path))).map(|e| e.id)
     }
 
