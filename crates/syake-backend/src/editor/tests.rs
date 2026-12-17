@@ -1371,7 +1371,7 @@ fn 端末のプロファイルはビューごと() {
     let t = Tmp::new("cfg-profile");
     let text = "[profile.wez]\nwhen = { term = \"wezterm\" }\n[profile.wez.display]\nambiguous_width = 2\n";
     let (mut e, _) = with_config(&t, text);
-    e.add_view(2, TermInfo { cols: 20, rows: 6, term_program: Some("WezTerm".into()), colorterm: None });
+    e.add_view(2, TermInfo { cols: 20, rows: 6, term_program: Some("WezTerm".into()), ..Default::default() });
     assert_eq!(e.views[&1].settings.ambiguous_width, 1);
     assert_eq!(e.views[&2].settings.ambiguous_width, 2);
     assert_eq!(e.global.ambiguous_width, 1);
@@ -1822,4 +1822,192 @@ fn 外部で変わっていれば上書きするか尋ね_答えてから終え�
     keys(&mut e, "C-x #");
     assert_eq!(e.finished, [(1, false)]);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "xa\n");
+}
+
+// ---------------------------------------------------------------------------
+// 端末のほかのペインへ送る（§5-3 の 3、§5-5）。端末は偽物を使う
+// ---------------------------------------------------------------------------
+
+mod fake_term {
+    use std::sync::{Arc, Mutex};
+
+    use syake_term::{Caps, Delivery, Env, Kind, Lines, PaneInfo, SplitReq, TermAdapter};
+
+    /// 偽物の端末。ペインの一覧を持ち、送ったものとフォーカスを記録する
+    #[derive(Clone, Default)]
+    pub struct Fake {
+        pub panes: Arc<Mutex<Vec<PaneInfo>>>,
+        pub log: Arc<Mutex<Vec<String>>>,
+    }
+
+    pub fn pane(id: &str, title: &str) -> PaneInfo {
+        PaneInfo { id: id.into(), title: Some(title.into()), cwd: Some("/p".into()), ..Default::default() }
+    }
+
+    struct Adapter(Fake, Kind);
+
+    fn err(op: &str) -> syake_term::CliError {
+        syake_term::CliError { op: op.into(), code: Some(1), message: "no such pane".into() }
+    }
+
+    impl Adapter {
+        fn has(&self, pane: &str) -> bool {
+            self.0.panes.lock().unwrap().iter().any(|p| p.id == pane)
+        }
+    }
+
+    impl TermAdapter for Adapter {
+        fn kind(&self) -> Kind {
+            self.1
+        }
+        fn caps(&self) -> Caps {
+            Caps::default()
+        }
+        fn self_pane(&self) -> Option<String> {
+            None
+        }
+        fn list_panes(&self) -> syake_term::Result<Vec<PaneInfo>> {
+            Ok(self.0.panes.lock().unwrap().clone())
+        }
+        fn split(&self, _: &SplitReq) -> syake_term::Result<String> {
+            Err(err("split"))
+        }
+        fn send(&self, pane: &str, text: &str, how: Delivery) -> syake_term::Result<()> {
+            if !self.has(pane) {
+                return Err(err("send"));
+            }
+            let how = if how == Delivery::Paste { "paste" } else { "raw" };
+            self.0.log.lock().unwrap().push(format!("{how} {pane} {text:?}"));
+            Ok(())
+        }
+        fn get_text(&self, _: &str, _: Lines) -> syake_term::Result<String> {
+            Ok(String::new())
+        }
+        fn focus(&self, pane: &str) -> syake_term::Result<()> {
+            self.0.log.lock().unwrap().push(format!("focus {pane}"));
+            Ok(())
+        }
+        fn kill(&self, _: &str) -> syake_term::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Fake {
+        pub fn factory(&self) -> crate::term::Factory {
+            let f = self.clone();
+            Arc::new(move |kind: Kind, _: &Env| Box::new(Adapter(f.clone(), kind)) as Box<dyn TermAdapter>)
+        }
+        pub fn take(&self) -> Vec<String> {
+            std::mem::take(&mut self.log.lock().unwrap())
+        }
+    }
+}
+
+/// WezTerm のペイン 1 の中のクライアント（ビュー 1）。ペイン 2 は claude、ペイン 3 は zsh
+fn ed_in_wezterm(text: &str) -> (Editor, fake_term::Fake) {
+    let fake = fake_term::Fake::default();
+    *fake.panes.lock().unwrap() =
+        vec![fake_term::pane("1", "syake"), fake_term::pane("3", "zsh"), fake_term::pane("2", "✳ Claude Code")];
+    let mut e = Editor::new(std::env::temp_dir());
+    e.term = crate::term::TermJobs::inline(fake.factory());
+    let env = [("TERM_PROGRAM", "WezTerm"), ("WEZTERM_PANE", "1"), ("WEZTERM_UNIX_SOCKET", "/s/gui-sock-1")];
+    let env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    e.add_view(1, TermInfo { cols: 60, rows: 10, env, ..Default::default() });
+    let b = e.create_buffer("t", Buffer::from_text(text));
+    e.switch_to(1, b);
+    (e, fake)
+}
+
+#[test]
+fn 文脈送り_最初は送り先を選び_次からは記憶したペインに送る() {
+    let t = Tmp::new("send-context");
+    std::fs::create_dir_all(t.path("src")).unwrap();
+    let p = t.path("src/a.rs");
+    std::fs::write(&p, "1\n2\n3\n4\n").unwrap();
+    let (mut e, fake) = ed_in_wezterm("");
+    e.project = Some(t.0.clone());
+    open(&mut e, &p);
+    // 2 行目から 3 行目の末尾（4 行目の先頭）まで
+    keys(&mut e, "C-n C-SPC C-n C-n C-c C-a");
+    e.poll_term();
+    let m = e.views[&1].mini.as_ref().expect("ペインを尋ねる");
+    assert!(m.prompt.starts_with("エージェントの送り先のペイン"), "{}", m.prompt);
+    let c = m.comp.as_ref().unwrap();
+    assert_eq!(c.cand(0).text, "2  ✳ Claude Code", "自分のペインは除き、エージェントらしいものを先に");
+    assert_eq!(c.shown.len(), 2);
+    keys(&mut e, "RET");
+    e.poll_term();
+    assert_eq!(fake.take(), ["paste 2 \"@src/a.rs#L2-3 \"", "focus 2"], "Enter は送らず、ペインへ移る");
+    assert!(
+        echo(&e).contains("@src/a.rs#L2-3 をエージェント（WezTerm のペイン 2「✳ Claude Code」）に送った"),
+        "{}",
+        echo(&e)
+    );
+    assert!(!e.cur(1).mark_active, "送ったらリージョンを解く");
+    keys(&mut e, "C-c C-r");
+    e.poll_term();
+    let m = e.views[&1].mini.as_ref().expect("エージェントとは別に選ぶ");
+    assert!(m.prompt.starts_with("シェルの送り先のペイン"), "{}", m.prompt);
+    keys(&mut e, "C-g");
+    fake.take();
+    // 2 回目は尋ねない。リージョンが無ければファイルだけ、1 行ならその行
+    keys(&mut e, "C-c C-a");
+    e.poll_term();
+    assert!(e.views[&1].mini.is_none());
+    keys(&mut e, "C-a C-SPC C-e C-c C-a");
+    e.poll_term();
+    assert_eq!(fake.take(), ["paste 2 \"@src/a.rs \"", "focus 2", "paste 2 \"@src/a.rs#L4 \"", "focus 2"]);
+    // 未保存の変更があれば、そう添える（エージェントはディスクの内容を読む）
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-c C-a");
+    e.poll_term();
+    assert!(
+        echo(&e).ends_with("に送った（ペインを移った）。未保存の変更がある（エージェントはディスクの内容を読む）"),
+        "{}",
+        echo(&e)
+    );
+}
+
+#[test]
+fn ペインが無くなっていれば選び直してから送る() {
+    let (mut e, fake) = ed_in_wezterm("ls -l\necho 2\n");
+    // シェルの送り先を選んでおく
+    keys(&mut e, "C-c C-t");
+    typing(&mut e, 1, "shell\n");
+    e.poll_term();
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().comp.as_ref().unwrap().cand(0).text, "3  zsh");
+    keys(&mut e, "RET");
+    assert!(echo(&e).contains("シェルの送り先を WezTerm のペイン 3「zsh」にした"), "{}", echo(&e));
+    // 今の行を送って実行する（フォーカスは残す）
+    keys(&mut e, "C-c C-r");
+    e.poll_term();
+    assert_eq!(fake.take(), ["paste 3 \"ls -l\"", "raw 3 \"\\r\""]);
+    assert_eq!(echo(&e), "今の行をシェル（WezTerm のペイン 3「zsh」）に送った");
+    // ペインを閉じて、新しいペインを開いた
+    fake.panes.lock().unwrap().retain(|p| p.id != "3");
+    fake.panes.lock().unwrap().push(fake_term::pane("4", "bash"));
+    keys(&mut e, "C-n C-c C-r");
+    e.poll_term();
+    let m = e.views[&1].mini.as_ref().expect("選び直す");
+    assert!(m.prompt.contains("前のペインは無くなった"), "{}", m.prompt);
+    keys(&mut e, "RET");
+    e.poll_term();
+    assert_eq!(fake.take(), ["paste 4 \"echo 2\"", "raw 4 \"\\r\""]);
+}
+
+#[test]
+fn 端末の外や_ファイルでないバッファからは送らない() {
+    let mut e = ed("x\n");
+    e.term = crate::term::TermJobs::inline(fake_term::Fake::default().factory());
+    keys(&mut e, "C-c C-r");
+    assert!(echo(&e).contains("端末（WezTerm、tmux、Rex）の中ではない"), "{}", echo(&e));
+    let (mut e, _) = ed_in_wezterm("x\n");
+    keys(&mut e, "C-c C-a");
+    assert!(echo(&e).starts_with("ファイルを開いているバッファではない"), "{}", echo(&e));
+    // 自分のペインしか無い
+    let (mut e, fake) = ed_in_wezterm("x\n");
+    fake.panes.lock().unwrap().truncate(1);
+    keys(&mut e, "C-c C-r");
+    e.poll_term();
+    assert!(echo(&e).starts_with("送り先にできるペインが WezTerm に無い"), "{}", echo(&e));
 }

@@ -61,7 +61,7 @@ fn modifies(c: Cmd) -> bool {
 type R = Result<(), String>;
 
 impl Editor {
-    fn buf(&self, id: u32) -> &Buffer {
+    pub(super) fn buf(&self, id: u32) -> &Buffer {
         &self.cur(id).buf
     }
 
@@ -524,6 +524,10 @@ impl Editor {
             QuitWindow => self.quit_window(id),
             ServerEdit => self.server_edit(id)?,
             ServerEditAbort => self.server_edit_abort(id)?,
+            SendContextToAgent => self.send_context_to_agent(id)?,
+            SendRegionToAgent => self.send_region(id, crate::term::Target::Agent)?,
+            SendRegion => self.send_region(id, crate::term::Target::Shell)?,
+            SelectSendTarget => self.select_send_target(id)?,
 
             // --- 差分 ---
             DiffSinceReviewed => self.show_diff(id, DiffKind::Reviewed)?,

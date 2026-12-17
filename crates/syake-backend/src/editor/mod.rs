@@ -15,6 +15,7 @@
 //! - [`files`] … ファイルを開く・保存する、外部変更（§5-14）
 //! - [`diff`] … 差分の画面（「前回見た時点から」の差分、未保存の変更。§5-3 の 2）
 //! - [`server`] … `$EDITOR` として待つクライアント（`syake --wait`。§5-3 の 4）
+//! - [`send`] … 端末のほかのペインへ送る（`@path#L10-20` の文脈送り、リージョンの send。§5-3 の 3、§5-5）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、モードライン、差分の描画
 
@@ -28,6 +29,7 @@ pub mod keymap;
 mod minibuf;
 mod render;
 mod search;
+mod send;
 mod server;
 #[cfg(test)]
 mod tests;
@@ -43,6 +45,7 @@ pub use files::{FileState, Recheck};
 use keymap::{Cmd, Keymap, Lookup};
 use minibuf::Mini;
 use render::Top;
+pub(crate) use send::Targets;
 
 use crate::autosave::{self, AutoSave};
 use crate::config::{self, Config, Ctx, Settings};
@@ -222,6 +225,10 @@ pub struct Editor {
     pub(crate) highlighter: Highlighter,
     /// `--wait` の編集が終わったビューと、取りやめたか（編集スレッドがクライアントに知らせる）
     pub finished: Vec<(u32, bool)>,
+    /// ターミナルアダプタの呼び出し（編集スレッドが用意する。テストでは偽物の端末を使う）
+    pub(crate) term: crate::term::TermJobs,
+    /// 送り先のペインの記憶（テストでは書き出さない）
+    pub(crate) send_targets: send::Targets,
 }
 
 impl Editor {
@@ -249,6 +256,8 @@ impl Editor {
             project: None,
             highlighter: Highlighter::new(Vec::new()),
             finished: Vec::new(),
+            term: Default::default(),
+            send_targets: Default::default(),
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
         ed

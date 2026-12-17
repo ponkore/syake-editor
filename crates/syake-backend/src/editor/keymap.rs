@@ -104,6 +104,11 @@ commands! {
     // $EDITOR として待つクライアント（§5-3 の 4）
     ServerEdit = "server-edit", "--wait で開いたファイルを保存して、編集を終える";
     ServerEditAbort = "server-edit-abort", "--wait で開いたファイルの編集を、保存せずに取りやめる";
+    // 端末のほかのペインへ送る（§5-3 の 3、§5-5）
+    SendContextToAgent = "send-context-to-agent", "ファイルとリージョンの行を @path#L10-20 の形でエージェントの入力欄に置き、エージェントのペインへ移る";
+    SendRegionToAgent = "send-region-to-agent", "リージョン（無ければ今の行）をエージェントの入力欄に貼り付け、エージェントのペインへ移る";
+    SendRegion = "send-region", "リージョン（無ければ今の行）をシェルのペインに送って実行する";
+    SelectSendTarget = "select-send-target", "送り先（エージェント、シェル）のペインを選び直す";
     // 差分（§5-3 の 2）
     DiffSinceReviewed = "diff-since-reviewed", "前回見た時点（確認済みにした時点）からの変更を見せる";
     DiffBufferWithFile = "diff-buffer-with-file", "未保存の変更（ディスクの内容との差分）を見せる";
@@ -206,6 +211,9 @@ const DEFAULT: &[(&str, Cmd)] = &[
     // emacs の C-x C-d（list-directory）は作らないので、差分に使う
     ("C-x C-d", Cmd::DiffSinceReviewed),
     ("C-x #", Cmd::ServerEdit),
+    ("C-c C-a", Cmd::SendContextToAgent),
+    ("C-c C-r", Cmd::SendRegion),
+    ("C-c C-t", Cmd::SelectSendTarget),
     ("M-x", Cmd::ExecuteExtendedCommand),
     ("C-g", Cmd::KeyboardQuit),
     ("C-u", Cmd::UniversalArgument),

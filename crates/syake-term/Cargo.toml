@@ -1,0 +1,12 @@
+[package]
+name = "syake-term"
+description = "Terminal adapter of syake (WezTerm / tmux / Rex): list panes, send text, focus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+syake-protocol.workspace = true
+serde_json.workspace = true

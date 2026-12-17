@@ -31,6 +31,10 @@ pub enum Read {
     Command,
     /// 文字コードを指定して読み直す（バッファ）
     Coding(u32),
+    /// 送り先の種類（エージェント、シェル）
+    SendTarget,
+    /// 送り先のペイン
+    SendPane(Box<super::send::PanePick>),
 }
 
 impl Read {
@@ -41,6 +45,8 @@ impl Read {
             Read::GotoLine => "line",
             Read::Command => "command",
             Read::Coding(_) => "coding",
+            Read::SendTarget => "send-target",
+            Read::SendPane(_) => "pane",
         }
     }
 }
@@ -172,6 +178,9 @@ impl Editor {
                 let cands = file::coding_names().into_iter().map(|(n, d)| Cand::new(n, d)).collect();
                 Comp::new(Source::Codings, cands, true, hist)
             }
+            // 送り先は並べた順（ペインは、記憶しているもの、それらしいものが先）のまま見せる
+            Read::SendTarget => Comp::new(Source::Choices, self.send_target_cands(id), true, hist),
+            Read::SendPane(p) => Comp::new(Source::Choices, Self::send_pane_cands(p), true, hist),
             Read::GotoLine => return None,
         };
         let mut comp = comp;
@@ -433,6 +442,8 @@ impl Editor {
                 }
                 None => self.echo(id, format!("{text} というコマンドは無い")),
             },
+            Read::SendTarget => self.send_target_chosen(id, &text),
+            Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
             Read::Coding(b) => match file::parse_coding(&text) {
                 Some(c) => self.revert(id, b, Some(c), false),
                 None => self.echo(id, format!("{text} という文字コードは無い")),

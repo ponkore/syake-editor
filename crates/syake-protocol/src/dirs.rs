@@ -40,6 +40,18 @@ pub fn log_dir() -> PathBuf {
     state_dir().join("logs")
 }
 
+/// 状態のフォルダを用意する。Unix では 0700 にする（本人だけが読めるように。§7-2）。
+pub fn ensure_state_dir() -> io::Result<PathBuf> {
+    let d = state_dir();
+    imp::ensure_private(&d, false)?;
+    Ok(d)
+}
+
+/// 送り先のペインの記憶（§5-5）。
+pub fn send_targets_file() -> PathBuf {
+    state_dir().join("send-targets.tsv")
+}
+
 /// 自動保存のフォルダ（作らない）。
 pub fn autosave_dir() -> PathBuf {
     state_dir().join("autosave")

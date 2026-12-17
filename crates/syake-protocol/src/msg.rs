@@ -58,13 +58,31 @@ pub struct TermInfo {
     pub term_program: Option<String>,
     /// 環境変数 `COLORTERM`（truecolor など）
     pub colorterm: Option<String>,
+    /// ターミナルアダプタが使う環境変数（[`TERM_ENV_VARS`] のうち、設定されているもの。§5-5）。
+    /// バックエンドは端末を持たず、クライアントごとに入っている端末が違うので、クライアントから受け取る
+    pub env: Vec<(String, String)>,
 }
+
+/// ターミナルアダプタが使う環境変数（どの端末の中にいるか、どのペインか、端末の CLI がどこにつなぐか。§5-5）
+pub const TERM_ENV_VARS: &[&str] = &[
+    "TERM_PROGRAM",
+    "WEZTERM_PANE",
+    "WEZTERM_UNIX_SOCKET",
+    "WEZTERM_EXECUTABLE",
+    "TMUX",
+    "TMUX_PANE",
+    "REX_BLOCK",
+    "REX_SERVER",
+    "REX_SESSION",
+    "REX_BIN_DIR",
+];
 
 impl TermInfo {
     /// 大きさ以外を環境変数から埋める。
     pub fn from_env(cols: u16, rows: u16) -> Self {
         let var = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
-        Self { cols, rows, term_program: var("TERM_PROGRAM"), colorterm: var("COLORTERM") }
+        let env = TERM_ENV_VARS.iter().filter_map(|k| Some((k.to_string(), var(k)?))).collect();
+        Self { cols, rows, term_program: var("TERM_PROGRAM"), colorterm: var("COLORTERM"), env }
     }
 }
 

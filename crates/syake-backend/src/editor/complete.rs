@@ -34,6 +34,8 @@ pub enum Source {
     Buffers,
     Commands,
     Codings,
+    /// そのほかの決まった候補（送り先など）。渡した順に並べる
+    Choices,
 }
 
 #[derive(Clone, Debug)]
@@ -137,9 +139,10 @@ pub fn expand_dir(dir_part: &str, default_dir: &Path) -> PathBuf {
 }
 
 impl Comp {
-    /// 候補が決まっているもの（バッファ、コマンド、文字コード）。Buffers は渡した順のまま、ほかは履歴などで並べる
+    /// 候補が決まっているもの（バッファ、コマンド、文字コード、送り先など）。Buffers と Choices は渡した順のまま、
+    /// ほかは履歴などで並べる
     pub fn new(source: Source, mut cands: Vec<Cand>, require_match: bool, hist: &[String]) -> Self {
-        if source != Source::Buffers {
+        if !matches!(source, Source::Buffers | Source::Choices) {
             sort_by_history(&mut cands, hist, |c| c.text.clone());
         }
         Self {
@@ -186,7 +189,8 @@ impl Comp {
             self.cands.iter().enumerate().filter_map(|(i, c)| Some((i, f(q, &c.text)?))).collect()
         };
         let mut shown = filter(literal);
-        let allow_flex = matches!(self.source, Source::Commands | Source::Codings) || self.require_match;
+        let allow_flex =
+            matches!(self.source, Source::Commands | Source::Codings | Source::Choices) || self.require_match;
         if shown.is_empty() && allow_flex && !q.trim().is_empty() {
             shown = filter(flex);
         }

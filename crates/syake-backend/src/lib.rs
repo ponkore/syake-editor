@@ -26,6 +26,7 @@ mod file;
 mod log;
 mod merge;
 mod syntax;
+mod term;
 mod watch;
 
 use std::collections::BTreeMap;
@@ -119,6 +120,8 @@ enum Ev {
     Recheck,
     /// 裏の構文の解析が済んだ
     Syntax,
+    /// ターミナルアダプタの呼び出しが済んだ
+    Term,
     /// 止める前に、未保存の変更を自動保存する
     Shutdown,
 }
@@ -269,6 +272,17 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     ed.highlighter.set_wake(Arc::new(move || {
         let _ = w.send(Ev::Syntax);
     }));
+    // ターミナルアダプタ（端末の CLI は専用のスレッドで呼ぶ）と、送り先のペインの記憶
+    let w = etx.clone();
+    match term::TermJobs::spawn(Arc::new(move || {
+        let _ = w.send(Ev::Term);
+    })) {
+        Ok(t) => ed.term = t,
+        Err(e) => log!("ターミナルアダプタのスレッドを起動できない: {e}"),
+    }
+    if shared.user_dirs {
+        ed.send_targets = editor::Targets::load(syake_protocol::dirs::send_targets_file(), shared.project.clone());
+    }
     // 設定（ユーザー → プロジェクト）。監視を始めてから読む（設定のフォルダも監視する）
     if shared.user_dirs {
         let mut paths = vec![syake_protocol::dirs::config_dir().join("config.toml")];
@@ -321,6 +335,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 }
                 Ev::FsChanged | Ev::Recheck => check(&mut ed),
                 Ev::Syntax => ed.poll_syntax(),
+                Ev::Term => ed.poll_term(),
                 Ev::Shutdown => {
                     let n = ed.autosave_all();
                     if n > 0 {
