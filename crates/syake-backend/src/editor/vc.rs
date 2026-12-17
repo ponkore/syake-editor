@@ -4,25 +4,23 @@
 //! - ファイルを開いたら、裏で HEAD の内容を読む。フォーカスを得たときと、`.git` やファイルのフォルダが
 //!   変わったとき（コミット、checkout など）にも読み直す
 //! - 差分マーカー: HEAD の内容といまの内容の行の差分を、裏で作る。印は Anchor の上に載せるので、
-//!   編集してもずれない。編集が止まって [`MARKS_DELAY`] たったら作り直す
+//!   編集してもずれない。編集が止まって少したったら作り直す（[`super::marks`]）
 //! - 履歴（`C-x v l`）: `*log 名前*` に新しい順に並べる。`RET` で、そのコミットの変更を差分の画面で見せる
 //! - blame（`C-x v g`）: ガターの列に、行ごとのコミット、日付、作者を出す。HEAD の内容の blame を、
 //!   差分マーカーの塊を使っていまの行に合わせる（まだコミットしていない行は「未コミット」）
 
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use syake_buffer::{AnchorId, AnchorSetId, Bias, Buffer, Version};
+use syake_buffer::Buffer;
 use syake_protocol::msg::face;
 use unicode_width::UnicodeWidthStr;
 
 use super::Editor;
 use super::diff::DiffKind;
+use super::marks::{self, MarkLines, MarkSet, Tick};
 use crate::git::{self, Done, Job, MarkKind, ObjectId};
-
-/// 編集が止まってから、差分マーカーを作り直すまでの時間
-pub(super) const MARKS_DELAY: Duration = Duration::from_millis(200);
 
 /// バッファの git の状態
 pub(super) struct GitInfo {
@@ -30,22 +28,12 @@ pub(super) struct GitInfo {
     pub loc: Option<git::Loc>,
     /// HEAD のコミット（まだコミットが無ければ None）
     pub head: Option<ObjectId>,
-    /// HEAD の内容。None なら HEAD に無い（まだ git に入っていない）
-    pub base: Option<Arc<str>>,
     /// HEAD の内容を変えた回数（差分のバッファが古いかの判断に使う）
     pub base_gen: u64,
     /// HEAD の内容を読んでいる
     base_pending: bool,
-    /// 差分マーカー（Anchor は `set` の中）
-    marks: Vec<Mark>,
-    set: Option<AnchorSetId>,
-    /// 差分マーカーを作った版。None なら、まだ作っていない（すぐに作る）
-    marks_at: Option<Version>,
-    /// 差分マーカーを作っている
-    marks_pending: bool,
-    /// 最後に見た版と、それが変わった時刻
-    seen: Version,
-    changed_at: Instant,
+    /// 差分マーカー。基準は HEAD の内容（None なら HEAD に無い。まだ git に入っていない）
+    pub marks: MarkSet,
     /// blame の列を出す
     pub blame_on: bool,
     pub blame: Option<Arc<git::Blame>>,
@@ -53,46 +41,18 @@ pub(super) struct GitInfo {
 }
 
 impl GitInfo {
-    fn new(version: Version, now: Instant) -> Self {
+    fn new(version: syake_buffer::Version, now: Instant) -> Self {
         Self {
             loc: None,
             head: None,
-            base: None,
             base_gen: 0,
             base_pending: false,
-            marks: Vec::new(),
-            set: None,
-            marks_at: None,
-            marks_pending: false,
-            seen: version,
-            changed_at: now,
+            marks: MarkSet::new(version, now),
             blame_on: false,
             blame: None,
             blame_pending: false,
         }
     }
-}
-
-/// 差分マーカーの 1 つ
-struct Mark {
-    kind: MarkKind,
-    /// HEAD での行の範囲
-    old: Range<usize>,
-    /// 範囲の先頭の行の先頭（Bias::Left）と、最後の行の末尾（Bias::Right。改行を打って増えた行も含める）。
-    /// 消しただけなら、どちらも後ろの行の先頭
-    start: AnchorId,
-    end: AnchorId,
-}
-
-/// 描画に使う、差分マーカーの行
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct MarkLines {
-    pub kind: MarkKind,
-    /// 印を付ける行
-    pub lines: Range<usize>,
-    /// いまの内容での行の範囲（消しただけなら空）と、HEAD での行の範囲（blame の行を合わせるのに使う）
-    pub new: Range<usize>,
-    pub old: Range<usize>,
 }
 
 /// 印の文字と色
@@ -159,8 +119,8 @@ impl Editor {
         let Some(f) = &e.file else { return };
         // 上のフォルダに .git があれば、すぐに列を出す（読み終わってから出すと、本文が横にずれるので）
         let in_repo = f.path.parent().is_some_and(|d| d.ancestors().any(|d| d.join(".git").exists()));
-        if let Some(set) = e.git.take().and_then(|g| g.set) {
-            e.buf.remove_anchor_set(set);
+        if let Some(mut g) = e.git.take() {
+            g.marks.release(&mut e.buf);
         }
         if in_repo {
             e.git = Some(GitInfo::new(e.buf.version(), Instant::now()));
@@ -209,7 +169,7 @@ impl Editor {
         if g.head.is_none() {
             return Err("まだコミットが無い".into());
         }
-        g.base.clone().ok_or_else(|| format!("{} は HEAD に無い（まだ git に入っていない）", e.name))
+        g.marks.base.clone().ok_or_else(|| format!("{} は HEAD に無い（まだ git に入っていない）", e.name))
     }
 
     /// HEAD のコミットの短い id
@@ -238,43 +198,16 @@ impl Editor {
     fn git_done(&mut self, d: Done) {
         match d {
             Done::Base { buf, path, result } => self.base_done(buf, &path, result),
-            Done::Marks { buf, base, snap, marks } => {
+            Done::Marks { buf, overlay, base, snap, marks } => {
                 let Some(e) = self.bufs.get_mut(&buf) else { return };
-                let Some(g) = &mut e.git else { return };
-                g.marks_pending = false;
-                // 作っている間に HEAD の内容が変わったら捨てる（すぐに作り直す）
-                if !g.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, &base)) {
-                    g.marks_at = None;
-                    return;
+                let set = if overlay {
+                    e.overlay.as_mut().map(|o| &mut o.marks)
+                } else {
+                    e.git.as_mut().map(|g| &mut g.marks)
+                };
+                if let Some(set) = set {
+                    set.apply(&mut e.buf, &base, snap, marks);
                 }
-                let from = snap.version();
-                let log = e.buf.log();
-                let mut items = Vec::with_capacity(marks.len() * 2);
-                for m in &marks {
-                    let (Some(s), Some(t)) =
-                        (log.transform(m.start, Bias::Left, from), log.transform(m.end, Bias::Right, from))
-                    else {
-                        // 編集ログが残っていない（作り直す）
-                        g.marks_at = None;
-                        return;
-                    };
-                    items.push((s, Bias::Left));
-                    items.push((t.max(s), Bias::Right));
-                }
-                if let Some(set) = g.set.take() {
-                    e.buf.remove_anchor_set(set);
-                }
-                let set = e.buf.add_anchor_set();
-                let ids = e.buf.create_anchors(set, &items);
-                let g = e.git.as_mut().expect("上で確かめた");
-                g.set = Some(set);
-                g.marks = marks
-                    .into_iter()
-                    .zip(ids.chunks(2))
-                    .map(|(m, a)| Mark { kind: m.kind, old: m.old, start: a[0], end: a[1] })
-                    .collect();
-                g.marks_at = Some(from);
-                drop(snap);
             }
             Done::Log { view, buf, result } => match result {
                 Ok(log) => self.show_log(view, buf, log),
@@ -315,7 +248,7 @@ impl Editor {
         match result {
             Ok(Some(base)) => {
                 let head_changed = g.head != base.head;
-                let text_changed = match (&g.base, &base.text) {
+                let text_changed = match (&g.marks.base, &base.text) {
                     (Some(a), Some(b)) => **a != **b,
                     (None, None) => false,
                     _ => true,
@@ -325,9 +258,8 @@ impl Editor {
                 g.loc = Some(base.loc);
                 g.head = base.head;
                 if text_changed || first {
-                    g.base = base.text;
+                    g.marks.set_base(base.text);
                     g.base_gen += 1;
-                    g.marks_at = None;
                 }
                 if head_changed {
                     g.blame = None;
@@ -341,8 +273,8 @@ impl Editor {
             }
             Ok(None) => {
                 // リポジトリの外だった（列を外す）
-                if let Some(set) = e.git.take().and_then(|g| g.set) {
-                    e.buf.remove_anchor_set(set);
+                if let Some(mut g) = e.git.take() {
+                    g.marks.release(&mut e.buf);
                 }
             }
             Err(err) => {
@@ -358,43 +290,46 @@ impl Editor {
     // 差分マーカー
     // -----------------------------------------------------------------------
 
-    /// 差分マーカーを、必要なら作り直す（編集が止まって MARKS_DELAY たったもの）。次に確かめる時刻を返す
+    /// 差分マーカーと重ねる差分を、必要なら作り直す（編集が止まって少したったもの）。次に確かめる時刻を返す
     pub fn git_tick(&mut self, now: Instant) -> Option<Instant> {
+        self.sync_overlay_bases();
         let mut next: Option<Instant> = None;
         let mut jobs = Vec::new();
         for (b, e) in self.bufs.iter_mut() {
-            let Some(g) = &mut e.git else { continue };
-            let v = e.buf.version();
-            if v != g.seen {
-                (g.seen, g.changed_at) = (v, now);
-            }
-            if g.marks_pending || g.marks_at == Some(v) {
-                continue;
-            }
-            let Some(base) = g.base.clone() else {
-                // HEAD に無い（まだ git に入っていない）。印は出さない
-                if let Some(set) = g.set.take() {
-                    e.buf.remove_anchor_set(set);
+            for overlay in [false, true] {
+                let set = if overlay {
+                    e.overlay.as_mut().map(|o| &mut o.marks)
+                } else {
+                    e.git.as_mut().map(|g| &mut g.marks)
+                };
+                let Some(set) = set else { continue };
+                match set.tick(&mut e.buf, now) {
+                    Tick::Idle => {}
+                    Tick::At(due) => next = Some(next.map_or(due, |n| n.min(due))),
+                    Tick::Run(base, snap) => jobs.push(Job::Marks { buf: *b, overlay, base, snap }),
                 }
-                g.marks.clear();
-                g.marks_at = Some(v);
-                continue;
-            };
-            let due = if g.marks_at.is_none() { now } else { g.changed_at + MARKS_DELAY };
-            if now < due {
-                next = Some(next.map_or(due, |n| n.min(due)));
-                continue;
             }
-            g.marks_pending = true;
-            jobs.push(Job::Marks { buf: *b, base, snap: e.buf.snapshot() });
         }
         for job in jobs {
-            let Job::Marks { buf, .. } = &job else { unreachable!() };
-            let b = *buf;
+            let Job::Marks { buf, overlay, base, snap } = job else { unreachable!() };
+            // git のスレッドが無ければ（git を使わないとき）、ここで作る（重ねる差分は git が無くても使う）
+            if !self.git.enabled() {
+                let marks = git::marks(&base, &snap.text());
+                self.git_done(Done::Marks { buf, overlay, base, snap, marks });
+                continue;
+            }
+            let (b, job) = (buf, Job::Marks { buf, overlay, base, snap });
             if self.git.submit(job).is_err()
-                && let Some(g) = self.bufs.get_mut(&b).and_then(|e| e.git.as_mut())
+                && let Some(e) = self.bufs.get_mut(&b)
             {
-                g.marks_pending = false;
+                let set = if overlay {
+                    e.overlay.as_mut().map(|o| &mut o.marks)
+                } else {
+                    e.git.as_mut().map(|g| &mut g.marks)
+                };
+                if let Some(set) = set {
+                    set.submit_failed();
+                }
             }
         }
         next
@@ -403,46 +338,20 @@ impl Editor {
     /// 差分マーカーの行（前から順に）
     pub(super) fn mark_lines(&self, b: u32) -> Vec<MarkLines> {
         let e = &self.bufs[&b];
-        let (Some(g), buf) = (&e.git, &e.buf) else { return Vec::new() };
-        let Some(set) = g.set else { return Vec::new() };
-        let mut out: Vec<MarkLines> = g
-            .marks
-            .iter()
-            .map(|m| {
-                let s = buf.anchor(set, m.start);
-                let t = buf.anchor(set, m.end).max(s);
-                let first = buf.line_of(s);
-                if m.kind == MarkKind::Removed {
-                    // 末尾を消したなら、最後の行に印を付ける
-                    let at_end = s == buf.len_bytes() && first > 0 && buf.line_start(first) == s;
-                    let l = if at_end { first - 1 } else { first };
-                    MarkLines { kind: m.kind, lines: l..l + 1, new: first..first, old: m.old.clone() }
-                } else {
-                    let last = buf.line_of(t).max(first);
-                    MarkLines { kind: m.kind, lines: first..last + 1, new: first..last + 1, old: m.old.clone() }
-                }
-            })
-            .collect();
-        out.sort_by_key(|m| (m.new.start, m.new.end));
-        out
+        e.git.as_ref().map_or_else(Vec::new, |g| g.marks.lines(&e.buf))
     }
 
-    /// 次（`n` が負なら前）の変更へ（`C-x v ]` / `C-x v [`）
+    /// 次（`n` が負なら前）の変更へ（`C-x v ]` / `C-x v [`。差分を重ねていれば、その塊）
     pub(super) fn vc_change_move(&mut self, id: u32, n: i64) -> Result<(), String> {
         let b = self.views[&id].buf;
-        if self.bufs[&b].git.is_none() {
-            return Err(format!("{} は git のリポジトリの中に無い", self.bufs[&b].name));
-        }
-        // 塊の先頭の行（続いている塊は 1 つにする）
-        let mut starts: Vec<usize> = Vec::new();
-        let mut prev_end = None;
-        for m in self.mark_lines(b) {
-            if prev_end != Some(m.lines.start) {
-                starts.push(m.lines.start);
-            }
-            prev_end = Some(m.lines.end);
-        }
-        starts.dedup();
+        // 差分を重ねていれば、その塊を移る
+        let e = &self.bufs[&b];
+        let lines = match (&e.overlay, &e.git) {
+            (Some(o), _) => o.marks.lines(&e.buf),
+            (None, Some(g)) => g.marks.lines(&e.buf),
+            (None, None) => return Err(format!("{} は git のリポジトリの中に無い", e.name)),
+        };
+        let starts = marks::change_starts(&lines);
         let cur = self.cur(id).buf.line_of(self.point(id));
         let mut line = cur;
         for _ in 0..n.unsigned_abs() {

@@ -127,8 +127,9 @@ pub struct Show {
 pub enum Job {
     /// HEAD の内容を読む
     Base { buf: u32, path: PathBuf, coding: Coding },
-    /// 差分マーカーを作る（`base` とスナップショットの行の差分）
-    Marks { buf: u32, base: Arc<str>, snap: Snapshot },
+    /// 差分の塊を作る（`base` とスナップショットの行の差分）。`overlay` なら差分を重ねる表示の分、
+    /// そうでなければ git の差分マーカーの分
+    Marks { buf: u32, overlay: bool, base: Arc<str>, snap: Snapshot },
     /// ファイルの履歴
     Log { view: u32, buf: u32, workdir: PathBuf, rel: String },
     /// あるコミットでのファイルの変更
@@ -154,6 +155,7 @@ pub enum Done {
     /// `snap` は作ったときのスナップショット（いまの版に位置を合わせるまで、編集ログを残すため）
     Marks {
         buf: u32,
+        overlay: bool,
         base: Arc<str>,
         snap: Snapshot,
         marks: Vec<RawMark>,
@@ -300,9 +302,9 @@ fn run(repos: &mut Repos, job: Job) -> Done {
             let result = base(repos, &path, coding);
             Done::Base { buf, path, result }
         }
-        Job::Marks { buf, base, snap } => {
+        Job::Marks { buf, overlay, base, snap } => {
             let marks = marks(&base, &snap.text());
-            Done::Marks { buf, base, snap, marks }
+            Done::Marks { buf, overlay, base, snap, marks }
         }
         Job::Log { view, buf, workdir, rel } => {
             let result = repos.for_workdir(&workdir).and_then(|r| log(r, &rel));

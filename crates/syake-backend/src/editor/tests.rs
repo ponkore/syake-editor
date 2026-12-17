@@ -67,6 +67,11 @@ fn echo_line(e: &mut Editor) -> String {
     s[e.views[&1].text_rows() + 1].clone()
 }
 
+/// 画面の行（スパンをつないだもの。行末の空白は除く）
+fn screen_trim(e: &mut Editor) -> Vec<String> {
+    screen(e).into_iter().map(|s| s.trim_end().to_string()).collect()
+}
+
 /// 画面の行（スパンをつないだもの）
 fn screen(e: &mut Editor) -> Vec<String> {
     let (rows, _) = e.render(1).unwrap();
@@ -2230,4 +2235,123 @@ fn blame_の列は_いまの行に合わせる() {
     assert_eq!(lc(&e).0, 3);
     keys(&mut e, "q C-x v g");
     assert!(!screen(&mut e)[1].contains("Tester"));
+}
+
+// ---------------------------------------------------------------------------
+// 差分をファイルの中に重ねる表示（§5-3 の 2）
+// ---------------------------------------------------------------------------
+
+/// 重ねた差分の背景のスタイル（画面の行ごと。本文の最初のスパンの）
+fn line_styles(e: &mut Editor) -> Vec<u8> {
+    let (rows, _) = e.render(1).unwrap();
+    let h = e.views[&1].text_rows();
+    rows[..h].iter().map(|r| r.iter().map(|s| s.style).find(|s| *s != style::TEXT).unwrap_or(style::TEXT)).collect()
+}
+
+#[test]
+fn 前回見た時点からの差分を重ねる() {
+    let t = Tmp::new("overlay-reviewed");
+    let (mut e, p) = opened(&t, "a.txt", "one\ntwo\nthree\nfour\n");
+    e.resize(1, 40, 10);
+    keys(&mut e, "C-c C-d");
+    assert!(echo(&e).contains("前回見た時点（開いた時点）からの差分を重ねた"), "{}", echo(&e));
+    assert!(echo(&e).contains("いまは変更が無い"), "{}", echo(&e));
+    settle(&mut e);
+    // 印の列が出る（git のリポジトリの外でも）
+    assert_eq!(&screen_trim(&mut e)[..2], ["  one", "  two"]);
+    assert!(mode_line(&mut e).contains("[差分: 前回見た時点]"));
+    e.resize(1, 40, 10);
+    // エージェントが書き換えた（two を変え、four を消し、five を加えた）
+    std::fs::write(&p, "one\nTWO\nthree\nfive\n").unwrap();
+    e.check_files();
+    settle(&mut e);
+    assert_eq!(&screen_trim(&mut e)[..8], ["  one", "- two", "+ TWO", "  three", "- four", "+ five", "", ""]);
+    let st = line_styles(&mut e);
+    assert_eq!(
+        st[..6],
+        [style::TEXT, style::REMOVED_LINE, style::ADDED_LINE, style::TEXT, style::REMOVED_LINE, style::ADDED_LINE]
+    );
+    // ポイントは挟んだ行に入らない（C-n は飛び越す。カーソルは挟んだ行の分だけ下）
+    keys(&mut e, "M-< C-n");
+    assert_eq!(lc(&e).0, 1);
+    assert_eq!(e.render(1).unwrap().1, (2, 2));
+    // 次 / 前の変更は、重ねた差分の塊
+    keys(&mut e, "M-< C-x v ]");
+    assert_eq!(lc(&e).0, 1);
+    keys(&mut e, "C-x v ]");
+    assert_eq!(lc(&e).0, 3);
+    // 編集すると、少したってから作り直す（それまでは Anchor の上の印がついてくる）
+    keys(&mut e, "M-<");
+    typing(&mut e, 1, "zero\n");
+    assert_eq!(&screen_trim(&mut e)[..3], ["  zero", "  one", "- two"]);
+    settle(&mut e);
+    assert_eq!(&screen_trim(&mut e)[..3], ["+ zero", "  one", "- two"]);
+    // 確認済みにすれば、差分は消える
+    keys(&mut e, "C-x C-d r q");
+    settle(&mut e);
+    assert_eq!(&screen_trim(&mut e)[..3], ["  zero", "  one", "  TWO"]);
+    // もう一度 C-c C-d で消す（列も消える）
+    keys(&mut e, "C-c C-d");
+    assert!(echo(&e).contains("差分を重ねるのをやめた"), "{}", echo(&e));
+    assert_eq!(screen_trim(&mut e)[0], "zero");
+    assert!(!mode_line(&mut e).contains("[差分:"));
+}
+
+#[test]
+fn 末尾と折り返しと_head_からの差分を重ねる() {
+    let long = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+    let many: String = (1..=20).map(|i| format!("old{i}\n")).collect();
+    let t = repo("overlay-head", &[("a.txt", "1\n2\n3\n"), ("b.txt", &format!("{long}\nx\n")), ("c.txt", &many)]);
+    // 末尾の行を消した（最後の空の行の前に挟む）
+    let mut e = ed_git(&t, "a.txt", "1\n2\n");
+    assert!(e.diff_overlay_mode(1, false).is_ok());
+    // HEAD に替える（C-u C-c C-d）。モードラインに相手を出す
+    keys(&mut e, "C-u C-c C-d");
+    assert!(echo(&e).contains("HEAD（"), "{}", echo(&e));
+    settle(&mut e);
+    assert_eq!(&screen_trim(&mut e)[..4], ["  1", "  2", "- 3", ""]);
+    assert!(mode_line(&mut e).contains("[差分: HEAD]"));
+    e.resize(1, 40, 10);
+    // もう一度 C-u C-c C-d で消す。git の差分マーカーに戻る
+    keys(&mut e, "C-u C-c C-d");
+    assert_eq!(&screen_trim(&mut e)[..3], ["  1", "- 2", ""], "末尾を消した印は最後の行に付く（手順 4）");
+
+    // 消した長い行は折り返す（印は最初の画面の行だけ）
+    let p = t.path("repo").join("b.txt");
+    std::fs::write(&p, "x\n").unwrap();
+    open(&mut e, &p);
+    e.resize(1, 24, 6);
+    settle(&mut e);
+    keys(&mut e, "C-u C-c C-d");
+    settle(&mut e);
+    let s = screen_trim(&mut e);
+    assert_eq!(&s[..3], ["- 0123456789abcdefghijk\\", "  lmnopqrstuvwxyzABCDEF\\", "  GHIJ"]);
+    assert_eq!(s[3], "  x");
+    assert_eq!(e.render(1).unwrap().1, (2, 3), "カーソルは挟んだ行の下");
+
+    // 挟んだ行が画面より多くても、ポイントの行は画面に入る
+    let p = t.path("repo").join("c.txt");
+    std::fs::write(&p, "new\n").unwrap();
+    open(&mut e, &p);
+    settle(&mut e);
+    keys(&mut e, "C-u C-c C-d");
+    settle(&mut e);
+    keys(&mut e, "M-<");
+    let (_, (_, y)) = e.render(1).unwrap();
+    let s = screen_trim(&mut e);
+    assert_eq!(s[y as usize], "+ new", "{s:?}");
+    // 画面の行で下へスクロールすると、挟んだ行も 1 行ずつ数える
+    keys(&mut e, "M->");
+    assert!(screen_trim(&mut e).iter().any(|l| l == "- old20"));
+}
+
+#[test]
+fn 差分を重ねるのはファイルと_scratch_だけ() {
+    let mut e = ed("x");
+    keys(&mut e, "C-c C-d");
+    assert!(echo(&e).contains("には差分を重ねない"), "{}", echo(&e));
+    let t = Tmp::new("overlay-nogit");
+    let (mut e, _) = opened(&t, "a.txt", "x\n");
+    keys(&mut e, "C-u C-c C-d");
+    assert!(echo(&e).contains("にはファイルが無い") || echo(&e).contains("リポジトリの中に無い"), "{}", echo(&e));
 }

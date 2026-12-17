@@ -124,6 +124,7 @@ commands! {
     VcLogShow = "log-view-diff", "履歴の、ポイントの行のコミットの変更を見せる";
     VcAnnotate = "vc-annotate", "blame（行ごとのコミット、日付、作者）の列を出す / 消す";
     DisplayLineNumbersMode = "display-line-numbers-mode", "このバッファの行番号の列を出す / 消す";
+    DiffOverlayMode = "diff-overlay-mode", "前回見た時点からの差分を、バッファの中に重ねる / やめる（C-u で HEAD から）";
     // その他
     ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
     KeyboardQuit = "keyboard-quit", "やめる（C-g）";
@@ -228,6 +229,7 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-c C-a", Cmd::SendContextToAgent),
     ("C-c C-r", Cmd::SendRegion),
     ("C-c C-t", Cmd::SelectSendTarget),
+    ("C-c C-d", Cmd::DiffOverlayMode),
     ("M-x", Cmd::ExecuteExtendedCommand),
     ("C-g", Cmd::KeyboardQuit),
     ("C-u", Cmd::UniversalArgument),

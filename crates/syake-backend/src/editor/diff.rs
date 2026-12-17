@@ -412,7 +412,7 @@ impl Editor {
 }
 
 /// いつ確認済みにしたか（`開いた時点` / `3 分前`）
-fn reviewed_label(e: &super::BufEntry) -> String {
+pub(super) fn reviewed_label(e: &super::BufEntry) -> String {
     match e.reviewed_at {
         None => "開いた時点".into(),
         Some(ms) => format!("{}に確認済み", crate::autosave::ago(ms)),

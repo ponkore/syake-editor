@@ -66,6 +66,19 @@ fn face_color(f: u8) -> Option<Color> {
     })
 }
 
+/// 差分を重ねる表示の背景の色（`added` なら加えた行、でなければ消した行）。端末が 24 ビットの色を使えなければ
+/// （環境変数 `COLORTERM`）、256 色の近い色にする
+fn diff_bg(added: bool) -> Color {
+    static TC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let tc = *TC.get_or_init(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"));
+    match (tc, added) {
+        (true, true) => Color::Rgb { r: 0x1d, g: 0x3b, b: 0x24 },
+        (true, false) => Color::Rgb { r: 0x4a, g: 0x1f, b: 0x24 },
+        (false, true) => Color::AnsiValue(22),
+        (false, false) => Color::AnsiValue(52),
+    }
+}
+
 fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
     queue!(out, cursor::Hide)?;
     if f.full {
@@ -98,6 +111,9 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
                     SetAttribute(Attribute::Bold)
                 )?,
                 style::FAIL => queue!(out, SetBackgroundColor(Color::DarkRed), SetForegroundColor(Color::White))?,
+                // 差分を重ねる表示。背景を暗い緑と赤にする（24 ビットの色が使えなければ、256 色の近い色）
+                style::ADDED_LINE => queue!(out, SetBackgroundColor(diff_bg(true)))?,
+                style::REMOVED_LINE => queue!(out, SetBackgroundColor(diff_bg(false)))?,
                 _ => {}
             }
             queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;

@@ -17,6 +17,8 @@
 //! - [`server`] … `$EDITOR` として待つクライアント（`syake --wait`。§5-3 の 4）
 //! - [`send`] … 端末のほかのペインへ送る（`@path#L10-20` の文脈送り、リージョンの send。§5-3 の 3、§5-5）
 //! - [`vc`] … git の差分マーカー、ファイルの履歴、blame（§5-7）
+//! - [`marks`] … 基準といまの内容の差分の塊を Anchor に載せたもの（git の差分マーカーと、重ねる差分が使う）
+//! - [`overlay`] … 差分をファイルの中に重ねる表示（§5-3 の 2）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
@@ -27,7 +29,9 @@ mod files;
 mod highlight;
 mod isearch;
 pub mod keymap;
+mod marks;
 mod minibuf;
+mod overlay;
 mod render;
 mod search;
 mod send;
@@ -114,6 +118,8 @@ pub struct BufEntry {
     log: Option<vc::LogBuf>,
     /// 行番号の列を出すか（display-line-numbers-mode。None なら設定に従う）
     line_numbers: Option<bool>,
+    /// 重ねている差分（diff-overlay-mode）
+    overlay: Option<overlay::Overlay>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -313,6 +319,7 @@ impl Editor {
             git: None,
             log: None,
             line_numbers: None,
+            overlay: None,
         };
         self.bufs.insert(id, e);
         id

@@ -12,6 +12,7 @@ use syake_protocol::msg::{Frame, Row, Span, face, style};
 use unicode_width::UnicodeWidthChar;
 
 use super::Editor;
+use super::overlay::Virt;
 use super::vc::{self, BLAME_WIDTH};
 use crate::git::MarkKind;
 
@@ -155,6 +156,67 @@ fn digits(mut n: usize) -> usize {
     d
 }
 
+/// 1 つの行の表示。差分を重ねていれば、前に挟む行（消した行）と、後ろに挟む行（最後の行の後ろを消したとき）も含む。
+/// 挟んだ行はバッファのテキストではないので、ポイントは入らない
+struct Disp {
+    pre: Vec<Layout>,
+    main: Layout,
+    post: Vec<Layout>,
+}
+
+/// 画面の行が、行のどこか
+enum RowOf<'a> {
+    /// 挟んだ行（その行の中の画面の行）
+    Virt(&'a Layout, usize),
+    /// 行そのもの（その中の画面の行）
+    Main(usize),
+}
+
+impl Disp {
+    /// 行 `line`（中身は `text`）の表示。`virt` は重ねる差分
+    fn new(text: &str, line: usize, last: bool, cols: usize, m: Metrics, virt: Option<&Virt>) -> Self {
+        let lay = |t: &String| Layout::new(t, cols, m);
+        let pre = virt.and_then(|v| v.before.get(&line)).map_or_else(Vec::new, |ls| ls.iter().map(lay).collect());
+        let post = virt.filter(|_| last).map_or_else(Vec::new, |v| v.after_last.iter().map(lay).collect());
+        Self { pre, main: Layout::new(text, cols, m), post }
+    }
+
+    fn pre_rows(&self) -> usize {
+        self.pre.iter().map(|l| l.rows.len()).sum()
+    }
+
+    fn rows(&self) -> usize {
+        self.pre_rows() + self.main.rows.len() + self.post.iter().map(|l| l.rows.len()).sum::<usize>()
+    }
+
+    /// 行の中のバイトのオフセットの、(画面の行, 桁)
+    fn pos_of(&self, byte: usize) -> (usize, usize) {
+        let (r, c) = self.main.pos_of(byte);
+        (self.pre_rows() + r, c)
+    }
+
+    /// 画面の行 `row` の、桁 `col` にある文字のバイトのオフセット（挟んだ行なら、行の先頭か末尾）
+    fn byte_at(&self, row: usize, col: usize, line_len: usize) -> usize {
+        let p = self.pre_rows();
+        match row.checked_sub(p) {
+            None => 0,
+            Some(r) if r < self.main.rows.len() => self.main.byte_at(r, col, line_len),
+            Some(_) => line_len,
+        }
+    }
+
+    /// 画面の行の並び
+    fn row_list(&self) -> Vec<RowOf<'_>> {
+        fn virt(ls: &[Layout]) -> impl Iterator<Item = RowOf<'_>> {
+            ls.iter().flat_map(|l| (0..l.rows.len()).map(move |r| RowOf::Virt(l, r)))
+        }
+        let mut out: Vec<RowOf<'_>> = virt(&self.pre).collect();
+        out.extend((0..self.main.rows.len()).map(RowOf::Main));
+        out.extend(virt(&self.post));
+        out
+    }
+}
+
 /// 行の中の表示上の桁（C-n / C-p の goal に使う。折り返しは考えない）
 pub fn display_col(line: &str, byte: usize, m: Metrics) -> usize {
     width_of(&line[..byte], m)
@@ -248,17 +310,22 @@ impl Editor {
         let g = Gutter {
             blame: git.is_some_and(|g| g.blame_on),
             numbers: numbers.then(|| digits(e.buf.line_count()).max(2)),
-            mark: git.is_some() && s.gutter_git,
+            // 差分を重ねていれば、その印を出す
+            mark: (git.is_some() && s.gutter_git) || e.overlay.is_some(),
         };
         if (v.term.cols as usize) < g.width() + MIN_TEXT_COLS { Gutter::default() } else { g }
     }
 
-    fn layout(&self, id: u32, line: usize) -> Layout {
-        Layout::new(&self.cur(id).buf.line(line), self.cols(id), self.metrics(id))
+    fn layout(&self, id: u32, line: usize) -> Disp {
+        let v = &self.views[&id];
+        let b = &self.bufs[&v.buf].buf;
+        let virt = self.virt(v.buf);
+        let last = line + 1 == b.line_count();
+        Disp::new(&b.line(line), line, last, self.cols(id), self.metrics(id), virt.as_deref())
     }
 
     fn rows_of(&self, id: u32, line: usize) -> usize {
-        self.layout(id, line).rows.len()
+        self.layout(id, line).rows()
     }
 
     /// オフセットの (論理行, 画面の行, 桁)
@@ -398,9 +465,8 @@ impl Editor {
         };
         if let Some(t) = target {
             let b = &self.cur(id).buf;
-            let text = b.line(t.line);
-            let off = b.line_start(t.line)
-                + Layout::new(&text, self.cols(id), self.metrics(id)).byte_at(t.row, col, text.len());
+            let len = b.line_end(t.line) - b.line_start(t.line);
+            let off = b.line_start(t.line) + self.layout(id, t.line).byte_at(t.row, col, len);
             self.set_point(id, off);
         }
         Ok(())
@@ -451,9 +517,11 @@ impl Editor {
         let gut = self.gutter(id);
         let gw = gut.width();
         let shown = v.top.line..(v.top.line + h).min(b.line_count());
+        // 差分を重ねていれば、印はその差分のもの（git の差分マーカーは出さない）
+        let virt = self.virt(v.buf);
         let marks = if gut.mark || gut.blame { self.mark_lines(v.buf) } else { Vec::new() };
         let mut mark_at: Vec<Option<MarkKind>> = vec![None; shown.len()];
-        if gut.mark {
+        if gut.mark && virt.is_none() {
             for m in &marks {
                 for l in m.lines.start.max(shown.start)..m.lines.end.min(shown.end) {
                     let slot = &mut mark_at[l - shown.start];
@@ -484,7 +552,11 @@ impl Editor {
             }
             let text = b.line(line);
             let start = b.line_start(line);
-            let lay = Layout::new(&text, cols, mt);
+            let disp = Disp::new(&text, line, line + 1 == total, cols, mt, virt.as_deref());
+            let lay = &disp.main;
+            let added = virt.as_ref().is_some_and(|v| v.is_added(line));
+            // 加えた行は、背景に色を付ける（スタイルの番号を変える）
+            let plain = if added { style::ADDED_LINE } else { style::TEXT };
             let lazy_hits: Vec<std::ops::Range<usize>> =
                 lazy.as_ref().map(|pat| pat.find_all_in(&text).collect()).unwrap_or_default();
             // 差分と履歴のバッファは、行ごとに色を付ける
@@ -496,7 +568,7 @@ impl Editor {
                 .and_then(|fs| fs.get(line).copied())
                 .unwrap_or(face::NONE);
             if point_line == line {
-                let (r, c) = lay.pos_of(p - start);
+                let (r, c) = disp.pos_of(p - start);
                 if r >= row {
                     cursor = ((gw + c.min(cols - 1)) as u16, (out.len() + r - row) as u16);
                 }
@@ -512,11 +584,22 @@ impl Editor {
                     _ => (" ".repeat(BLAME_WIDTH), face::NONE),
                 }
             });
-            let mark = mark_at.get(line - shown.start).copied().flatten();
-            for (r, range) in lay.rows.iter().enumerate().skip(row) {
+            let mark = match &virt {
+                Some(_) => added.then_some(MarkKind::Added),
+                None => mark_at.get(line - shown.start).copied().flatten(),
+            };
+            for ro in disp.row_list().into_iter().skip(row) {
                 if out.len() >= h {
                     break;
                 }
+                let r = match ro {
+                    RowOf::Main(r) => r,
+                    RowOf::Virt(vl, vr) => {
+                        out.push(virt_row(vl, vr, gut, cols, mt));
+                        continue;
+                    }
+                };
+                let range = &lay.rows[r];
                 let mut spans: Vec<Span> = Vec::new();
                 if gw > 0 {
                     // 折り返した 2 行目からは空ける
@@ -553,7 +636,7 @@ impl Editor {
                     } else if c.dim {
                         style::DIM
                     } else {
-                        style::TEXT
+                        plain
                     };
                     let f = match face_at(off) {
                         _ if c.dim => face::NONE,
@@ -562,10 +645,13 @@ impl Editor {
                     };
                     push(&c.text, st, f);
                 }
+                let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
                 if r + 1 < lay.rows.len() {
-                    let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
-                    push(&" ".repeat(cols - 1 - w.min(cols - 1)), style::TEXT, face::NONE);
+                    push(&" ".repeat(cols - 1 - w.min(cols - 1)), plain, face::NONE);
                     push("\\", style::DIM, face::NONE);
+                } else if added {
+                    // 色を行の右端まで伸ばす
+                    push(&" ".repeat(cols.saturating_sub(w)), plain, face::NONE);
                 }
                 out.push(spans);
             }
@@ -594,6 +680,7 @@ impl Editor {
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
         let (line, col) = self.line_col(id, p);
         let lang = e.lang.map(|l| format!("  ({})", l.label)).unwrap_or_default();
+        let lang = lang + self.overlay_label(e.id).unwrap_or("");
         let mode = format!(
             "-:{state}-  {}{flags}   {}  L{} C{}{lang}{format} ",
             e.name,
@@ -672,6 +759,33 @@ impl Editor {
     pub(super) fn top(&self, id: u32) -> Top {
         self.views[&id].top
     }
+}
+
+/// 挟んだ行（消した行）の画面の行 `r`。ガターは印の列に `-` だけを出し、背景に色を付ける
+fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, _mt: Metrics) -> Row {
+    let mut spans: Vec<Span> = Vec::new();
+    let blank = gut.width() - if gut.mark { 2 } else { 0 };
+    if blank > 0 {
+        spans.push(Span::new(" ".repeat(blank), style::TEXT));
+    }
+    if gut.mark {
+        let g = if r == 0 { "- " } else { "  " };
+        spans.push(Span { text: g.into(), style: style::TEXT, face: face::DIFF_REMOVED });
+    }
+    let range = &lay.rows[r];
+    let mut text = String::new();
+    for c in &lay.cells[range.clone()] {
+        text.push_str(&c.text);
+    }
+    let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
+    spans.push(Span { text, style: style::REMOVED_LINE, face: face::DIFF_REMOVED });
+    if r + 1 < lay.rows.len() {
+        spans.push(Span { text: " ".repeat(cols - 1 - w.min(cols - 1)), style: style::REMOVED_LINE, face: face::NONE });
+        spans.push(Span::new("\\", style::DIM));
+    } else {
+        spans.push(Span { text: " ".repeat(cols.saturating_sub(w)), style: style::REMOVED_LINE, face: face::NONE });
+    }
+    spans
 }
 
 /// completion の候補の行。候補の右に説明を薄く出す（名前の幅をそろえる）

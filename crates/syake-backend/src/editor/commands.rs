@@ -545,6 +545,7 @@ impl Editor {
             VcPrintLog => self.vc_print_log(id)?,
             VcLogShow => self.vc_log_show(id)?,
             VcAnnotate => self.vc_annotate(id)?,
+            DiffOverlayMode => self.diff_overlay_mode(id, arg.is_some_and(|a| a.universal > 0))?,
             DisplayLineNumbersMode => {
                 let e = self.cur(id);
                 if e.file.is_none() && e.name != super::SCRATCH {

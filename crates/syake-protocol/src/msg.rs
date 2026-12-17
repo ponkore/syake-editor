@@ -149,6 +149,10 @@ pub mod style {
     pub const SELECTED_MATCH: u8 = 10;
     /// インクリメンタルサーチの、見つからない部分
     pub const FAIL: u8 = 11;
+    /// 差分を重ねる表示の、加えた行（背景に色を付ける。§5-3 の 2）
+    pub const ADDED_LINE: u8 = 12;
+    /// 差分を重ねる表示の、挟んだ消した行
+    pub const REMOVED_LINE: u8 = 13;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
