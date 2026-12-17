@@ -21,10 +21,13 @@
 //! - [`overlay`] … 差分をファイルの中に重ねる表示（§5-3 の 2）
 //! - [`filer`] … ファイラー（yazi）で選んだファイルを開く（§5-8）
 //! - [`lsp`] … LSP をバッファにつなぐ（起動、同期、診断。§10-3 の 7）
+//! - [`capf`] … ポイントの所の補完（LSP の補完を小窓に出す。§10-3 の 7-2）
+//! - [`snippet`] … スニペットを読み、欄を TAB で順に移る
 //! - [`trust`] … プロジェクトの設定を信頼する（§5-10）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
+mod capf;
 mod commands;
 pub(crate) mod complete;
 mod diff;
@@ -41,6 +44,7 @@ mod render;
 mod search;
 mod send;
 mod server;
+mod snippet;
 #[cfg(test)]
 mod tests;
 mod trust;
@@ -196,6 +200,16 @@ pub struct View {
     wait: Vec<server::WaitFile>,
     /// クライアントにファイラーを頼んで、終わるのを待っている
     filer_pending: bool,
+    /// 補完の小窓
+    popup: Option<capf::Popup>,
+    /// 返事を待っている補完の頼み
+    comp_req: Option<capf::Request>,
+    /// 入れた候補の、ほかの所の編集の問い合わせ
+    comp_resolve: Option<capf::Resolve>,
+    /// 補完を頼む時刻（自動で出すとき）
+    comp_at: Option<(std::time::Instant, capf::Trigger)>,
+    /// スニペットの欄を移っている
+    snippet: Option<snippet::Session>,
 }
 
 impl View {
@@ -478,6 +492,11 @@ impl Editor {
             settings,
             wait: Vec::new(),
             filer_pending: false,
+            popup: None,
+            comp_req: None,
+            comp_resolve: None,
+            comp_at: None,
+            snippet: None,
         };
         self.tick += 1;
         self.bufs.get_mut(&b).expect("ある").shown_at = self.tick;
@@ -866,6 +885,14 @@ impl Editor {
             self.mini_key(id, ev);
             return;
         }
+        // 補完の小窓のキー、スニペットの欄を移るキー（打ちかけのキーが無いとき）
+        if v.keys.is_empty()
+            && v.arg.is_none()
+            && (self.capf_key(id, ev) || self.snippet_key(id, ev.key, ev.ctrl, ev.alt))
+        {
+            return;
+        }
+        let v = self.views.get_mut(&id).expect("上で確かめた");
         if v.isearch.is_some() && self.isearch_key(id, ev) {
             return;
         }
@@ -950,7 +977,10 @@ impl Editor {
         let b = v.buf;
         let version = self.bufs[&b].buf.version();
         self.before_command(id, cmd);
-        if let Err(msg) = self.exec(id, cmd, arg, ch) {
+        // スニペットの欄の既定の文字を、打った文字で置き換える
+        if !self.snippet_before(id, cmd)
+            && let Err(msg) = self.exec(id, cmd, arg, ch)
+        {
             self.echo(id, msg);
         }
         let Some(v) = self.views.get_mut(&id) else { return };
@@ -970,6 +1000,9 @@ impl Editor {
         {
             e.mark_active = false;
         }
+        let changed = self.bufs.get(&b).is_some_and(|e| e.buf.version() != version);
+        self.snippet_after(id);
+        self.capf_after_command(id, cmd, ch, changed);
         // ポイントの所に診断があれば、エコー領域に出す
         self.echo_diagnostic_at_point(id);
     }
@@ -996,6 +1029,13 @@ impl Editor {
     /// C-g: 打ちかけのキー、数引数、ミニバッファ、リージョンをやめる
     pub fn keyboard_quit(&mut self, id: u32) {
         let Some(v) = self.views.get_mut(&id) else { return };
+        // 補完の小窓を出していれば、閉じるだけ（クライアントは C-g を優先の経路で送る）
+        if v.popup.is_some() && v.keys.is_empty() && v.mini.is_none() {
+            self.capf_close(id);
+            self.echo(id, "Quit（補完）");
+            return;
+        }
+        let Some(v) = self.views.get_mut(&id) else { return };
         v.keys.clear();
         v.arg = None;
         v.meta = false;
@@ -1004,6 +1044,8 @@ impl Editor {
         v.isearch = None;
         v.last_cmd = Some(Cmd::KeyboardQuit);
         let had_mini = v.mini.take().is_some();
+        self.capf_close(id);
+        self.snippet_end(id);
         self.cur_mut(id).mark_active = false;
         self.echo(id, if had_mini { "Quit（ミニバッファ）" } else { "Quit" });
     }

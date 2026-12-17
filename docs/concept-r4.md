@@ -361,6 +361,7 @@
   - 端末のほかのペインへ送る（Phase 2 の手順 3）: C-c C-a（send-context-to-agent）、C-c C-r（send-region）、C-c C-t（select-send-target）。emacs のメジャーモードのキーの慣習（C-c C-文字）に合わせた。C-c と 1 文字は利用者のために空けておく
   - 差分（Phase 2 の手順 1）: C-x C-d（diff-since-reviewed）。差分のバッファの中では n、p、RET、r、g、q、SPC、DEL（§5-3 の 2 の「作った内容」）
   - LSP（Phase 2 の手順 7-1）: M-g n / M-g p（flymake-goto-next-error / flymake-goto-prev-error。次 / 前の診断へ。emacs の next-error の位置）。M-x lsp-restart（起動し直す）、M-x trust-project / untrust-project（プロジェクトの設定を信頼する / やめる。§5-10）
+  - 補完（Phase 2 の手順 7-2）: M-TAB / C-M-i（completion-at-point。emacs と同じ）。小窓を出している間は C-n / C-p と上下の矢印で選び、TAB / RET で入れ、C-g で閉じる（corfu と同じ）。スニペットの欄を移っている間は TAB / S-TAB で次 / 前の欄へ（yasnippet と同じ）。S-TAB はプロトコルに `<backtab>` として加えた
   - ファイラー（Phase 2 の手順 6）: C-x d（filer。yazi で選んだファイルを開く。C-u C-x d ならプロジェクトのルートから。§5-8）。emacs の C-x d（dired）の代わり
   - 差分を重ねる（Phase 2 の手順 5）: C-c C-d（diff-overlay-mode。C-u C-c C-d で HEAD と比べる。§5-3 の 2 の「重ねる表示」）。差分のバッファ（C-x C-d）と同じ D を使い、C-c C-文字の慣習に合わせた
   - git（Phase 2 の手順 4。emacs の vc と diff-hl のキー）: C-x v =（vc-diff）、C-x v ] / C-x v [（diff-hl-next-hunk / diff-hl-previous-hunk）、C-x v l（vc-print-log）、C-x v g（vc-annotate）。履歴のバッファの中では n、p、RET（d、=）、g、q、SPC、DEL（§5-7 の「作った内容」）
@@ -993,7 +994,7 @@ Steel は Phase 3 だが、§4-3 の「編集スレッド ＝ Steel のワーカ
 6. **yazi 連携**（§5-8）。**済み**（2026-12-17）。同じ端末で yazi に切り替え（C-x d）、選んだファイルを開く。細部は §5-8 の「作った内容」
 7. **信頼モデルと LSP**。プロジェクトの設定に LSP のコマンドを書けるようにする前に、§5-10 の信頼モデルを作る。LSP は大きいので、この中でさらに手順を分ける（起動と同期、診断、補完、定義へ移動など）。診断の印は手順 4 のガターに載せる。2026-12-17 に 3 つに分けた（利用者が決めた）
    1. **信頼モデル、LSP の起動と同期、診断**。**済み**（2026-12-17）。細部は §5-10 の「作った内容」と、下の「LSP（7-1 で作った内容）」
-   2. **補完**
+   2. **補完**。**済み**（2026-12-17）。細部は下の「補完（7-2 で作った内容）」
    3. **定義へ移動、hover、参照**
 
    LSP（7-1 で作った内容）。サーバーの起動の仕方は利用者が決めた（【決定】）。細部は【案】
@@ -1004,6 +1005,15 @@ Steel は Phase 3 だが、§4-3 の「編集スレッド ＝ Steel のワーカ
    - 診断: 届いた診断を、その版のスナップショット（最近の 32 版を覚えておく）で位置にし、編集ログでいまの版に合わせて Anchor に載せる（git の差分マーカーと同じ）。ガターに 1 桁の列（E / W / I / H。行の中でいちばん重いもの）を足し、範囲に下線を引く（色はエラー赤、警告黄、情報水色。ヒントは引かない）。ポイントの行に診断があれば、コマンドの後でエコー領域に出す。モードラインにサーバーの名前と、エラーと警告の数、起動中や進み具合（`$/progress`）を出す。プロトコルに face と style を加え、版を 11 にした
    - 計測（1 万行の Rust ファイル。rust-analyzer の代わりに ruff server をつないで同期だけを動かした）: キー入力の中央値は、LSP なしで 1.90 ms、つないで 2.26 ms（ゆらぎの中）
    - まだ: 診断の一覧（flymake-show-buffer-diagnostics）、pull 型の診断（textDocument/diagnostic）、サーバーごとの初期化の設定（initializationOptions）、ファイルの監視の通知（workspace/didChangeWatchedFiles）
+
+   補完（7-2 で作った内容）。出し方、きっかけ、スニペットの扱いは利用者が決めた（【決定】）。細部は【案】
+   - **【決定】** 候補は**ポイントの下に小窓**で出す（corfu や VS Code と同じ。下に余地が無ければ上）。プロトコルは変えずに、バックエンドが画面の行に重ねて描く（幅の広い文字が小窓の境目にかかれば空白にする）。候補の文字を、打っている単語の始まりにそろえる。ラベル（引数などの labelDetails.detail は薄く）、右に説明（labelDetails.description か detail）と種類（`fn`、`meth`、`st` など）。候補が多ければ右端にスクロールの印。行の数は `completion.max_rows`（既定 10）まで
+   - **【決定】** **自動で出す**（corfu-auto と同じ）。サーバーが決めた文字（rust-analyzer なら `.` `:` `'` `(`）を打ったらすぐに、単語を `completion.auto_prefix`（既定 2）文字打って `completion.auto_delay_ms`（既定 150）ミリ秒止まったら頼む。`completion.auto = false` なら M-TAB / C-M-i で出すだけ。M-TAB で候補が 1 つなら、小窓を出さずにそのまま入れる（emacs と同じ）
+   - **【決定】** スニペット（`push(${1:value})$0`）は、**欄を TAB で順に移る**（yasnippet と同じ）。欄に移ると既定の文字に色を付け、そのまま打つ（C-d を押す）と既定の文字を置き換える（消す）。最後の欄から TAB で `$0` へ移って終わる。ポイントがスニペットの外へ出るか C-g で終わる。同じ番号の欄（ミラー）は最初のものだけを欄にし、変数（`$TM_FILENAME` など）は既定の文字か空にする
+   - 絞り込み: 打ち続けると手元で絞り込む（文字がその順に現れるもの。最初の文字は候補の先頭と同じ。大文字と小文字は区別しない）。並びは、先頭が一致するもの、サーバーの sortText の順。サーバーが「まだ途中」（isIncomplete）と言えば、打つたびに頼み直す。単語の外へ出るか、関係の無いコマンドで閉じる
+   - 入れるもの: textEdit（InsertReplaceEdit なら insert の範囲。無ければ insertText かラベル）。範囲は、頼んだときの版から編集ログでいまの版に合わせ、その後に打った文字も置き換える。ほかの所の編集（additionalTextEdits）も当てる。入れるときに completionItem/resolve で問い合わせ、返事が届いたら当てる（rust-analyzer の自動 import は、問い合わせて初めて use を返す。resolveSupport に documentation も並べないと、rust-analyzer は resolveProvider を false にする）。入れた候補とほかの所の編集は、1 回の undo で戻る
+   - 計測（1 万行の Rust ファイル。rust-analyzer を自動で起動した状態と、LSP なし）: キー入力の中央値は、LSP なしで 1.65 ms、rust-analyzer を動かして 0.44 ms（裏でサーバーが動いていると CPU の速さが上がったままになるためと思われる。遅くはならない）。rust-analyzer があるときは、打った後に診断などで 4 ms ほど後に描き直しがある
+   - まだ: 候補の説明（documentation）を見せる窓、コミットの文字（commitCharacters）、補完の後のコマンド（引数のヒントなど）、ミラーの欄
 
 Phase 2 の完了条件（案）: 「**エージェントが変えたところを差分で確かめ、直した範囲を `@path#L…` でエージェントに送り返す**」が日常的にできること。あわせて、LSP の診断と git の差分マーカーを載せた状態で、§7-1 の目標を macOS と Windows で満たすこと。
 
@@ -1148,3 +1158,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 19） | 2026-12-17 | Phase 2 の手順 5（差分をファイルの中に重ねる表示）を終えた。比べる相手（前回見た時点と HEAD を切り替える）と、出し方（コマンドで出す / 消す）を決めた。§5-2、§5-3、§10-3 を更新 |
 | r4（追記 20） | 2026-12-17 | Phase 2 の手順 6（yazi 連携）を終えた。yazi を同じ端末で切り替えて出すことを決めた。§5-2、§5-8、§10-3 を更新 |
 | r4（追記 21） | 2026-12-17 | Phase 2 の手順 7 を 3 つに分け、7-1（信頼モデル、LSP の起動と同期、診断）を終えた。信頼の単位（設定の内容ごと）、尋ね方（外して知らせる）、サーバーの起動（既定を持ち、自動で）を決めた。§4-6、§4-7、§5-2、§5-10、§10-3 を更新 |
+| r4（追記 22） | 2026-12-17 | Phase 2 の手順 7-2（補完）を終えた。候補の出し方（ポイントの下に小窓）、きっかけ（自動で出す）、スニペット（TAB で欄を順に移る）を決めた。プロトコルの版を 12 にした（小窓の style と S-TAB）。§5-2、§10-3 を更新 |

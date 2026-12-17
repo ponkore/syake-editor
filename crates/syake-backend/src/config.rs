@@ -188,6 +188,12 @@ settings! {
         "幅が曖昧な文字（○、※、①、ギリシャ文字など）の幅。端末の設定に合わせる";
     completion_rows: usize = crate::editor::complete::MAX_ROWS, "completion.max_rows", View, Check::Range(1, 50),
         "completion の候補を並べる行の数の上限（端末の高さの 1/4 までに収める）";
+    completion_auto: bool = true, "completion.auto", Global, Check::Any,
+        "LSP の補完の候補を自動で出す（サーバーが決めた文字の後と、単語を打って止まったとき）。false なら M-TAB / C-M-i で出す";
+    completion_auto_delay_ms: u64 = 150, "completion.auto_delay_ms", Global, Check::Range(0, 5000),
+        "単語を打ってから、補完の候補を自動で頼むまでのミリ秒";
+    completion_auto_prefix: usize = 2, "completion.auto_prefix", Global, Check::Range(1, 20),
+        "補完の候補を自動で出す、単語の文字の数";
     case_fold: String = "smart".into(), "search.case_fold", Global, Check::OneOf(&["smart", "ignore", "respect"]),
         "インクリメンタルサーチで大文字と小文字を区別するか。smart は、大文字を打ったときだけ区別する";
     charset: String = String::new(), "files.charset", Global, Check::Coding { allow_empty: true },

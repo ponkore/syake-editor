@@ -62,15 +62,28 @@ pub(super) struct Server {
     next_id: i64,
     init_id: i64,
     /// 位置を UTF-8 で数える（false なら UTF-16）
-    utf8: bool,
+    pub(super) utf8: bool,
     sync: Sync,
     /// 保存を知らせる（didSave）
     save: bool,
+    /// 補完を受け付ける（区切りの文字。受け付けなければ None）
+    completion: Option<Vec<String>>,
+    /// 補完の候補の問い合わせ（completionItem/resolve）を受け付ける
+    completion_resolve: bool,
     progress: BTreeMap<String, Progress>,
 }
 
 impl Server {
-    fn request(&mut self, method: &str, params: Value) -> i64 {
+    /// 準備ができていて補完を受け付けていれば、補完を頼む区切りの文字
+    pub(super) fn completion_triggers(&self) -> Option<&[String]> {
+        (self.state == State::Ready).then_some(self.completion.as_deref()).flatten()
+    }
+
+    pub(super) fn completion_resolve(&self) -> bool {
+        self.state == State::Ready && self.completion_resolve
+    }
+
+    pub(super) fn request(&mut self, method: &str, params: Value) -> i64 {
         let id = self.next_id;
         self.next_id += 1;
         if let Some(c) = &self.conn {
@@ -79,7 +92,7 @@ impl Server {
         id
     }
 
-    fn notify(&self, method: &str, params: Value) {
+    pub(super) fn notify(&self, method: &str, params: Value) {
         if let Some(c) = &self.conn {
             c.notify(method, params);
         }
@@ -89,10 +102,10 @@ impl Server {
 /// バッファの、LSP の文書としての状態
 pub(super) struct LspDoc {
     pub key: ServerKey,
-    uri: String,
+    pub(super) uri: String,
     version: i32,
     /// サーバーに送った内容（まだ開いていなければ None）
-    sent: Option<Snapshot>,
+    pub(super) sent: Option<Snapshot>,
     /// 送った版（診断の位置を合わせるのに使う）
     history: VecDeque<(i32, Snapshot)>,
     diags: Vec<Diag>,
@@ -143,7 +156,7 @@ pub(super) fn severity_glyph(sev: u8) -> (&'static str, u8) {
 }
 
 /// LSP の位置（行と、行の中の桁）
-fn position(snap: &Snapshot, off: usize, utf8: bool) -> Value {
+pub(super) fn position(snap: &Snapshot, off: usize, utf8: bool) -> Value {
     let line = snap.line_of(off);
     let ls = snap.line_start(line);
     let ch = if utf8 { off - ls } else { snap.to_utf16(off) - snap.to_utf16(ls) };
@@ -151,7 +164,7 @@ fn position(snap: &Snapshot, off: usize, utf8: bool) -> Value {
 }
 
 /// LSP の位置からバイトのオフセットへ（行の外は行末に、文字の途中は前の境界に寄せる）
-fn offset(snap: &Snapshot, pos: &Value, utf8: bool) -> Option<usize> {
+pub(super) fn offset(snap: &Snapshot, pos: &Value, utf8: bool) -> Option<usize> {
     let line = pos.get("line")?.as_u64()? as usize;
     let ch = pos.get("character")?.as_u64()? as usize;
     if line >= snap.line_count() {
@@ -178,7 +191,20 @@ fn initialize_params(root: &Path) -> Value {
             "general": { "positionEncodings": ["utf-8", "utf-16"] },
             "textDocument": {
                 "synchronization": { "didSave": true, "dynamicRegistration": false },
-                "publishDiagnostics": { "versionSupport": true, "relatedInformation": false }
+                "publishDiagnostics": { "versionSupport": true, "relatedInformation": false },
+                "completion": {
+                    "completionItem": {
+                        "snippetSupport": true,
+                        "insertReplaceSupport": true,
+                        "labelDetailsSupport": true,
+                        "deprecatedSupport": true,
+                        // 説明（documentation）は使わないので、問い合わせたときだけ返してもらう（返事が小さくなる）。
+                        // rust-analyzer は、additionalTextEdits だけでは resolveProvider を true にしない
+                        "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] }
+                    },
+                    "contextSupport": true,
+                    "completionList": { "itemDefaults": ["editRange", "insertTextFormat"] }
+                }
             },
             "window": { "workDoneProgress": true, "showMessage": {} },
             "workspace": { "workspaceFolders": true, "configuration": true }
@@ -272,6 +298,8 @@ impl Editor {
                     utf8: false,
                     sync: Sync::Full,
                     save: false,
+                    completion: None,
+                    completion_resolve: false,
                     progress: BTreeMap::new(),
                 };
                 s.init_id = s.request("initialize", initialize_params(&key.root));
@@ -529,6 +557,9 @@ impl Editor {
     }
 
     fn lsp_response(&mut self, key: &ServerKey, id: i64, result: Result<Value, String>) {
+        if self.capf_response(key, id, &result) {
+            return;
+        }
         let s = self.servers.get_mut(key).expect("呼んだ側で確かめた");
         if id != s.init_id {
             return;
@@ -558,6 +589,12 @@ impl Editor {
             None => Sync::Full,
         };
         s.save = sync.and_then(|o| o.get("save")).is_some_and(|v| v.as_bool() != Some(false));
+        s.completion_resolve =
+            caps.get("completionProvider").and_then(|c| c.get("resolveProvider")) == Some(&json!(true));
+        s.completion = caps.get("completionProvider").filter(|v| !v.is_null()).map(|c| {
+            let ts = c.get("triggerCharacters").and_then(Value::as_array);
+            ts.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+        });
         s.state = State::Ready;
         s.notify("initialized", json!({}));
         log!(

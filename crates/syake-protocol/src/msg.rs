@@ -22,6 +22,8 @@ pub enum Key {
     Esc,
     /// 前方削除のキー（Delete）
     Delete,
+    /// Shift ＋ TAB（S-TAB。emacs の表記は `<backtab>`）
+    BackTab,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -163,6 +165,14 @@ pub mod style {
     pub const UNDERLINE_ERROR: u8 = 14;
     pub const UNDERLINE_WARNING: u8 = 15;
     pub const UNDERLINE_INFO: u8 = 16;
+    /// 補完の小窓（背景に色を付ける）。選んでいる候補、右の説明、一致した文字
+    pub const POPUP: u8 = 17;
+    pub const POPUP_SELECTED: u8 = 18;
+    pub const POPUP_ANNOT: u8 = 19;
+    pub const POPUP_MATCH: u8 = 20;
+    pub const POPUP_SELECTED_MATCH: u8 = 21;
+    /// スニペットの、いまの欄
+    pub const SNIPPET_FIELD: u8 = 22;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。

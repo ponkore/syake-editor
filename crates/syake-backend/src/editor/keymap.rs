@@ -130,6 +130,10 @@ commands! {
     LspRestart = "lsp-restart", "このバッファの LSP のサーバーを起動し直す（つないでいなければ、つなぐ）";
     TrustProject = "trust-project", "プロジェクトの設定の内容を見て信頼する（プログラムを動かす設定も使う）";
     UntrustProject = "untrust-project", "プロジェクトの設定の信頼をやめる";
+    CompletionAtPoint = "completion-at-point", "ポイントの所の補完の候補を出す（LSP）";
+    CompletionAccept = "completion-accept", "補完の小窓で選んでいる候補を入れる（小窓の TAB / RET）";
+    SnippetNextField = "snippet-next-field", "スニペットの次の欄へ（欄を移っている間の TAB）";
+    SnippetPrevField = "snippet-prev-field", "スニペットの前の欄へ（欄を移っている間の S-TAB）";
     Filer = "filer", "ファイラー（yazi）で選んだファイルを開く（C-u ならプロジェクトのルートから）";
     // その他
     ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
@@ -184,6 +188,8 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("M-g M-g", Cmd::GotoLine),
     ("M-g n", Cmd::FlymakeGotoNextError),
     ("M-g p", Cmd::FlymakeGotoPrevError),
+    ("M-TAB", Cmd::CompletionAtPoint),
+    ("C-M-i", Cmd::CompletionAtPoint),
     ("C-s", Cmd::IsearchForward),
     ("C-r", Cmd::IsearchBackward),
     ("RET", Cmd::Newline),
@@ -300,6 +306,7 @@ pub fn key_name(ev: &KeyEv) -> String {
         Key::Home => "<home>".into(),
         Key::End => "<end>".into(),
         Key::Delete => "<delete>".into(),
+        Key::BackTab => "<backtab>".into(),
     };
     format!("{}{}{base}", if ev.ctrl { "C-" } else { "" }, if ev.alt { "M-" } else { "" })
 }
@@ -349,6 +356,7 @@ fn try_parse_key(s: &str) -> Option<KeyEv> {
         "<home>" => Key::Home,
         "<end>" => Key::End,
         "<delete>" => Key::Delete,
+        "<backtab>" | "S-TAB" => Key::BackTab,
         s => {
             let mut cs = s.chars();
             match (cs.next(), cs.next()) {
@@ -492,6 +500,10 @@ mod tests {
         assert_eq!(normalize(KeyEv::ctrl('7')), KeyEv::ctrl('/'));
         assert_eq!(normalize(KeyEv::ctrl('_')), KeyEv::ctrl('/'));
         assert_eq!(normalize(KeyEv::ctrl('@')), KeyEv::ctrl(' '));
+        // S-TAB
+        assert_eq!(parse_keys("<backtab>").unwrap(), parse_keys("S-TAB").unwrap());
+        assert_eq!(keys_name(&parse_keys("S-TAB").unwrap()), "<backtab>");
+        assert_eq!(parse_keys("C-M-i").unwrap(), vec![KeyEv { key: Key::Char('i'), ctrl: true, alt: true }]);
     }
 
     #[test]

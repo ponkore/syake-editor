@@ -228,8 +228,67 @@ pub fn display_col(line: &str, byte: usize, m: Metrics) -> usize {
 }
 
 /// 表示の幅
-fn width_of(s: &str, m: Metrics) -> usize {
+pub(super) fn width_of(s: &str, m: Metrics) -> usize {
     cells(s, m).iter().map(|c| c.width).sum()
+}
+
+/// 幅に収める（はみ出せば … で切る）
+pub(super) fn clip(s: &str, w: usize, m: Metrics) -> String {
+    if width_of(s, m) <= w {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in cells(s, m) {
+        if used + c.width + 1 > w {
+            break;
+        }
+        out.push_str(&c.text);
+        used += c.width;
+    }
+    out.push('…');
+    out
+}
+
+/// 行の `x` 桁目から `w` 桁を、`ins` で置き換える（小窓を重ねる。幅の広い文字が境目にかかれば空白にする）
+pub(super) fn splice(row: &mut Row, x: usize, ins: Row, w: usize, m: Metrics) {
+    let mut out: Row = Vec::with_capacity(row.len() + ins.len() + 2);
+    let push = |out: &mut Row, text: &str, st: u8, f: u8| match out.last_mut() {
+        Some(s) if s.style == st && s.face == f => s.text.push_str(text),
+        _ => out.push(Span { text: text.to_string(), style: st, face: f }),
+    };
+    let mut col = 0;
+    let mut rest: Vec<(String, usize, u8, u8)> = Vec::new();
+    for sp in row.iter() {
+        for c in cells(&sp.text, m) {
+            let (a, z) = (col, col + c.width);
+            col = z;
+            if z <= x {
+                push(&mut out, &c.text, sp.style, sp.face);
+            } else if a < x {
+                // 境目の左にかかる
+                push(&mut out, &" ".repeat(x - a), sp.style, sp.face);
+                if z > x + w {
+                    rest.push((" ".repeat(z - x - w), z - x - w, sp.style, sp.face));
+                }
+            } else if a >= x + w {
+                rest.push((c.text, c.width, sp.style, sp.face));
+            } else if z > x + w {
+                // 境目の右にかかる
+                rest.push((" ".repeat(z - x - w), z - x - w, sp.style, sp.face));
+            }
+        }
+    }
+    if col < x {
+        push(&mut out, &" ".repeat(x - col), style::TEXT, face::NONE);
+    }
+    for s in ins {
+        push(&mut out, &s.text, s.style, s.face);
+    }
+    for (t, _, st, f) in rest {
+        push(&mut out, &t, st, f);
+    }
+    *row = out;
 }
 
 /// 表示上の桁 `col` にある文字のバイトのオフセット
@@ -567,6 +626,8 @@ impl Editor {
             m.min(p)..m.max(p)
         });
         let (found, lazy) = v.isearch.as_ref().map(|is| is.highlight()).unwrap_or_default();
+        // スニペットのいまの欄
+        let field = self.snippet_field(id).filter(|r| !r.is_empty());
         let mut out: Vec<Row> = Vec::with_capacity(v.term.rows as usize);
         let mut cursor = (0u16, 0u16);
         let (mut line, mut row) = (v.top.line, v.top.row);
@@ -665,6 +726,8 @@ impl Editor {
                         style::MATCH
                     } else if region.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::REGION
+                    } else if field.as_ref().is_some_and(|rg| rg.contains(&off)) {
+                        style::SNIPPET_FIELD
                     } else if lazy_hits.iter().any(|rg| rg.contains(&c.byte)) {
                         style::LAZY
                     } else if c.dim {
@@ -697,6 +760,22 @@ impl Editor {
             }
             line += 1;
             row = 0;
+        }
+        // 補完の小窓。ポイントの下（余地が無ければ上）に、候補の文字を絞り込む文字の始まりにそろえて重ねる
+        // （小窓の左端の 1 桁は空けるので、その分だけ左から）
+        {
+            let (cx, cy) = (cursor.0 as usize, cursor.1 as usize);
+            let (below, above) = (h.saturating_sub(cy + 1), cy);
+            if let Some(pv) = self.capf_view(id, tcols.saturating_sub(gw), below.max(above), mt) {
+                let n = pv.rows.len();
+                let y0 = if n <= below { cy + 1 } else { cy - n };
+                let x0 = cx.saturating_sub(pv.query_width + 1).max(gw).min(tcols.saturating_sub(pv.width));
+                for (i, r) in pv.rows.into_iter().enumerate() {
+                    if let Some(row) = out.get_mut(y0 + i) {
+                        splice(row, x0, r, pv.width, mt);
+                    }
+                }
+            }
         }
         // モードライン
         let e = self.cur(id);
@@ -884,6 +963,29 @@ mod tests {
     use super::*;
 
     const M: Metrics = Metrics { tab: 8, cjk: false };
+
+    #[test]
+    fn 行に小窓を重ねる() {
+        let text = |r: &Row| r.iter().map(|s| s.text.as_str()).collect::<String>();
+        let ins = || vec![Span::new("[ab]", style::POPUP)];
+        // 幅の広い文字が境目にかかれば、空白にする
+        let mut r: Row = vec![Span::new("日本語です", style::TEXT)];
+        splice(&mut r, 3, ins(), 4, M);
+        assert_eq!(text(&r), "日 [ab] す");
+        assert_eq!(r.iter().map(|s| s.style).collect::<Vec<_>>(), [style::TEXT, style::POPUP, style::TEXT]);
+        // 行が短ければ空白で埋める
+        let mut r: Row = vec![Span::new("ab", style::TEXT)];
+        splice(&mut r, 4, ins(), 4, M);
+        assert_eq!(text(&r), "ab  [ab]");
+        let mut r: Row = Vec::new();
+        splice(&mut r, 0, ins(), 4, M);
+        assert_eq!(text(&r), "[ab]");
+        // 色の違うスパンをまたぐ
+        let mut r: Row = vec![Span::new("abc", style::DIM), Span::new("defgh", style::REGION)];
+        splice(&mut r, 2, ins(), 4, M);
+        assert_eq!(text(&r), "ab[ab]gh");
+        assert_eq!(r.iter().map(|s| s.style).collect::<Vec<_>>(), [style::DIM, style::POPUP, style::REGION]);
+    }
 
     #[test]
     fn タブと全角と制御文字() {

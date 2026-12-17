@@ -55,6 +55,7 @@ fn modifies(c: Cmd) -> bool {
             | YankPop
             | Undo
             | UndoRedo
+            | CompletionAccept
     )
 }
 
@@ -552,6 +553,10 @@ impl Editor {
             LspRestart => self.lsp_restart(id)?,
             TrustProject => self.trust_project(id)?,
             UntrustProject => self.untrust_project(id)?,
+            CompletionAtPoint => self.completion_at_point(id)?,
+            CompletionAccept => self.capf_accept(id)?,
+            SnippetNextField => self.snippet_move(id, true)?,
+            SnippetPrevField => self.snippet_move(id, false)?,
             DisplayLineNumbersMode => {
                 let e = self.cur(id);
                 if e.file.is_none() && e.name != super::SCRATCH {

@@ -2488,6 +2488,33 @@ mod fake_lsp {
         Value::Array(out)
     }
 
+    /// 補完の候補（決まった 4 つ。範囲は単語の始まりからポイントまで）
+    fn completion(text: &str, pos: &Value, utf8: bool) -> Value {
+        let at = off(text, pos, utf8);
+        let line = pos["line"].as_u64().unwrap();
+        let ls = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let l = &text[ls..];
+        let ws = text[ls..at]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+            .last()
+            .map_or(at, |(i, _)| ls + i);
+        let range = json!({ "start": { "line": line, "character": col(l, ws - ls, utf8) },
+                            "end": { "line": line, "character": col(l, at - ls, utf8) } });
+        json!({ "isIncomplete": false, "items": [
+            { "label": "push", "kind": 2, "labelDetails": { "detail": "(…)", "description": "fn(&mut self, T)" },
+              "insertTextFormat": 2, "textEdit": { "range": range, "newText": "push(${1:value})$0" } },
+            { "label": "pop", "kind": 2, "detail": "fn(&mut self) -> Option<T>", "insertText": "pop()" },
+            { "label": "print_all", "kind": 3, "textEdit": { "range": range, "newText": "print_all" },
+              "additionalTextEdits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                                        "newText": "use fake::print_all;\n" }] },
+            { "label": "日本語", "kind": 6, "textEdit": { "range": range, "newText": "日本語" } },
+            { "label": "HashMap", "kind": 22, "sortText": "zz", "labelDetails": { "description": "std::collections::HashMap" },
+              "textEdit": { "range": range, "newText": "HashMap" }, "data": { "imports": ["std::collections::HashMap"] } }
+        ]})
+    }
+
     /// サーバーを動かす（`utf8` なら位置を UTF-8 で数える。`sync` は 1 なら全体、2 なら差分）
     pub fn run(r: std::io::PipeReader, mut w: std::io::PipeWriter, sh: Shared, utf8: bool, sync: u64) {
         *sh.starts.lock().unwrap() += 1;
@@ -2501,7 +2528,8 @@ mod fake_lsp {
                 "initialize" => {
                     let enc = if utf8 { "utf-8" } else { "utf-16" };
                     let caps = json!({ "positionEncoding": enc,
-                        "textDocumentSync": { "openClose": true, "change": sync, "save": true } });
+                        "textDocumentSync": { "openClose": true, "change": sync, "save": true },
+                        "completionProvider": { "triggerCharacters": ["."], "resolveProvider": true } });
                     let _ = write_message(
                         &mut w,
                         &json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "capabilities": caps } }),
@@ -2531,6 +2559,24 @@ mod fake_lsp {
                         }
                     }
                     publish = Some((uri, p["textDocument"]["version"].clone()));
+                }
+                "textDocument/completion" => {
+                    let uri = p["textDocument"]["uri"].as_str().unwrap();
+                    let text = sh.docs.lock().unwrap()[uri].clone();
+                    let _ = write_message(
+                        &mut w,
+                        &json!({ "jsonrpc": "2.0", "id": m["id"],
+                        "result": completion(&text, &p["position"], utf8) }),
+                    );
+                }
+                "completionItem/resolve" => {
+                    // HashMap には use を足す（rust-analyzer の自動 import と同じく、問い合わせて初めて返す）
+                    let mut item = p.clone();
+                    if item["label"] == "HashMap" {
+                        item["additionalTextEdits"] = json!([{ "range": { "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 0 } }, "newText": "use std::collections::HashMap;\n" }]);
+                    }
+                    let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "result": item }));
                 }
                 "textDocument/didClose" => {
                     sh.docs.lock().unwrap().remove(p["textDocument"]["uri"].as_str().unwrap());
@@ -2562,6 +2608,8 @@ fn with_fake_lsp(e: &mut Editor, utf8: bool, sync: u64) -> fake_lsp::Shared {
         Ok((Box::new(sr), Box::new(cw)))
     }));
     e.global.lsp_rust = vec!["fake-lsp".into()];
+    // 補完を自動で頼むのは、止まるのを待たずに（テストを速くする）
+    e.global.completion_auto_delay_ms = 0;
     sh
 }
 
@@ -2570,6 +2618,7 @@ fn lsp_wait(e: &mut Editor, mut cond: impl FnMut(&mut Editor) -> bool) -> bool {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while std::time::Instant::now() < end {
         e.lsp_tick();
+        e.completion_tick(std::time::Instant::now());
         e.poll_lsp();
         if cond(e) {
             return true;
@@ -2780,4 +2829,187 @@ fn プログラムを動かすプロジェクトの設定は信頼するまで�
     e.check_config();
     assert_eq!(e.global.filer_program, "user-filer");
     assert_eq!(e.config.untrusted.len(), 1);
+}
+
+/// 補完の小窓を出している
+fn popup_open(e: &mut Editor) -> bool {
+    e.views[&1].popup.is_some()
+}
+
+/// 少しの間（200 ms）、LSP の届いたものを受け取り続ける（何も起きないことを確かめる）
+fn lsp_settle(e: &mut Editor) {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    while std::time::Instant::now() < end {
+        e.lsp_tick();
+        e.completion_tick(std::time::Instant::now());
+        e.poll_lsp();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// 偽の LSP をつないだ Rust のファイルを開き、準備ができるまで待つ
+fn lsp_opened(t: &Tmp, text: &str, utf8: bool) -> (Editor, fake_lsp::Shared) {
+    let p = t.path("a.rs");
+    std::fs::write(&p, text).unwrap();
+    let mut e = ed("");
+    let sh = with_fake_lsp(&mut e, utf8, 2);
+    e.resize(1, 60, 12);
+    open(&mut e, &p);
+    assert!(lsp_wait(&mut e, |_| sh.got("textDocument/didOpen")));
+    (e, sh)
+}
+
+#[test]
+fn 区切りの文字の後に補完の小窓を出し_絞り込んで入れる() {
+    let t = Tmp::new("capf-basic");
+    let (mut e, _sh) = lsp_opened(&t, "fn main() {\n    v\n}\n", true);
+    keys(&mut e, "C-n C-e");
+    typing(&mut e, 1, ".");
+    assert!(lsp_wait(&mut e, popup_open));
+    // ポイントの下に、絞り込む文字の始まりにそろえて出す（説明と種類を右に）
+    let s = screen_trim(&mut e);
+    assert_eq!(s[1], "      v.");
+    assert!(s[2].starts_with("  }     pop "), "{s:#?}");
+    assert!(s[2].ends_with("fn(&mut self) -> Option<T>  meth"), "{s:#?}");
+    assert_eq!(s[3].find("print_all"), Some(8), "{s:#?}");
+    assert_eq!(s[4].find("push(…)"), Some(8), "{s:#?}");
+    assert!(s[4].ends_with("fn(&mut self, T)  meth"), "{s:#?}");
+    assert!(s[5].ends_with("std::collections::HashMap  st"), "{s:#?}");
+    assert_eq!(s[6].find("日本語"), Some(8), "{s:#?}");
+    let (rows, _) = e.render(1).unwrap();
+    assert!(rows[2].iter().any(|sp| sp.style == style::POPUP_SELECTED), "最初の候補を選んでいる");
+    // 打つと絞り込む（並びは sortText。無ければラベル）
+    typing(&mut e, 1, "p");
+    let s = screen_trim(&mut e);
+    assert!(s[2].contains(" pop ") && s[4].contains(" push(…)"), "{s:#?}");
+    assert!(!s[5].contains("日本語"), "{s:#?}");
+    let (rows, _) = e.render(1).unwrap();
+    assert!(rows[2].iter().any(|sp| sp.style == style::POPUP_SELECTED_MATCH && sp.text == "p"));
+    // DEL で戻せば、また広がる
+    keys(&mut e, "DEL");
+    assert!(popup_open(&mut e));
+    assert!(screen_trim(&mut e)[6].contains("日本語"));
+    // C-n で選び、RET で入れる。ほかの所の編集（use）も当てる
+    typing(&mut e, 1, "pr");
+    keys(&mut e, "C-p C-n");
+    keys(&mut e, "RET");
+    assert!(!popup_open(&mut e));
+    assert_eq!(text(&e), "use fake::print_all;\nfn main() {\n    v.print_all\n}\n");
+    assert_eq!(e.point(1), text(&e).find("print_all\n").unwrap() + "print_all".len());
+    // 1 つの undo で戻る
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "fn main() {\n    v.pr\n}\n");
+}
+
+#[test]
+fn スニペットの欄を_tab_で順に移る() {
+    let t = Tmp::new("capf-snippet");
+    let (mut e, _sh) = lsp_opened(&t, "x\n", true);
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, ".pu");
+    assert!(lsp_wait(&mut e, popup_open));
+    keys(&mut e, "TAB");
+    assert_eq!(text(&e), "x.push(value)\n");
+    // 欄の既定の文字を選んでいる（色を付ける）。打つと置き換える
+    assert_eq!(e.point(1), 7);
+    let (rows, _) = e.render(1).unwrap();
+    assert!(rows[0].iter().any(|sp| sp.style == style::SNIPPET_FIELD && sp.text == "value"));
+    typing(&mut e, 1, "42");
+    assert_eq!(text(&e), "x.push(42)\n");
+    // 最後の欄から TAB で $0 へ移って終わる。その後の TAB はタブを入れる
+    keys(&mut e, "TAB");
+    assert_eq!(e.point(1), 10);
+    assert!(e.views[&1].snippet.is_none());
+    // C-d で既定の文字を消す。ポイントがスニペットの外へ出たら終わる
+    keys(&mut e, "C-e RET");
+    typing(&mut e, 1, "y.pu");
+    assert!(lsp_wait(&mut e, popup_open));
+    keys(&mut e, "TAB C-d");
+    assert_eq!(text(&e), "x.push(42)\ny.push()\n");
+    assert!(e.views[&1].snippet.is_some());
+    keys(&mut e, "C-a");
+    assert!(e.views[&1].snippet.is_none());
+}
+
+#[test]
+fn キーで補完を出し_候補が_1_つならそのまま入れる() {
+    let t = Tmp::new("capf-manual");
+    // UTF-16 の位置で、日本語の後ろ
+    let (mut e, sh) = lsp_opened(&t, "αβ 日\n", false);
+    e.global.completion_auto = false;
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, "本");
+    lsp_settle(&mut e);
+    assert!(!popup_open(&mut e), "自動で出さない");
+    keys(&mut e, "M-TAB");
+    assert!(lsp_wait(&mut e, |e| text(e) == "αβ 日本語\n"), "{}", text(&e));
+    assert!(lsp_synced(&mut e, &sh));
+    // 候補が無ければ知らせる
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, " zz");
+    keys(&mut e, "C-M-i");
+    assert!(lsp_wait(&mut e, |e| echo(e) == "補完の候補が無い"), "{}", echo(&e));
+    // LSP の無いバッファ
+    let mut e2 = ed("x");
+    keys(&mut e2, "M-TAB");
+    assert!(echo(&e2).contains("補完を使えない"), "{}", echo(&e2));
+}
+
+#[test]
+fn 単語を打って止まると小窓を出し_ほかのコマンドで閉じる() {
+    let t = Tmp::new("capf-auto");
+    let (mut e, sh) = lsp_opened(&t, "\n\n\n\n\n\n\n\n\n", true);
+    // 1 文字では頼まない
+    typing(&mut e, 1, "p");
+    lsp_settle(&mut e);
+    assert!(!sh.got("textDocument/completion"));
+    typing(&mut e, 1, "u");
+    assert!(lsp_wait(&mut e, popup_open));
+    keys(&mut e, "C-g");
+    assert!(!popup_open(&mut e));
+    assert_eq!(text(&e), "pu\n\n\n\n\n\n\n\n\n", "C-g は小窓を閉じるだけ");
+    // クライアントが優先の経路で送る C-g も、小窓を閉じるだけ
+    typing(&mut e, 1, "s");
+    assert!(lsp_wait(&mut e, popup_open));
+    e.keyboard_quit(1);
+    assert!(!popup_open(&mut e));
+    assert_eq!(echo(&e), "Quit（補完）");
+    keys(&mut e, "DEL");
+    typing(&mut e, 1, "s");
+    assert!(lsp_wait(&mut e, popup_open));
+    keys(&mut e, "C-b");
+    assert!(!popup_open(&mut e));
+    // 画面の下の方では、ポイントの上に出す
+    keys(&mut e, "M->");
+    typing(&mut e, 1, "pu");
+    assert!(lsp_wait(&mut e, popup_open));
+    let s = screen_trim(&mut e);
+    let at = s.iter().position(|l| l == "  pu").unwrap();
+    assert!(s[at - 1].starts_with("   push(…)"), "{s:#?}");
+    // 文字を打ち続けて候補が無くなったら閉じる
+    typing(&mut e, 1, "q");
+    assert!(!popup_open(&mut e));
+    // 自動をやめる
+    e.global.completion_auto = false;
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "pu");
+    lsp_settle(&mut e);
+    assert!(!popup_open(&mut e));
+}
+
+#[test]
+fn 入れた候補のほかの所の編集を問い合わせて当てる() {
+    let t = Tmp::new("capf-resolve");
+    let (mut e, sh) = lsp_opened(&t, "fn main() {\n    \n}\n", true);
+    keys(&mut e, "C-n C-e");
+    typing(&mut e, 1, "Ha");
+    assert!(lsp_wait(&mut e, popup_open));
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "fn main() {\n    HashMap\n}\n");
+    // 問い合わせの返事が届いたら、use を足す（ポイントは入れた候補の後ろのまま）
+    assert!(lsp_wait(&mut e, |e| text(e).starts_with("use std::collections::HashMap;\n")), "{}", text(&e));
+    assert_eq!(text(&e), "use std::collections::HashMap;\nfn main() {\n    HashMap\n}\n");
+    assert_eq!(e.point(1), text(&e).find("HashMap\n}").unwrap() + "HashMap".len());
+    assert!(sh.got("completionItem/resolve"));
+    assert!(lsp_synced(&mut e, &sh));
 }

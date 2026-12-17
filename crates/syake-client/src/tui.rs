@@ -57,6 +57,7 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
         KeyCode::End => Key::End,
         KeyCode::Esc => Key::Esc,
         KeyCode::Delete => Key::Delete,
+        KeyCode::BackTab => Key::BackTab,
         _ => return None,
     };
     Some(KeyEv { key, ctrl, alt })
@@ -86,13 +87,37 @@ fn face_color(f: u8) -> Option<Color> {
 /// 差分を重ねる表示の背景の色（`added` なら加えた行、でなければ消した行）。端末が 24 ビットの色を使えなければ
 /// （環境変数 `COLORTERM`）、256 色の近い色にする
 fn diff_bg(added: bool) -> Color {
-    static TC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let tc = *TC.get_or_init(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"));
-    match (tc, added) {
+    match (truecolor(), added) {
         (true, true) => Color::Rgb { r: 0x1d, g: 0x3b, b: 0x24 },
         (true, false) => Color::Rgb { r: 0x4a, g: 0x1f, b: 0x24 },
         (false, true) => Color::AnsiValue(22),
         (false, false) => Color::AnsiValue(52),
+    }
+}
+
+/// 24 ビットの色を使えるか（COLORTERM）
+fn truecolor() -> bool {
+    static TC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TC.get_or_init(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"))
+}
+
+#[derive(Clone, Copy)]
+enum Popup {
+    Normal,
+    Selected,
+    /// スニペットの欄
+    Field,
+}
+
+/// 補完の小窓とスニペットの欄の背景（24 ビットの色が使えなければ、256 色の近い色）
+fn popup_bg(p: Popup) -> Color {
+    match (truecolor(), p) {
+        (true, Popup::Normal) => Color::Rgb { r: 0x30, g: 0x30, b: 0x30 },
+        (true, Popup::Selected) => Color::Rgb { r: 0x26, g: 0x4f, b: 0x78 },
+        (true, Popup::Field) => Color::Rgb { r: 0x4a, g: 0x40, b: 0x1c },
+        (false, Popup::Normal) => Color::AnsiValue(236),
+        (false, Popup::Selected) => Color::AnsiValue(24),
+        (false, Popup::Field) => Color::AnsiValue(58),
     }
 }
 
@@ -143,6 +168,24 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
                     queue!(out, SetAttribute(Attribute::Underlined))?
                 }
                 style::REMOVED_LINE => queue!(out, SetBackgroundColor(diff_bg(false)))?,
+                // 補完の小窓。暗い灰色の背景に、選んでいる候補は青い背景
+                style::POPUP => queue!(out, SetBackgroundColor(popup_bg(Popup::Normal)))?,
+                style::POPUP_SELECTED => {
+                    queue!(out, SetBackgroundColor(popup_bg(Popup::Selected)), SetForegroundColor(Color::White))?
+                }
+                style::POPUP_ANNOT => {
+                    queue!(out, SetBackgroundColor(popup_bg(Popup::Normal)), SetForegroundColor(Color::AnsiValue(246)))?
+                }
+                style::POPUP_MATCH | style::POPUP_SELECTED_MATCH => {
+                    let p = if sp.style == style::POPUP_MATCH { Popup::Normal } else { Popup::Selected };
+                    queue!(
+                        out,
+                        SetBackgroundColor(popup_bg(p)),
+                        SetForegroundColor(Color::Yellow),
+                        SetAttribute(Attribute::Bold)
+                    )?
+                }
+                style::SNIPPET_FIELD => queue!(out, SetBackgroundColor(popup_bg(Popup::Field)))?,
                 _ => {}
             }
             queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;
@@ -338,5 +381,6 @@ mod tests {
         assert_eq!(k(KeyCode::Char('<'), KeyModifiers::ALT), Some(KeyEv::alt('<')));
         assert_eq!(k(KeyCode::Char('日'), KeyModifiers::NONE), Some(KeyEv::ch('日')));
         assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), None);
+        assert_eq!(k(KeyCode::BackTab, KeyModifiers::SHIFT), Some(KeyEv::plain(Key::BackTab)));
     }
 }
