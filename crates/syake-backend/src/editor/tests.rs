@@ -1726,3 +1726,100 @@ fn 端末の幅が広がって折り返しが減っても表示位置は壊れ�
     e.render(1).unwrap();
     assert_eq!(e.top(1).line, 0);
 }
+
+// ---------------------------------------------------------------------------
+// $EDITOR として待つ（syake --wait。§5-3 の 4）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn c_x_シャープで保存して終え_待つために開いたバッファは閉じる() {
+    let t = Tmp::new("wait");
+    let p = t.path("COMMIT_EDITMSG");
+    std::fs::write(&p, "\n# コメント\n").unwrap();
+    let mut e = ed("");
+    e.open_file(1, &p, true);
+    assert!(echo(&e).contains("編集が終わったら C-x #"), "{}", echo(&e));
+    typing(&mut e, 1, "fix: 直した");
+    keys(&mut e, "C-x #");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "fix: 直した\n# コメント\n", "保存した");
+    assert_eq!(e.finished, [(1, false)]);
+    assert!(e.buffer_by_name("COMMIT_EDITMSG").is_none(), "待つために開いたので閉じた");
+    assert!(echo(&e).contains("COMMIT_EDITMSG の編集を終えた"), "{}", echo(&e));
+}
+
+#[test]
+fn 複数のファイルは順に終え_開いていたバッファは残す() {
+    let t = Tmp::new("wait-multi");
+    let (a, b) = (t.path("a.txt"), t.path("b.txt"));
+    std::fs::write(&a, "a\n").unwrap();
+    std::fs::write(&b, "b\n").unwrap();
+    let mut e = ed("");
+    // a.txt はもともと開いていた
+    open(&mut e, &a);
+    e.open_file(1, &a, true);
+    e.open_file(1, &b, true);
+    assert_eq!(e.cur(1).name, "b.txt");
+    keys(&mut e, "C-x #");
+    assert!(e.finished.is_empty());
+    assert_eq!(e.cur(1).name, "a.txt", "残っている方へ移る");
+    assert!(echo(&e).contains("あと 1 個"), "{}", echo(&e));
+    assert!(e.buffer_by_name("b.txt").is_none());
+    keys(&mut e, "C-x #");
+    assert_eq!(e.finished, [(1, false)]);
+    assert!(e.buffer_by_name("a.txt").is_some(), "もともと開いていたので残す");
+    // 待っていないときの C-x #
+    e.finished.clear();
+    keys(&mut e, "C-x #");
+    assert!(echo(&e).starts_with("待っているファイルは無い"), "{}", echo(&e));
+    assert!(e.finished.is_empty());
+}
+
+#[test]
+fn 取りやめると保存せず_バッファを閉じても終えたことにする() {
+    let t = Tmp::new("wait-abort");
+    let p = t.path("a.txt");
+    std::fs::write(&p, "a\n").unwrap();
+    let mut e = ed("");
+    e.open_file(1, &p, true);
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "server-edit-abort\n");
+    assert_eq!(e.finished, [(1, true)]);
+    assert!(e.buffer_by_name("a.txt").is_none(), "変更が無いので閉じた");
+    // 変更があれば、取りやめても閉じない（失わない）。ディスクは変えない
+    e.finished.clear();
+    e.open_file(1, &p, true);
+    typing(&mut e, 1, "x");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "server-edit-abort\n");
+    assert_eq!(e.finished, [(1, true)]);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\n");
+    assert!(e.buffer_by_name("a.txt").is_some());
+    // バッファを閉じると、終えたことにする（emacs と同じ）
+    e.finished.clear();
+    let mut e = ed("");
+    e.open_file(1, &p, true);
+    keys(&mut e, "C-x k RET");
+    assert_eq!(e.finished, [(1, false)]);
+    // 開けないもの（ディレクトリ）だけなら、すぐに取りやめる
+    let mut e = ed("");
+    e.open_file(1, &t.0, true);
+    assert_eq!(e.finished, [(1, true)]);
+}
+
+#[test]
+fn 外部で変わっていれば上書きするか尋ね_答えてから終える() {
+    let t = Tmp::new("wait-conflict");
+    let p = t.path("a.txt");
+    std::fs::write(&p, "a\n").unwrap();
+    let mut e = ed("");
+    e.open_file(1, &p, true);
+    typing(&mut e, 1, "x");
+    std::fs::write(&p, "theirs\n").unwrap();
+    keys(&mut e, "C-x #");
+    assert!(echo_line(&mut e).contains("上書きして保存する？"), "{}", echo_line(&mut e));
+    assert!(e.finished.is_empty(), "保存していないので、まだ終えない");
+    typing(&mut e, 1, "y");
+    keys(&mut e, "C-x #");
+    assert_eq!(e.finished, [(1, false)]);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "xa\n");
+}

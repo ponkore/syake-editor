@@ -78,6 +78,9 @@ pub enum C2S {
     },
     Open {
         path: String,
+        /// `$EDITOR` として、このファイルの編集が終わるまで待つ（`syake --wait`。§5-3 の 4）。
+        /// 終われば [`S2C::WaitDone`] が届く
+        wait: bool,
     },
     Key {
         seq: u64,
@@ -220,4 +223,9 @@ pub enum S2C {
     },
     Stats(Stats),
     Bye,
+    /// `--wait` で開いたファイルの編集が、すべて終わった（C-x #）。aborted なら取りやめた
+    /// （M-x server-edit-abort。クライアントは 0 でない終了コードで終わる）
+    WaitDone {
+        aborted: bool,
+    },
 }

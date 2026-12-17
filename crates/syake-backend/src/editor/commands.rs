@@ -522,6 +522,8 @@ impl Editor {
                 self.revert(id, b, None, false);
             }
             QuitWindow => self.quit_window(id),
+            ServerEdit => self.server_edit(id)?,
+            ServerEditAbort => self.server_edit_abort(id)?,
 
             // --- 差分 ---
             DiffSinceReviewed => self.show_diff(id, DiffKind::Reviewed)?,

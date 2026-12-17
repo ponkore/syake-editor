@@ -334,7 +334,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 }
                 Ev::Msg { id, msg } => match msg {
                     C2S::Focus => check(&mut ed),
-                    C2S::Open { path } => ed.find_file(id, std::path::Path::new(&path), false),
+                    C2S::Open { path, wait } => ed.open_file(id, std::path::Path::new(&path), wait),
                     C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
                     C2S::Key { seq, ev } => ed.key(id, seq, &ev),
                     C2S::Command { seq, name, arg } => {
@@ -357,6 +357,12 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     }
                     _ => {}
                 },
+            }
+        }
+        // --wait の編集が終わったクライアントに知らせる（クライアントは終了する）
+        for (id, aborted) in std::mem::take(&mut ed.finished) {
+            if let Some(tx) = txs.get(&id) {
+                let _ = tx.send(S2C::WaitDone { aborted });
             }
         }
         deadline = ed.autosave_tick(Instant::now());
@@ -470,6 +476,28 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn wait_で開いたファイルを_c_x_シャープで終えると知らせる() {
+        let dir = std::env::temp_dir().join(format!("syake-backend-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("msg.txt");
+        std::fs::write(&path, "x\n").unwrap();
+        let (core, _rx) = Core::start(String::new(), false).unwrap();
+        let mut c = connect(&core, 1).await;
+        let open = C2S::Open { path: path.display().to_string(), wait: true };
+        write_msg(&mut c, &open).await.unwrap();
+        for (seq, ev) in [(1, KeyEv::ctrl('x')), (2, KeyEv::ch('#'))] {
+            write_msg(&mut c, &C2S::Key { seq, ev }).await.unwrap();
+        }
+        loop {
+            if let S2C::WaitDone { aborted } = recv(&mut c).await {
+                assert!(!aborted);
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

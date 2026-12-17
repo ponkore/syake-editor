@@ -109,7 +109,7 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
 }
 
 /// 端末でクライアントを動かす。`file` は絶対パス。
-pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String]) -> io::Result<()> {
+pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool) -> io::Result<()> {
     let mut conn = connect_with_restart(ep, exe).await?;
 
     let (tx, mut rx) = unbounded_channel::<Input>();
@@ -142,13 +142,15 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String]) -> io::Res
     let mut out = io::stdout();
     // フォーカスの通知は、対応していない端末では何も起きない
     execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange)?;
-    let result = run_session(ep, exe, &mut conn, &mut rx, &mut out, files).await;
+    let result = run_session(ep, exe, &mut conn, &mut rx, &mut out, files, wait).await;
     execute!(out, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
     terminal::disable_raw_mode()?;
-    if let Ok(End::Stopped) = result {
-        eprintln!("バックエンドが止められたので終了した（未保存の変更は自動保存した）");
+    match result? {
+        End::Stopped => eprintln!("バックエンドが止められたので終了した（未保存の変更は自動保存した）"),
+        End::WaitDone { aborted: true } => return Err(io::Error::other("編集を取りやめた")),
+        End::Quit | End::WaitDone { aborted: false } => {}
     }
-    result.map(|_| ())
+    Ok(())
 }
 
 /// 接続する。版が違えば、止めて起動し直すかを尋ねる。
@@ -176,12 +178,12 @@ async fn connect_with_restart(ep: &Endpoint, exe: &Path) -> io::Result<Conn> {
     }
 }
 
-async fn hello(conn: &mut Conn, files: &[String]) -> io::Result<()> {
+async fn hello(conn: &mut Conn, files: &[String], wait: bool) -> io::Result<()> {
     let (cols, rows) = terminal::size()?;
     let term = TermInfo::from_env(cols, rows);
     write_msg(&mut conn.wr, &C2S::Hello { version: APP_VERSION.into(), pid: std::process::id(), term }).await?;
     for f in files {
-        write_msg(&mut conn.wr, &C2S::Open { path: f.clone() }).await?;
+        write_msg(&mut conn.wr, &C2S::Open { path: f.clone(), wait }).await?;
     }
     Ok(())
 }
@@ -192,6 +194,8 @@ enum End {
     Quit,
     /// バックエンドが止められた（`syake kill` など）
     Stopped,
+    /// `--wait` で開いたファイルの編集が終わった（C-x #）か、取りやめた
+    WaitDone { aborted: bool },
 }
 
 async fn run_session(
@@ -201,14 +205,19 @@ async fn run_session(
     rx: &mut UnboundedReceiver<Input>,
     out: &mut io::Stdout,
     files: &[String],
+    wait: bool,
 ) -> io::Result<End> {
-    hello(conn, files).await?;
+    hello(conn, files, wait).await?;
     let mut seq = 0u64;
     loop {
         tokio::select! {
             m = read_msg::<_, S2C>(&mut conn.rd) => match m {
                 Ok((S2C::Frame(f), _)) => paint(out, &f)?,
                 Ok((S2C::Bye, _)) => return Ok(End::Stopped),
+                Ok((S2C::WaitDone { aborted }, _)) => {
+                    let _ = write_msg(&mut conn.wr, &C2S::Detach).await;
+                    return Ok(End::WaitDone { aborted });
+                }
                 Ok(_) => {}
                 Err(_) => {
                     // バックエンドが落ちた。起動し直してつなぎ直す。開き直したファイルに自動保存が残っていれば、
@@ -216,7 +225,7 @@ async fn run_session(
                     execute!(out, cursor::MoveTo(0, 0), terminal::Clear(ClearType::All),
                         Print("バックエンドとの接続が切れた。起動し直しています…"))?;
                     *conn = connect_or_spawn(ep, Some(exe)).await?;
-                    hello(conn, files).await?;
+                    hello(conn, files, wait).await?;
                 }
             },
             i = rx.recv() => match i {

@@ -101,6 +101,9 @@ commands! {
     RevertBuffer = "revert-buffer", "ファイルから読み直す";
     RevertBufferWithCodingSystem = "revert-buffer-with-coding-system", "文字コードを指定してファイルから読み直す";
     QuitWindow = "quit-window", "このバッファの表示をやめて、前のバッファに戻る";
+    // $EDITOR として待つクライアント（§5-3 の 4）
+    ServerEdit = "server-edit", "--wait で開いたファイルを保存して、編集を終える";
+    ServerEditAbort = "server-edit-abort", "--wait で開いたファイルの編集を、保存せずに取りやめる";
     // 差分（§5-3 の 2）
     DiffSinceReviewed = "diff-since-reviewed", "前回見た時点（確認済みにした時点）からの変更を見せる";
     DiffBufferWithFile = "diff-buffer-with-file", "未保存の変更（ディスクの内容との差分）を見せる";
@@ -202,6 +205,7 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x RET r", Cmd::RevertBufferWithCodingSystem),
     // emacs の C-x C-d（list-directory）は作らないので、差分に使う
     ("C-x C-d", Cmd::DiffSinceReviewed),
+    ("C-x #", Cmd::ServerEdit),
     ("M-x", Cmd::ExecuteExtendedCommand),
     ("C-g", Cmd::KeyboardQuit),
     ("C-u", Cmd::UniversalArgument),

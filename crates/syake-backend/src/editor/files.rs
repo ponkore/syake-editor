@@ -48,7 +48,7 @@ pub(super) fn file_name(path: &Path) -> String {
 }
 
 /// パスを比べられる形にする（シンボリックリンクと、Windows の大文字と小文字）
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     let canon = |p: &Path| {
         let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         if cfg!(windows) { PathBuf::from(c.to_string_lossy().to_lowercase()) } else { c }

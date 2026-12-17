@@ -29,7 +29,8 @@ pub enum Command {
 pub const USAGE: &str = "\
 使い方:
   syake [ファイル...]          ファイルを開く（バックエンドが無ければ起動する）
-  syake --wait ファイル...     $EDITOR として、編集が終わるまで待つ
+  syake --wait ファイル...     $EDITOR として、編集が終わる（C-x #）まで待つ。
+                               取りやめる（M-x server-edit-abort）と終了コードは 1
   syake start                  このプロジェクトのバックエンドを起動しておく
   syake list                   動いているバックエンドの一覧
   syake kill                   このプロジェクトのバックエンドを止める

@@ -14,6 +14,7 @@
 //! - [`search`] … 文字列の検索
 //! - [`files`] … ファイルを開く・保存する、外部変更（§5-14）
 //! - [`diff`] … 差分の画面（「前回見た時点から」の差分、未保存の変更。§5-3 の 2）
+//! - [`server`] … `$EDITOR` として待つクライアント（`syake --wait`。§5-3 の 4）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、モードライン、差分の描画
 
@@ -27,6 +28,7 @@ pub mod keymap;
 mod minibuf;
 mod render;
 mod search;
+mod server;
 #[cfg(test)]
 mod tests;
 
@@ -165,6 +167,8 @@ pub struct View {
     prev_buf: Option<u32>,
     /// このビューの設定（端末のプロファイルを当てはめたもの）
     pub settings: Settings,
+    /// `--wait` で開いて、編集が終わるのを待っているファイル
+    wait: Vec<server::WaitFile>,
 }
 
 impl View {
@@ -216,6 +220,8 @@ pub struct Editor {
     pub project: Option<PathBuf>,
     /// 構文のハイライト（文法を探す場所は、編集スレッドが決める。テストでは探さない）
     pub(crate) highlighter: Highlighter,
+    /// `--wait` の編集が終わったビューと、取りやめたか（編集スレッドがクライアントに知らせる）
+    pub finished: Vec<(u32, bool)>,
 }
 
 impl Editor {
@@ -242,6 +248,7 @@ impl Editor {
             global: Settings::default(),
             project: None,
             highlighter: Highlighter::new(Vec::new()),
+            finished: Vec::new(),
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
         ed
@@ -345,6 +352,8 @@ impl Editor {
 
     /// バッファを閉じる（未保存かどうかは呼んだ側で確かめる）
     fn kill_buffer_now(&mut self, b: u32) {
+        // そのファイルを --wait で待っているクライアントには、終わったことにする
+        self.wait_buffer_killed(b);
         // 最後の 1 つなら *scratch* を作る（名前は閉じた後で付ける）
         let new = (self.bufs.len() == 1).then(|| self.create_buffer("", Buffer::new()));
         let ids: Vec<u32> = self.views.keys().copied().collect();
@@ -407,6 +416,7 @@ impl Editor {
             echo: String::new(),
             prev_buf: None,
             settings,
+            wait: Vec::new(),
         };
         self.tick += 1;
         self.bufs.get_mut(&b).expect("ある").shown_at = self.tick;

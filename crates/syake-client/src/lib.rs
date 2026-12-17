@@ -47,14 +47,13 @@ fn project_for(files: &[PathBuf]) -> io::Result<Project> {
 }
 
 /// クライアントを動かす（`syake [ファイル...]`）。`exe` はバックエンドとして起動する syake の実行ファイル。
+/// `opts.wait` なら、開いたファイルの編集が終わる（C-x #）まで待ち、取りやめたら（M-x server-edit-abort）エラーを返す
+/// （`$EDITOR` として呼んだ側に、0 でない終了コードで知らせるため）。
 pub fn run(opts: Options, exe: &Path) -> io::Result<()> {
-    if opts.wait {
-        return Err(io::Error::other("--wait はまだ実装していません（Phase 2）"));
-    }
     let ep = Endpoint::new(project_for(&opts.files)?);
     let files: Vec<String> =
         opts.files.iter().map(|f| absolute(f).map(|p| display_path(&p))).collect::<io::Result<_>>()?;
-    rt()?.block_on(tui::interactive(&ep, exe, &files))
+    rt()?.block_on(tui::interactive(&ep, exe, &files, opts.wait))
 }
 
 /// このプロジェクトのバックエンドを起動しておく（`syake start`）。
