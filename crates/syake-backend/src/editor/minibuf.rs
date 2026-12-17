@@ -35,6 +35,8 @@ pub enum Read {
     SendTarget,
     /// 送り先のペイン
     SendPane(Box<super::send::PanePick>),
+    /// 定義や参照の場所
+    Xref(Box<super::xref::XrefPick>),
 }
 
 impl Read {
@@ -47,6 +49,7 @@ impl Read {
             Read::Coding(_) => "coding",
             Read::SendTarget => "send-target",
             Read::SendPane(_) => "pane",
+            Read::Xref(_) => "xref",
         }
     }
 }
@@ -183,6 +186,8 @@ impl Editor {
             // 送り先は並べた順（ペインは、記憶しているもの、それらしいものが先）のまま見せる
             Read::SendTarget => Comp::new(Source::Choices, self.send_target_cands(id), true, hist),
             Read::SendPane(p) => Comp::new(Source::Choices, Self::send_pane_cands(p), true, hist),
+            // 場所は並べた順（いまのファイルが先）のまま見せる
+            Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
             Read::GotoLine => return None,
         };
         let mut comp = comp;
@@ -446,6 +451,7 @@ impl Editor {
             },
             Read::SendTarget => self.send_target_chosen(id, &text),
             Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
+            Read::Xref(p) => self.xref_chosen(id, *p, &text),
             Read::Coding(b) => match file::parse_coding(&text) {
                 Some(c) => self.revert(id, b, Some(c), false),
                 None => self.echo(id, format!("{text} という文字コードは無い")),

@@ -23,6 +23,8 @@
 //! - [`lsp`] … LSP をバッファにつなぐ（起動、同期、診断。§10-3 の 7）
 //! - [`capf`] … ポイントの所の補完（LSP の補完を小窓に出す。§10-3 の 7-2）
 //! - [`snippet`] … スニペットを読み、欄を TAB で順に移る
+//! - [`xref`] … 定義へ移る、参照を選ぶ、戻る（LSP。§10-3 の 7-3）
+//! - [`hover`] … ポイントの記号の説明（LSP の hover。エコー領域と小窓）
 //! - [`trust`] … プロジェクトの設定を信頼する（§5-10）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
@@ -34,6 +36,7 @@ mod diff;
 pub mod filer;
 mod files;
 mod highlight;
+mod hover;
 mod isearch;
 pub mod keymap;
 mod lsp;
@@ -49,6 +52,7 @@ mod snippet;
 mod tests;
 mod trust;
 mod vc;
+mod xref;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -132,6 +136,8 @@ pub struct BufEntry {
     overlay: Option<overlay::Overlay>,
     /// LSP の文書としての状態（つないでいるファイルだけ）
     lsp: Option<lsp::LspDoc>,
+    /// 定義へ移って開いた、サーバーのルートの外のファイル: つなぐサーバー（飛んできた元）
+    lsp_foreign: Option<lsp::ServerKey>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -210,6 +216,16 @@ pub struct View {
     comp_at: Option<(std::time::Instant, capf::Trigger)>,
     /// スニペットの欄を移っている
     snippet: Option<snippet::Session>,
+    /// 返事を待っている、定義や参照の頼み
+    xref_req: Option<xref::XrefReq>,
+    /// M-, で戻る場所（バッファと、その Buffer::MARKS の Anchor）
+    xref_back: Vec<(u32, AnchorId)>,
+    /// 返事を待っている、説明（hover）の頼み
+    hover_req: Option<hover::HoverReq>,
+    /// 説明を自動で頼む時刻
+    hover_at: Option<std::time::Instant>,
+    /// 説明の小窓（C-h .）
+    hover_popup: Option<hover::HoverPopup>,
 }
 
 impl View {
@@ -279,6 +295,8 @@ pub struct Editor {
     servers: HashMap<lsp::ServerKey, lsp::Server>,
     /// 見つからなかった LSP のサーバーのコマンド（*Messages* に 1 度だけ知らせる）
     lsp_missing: HashSet<String>,
+    /// 定義へ移ってファイルを開いている間だけ: ルートの外のファイルをつなぐサーバー
+    lsp_foreign: Option<lsp::ServerKey>,
     /// 信頼したプロジェクトの設定（テストでは書き出さない）
     pub(crate) trust: crate::trust::TrustStore,
 }
@@ -316,6 +334,7 @@ impl Editor {
             lsp: Default::default(),
             servers: HashMap::new(),
             lsp_missing: HashSet::new(),
+            lsp_foreign: None,
             trust: Default::default(),
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
@@ -360,6 +379,7 @@ impl Editor {
             line_numbers: None,
             overlay: None,
             lsp: None,
+            lsp_foreign: None,
         };
         self.bufs.insert(id, e);
         id
@@ -497,6 +517,11 @@ impl Editor {
             comp_resolve: None,
             comp_at: None,
             snippet: None,
+            xref_req: None,
+            xref_back: Vec::new(),
+            hover_req: None,
+            hover_at: None,
+            hover_popup: None,
         };
         self.tick += 1;
         self.bufs.get_mut(&b).expect("ある").shown_at = self.tick;
@@ -883,6 +908,8 @@ impl Editor {
         let ev = if std::mem::take(&mut v.meta) { KeyEv { alt: true, ..ev } } else { ev };
         if v.mini.is_some() {
             self.mini_key(id, ev);
+            // 定義や参照を選んでいれば、選んでいる場所を本文に見せる
+            self.xref_preview(id);
             return;
         }
         // 補完の小窓のキー、スニペットの欄を移るキー（打ちかけのキーが無いとき）
@@ -1003,6 +1030,7 @@ impl Editor {
         let changed = self.bufs.get(&b).is_some_and(|e| e.buf.version() != version);
         self.snippet_after(id);
         self.capf_after_command(id, cmd, ch, changed);
+        self.hover_after_command(id, cmd);
         // ポイントの所に診断があれば、エコー領域に出す
         self.echo_diagnostic_at_point(id);
     }
@@ -1043,7 +1071,13 @@ impl Editor {
         v.describing = false;
         v.isearch = None;
         v.last_cmd = Some(Cmd::KeyboardQuit);
-        let had_mini = v.mini.take().is_some();
+        let mini = v.mini.take();
+        let had_mini = mini.is_some();
+        v.hover_popup = None;
+        // 定義や参照を選んでいれば、元の場所に戻す
+        if let Some(minibuf::Mini { kind: minibuf::Kind::Read(minibuf::Read::Xref(p)), .. }) = &mini {
+            self.xref_cancel(id, p);
+        }
         self.capf_close(id);
         self.snippet_end(id);
         self.cur_mut(id).mark_active = false;

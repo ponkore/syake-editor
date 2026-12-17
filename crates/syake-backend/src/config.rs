@@ -194,6 +194,10 @@ settings! {
         "単語を打ってから、補完の候補を自動で頼むまでのミリ秒";
     completion_auto_prefix: usize = 2, "completion.auto_prefix", Global, Check::Range(1, 20),
         "補完の候補を自動で出す、単語の文字の数";
+    hover_auto: bool = true, "hover.auto", Global, Check::Any,
+        "ポイントが記号の上で止まったら、型や関数の形（LSP の hover）をエコー領域に出す（emacs の eldoc）";
+    hover_auto_delay_ms: u64 = 500, "hover.auto_delay_ms", Global, Check::Range(0, 10_000),
+        "ポイントが止まってから、説明を自動で頼むまでのミリ秒";
     case_fold: String = "smart".into(), "search.case_fold", Global, Check::OneOf(&["smart", "ignore", "respect"]),
         "インクリメンタルサーチで大文字と小文字を区別するか。smart は、大文字を打ったときだけ区別する";
     charset: String = String::new(), "files.charset", Global, Check::Coding { allow_empty: true },

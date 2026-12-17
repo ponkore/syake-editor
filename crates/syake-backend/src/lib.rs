@@ -420,7 +420,10 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         }
         let now = Instant::now();
         // 自動保存、git、補完を自動で頼む時刻のうち、いちばん早いもの
-        deadline = [ed.autosave_tick(now), ed.git_tick(now), ed.completion_tick(now)].into_iter().flatten().min();
+        deadline = [ed.autosave_tick(now), ed.git_tick(now), ed.completion_tick(now), ed.hover_tick(now)]
+            .into_iter()
+            .flatten()
+            .min();
         shared.lines.store(ed.total_lines() as u64, Ordering::SeqCst);
         send_frames(&mut ed, &txs);
         // 変わったバッファを LSP のサーバーに送る（描画を送ってから。キー入力から描画までを短くするため）

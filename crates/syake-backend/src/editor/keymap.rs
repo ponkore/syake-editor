@@ -130,6 +130,10 @@ commands! {
     LspRestart = "lsp-restart", "このバッファの LSP のサーバーを起動し直す（つないでいなければ、つなぐ）";
     TrustProject = "trust-project", "プロジェクトの設定の内容を見て信頼する（プログラムを動かす設定も使う）";
     UntrustProject = "untrust-project", "プロジェクトの設定の信頼をやめる";
+    XrefFindDefinitions = "xref-find-definitions", "ポイントの記号の定義へ移る（LSP）";
+    XrefFindReferences = "xref-find-references", "ポイントの記号の参照を選んで移る（LSP）";
+    XrefGoBack = "xref-go-back", "定義や参照へ移る前の場所へ戻る";
+    DisplayLocalHelp = "display-local-help", "ポイントの記号の説明（LSP の hover）を小窓に出す。もう一度押すと *lsp-help* に全文";
     CompletionAtPoint = "completion-at-point", "ポイントの所の補完の候補を出す（LSP）";
     CompletionAccept = "completion-accept", "補完の小窓で選んでいる候補を入れる（小窓の TAB / RET）";
     SnippetNextField = "snippet-next-field", "スニペットの次の欄へ（欄を移っている間の TAB）";
@@ -188,6 +192,10 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("M-g M-g", Cmd::GotoLine),
     ("M-g n", Cmd::FlymakeGotoNextError),
     ("M-g p", Cmd::FlymakeGotoPrevError),
+    ("M-.", Cmd::XrefFindDefinitions),
+    ("M-?", Cmd::XrefFindReferences),
+    ("M-,", Cmd::XrefGoBack),
+    ("C-h .", Cmd::DisplayLocalHelp),
     ("M-TAB", Cmd::CompletionAtPoint),
     ("C-M-i", Cmd::CompletionAtPoint),
     ("C-s", Cmd::IsearchForward),

@@ -2436,6 +2436,8 @@ mod fake_lsp {
         pub methods: Arc<Mutex<Vec<String>>>,
         /// 起動した回数
         pub starts: Arc<Mutex<usize>>,
+        /// `outside` の定義として返すファイル（ルートの外）
+        pub outside: Arc<Mutex<Option<String>>>,
     }
 
     impl Shared {
@@ -2515,6 +2517,51 @@ mod fake_lsp {
         ]})
     }
 
+    /// 位置の単語（識別子）
+    fn word_at(text: &str, at: usize) -> Option<String> {
+        let is = |c: char| c.is_alphanumeric() || c == '_';
+        let s = text[..at].char_indices().rev().take_while(|(_, c)| is(*c)).last().map_or(at, |(i, _)| i);
+        let e = text[at..].char_indices().find(|(_, c)| !is(*c)).map_or(text.len(), |(i, _)| at + i);
+        (s < e).then(|| text[s..e].to_string())
+    }
+
+    /// テキストの中のバイトの位置を、LSP の位置にする
+    fn pos_of(text: &str, at: usize, utf8: bool) -> Value {
+        let ls = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line = text[..at].matches('\n').count();
+        json!({ "line": line, "character": col(&text[ls..], at - ls, utf8) })
+    }
+
+    /// hover（`fn 単語()` と説明）、definition（`fn 単語` の所。`outside` はルートの外のファイル）、
+    /// references（単語の現れる所すべて）
+    fn navigate(method: &str, uri: &str, text: &str, pos: &Value, utf8: bool, outside: Option<String>) -> Value {
+        let at = off(text, pos, utf8);
+        let Some(w) = word_at(text, at) else { return Value::Null };
+        let is = |c: char| c.is_alphanumeric() || c == '_';
+        let whole = |i: usize| {
+            !text[..i].chars().next_back().is_some_and(is) && !text[i + w.len()..].chars().next().is_some_and(is)
+        };
+        let loc = |i: usize| {
+            let start = pos_of(text, i, utf8);
+            json!({ "uri": uri, "range": { "start": start, "end": pos_of(text, i + w.len(), utf8) } })
+        };
+        match method {
+            "textDocument/hover" => json!({ "contents": { "kind": "markdown",
+                "value": format!("```rust\nfake\n```\n\n```rust\nfn {w}()\n```\n\n---\n\n{w} の**説明**。\n\n2 段落目") } }),
+            "textDocument/definition" if w == "outside" => match outside {
+                Some(u) => json!([{ "targetUri": u,
+                    "targetRange": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                    "targetSelectionRange": { "start": { "line": 1, "character": 3 }, "end": { "line": 1, "character": 10 } } }]),
+                None => Value::Null,
+            },
+            "textDocument/definition" => {
+                let def = format!("fn {w}");
+                text.match_indices(&def).next().map_or(Value::Null, |(i, _)| loc(i + 3))
+            }
+            _ => Value::Array(text.match_indices(&w).map(|(i, _)| i).filter(|i| whole(*i)).map(loc).collect()),
+        }
+    }
+
     /// サーバーを動かす（`utf8` なら位置を UTF-8 で数える。`sync` は 1 なら全体、2 なら差分）
     pub fn run(r: std::io::PipeReader, mut w: std::io::PipeWriter, sh: Shared, utf8: bool, sync: u64) {
         *sh.starts.lock().unwrap() += 1;
@@ -2529,7 +2576,8 @@ mod fake_lsp {
                     let enc = if utf8 { "utf-8" } else { "utf-16" };
                     let caps = json!({ "positionEncoding": enc,
                         "textDocumentSync": { "openClose": true, "change": sync, "save": true },
-                        "completionProvider": { "triggerCharacters": ["."], "resolveProvider": true } });
+                        "completionProvider": { "triggerCharacters": ["."], "resolveProvider": true },
+                        "hoverProvider": true, "definitionProvider": true, "referencesProvider": true });
                     let _ = write_message(
                         &mut w,
                         &json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "capabilities": caps } }),
@@ -2568,6 +2616,13 @@ mod fake_lsp {
                         &json!({ "jsonrpc": "2.0", "id": m["id"],
                         "result": completion(&text, &p["position"], utf8) }),
                     );
+                }
+                "textDocument/hover" | "textDocument/definition" | "textDocument/references" => {
+                    let uri = p["textDocument"]["uri"].as_str().unwrap().to_string();
+                    let text = sh.docs.lock().unwrap()[&uri].clone();
+                    let outside = sh.outside.lock().unwrap().clone();
+                    let result = navigate(&method, &uri, &text, &p["position"], utf8, outside);
+                    let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "result": result }));
                 }
                 "completionItem/resolve" => {
                     // HashMap には use を足す（rust-analyzer の自動 import と同じく、問い合わせて初めて返す）
@@ -2610,6 +2665,9 @@ fn with_fake_lsp(e: &mut Editor, utf8: bool, sync: u64) -> fake_lsp::Shared {
     e.global.lsp_rust = vec!["fake-lsp".into()];
     // 補完を自動で頼むのは、止まるのを待たずに（テストを速くする）
     e.global.completion_auto_delay_ms = 0;
+    // 説明を自動で頼むのは、テストで使うときだけ（エコー領域が変わらないように）
+    e.global.hover_auto = false;
+    e.global.hover_auto_delay_ms = 0;
     sh
 }
 
@@ -2619,6 +2677,7 @@ fn lsp_wait(e: &mut Editor, mut cond: impl FnMut(&mut Editor) -> bool) -> bool {
     while std::time::Instant::now() < end {
         e.lsp_tick();
         e.completion_tick(std::time::Instant::now());
+        e.hover_tick(std::time::Instant::now());
         e.poll_lsp();
         if cond(e) {
             return true;
@@ -2842,6 +2901,7 @@ fn lsp_settle(e: &mut Editor) {
     while std::time::Instant::now() < end {
         e.lsp_tick();
         e.completion_tick(std::time::Instant::now());
+        e.hover_tick(std::time::Instant::now());
         e.poll_lsp();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
@@ -3012,4 +3072,118 @@ fn 入れた候補のほかの所の編集を問い合わせて当てる() {
     assert_eq!(e.point(1), text(&e).find("HashMap\n}").unwrap() + "HashMap".len());
     assert!(sh.got("completionItem/resolve"));
     assert!(lsp_synced(&mut e, &sh));
+}
+
+const NAV: &str = "fn main() {\n    helper(1);\n    helper(2);\n}\n\nfn helper(x: i32) {}\n";
+
+#[test]
+fn 定義へ移り_戻る() {
+    let t = Tmp::new("xref-def");
+    let (mut e, _sh) = lsp_opened(&t, NAV, true);
+    keys(&mut e, "C-n C-a M-f M-b");
+    let from = e.point(1);
+    keys(&mut e, "M-.");
+    let def = NAV.find("fn helper").unwrap() + 3;
+    assert!(lsp_wait(&mut e, |e| e.point(1) == def), "{}", e.point(1));
+    keys(&mut e, "M-,");
+    assert_eq!(e.point(1), from);
+    keys(&mut e, "M-,");
+    assert_eq!(echo(&e), "戻る場所が無い");
+    // 定義が無い（main の中の数字）
+    keys(&mut e, "C-f C-f C-f C-f C-f C-f C-f");
+    keys(&mut e, "M-.");
+    assert!(lsp_wait(&mut e, |e| echo(e) == "定義が見つからない"), "{}", echo(&e));
+    // LSP の無いバッファ
+    let mut e2 = ed("x");
+    keys(&mut e2, "M-.");
+    assert!(echo(&e2).contains("LSP を使っていない"), "{}", echo(&e2));
+}
+
+#[test]
+fn 参照をミニバッファで選び_下見して移る() {
+    let t = Tmp::new("xref-refs");
+    let (mut e, _sh) = lsp_opened(&t, NAV, true);
+    e.resize(1, 80, 20);
+    keys(&mut e, "M->");
+    keys(&mut e, "C-p C-a M-f M-f");
+    let from = e.point(1);
+    keys(&mut e, "M-?");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].mini.is_some()));
+    let s = screen_trim(&mut e);
+    let at = s.iter().position(|l| l.contains("参照（3 件）")).expect("プロンプト");
+    assert_eq!(&s[at + 1..at + 4], ["a.rs:2:5: helper(1);", "a.rs:3:5: helper(2);", "a.rs:6:4: fn helper(x: i32) {}"]);
+    // 選んでいる場所を本文に見せる
+    assert_eq!(e.point(1), NAV.find("helper(1)").unwrap());
+    keys(&mut e, "C-n");
+    assert_eq!(e.point(1), NAV.find("helper(2)").unwrap());
+    // C-g で元に戻る
+    keys(&mut e, "C-g");
+    assert_eq!(e.point(1), from);
+    // 絞り込んで RET で移り、M-, で戻る
+    keys(&mut e, "M-?");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].mini.is_some()));
+    typing(&mut e, 1, "(2)\n");
+    assert!(e.views[&1].mini.is_none());
+    assert_eq!(e.point(1), NAV.find("helper(2)").unwrap());
+    keys(&mut e, "M-,");
+    assert_eq!(e.point(1), from);
+}
+
+#[test]
+fn ルートの外の定義は読み取り専用で開き_元のサーバーにつなぐ() {
+    let t = Tmp::new("xref-outside");
+    let lib = Tmp::new("xref-outside-lib");
+    let lib_path = lib.path("lib.rs");
+    std::fs::write(&lib_path, "// ライブラリ\nfn outside() {}\n").unwrap();
+    let (mut e, sh) = lsp_opened(&t, "fn main() { outside(); }\n", true);
+    *sh.outside.lock().unwrap() = Some(crate::lsp::path_to_uri(&lib_path));
+    e.set_point(1, "fn main() { out".len());
+    keys(&mut e, "M-.");
+    assert!(lsp_wait(&mut e, |e| e.cur(1).name == "lib.rs"));
+    assert_eq!(e.point(1), "// ライブラリ\nfn ".len());
+    assert!(e.cur(1).read_only);
+    let key = e.cur(1).lsp.as_ref().map(|d| d.key.clone()).expect("つないだ");
+    assert_eq!(key.root, t.path(""), "飛んできた元のサーバー");
+    assert_eq!(e.servers.len(), 1);
+    keys(&mut e, "M-,");
+    assert_eq!(e.cur(1).name, "a.rs");
+}
+
+#[test]
+fn 説明を自動でエコー領域に出し_キーで小窓に出す() {
+    let t = Tmp::new("hover");
+    let (mut e, _sh) = lsp_opened(&t, NAV, true);
+    e.global.hover_auto = true;
+    e.resize(1, 60, 20);
+    // 記号の上で止まると、関数の形をエコー領域に出す
+    keys(&mut e, "C-n C-a M-f");
+    assert!(lsp_wait(&mut e, |e| echo(e) == "fn helper()"), "{}", echo(&e));
+    // 記号の外では頼まない
+    keys(&mut e, "C-a");
+    lsp_settle(&mut e);
+    assert_eq!(echo(&e), "");
+    // C-h . で全文を小窓に出し、次のコマンドで閉じる
+    keys(&mut e, "M-f C-h .");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].hover_popup.is_some()));
+    let s = screen_trim(&mut e);
+    let at = s.iter().position(|l| l.contains("helper(1);")).unwrap();
+    // 小窓はポイントの桁から（左の 1 桁は空ける）
+    assert_eq!(s[at + 1], "      helpe fake", "{s:#?}");
+    assert!(s[at + 3].ends_with(" fn helper()"), "{s:#?}");
+    assert!(s[at + 4].ends_with("helper ---------------"), "{s:#?}");
+    assert!(s.iter().any(|l| l.ends_with("helper の説明。")), "{s:#?}");
+    // もう一度 C-h . で *lsp-help* に全文
+    keys(&mut e, "C-h .");
+    assert_eq!(e.cur(1).name, "*lsp-help*");
+    assert_eq!(text(&e), "fake\n\nfn helper()\n----\nhelper の説明。\n\n2 段落目\n");
+    keys(&mut e, "C-x b RET");
+    keys(&mut e, "C-h .");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].hover_popup.is_some()));
+    keys(&mut e, "C-f");
+    assert!(e.views[&1].hover_popup.is_none());
+    // C-g は閉じるだけ
+    keys(&mut e, "C-h .");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].hover_popup.is_some()));
+    e.keyboard_quit(1);
+    assert!(e.views[&1].hover_popup.is_none());
 }

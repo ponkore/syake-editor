@@ -66,16 +66,16 @@ pub struct Top {
 
 /// 画面の 1 桁以上を占める表示の単位（1 文字）
 #[derive(Clone, Debug)]
-struct Cell {
-    text: String,
-    width: usize,
+pub(super) struct Cell {
+    pub(super) text: String,
+    pub(super) width: usize,
     /// 行の中のバイトのオフセット
     byte: usize,
     dim: bool,
 }
 
 /// 行を表示の単位に分ける（タブの展開、制御文字、幅）
-fn cells(line: &str, m: Metrics) -> Vec<Cell> {
+pub(super) fn cells(line: &str, m: Metrics) -> Vec<Cell> {
     let mut out = Vec::with_capacity(line.len());
     let mut col = 0;
     for (byte, c) in line.char_indices() {
@@ -766,7 +766,10 @@ impl Editor {
         {
             let (cx, cy) = (cursor.0 as usize, cursor.1 as usize);
             let (below, above) = (h.saturating_sub(cy + 1), cy);
-            if let Some(pv) = self.capf_view(id, tcols.saturating_sub(gw), below.max(above), mt) {
+            let pv = self.capf_view(id, tcols.saturating_sub(gw), below.max(above), mt);
+            // 説明の小窓（C-h .）はポイントの桁から
+            let pv = pv.or_else(|| self.hover_view(id, tcols.saturating_sub(gw), below.max(above), mt));
+            if let Some(pv) = pv {
                 let n = pv.rows.len();
                 let y0 = if n <= below { cy + 1 } else { cy - n };
                 let x0 = cx.saturating_sub(pv.query_width + 1).max(gw).min(tcols.saturating_sub(pv.width));

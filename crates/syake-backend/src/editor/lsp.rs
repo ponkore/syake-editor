@@ -70,6 +70,8 @@ pub(super) struct Server {
     completion: Option<Vec<String>>,
     /// 補完の候補の問い合わせ（completionItem/resolve）を受け付ける
     completion_resolve: bool,
+    /// サーバーの capabilities（initialize の返事）
+    caps: Value,
     progress: BTreeMap<String, Progress>,
 }
 
@@ -77,6 +79,11 @@ impl Server {
     /// 準備ができていて補完を受け付けていれば、補完を頼む区切りの文字
     pub(super) fn completion_triggers(&self) -> Option<&[String]> {
         (self.state == State::Ready).then_some(self.completion.as_deref()).flatten()
+    }
+
+    /// 準備ができていて、その機能（`hoverProvider` など）を受け付けている
+    pub(super) fn has(&self, cap: &str) -> bool {
+        self.state == State::Ready && self.caps.get(cap).is_some_and(|v| !v.is_null() && *v != json!(false))
     }
 
     pub(super) fn completion_resolve(&self) -> bool {
@@ -192,6 +199,9 @@ fn initialize_params(root: &Path) -> Value {
             "textDocument": {
                 "synchronization": { "didSave": true, "dynamicRegistration": false },
                 "publishDiagnostics": { "versionSupport": true, "relatedInformation": false },
+                "hover": { "contentFormat": ["markdown", "plaintext"] },
+                "definition": { "linkSupport": true },
+                "references": {},
                 "completion": {
                     "completionItem": {
                         "snippetSupport": true,
@@ -258,13 +268,21 @@ impl Editor {
         if cmd.is_empty() {
             return;
         }
-        let Some(root) = self.lsp_root(&f.path) else { return };
+        // 定義へ移って開いた、ルートの外のファイルは、飛んできた元のサーバーにつなぐ
+        let foreign = e.lsp_foreign.clone().or_else(|| self.lsp_foreign.clone()).filter(|k| k.lang == lang.name);
+        let key = match &foreign {
+            Some(k) => k.clone(),
+            None => {
+                let Some(root) = self.lsp_root(&f.path) else { return };
+                ServerKey { root, lang: lang.name }
+            }
+        };
         let path = f.path.clone();
-        let key = ServerKey { root, lang: lang.name };
         if !self.servers.contains_key(&key) && !self.lsp_start(&key, &cmd, lang.label) {
             return;
         }
         let e = self.bufs.get_mut(&b).expect("ある");
+        e.lsp_foreign = foreign;
         e.lsp = Some(LspDoc::new(key, lsp::path_to_uri(&path)));
         self.lsp_open(b);
     }
@@ -300,6 +318,7 @@ impl Editor {
                     save: false,
                     completion: None,
                     completion_resolve: false,
+                    caps: Value::Null,
                     progress: BTreeMap::new(),
                 };
                 s.init_id = s.request("initialize", initialize_params(&key.root));
@@ -557,7 +576,10 @@ impl Editor {
     }
 
     fn lsp_response(&mut self, key: &ServerKey, id: i64, result: Result<Value, String>) {
-        if self.capf_response(key, id, &result) {
+        if self.capf_response(key, id, &result)
+            || self.xref_response(key, id, &result)
+            || self.hover_response(key, id, &result)
+        {
             return;
         }
         let s = self.servers.get_mut(key).expect("呼んだ側で確かめた");
@@ -589,6 +611,7 @@ impl Editor {
             None => Sync::Full,
         };
         s.save = sync.and_then(|o| o.get("save")).is_some_and(|v| v.as_bool() != Some(false));
+        s.caps = caps.clone();
         s.completion_resolve =
             caps.get("completionProvider").and_then(|c| c.get("resolveProvider")) == Some(&json!(true));
         s.completion = caps.get("completionProvider").filter(|v| !v.is_null()).map(|c| {
@@ -711,6 +734,39 @@ impl Editor {
     // -----------------------------------------------------------------------
     // 見せる
     // -----------------------------------------------------------------------
+
+    /// ポイントの位置を付けて頼む（textDocument/hover など）。サーバーに送ってある内容を先にそろえる。
+    /// 頼んだ番号、サーバー、位置の数え方
+    pub(super) fn lsp_point_request(
+        &mut self,
+        id: u32,
+        method: &str,
+        cap: &str,
+        extra: Value,
+    ) -> Result<(i64, ServerKey, bool), String> {
+        let b = self.views[&id].buf;
+        let e = &self.bufs[&b];
+        let Some(doc) = &e.lsp else { return Err(format!("{} では LSP を使っていない", e.name)) };
+        let key = doc.key.clone();
+        let s = &self.servers[&key];
+        if !s.has(cap) {
+            return Err(match s.state {
+                State::Ready => format!("{} は {method} に対応していない", s.name),
+                _ => format!("{} はまだ準備ができていない", s.name),
+            });
+        }
+        self.lsp_tick();
+        let p = self.point(id);
+        let doc = self.bufs[&b].lsp.as_ref().expect("上で確かめた");
+        let snap = doc.sent.as_ref().ok_or("LSP のサーバーに、まだ文書を開いていない")?;
+        let s = self.servers.get_mut(&key).expect("上で確かめた");
+        let mut params = json!({ "textDocument": { "uri": doc.uri }, "position": position(snap, p, s.utf8) });
+        if let (Value::Object(m), Value::Object(x)) = (&mut params, extra) {
+            m.extend(x);
+        }
+        let utf8 = s.utf8;
+        Ok((s.request(method, params), key, utf8))
+    }
 
     /// バッファの診断（前から順に）
     pub(super) fn diagnostics(&self, b: u32) -> Vec<DiagView> {

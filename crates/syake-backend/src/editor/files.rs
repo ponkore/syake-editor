@@ -138,14 +138,9 @@ impl Editor {
             }
             Err(e) => return Err(e),
         };
-        let b = self.create_buffer(&file_name(path), Buffer::from_text(&decoded.text));
         let fmt = decoded.format.label();
         let lossy = decoded.lossy;
-        self.bufs.get_mut(&b).expect("作った").file =
-            Some(FileState::new(path.to_path_buf(), decoded.format, disk_hash, lossy));
-        self.set_language(b);
-        self.git_attach(b);
-        self.lsp_attach(b);
+        let b = self.file_buffer(path, decoded, disk_hash);
         self.switch_to(id, b);
         self.update_watch();
         let name = &self.bufs[&b].name;
@@ -157,6 +152,36 @@ impl Editor {
         self.echo(id, msg);
         self.offer_recover(id, b);
         Ok(())
+    }
+
+    /// 読んだファイルのバッファを作る（言語、git、LSP をつなぐ。表示はしない）
+    fn file_buffer(&mut self, path: &Path, decoded: file::Decoded, disk_hash: Option<u64>) -> u32 {
+        let b = self.create_buffer(&file_name(path), Buffer::from_text(&decoded.text));
+        let lossy = decoded.lossy;
+        self.bufs.get_mut(&b).expect("作った").file =
+            Some(FileState::new(path.to_path_buf(), decoded.format, disk_hash, lossy));
+        self.set_language(b);
+        self.git_attach(b);
+        self.lsp_attach(b);
+        b
+    }
+
+    /// ファイルのバッファを、尋ねずに開く（定義へ飛ぶときと、その下見。開いていればそのバッファ。表示はしない）。
+    /// 大きいファイルとバイナリファイルは開かない
+    pub(super) fn open_quietly(&mut self, path: &Path) -> Result<u32, String> {
+        if let Some(b) = self.buffer_of_path(path) {
+            return Ok(b);
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("{} を開けない: {e}", path.display()))?;
+        if bytes.len() as u64 > self.global.large_file_mib << 20 || file::looks_binary(&bytes) {
+            return Err(format!("{} は大きいかバイナリなので開かない（C-x C-f で開ける）", path.display()));
+        }
+        let ec = self.editorconfig(path);
+        let decoded = file::decode(&bytes, &ec);
+        let hash = file::hash(&bytes);
+        let b = self.file_buffer(path, decoded, Some(hash));
+        self.update_watch();
+        Ok(b)
     }
 
     /// 開いたファイルに自動保存が残っていれば、復元するか尋ねる
