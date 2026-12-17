@@ -547,11 +547,135 @@ impl Snapshot {
     pub fn chunk_at(&self, offset: usize) -> &[u8] {
         chunk_at(&self.rope, offset)
     }
+
+    /// オフセットのある行（[`Buffer::line_of`] と同じ）。
+    pub fn line_of(&self, offset: usize) -> usize {
+        self.rope.line_of_byte(offset.min(self.len_bytes()))
+    }
+
+    /// 行の先頭のバイトのオフセット。範囲外は末尾（[`Buffer::line_start`] と同じ）。
+    pub fn line_start(&self, i: usize) -> usize {
+        if i < self.rope.line_len() { self.rope.byte_of_line(i) } else { self.len_bytes() }
+    }
+
+    /// 行の末尾（行区切りの前）のバイトのオフセット。範囲外は末尾。
+    pub fn line_end(&self, i: usize) -> usize {
+        if i + 1 < self.line_count() { self.line_start(i + 1) - 1 } else { self.len_bytes() }
+    }
+
+    /// UTF-16 のオフセットへ（LSP とのやりとり用）。
+    pub fn to_utf16(&self, offset: usize) -> usize {
+        self.rope.utf16_code_unit_of_byte(offset)
+    }
+
+    /// UTF-16 のオフセットから（LSP とのやりとり用）。
+    pub fn from_utf16(&self, utf16: usize) -> usize {
+        self.rope.byte_of_utf16_code_unit(utf16)
+    }
+
+    /// `offset` が文字の境界か（末尾も境界）。
+    pub fn is_char_boundary(&self, offset: usize) -> bool {
+        offset <= self.len_bytes() && self.rope.is_char_boundary(offset)
+    }
+
+    /// `old` から `self` への変更を、1 つの置き換えにまとめる。同じ先頭のバイト数と、同じ末尾のバイト数
+    /// （重ならない。どちらも文字の境界にそろえる）を返す。LSP に変わった所だけを送るのに使う
+    pub fn common_affixes(&self, old: &Snapshot) -> (usize, usize) {
+        let (a, b) = (&old.rope, &self.rope);
+        let max = a.byte_len().min(b.byte_len());
+        let mut pre = common_len(a.chunks().map(str::as_bytes), b.chunks().map(str::as_bytes), max, false);
+        while pre > 0 && !(a.is_char_boundary(pre) && b.is_char_boundary(pre)) {
+            pre -= 1;
+        }
+        // 末尾から（先頭の分とは重ねない）
+        let limit = max - pre;
+        let mut suf = common_len(a.chunks().rev().map(str::as_bytes), b.chunks().rev().map(str::as_bytes), limit, true);
+        while suf > 0 && !(a.is_char_boundary(a.byte_len() - suf) && b.is_char_boundary(b.byte_len() - suf)) {
+            suf -= 1;
+        }
+        (pre, suf)
+    }
+}
+
+/// 2 つのバイトの並び（断片に分かれている）の、同じ部分の長さ（`limit` まで）。`rev` なら断片も後ろから比べる
+fn common_len<'a>(
+    mut a: impl Iterator<Item = &'a [u8]>,
+    mut b: impl Iterator<Item = &'a [u8]>,
+    limit: usize,
+    rev: bool,
+) -> usize {
+    let (mut x, mut y): (&[u8], &[u8]) = (&[], &[]);
+    let mut n = 0;
+    while n < limit {
+        if x.is_empty() {
+            match a.next() {
+                Some(c) => x = c,
+                None => break,
+            }
+            continue;
+        }
+        if y.is_empty() {
+            match b.next() {
+                Some(c) => y = c,
+                None => break,
+            }
+            continue;
+        }
+        let k = x.len().min(y.len()).min(limit - n);
+        // まとめて比べ（memcmp）、違うときだけ 1 バイトずつ数える
+        let (xs, ys) = if rev { (&x[x.len() - k..], &y[y.len() - k..]) } else { (&x[..k], &y[..k]) };
+        let same = if xs == ys {
+            k
+        } else if rev {
+            xs.iter().rev().zip(ys.iter().rev()).take_while(|(p, q)| p == q).count()
+        } else {
+            xs.iter().zip(ys).take_while(|(p, q)| p == q).count()
+        };
+        n += same;
+        if same < k {
+            break;
+        }
+        if rev {
+            (x, y) = (&x[..x.len() - k], &y[..y.len() - k]);
+        } else {
+            (x, y) = (&x[k..], &y[k..]);
+        }
+    }
+    n
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 変わった所を_1_つの置き換えにまとめる() {
+        let mut b = Buffer::from_text("abc\nあいう\nxyz\n");
+        let old = b.snapshot();
+        b.edit(7..10, "か"); // い → か（同じ長さのマルチバイト文字。境界にそろえる）
+        let new = b.snapshot();
+        assert_eq!(new.common_affixes(&old), (7, 8));
+        // 同じなら、全体が先頭（末尾は 0）
+        assert_eq!(new.common_affixes(&new.clone()), (new.len_bytes(), 0));
+        // 挿入だけ、削除だけ、空から
+        let mut b = Buffer::from_text("aaaa");
+        let old = b.snapshot();
+        b.edit(2..2, "XX");
+        assert_eq!(b.snapshot().common_affixes(&old), (2, 2));
+        let old = b.snapshot();
+        b.edit(0..6, "");
+        assert_eq!(b.snapshot().common_affixes(&old), (0, 0));
+        // 断片をまたぐ大きいテキスト
+        let big: String = (0..20_000).map(|i| format!("line {i}\n")).collect();
+        let mut b = Buffer::from_text(&big);
+        let old = b.snapshot();
+        let at = big.find("line 10000").unwrap();
+        b.edit(at..at + 4, "LINE");
+        let (p, s) = b.snapshot().common_affixes(&old);
+        assert_eq!((p, s), (at, big.len() - at - 4));
+        let snap = b.snapshot();
+        assert_eq!((snap.line_of(at), snap.line_start(10000), snap.to_utf16(at)), (10000, at, at));
+    }
 
     #[test]
     fn 行の数は改行の数に1を足す() {

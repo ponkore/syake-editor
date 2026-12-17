@@ -125,6 +125,11 @@ commands! {
     VcAnnotate = "vc-annotate", "blame（行ごとのコミット、日付、作者）の列を出す / 消す";
     DisplayLineNumbersMode = "display-line-numbers-mode", "このバッファの行番号の列を出す / 消す";
     DiffOverlayMode = "diff-overlay-mode", "前回見た時点からの差分を、バッファの中に重ねる / やめる（C-u で HEAD から）";
+    FlymakeGotoNextError = "flymake-goto-next-error", "LSP の次の診断へ";
+    FlymakeGotoPrevError = "flymake-goto-prev-error", "LSP の前の診断へ";
+    LspRestart = "lsp-restart", "このバッファの LSP のサーバーを起動し直す（つないでいなければ、つなぐ）";
+    TrustProject = "trust-project", "プロジェクトの設定の内容を見て信頼する（プログラムを動かす設定も使う）";
+    UntrustProject = "untrust-project", "プロジェクトの設定の信頼をやめる";
     Filer = "filer", "ファイラー（yazi）で選んだファイルを開く（C-u ならプロジェクトのルートから）";
     // その他
     ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
@@ -177,6 +182,8 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-l", Cmd::Recenter),
     ("M-g g", Cmd::GotoLine),
     ("M-g M-g", Cmd::GotoLine),
+    ("M-g n", Cmd::FlymakeGotoNextError),
+    ("M-g p", Cmd::FlymakeGotoPrevError),
     ("C-s", Cmd::IsearchForward),
     ("C-r", Cmd::IsearchBackward),
     ("RET", Cmd::Newline),
@@ -471,8 +478,9 @@ mod tests {
         assert!(m.set(&k("C-x"), Some(Cmd::Undo)).unwrap_err().contains("プレフィックス"));
         assert!(m.set(&k("C-f C-g"), Some(Cmd::Undo)).unwrap_err().contains("C-f はコマンド"));
         // M-g の割り当てを全部外せば、M-g はプレフィックスでなくなる
-        m.set(&k("M-g g"), None).unwrap();
-        m.set(&k("M-g M-g"), None).unwrap();
+        for keys in ["M-g g", "M-g M-g", "M-g n", "M-g p"] {
+            m.set(&k(keys), None).unwrap();
+        }
         assert_eq!(m.lookup(&k("M-g")), Lookup::None);
         assert_eq!(parse_keys("C-_").unwrap(), k("C-/"));
         assert!(parse_keys("C-x <f5>").is_err());

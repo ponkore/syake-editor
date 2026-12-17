@@ -159,6 +159,10 @@ pub mod style {
     pub const ADDED_LINE: u8 = 12;
     /// 差分を重ねる表示の、挟んだ消した行
     pub const REMOVED_LINE: u8 = 13;
+    /// LSP の診断の範囲（下線。文字の色は構文の色のまま、下線に診断の色を付ける）。エラー、警告、情報とヒント
+    pub const UNDERLINE_ERROR: u8 = 14;
+    pub const UNDERLINE_WARNING: u8 = 15;
+    pub const UNDERLINE_INFO: u8 = 16;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
@@ -189,6 +193,12 @@ pub mod face {
     pub const DIFF_HUNK: u8 = 10;
     /// 差分の、ファイルの見出し（`---` / `+++`）
     pub const DIFF_HEADER: u8 = 11;
+    /// LSP の診断の、エラー（ガターの印と下線の色）
+    pub const DIAG_ERROR: u8 = 12;
+    /// LSP の診断の、警告
+    pub const DIAG_WARNING: u8 = 13;
+    /// LSP の診断の、情報とヒント
+    pub const DIAG_INFO: u8 = 14;
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

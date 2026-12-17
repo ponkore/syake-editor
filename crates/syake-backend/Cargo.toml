@@ -20,6 +20,7 @@ notify.workspace = true
 imara-diff.workspace = true
 gix.workspace = true
 toml_edit.workspace = true
+serde_json.workspace = true
 syake-grammar.workspace = true
 tree-sitter.workspace = true
 tree-sitter-language.workspace = true

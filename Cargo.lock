@@ -1895,6 +1895,7 @@ dependencies = [
  "libc",
  "libloading",
  "notify",
+ "serde_json",
  "syake-buffer",
  "syake-grammar",
  "syake-grammar-rust",

@@ -52,6 +52,11 @@ pub fn send_targets_file() -> PathBuf {
     state_dir().join("send-targets.tsv")
 }
 
+/// 信頼したプロジェクトの設定（§5-10）。
+pub fn trust_file() -> PathBuf {
+    state_dir().join("trust.toml")
+}
+
 /// 自動保存のフォルダ（作らない）。
 pub fn autosave_dir() -> PathBuf {
     state_dir().join("autosave")

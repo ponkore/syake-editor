@@ -27,6 +27,8 @@ pub(super) struct Gutter {
     pub blame: bool,
     /// 行番号（数字の桁数。行数で変わる）
     pub numbers: Option<usize>,
+    /// LSP の診断（印は 1 桁。E / W / I / H）
+    pub diag: bool,
     /// git の差分マーカー（印は 1 桁）
     pub mark: bool,
 }
@@ -34,7 +36,10 @@ pub(super) struct Gutter {
 impl Gutter {
     /// 幅。どの列も、後ろに 1 桁空ける
     pub fn width(&self) -> usize {
-        (if self.blame { BLAME_WIDTH } else { 0 }) + self.numbers.map_or(0, |d| d + 1) + if self.mark { 2 } else { 0 }
+        (if self.blame { BLAME_WIDTH } else { 0 })
+            + self.numbers.map_or(0, |d| d + 1)
+            + if self.diag { 2 } else { 0 }
+            + if self.mark { 2 } else { 0 }
     }
 }
 
@@ -310,6 +315,8 @@ impl Editor {
         let g = Gutter {
             blame: git.is_some_and(|g| g.blame_on),
             numbers: numbers.then(|| digits(e.buf.line_count()).max(2)),
+            // LSP をつないでいれば、診断の列を出す（診断が届く前から。届いてから出すと本文が横にずれるので）
+            diag: e.lsp.is_some(),
             // 差分を重ねていれば、その印を出す
             mark: (git.is_some() && s.gutter_git) || e.overlay.is_some(),
         };
@@ -533,6 +540,25 @@ impl Editor {
             }
         }
         let blame = if gut.blame { self.blame_lines(v.buf, shown.clone(), &marks) } else { Vec::new() };
+        // LSP の診断。ガターの印（行の最初の診断の行に、いちばん重いもの）と、範囲の下線（ヒントは引かない）
+        let diags = if e.lsp.is_some() { self.diagnostics(v.buf) } else { Vec::new() };
+        let mut diag_at: Vec<Option<u8>> = vec![None; shown.len()];
+        let mut under: Vec<(std::ops::Range<usize>, u8)> = Vec::new();
+        {
+            let (vis_start, vis_end) = (b.line_start(shown.start), b.line_start(shown.end));
+            for d in &diags {
+                let l = b.line_of(d.range.start);
+                if shown.contains(&l) {
+                    let slot = &mut diag_at[l - shown.start];
+                    *slot = Some(slot.map_or(d.severity, |s| s.min(d.severity)));
+                }
+                if d.severity <= 3 && d.range.start <= vis_end && d.range.end >= vis_start {
+                    // 空の範囲は、その位置の 1 文字に引く
+                    let end = if d.range.is_empty() { b.next_char(d.range.start) } else { d.range.end };
+                    under.push((d.range.start..end, d.severity));
+                }
+            }
+        }
         // 前の行の blame（同じコミットが続けば出さない）
         let mut prev_blame: Option<Option<Option<crate::git::ObjectId>>> = None;
         let point_line = b.line_of(p);
@@ -584,6 +610,7 @@ impl Editor {
                     _ => (" ".repeat(BLAME_WIDTH), face::NONE),
                 }
             });
+            let diag = diag_at.get(line - shown.start).copied().flatten();
             let mark = match &virt {
                 Some(_) => added.then_some(MarkKind::Added),
                 None => mark_at.get(line - shown.start).copied().flatten(),
@@ -613,6 +640,13 @@ impl Editor {
                         let st = if line == point_line { style::TEXT } else { style::DIM };
                         spans.push(Span::new(text, st));
                     }
+                    if gut.diag {
+                        let (g, f) = match diag.filter(|_| first) {
+                            Some(sev) => super::lsp::severity_glyph(sev),
+                            None => (" ", face::NONE),
+                        };
+                        spans.push(Span { text: format!("{g} "), style: style::TEXT, face: f });
+                    }
                     if gut.mark {
                         let (g, f) = match mark.filter(|_| first) {
                             Some(k) => vc::mark_glyph(k),
@@ -635,6 +669,12 @@ impl Editor {
                         style::LAZY
                     } else if c.dim {
                         style::DIM
+                    } else if let Some(sev) = under.iter().filter(|(r, _)| r.contains(&off)).map(|(_, s)| *s).min() {
+                        match sev {
+                            1 => style::UNDERLINE_ERROR,
+                            2 => style::UNDERLINE_WARNING,
+                            _ => style::UNDERLINE_INFO,
+                        }
                     } else {
                         plain
                     };
@@ -671,6 +711,8 @@ impl Editor {
             Some(f) if f.conflict.is_some() => " [外部の変更と衝突]",
             Some(f) if f.missing => " [ディスクから消えた]",
             Some(_) if e.unreviewed_external => " [未確認の外部の変更]",
+            // プロジェクトの設定に、信頼していないので外した設定がある
+            Some(_) if !self.config.untrusted.is_empty() => " [未信頼の設定]",
             _ => match &e.diff {
                 Some(d) if !self.bufs.contains_key(&d.source) => " [元のバッファが無い]",
                 Some(d) if self.diff_is_stale(d) => " [古い。g で作り直す]",
@@ -680,7 +722,7 @@ impl Editor {
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
         let (line, col) = self.line_col(id, p);
         let lang = e.lang.map(|l| format!("  ({})", l.label)).unwrap_or_default();
-        let lang = lang + self.overlay_label(e.id).unwrap_or("");
+        let lang = lang + &self.lsp_label(e.id).unwrap_or_default() + self.overlay_label(e.id).unwrap_or("");
         let mode = format!(
             "-:{state}-  {}{flags}   {}  L{} C{}{lang}{format} ",
             e.name,

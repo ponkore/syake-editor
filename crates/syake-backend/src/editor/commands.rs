@@ -547,6 +547,11 @@ impl Editor {
             VcAnnotate => self.vc_annotate(id)?,
             DiffOverlayMode => self.diff_overlay_mode(id, arg.is_some_and(|a| a.universal > 0))?,
             Filer => self.filer(id, arg.is_some_and(|a| a.universal > 0))?,
+            FlymakeGotoNextError => self.diagnostic_move(id, n)?,
+            FlymakeGotoPrevError => self.diagnostic_move(id, -n)?,
+            LspRestart => self.lsp_restart(id)?,
+            TrustProject => self.trust_project(id)?,
+            UntrustProject => self.untrust_project(id)?,
             DisplayLineNumbersMode => {
                 let e = self.cur(id);
                 if e.file.is_none() && e.name != super::SCRATCH {

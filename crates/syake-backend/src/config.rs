@@ -39,6 +39,16 @@ pub enum Check {
     Coding {
         allow_empty: bool,
     },
+    /// プログラムを動かす設定（実行ファイルの名前か、コマンドと引数の配列）。プロジェクトの設定に書いたものは、
+    /// 信頼したときだけ使う（docs/concept-r4.md §5-10）
+    Program,
+}
+
+impl Check {
+    /// プログラムを動かす設定か（プロジェクトの設定では、信頼が要る）
+    pub fn runs_program(self) -> bool {
+        matches!(self, Check::Program)
+    }
 }
 
 /// 設定の 1 つの値の型
@@ -101,6 +111,23 @@ impl SettingValue for String {
     }
     fn to_toml(&self) -> String {
         Value::from(self.as_str()).to_string().trim().to_string()
+    }
+}
+
+impl SettingValue for Vec<String> {
+    fn from_value(v: &Value, _check: Check) -> Result<Self, String> {
+        let a = v.as_array().ok_or_else(|| format!("文字列の配列を書く（{} が書いてある）", v.type_name()))?;
+        a.iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("配列には文字列だけを書く（{} がある）", x.type_name()))
+            })
+            .collect()
+    }
+    fn to_toml(&self) -> String {
+        let a: toml_edit::Array = self.iter().map(String::as_str).collect();
+        Value::Array(a).to_string().trim().to_string()
     }
 }
 
@@ -181,8 +208,18 @@ settings! {
         "行の左に、git の HEAD からの変更の印（+ 加えた、~ 変えた、- 消した）の列を出す（git のリポジトリのファイルだけ）";
     gutter_line_numbers: bool = false, "gutter.line_numbers", View, Check::Any,
         "行の左に、行番号の列を出す（M-x display-line-numbers-mode で、バッファごとに切り替えられる）";
-    filer_program: String = "yazi".into(), "filer.program", Global, Check::Any,
+    filer_program: String = "yazi".into(), "filer.program", Global, Check::Program,
         "C-x d で使うファイラー（yazi）の実行ファイル。PATH から探す。yazi と同じく --chooser-file を受け付けるもの";
+    lsp_enabled: bool = true, "lsp.enabled", Global, Check::Any,
+        "LSP を使う（言語ごとのサーバーのコマンドが PATH にあれば、その言語のファイルを開いたときに起動する）";
+    lsp_rust: Vec<String> = vec!["rust-analyzer".into()], "lsp.rust.command", Global, Check::Program,
+        "Rust の LSP サーバーのコマンドと引数。空の配列なら使わない";
+    lsp_python: Vec<String> = vec!["ruff".into(), "server".into()], "lsp.python.command", Global, Check::Program,
+        "Python の LSP サーバーのコマンドと引数。空の配列なら使わない";
+    lsp_toml: Vec<String> = vec!["taplo".into(), "lsp".into(), "stdio".into()], "lsp.toml.command", Global, Check::Program,
+        "TOML の LSP サーバーのコマンドと引数。空の配列なら使わない";
+    lsp_json: Vec<String> = vec!["vscode-json-language-server".into(), "--stdio".into()], "lsp.json.command", Global,
+        Check::Program, "JSON の LSP サーバーのコマンドと引数。空の配列なら使わない";
 }
 
 pub fn spec(key: &str) -> Option<&'static Spec> {
@@ -270,6 +307,9 @@ pub struct Config {
     layers: Vec<Layer>,
     /// 読んだファイルと、その中身のハッシュ（無いファイルは None）
     pub files: Vec<(PathBuf, Option<u64>)>,
+    /// 信頼していないので外した、プログラムを動かす設定（名前と、書いた場所）と、そのファイルと中身
+    pub untrusted: Vec<(&'static str, String)>,
+    pub untrusted_file: Option<(PathBuf, String)>,
 }
 
 /// 読んだファイルの中身のハッシュ（変わったかどうかを確かめる）
@@ -450,9 +490,18 @@ impl Reader<'_> {
 
 impl Config {
     /// 設定のファイルを順に読む（無いファイルは飛ばす）。エラーがあれば、すべてのエラーを返す
+    #[cfg(test)]
     pub fn load(paths: &[PathBuf]) -> Result<Self, Vec<ConfigError>> {
+        Self::load_with_trust(paths, |_, _| true)
+    }
+
+    /// [`Config::load`] と同じ。ただし `trusted(ファイル, 中身)` が偽のファイルからは、プログラムを動かす設定
+    /// （[`Check::Program`]）を外す（外したものは [`Config::untrusted`] に残す）
+    pub fn load_with_trust(paths: &[PathBuf], trusted: impl Fn(&Path, &str) -> bool) -> Result<Self, Vec<ConfigError>> {
         let mut layers = Vec::new();
         let mut errors = Vec::new();
+        let mut untrusted = Vec::new();
+        let mut untrusted_file = None;
         for path in paths {
             let src = match std::fs::read_to_string(path) {
                 Ok(s) => s,
@@ -477,11 +526,27 @@ impl Config {
                 }
             };
             let mut r = Reader { path, src: &src, errors: Vec::new() };
-            layers.extend(r.document(doc.as_table()));
+            let mut doc_layers = r.document(doc.as_table());
             errors.extend(r.errors);
+            if !trusted(path, &src) {
+                let before = untrusted.len();
+                for l in &mut doc_layers {
+                    l.entries.retain(|e| match e {
+                        Entry::Set { key, at, .. } if spec(key).is_some_and(|s| s.check.runs_program()) => {
+                            untrusted.push((*key, at.clone()));
+                            false
+                        }
+                        _ => true,
+                    });
+                }
+                if untrusted.len() > before {
+                    untrusted_file = Some((path.clone(), src.clone()));
+                }
+            }
+            layers.extend(doc_layers);
         }
         errors.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
-        let cfg = Self { layers, files: file_hashes(paths) };
+        let cfg = Self { layers, files: file_hashes(paths), untrusted, untrusted_file };
         // キーバインドの重なり（プレフィックスとコマンド）も確かめる
         if let Err(e) = cfg.keymap() {
             errors.push(ConfigError { path: paths.first().cloned().unwrap_or_default(), line: 1, col: 1, msg: e });

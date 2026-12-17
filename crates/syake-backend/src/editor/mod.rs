@@ -20,6 +20,8 @@
 //! - [`marks`] … 基準といまの内容の差分の塊を Anchor に載せたもの（git の差分マーカーと、重ねる差分が使う）
 //! - [`overlay`] … 差分をファイルの中に重ねる表示（§5-3 の 2）
 //! - [`filer`] … ファイラー（yazi）で選んだファイルを開く（§5-8）
+//! - [`lsp`] … LSP をバッファにつなぐ（起動、同期、診断。§10-3 の 7）
+//! - [`trust`] … プロジェクトの設定を信頼する（§5-10）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
@@ -31,6 +33,7 @@ mod files;
 mod highlight;
 mod isearch;
 pub mod keymap;
+mod lsp;
 mod marks;
 mod minibuf;
 mod overlay;
@@ -40,9 +43,10 @@ mod send;
 mod server;
 #[cfg(test)]
 mod tests;
+mod trust;
 mod vc;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -122,6 +126,8 @@ pub struct BufEntry {
     line_numbers: Option<bool>,
     /// 重ねている差分（diff-overlay-mode）
     overlay: Option<overlay::Overlay>,
+    /// LSP の文書としての状態（つないでいるファイルだけ）
+    lsp: Option<lsp::LspDoc>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -253,6 +259,14 @@ pub struct Editor {
     pub(crate) send_targets: send::Targets,
     /// git の処理（編集スレッドが用意する。テストでは、指定しなければ使わない）
     pub(crate) git: crate::git::GitJobs,
+    /// LSP のサーバーの起動と、届いたもの（編集スレッドが起こしてもらう関数を付ける）
+    pub(crate) lsp: crate::lsp::Hub,
+    /// 動かしている LSP のサーバー
+    servers: HashMap<lsp::ServerKey, lsp::Server>,
+    /// 見つからなかった LSP のサーバーのコマンド（*Messages* に 1 度だけ知らせる）
+    lsp_missing: HashSet<String>,
+    /// 信頼したプロジェクトの設定（テストでは書き出さない）
+    pub(crate) trust: crate::trust::TrustStore,
 }
 
 impl Editor {
@@ -285,6 +299,10 @@ impl Editor {
             term: Default::default(),
             send_targets: Default::default(),
             git: Default::default(),
+            lsp: Default::default(),
+            servers: HashMap::new(),
+            lsp_missing: HashSet::new(),
+            trust: Default::default(),
         };
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
         ed
@@ -327,6 +345,7 @@ impl Editor {
             log: None,
             line_numbers: None,
             overlay: None,
+            lsp: None,
         };
         self.bufs.insert(id, e);
         id
@@ -408,6 +427,7 @@ impl Editor {
                 v.prev_buf = None;
             }
         }
+        self.lsp_detach(b, true);
         let e = self.bufs.remove(&b).expect("呼んだ側で確かめた");
         // 変更を捨てたので、自動保存も消す
         if let (true, Some(f), Some(a)) = (e.has_autosave, &e.file, &self.autosave) {
@@ -506,11 +526,30 @@ impl Editor {
     pub(super) fn reload_config(&mut self, id: Option<u32>) {
         self.config_seen = config::file_hashes(&self.config_paths);
         let startup = self.views.is_empty();
-        let msg = match Config::load(&self.config_paths) {
+        let loaded = Config::load_with_trust(&self.config_paths, |p, src| self.config_trusted(p, src));
+        let msg = match loaded {
             Ok(cfg) => {
                 self.keymap = cfg.keymap().expect("読み込むときに確かめた");
+                let untrusted_before = std::mem::take(&mut self.config.untrusted);
                 self.config = cfg;
                 self.apply_settings();
+                self.lsp_reconfigure();
+                // 信頼していないので外した設定が変わったら知らせる（起動のときは、最初のビューに）
+                if self.config.untrusted != untrusted_before
+                    && let Some(notice) = self.untrusted_notice()
+                {
+                    log!("{notice}");
+                    self.log_message(&notice);
+                    if startup {
+                        self.config_error = Some(notice);
+                        return;
+                    }
+                    match id {
+                        Some(id) => self.echo(id, notice),
+                        None => self.echo_all(notice),
+                    }
+                    return;
+                }
                 let files: Vec<String> = self
                     .config
                     .files
@@ -573,6 +612,9 @@ impl Editor {
                 config::Check::Range(lo, hi) => format!("{lo}〜{hi}。"),
                 config::Check::OneOf(xs) => format!("{}。", xs.join(" / ")),
                 config::Check::Coding { .. } => "文字コードの名前（C-x RET r と同じ）。".into(),
+                config::Check::Program => {
+                    "プログラムを動かすので、プロジェクトの設定に書いたものは信頼したときだけ使う。".into()
+                }
                 config::Check::Any => String::new(),
             };
             let scope =
@@ -928,6 +970,8 @@ impl Editor {
         {
             e.mark_active = false;
         }
+        // ポイントの所に診断があれば、エコー領域に出す
+        self.echo_diagnostic_at_point(id);
     }
 
     /// コマンドの前に undo を区切る。続けて入力した文字は UNDO_RUN 文字まで 1 つにまとめる

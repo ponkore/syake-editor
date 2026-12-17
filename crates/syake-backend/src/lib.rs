@@ -25,9 +25,11 @@ mod editor;
 mod file;
 mod git;
 mod log;
+mod lsp;
 mod merge;
 mod syntax;
 mod term;
+mod trust;
 mod watch;
 
 use std::collections::BTreeMap;
@@ -125,6 +127,8 @@ enum Ev {
     Term,
     /// git の裏の処理が済んだ
     Git,
+    /// LSP のサーバーから届いた
+    Lsp,
     /// 止める前に、未保存の変更を自動保存する
     Shutdown,
 }
@@ -291,8 +295,15 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         Ok(g) => ed.git = g,
         Err(e) => log!("git のスレッドを起動できない（差分マーカー、履歴、blame は使えない）: {e}"),
     }
+    // LSP（サーバーごとのスレッドが読む。届いたら起こしてもらう）
+    let w = etx.clone();
+    ed.lsp.enable(Arc::new(move || {
+        let _ = w.send(Ev::Lsp);
+    }));
     if shared.user_dirs {
         ed.send_targets = editor::Targets::load(syake_protocol::dirs::send_targets_file(), shared.project.clone());
+        // 信頼したプロジェクトの設定（設定を読む前に）
+        ed.trust = trust::TrustStore::load(syake_protocol::dirs::trust_file());
     }
     // 設定（ユーザー → プロジェクト）。監視を始めてから読む（設定のフォルダも監視する）
     if shared.user_dirs {
@@ -350,7 +361,9 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Syntax => ed.poll_syntax(),
                 Ev::Term => ed.poll_term(),
                 Ev::Git => ed.poll_git(),
+                Ev::Lsp => ed.poll_lsp(),
                 Ev::Shutdown => {
+                    ed.lsp_shutdown_all();
                     let n = ed.autosave_all();
                     if n > 0 {
                         log!("未保存のバッファ {n} 個を自動保存した");
@@ -412,6 +425,8 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         };
         shared.lines.store(ed.total_lines() as u64, Ordering::SeqCst);
         send_frames(&mut ed, &txs);
+        // 変わったバッファを LSP のサーバーに送る（描画を送ってから。キー入力から描画までを短くするため）
+        ed.lsp_tick();
         // 描画を送ってから差分の再解析をし、色が変われば描き直す（キー入力から描画までを短くするため。§7-1）
         if ed.reparse_syntax() {
             send_frames(&mut ed, &txs);

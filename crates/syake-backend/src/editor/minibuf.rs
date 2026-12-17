@@ -68,6 +68,8 @@ pub enum YesNo {
     Recover(u32),
     /// 未保存の変更を捨てて読み直す（文字コードの指定があれば、その文字コードで）
     Revert(u32, Option<Coding>),
+    /// プロジェクトの設定（このファイルの、この内容）を信頼する
+    Trust(PathBuf, String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -465,6 +467,7 @@ impl Editor {
             YesNo::Recover(_) => self.echo(id, "復元しなかった（自動保存は、このバッファを変更して書き出すまで残る）"),
             YesNo::Revert(b, c) if yes => self.revert(id, b, c, true),
             YesNo::Revert(..) => self.echo(id, "読み直すのをやめた"),
+            YesNo::Trust(path, content) => self.trust_answer(id, path, content, yes),
             YesNo::SaveSome(mut rest) => {
                 let b = rest.remove(0);
                 if yes && self.bufs.contains_key(&b) {

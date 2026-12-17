@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor};
+use crossterm::style::{
+    Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor, SetUnderlineColor,
+};
 use crossterm::terminal::{self, ClearType};
 use crossterm::{cursor, execute, queue};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -74,6 +76,9 @@ fn face_color(f: u8) -> Option<Color> {
         face::DIFF_ADDED => Color::Green,
         face::DIFF_REMOVED => Color::Red,
         face::DIFF_HUNK => Color::Cyan,
+        face::DIAG_ERROR => Color::Red,
+        face::DIAG_WARNING => Color::Yellow,
+        face::DIAG_INFO => Color::Cyan,
         _ => return None,
     })
 }
@@ -125,6 +130,18 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
                 style::FAIL => queue!(out, SetBackgroundColor(Color::DarkRed), SetForegroundColor(Color::White))?,
                 // 差分を重ねる表示。背景を暗い緑と赤にする（24 ビットの色が使えなければ、256 色の近い色）
                 style::ADDED_LINE => queue!(out, SetBackgroundColor(diff_bg(true)))?,
+                // 診断の範囲は下線を引き、下線の色を診断の色にする（文字の色は構文の色のまま）
+                style::UNDERLINE_ERROR | style::UNDERLINE_WARNING | style::UNDERLINE_INFO => {
+                    let f = match sp.style {
+                        style::UNDERLINE_ERROR => face::DIAG_ERROR,
+                        style::UNDERLINE_WARNING => face::DIAG_WARNING,
+                        _ => face::DIAG_INFO,
+                    };
+                    if let Some(c) = face_color(f) {
+                        queue!(out, SetUnderlineColor(c))?;
+                    }
+                    queue!(out, SetAttribute(Attribute::Underlined))?
+                }
                 style::REMOVED_LINE => queue!(out, SetBackgroundColor(diff_bg(false)))?,
                 _ => {}
             }

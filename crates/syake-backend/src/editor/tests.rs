@@ -2412,3 +2412,372 @@ fn ファイラーをクライアントに頼み_選んだファイルを開く(
     keys(&mut e, "C-x d");
     assert!(e.filer_requests.pop().unwrap().1.start.is_dir());
 }
+
+// ---------------------------------------------------------------------------
+// LSP（§10-3 の 7）と信頼（§5-10）
+// ---------------------------------------------------------------------------
+
+/// 偽の LSP サーバー。送られた変更を自分のテキストに当て、`ERR` と `WARN` のある所に診断を返す。
+/// テキストに `CRASH` があれば終わる
+mod fake_lsp {
+    use std::collections::BTreeMap;
+    use std::io::BufReader;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use crate::lsp::{read_message, write_message};
+
+    #[derive(Clone, Default)]
+    pub struct Shared {
+        /// URI ごとのテキスト
+        pub docs: Arc<Mutex<BTreeMap<String, String>>>,
+        /// 受け取ったメソッド
+        pub methods: Arc<Mutex<Vec<String>>>,
+        /// 起動した回数
+        pub starts: Arc<Mutex<usize>>,
+    }
+
+    impl Shared {
+        pub fn text(&self) -> Option<String> {
+            self.docs.lock().unwrap().values().next().cloned()
+        }
+        pub fn got(&self, m: &str) -> bool {
+            self.methods.lock().unwrap().iter().any(|x| x == m)
+        }
+    }
+
+    /// 行の中の桁（バイト）を、LSP の桁にする
+    fn col(line: &str, byte: usize, utf8: bool) -> usize {
+        if utf8 { byte } else { line[..byte].encode_utf16().count() }
+    }
+
+    /// LSP の位置を、テキストのバイトのオフセットにする
+    fn off(text: &str, pos: &Value, utf8: bool) -> usize {
+        let line = pos["line"].as_u64().unwrap() as usize;
+        let ch = pos["character"].as_u64().unwrap() as usize;
+        let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
+        let rest = &text[start..];
+        let l = rest.split('\n').next().unwrap();
+        if utf8 {
+            return start + ch.min(l.len());
+        }
+        let mut units = 0;
+        for (i, c) in l.char_indices() {
+            if units >= ch {
+                return start + i;
+            }
+            units += c.len_utf16();
+        }
+        start + l.len()
+    }
+
+    fn diags(text: &str, utf8: bool) -> Value {
+        let mut out = Vec::new();
+        for (i, l) in text.split('\n').enumerate() {
+            for (word, sev) in [("ERR", 1), ("WARN", 2)] {
+                for (at, _) in l.match_indices(word) {
+                    out.push(json!({
+                        "range": { "start": { "line": i, "character": col(l, at, utf8) },
+                                   "end": { "line": i, "character": col(l, at + word.len(), utf8) } },
+                        "severity": sev, "source": "fake", "message": format!("{word} があった（{} 行目）", i + 1)
+                    }));
+                }
+            }
+        }
+        Value::Array(out)
+    }
+
+    /// サーバーを動かす（`utf8` なら位置を UTF-8 で数える。`sync` は 1 なら全体、2 なら差分）
+    pub fn run(r: std::io::PipeReader, mut w: std::io::PipeWriter, sh: Shared, utf8: bool, sync: u64) {
+        *sh.starts.lock().unwrap() += 1;
+        let mut r = BufReader::new(r);
+        while let Ok(Some(m)) = read_message(&mut r) {
+            let method = m["method"].as_str().unwrap_or("").to_string();
+            sh.methods.lock().unwrap().push(method.clone());
+            let p = &m["params"];
+            let mut publish = None;
+            match method.as_str() {
+                "initialize" => {
+                    let enc = if utf8 { "utf-8" } else { "utf-16" };
+                    let caps = json!({ "positionEncoding": enc,
+                        "textDocumentSync": { "openClose": true, "change": sync, "save": true } });
+                    let _ = write_message(
+                        &mut w,
+                        &json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "capabilities": caps } }),
+                    );
+                }
+                "shutdown" => {
+                    let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "result": null }));
+                }
+                "exit" => return,
+                "textDocument/didOpen" => {
+                    let uri = p["textDocument"]["uri"].as_str().unwrap().to_string();
+                    sh.docs.lock().unwrap().insert(uri.clone(), p["textDocument"]["text"].as_str().unwrap().into());
+                    publish = Some((uri, p["textDocument"]["version"].clone()));
+                }
+                "textDocument/didChange" => {
+                    let uri = p["textDocument"]["uri"].as_str().unwrap().to_string();
+                    let mut docs = sh.docs.lock().unwrap();
+                    let t = docs.get_mut(&uri).unwrap();
+                    for c in p["contentChanges"].as_array().unwrap() {
+                        let new = c["text"].as_str().unwrap();
+                        match c.get("range") {
+                            Some(rg) => {
+                                let (s, e) = (off(t, &rg["start"], utf8), off(t, &rg["end"], utf8));
+                                t.replace_range(s..e, new);
+                            }
+                            None => *t = new.to_string(),
+                        }
+                    }
+                    publish = Some((uri, p["textDocument"]["version"].clone()));
+                }
+                "textDocument/didClose" => {
+                    sh.docs.lock().unwrap().remove(p["textDocument"]["uri"].as_str().unwrap());
+                }
+                _ => {}
+            }
+            if let Some((uri, version)) = publish {
+                let text = sh.docs.lock().unwrap()[&uri].clone();
+                if text.contains("CRASH") {
+                    return;
+                }
+                let n = json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                    "params": { "uri": uri, "version": version, "diagnostics": diags(&text, utf8) } });
+                let _ = write_message(&mut w, &n);
+            }
+        }
+    }
+}
+
+/// 偽の LSP サーバーをつなぐ（Rust のファイルに）
+fn with_fake_lsp(e: &mut Editor, utf8: bool, sync: u64) -> fake_lsp::Shared {
+    let sh = fake_lsp::Shared::default();
+    let sh2 = sh.clone();
+    e.lsp.fake = Some(Box::new(move |_cmd| {
+        let (cr, cw) = std::io::pipe()?;
+        let (sr, sw) = std::io::pipe()?;
+        let sh = sh2.clone();
+        std::thread::spawn(move || fake_lsp::run(cr, sw, sh, utf8, sync));
+        Ok((Box::new(sr), Box::new(cw)))
+    }));
+    e.global.lsp_rust = vec!["fake-lsp".into()];
+    sh
+}
+
+/// LSP の届いたものを受け取りながら、`cond` が成り立つまで待つ（2 秒まで）
+fn lsp_wait(e: &mut Editor, mut cond: impl FnMut(&mut Editor) -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < end {
+        e.lsp_tick();
+        e.poll_lsp();
+        if cond(e) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    false
+}
+
+fn diag_lines(e: &Editor) -> Vec<(usize, u8)> {
+    let b = e.views[&1].buf;
+    let buf = &e.bufs[&b].buf;
+    e.diagnostics(b).iter().map(|d| (buf.line_of(d.range.start), d.severity)).collect()
+}
+
+/// 偽のサーバーのテキストが、バッファと同じになるまで待つ
+fn lsp_synced(e: &mut Editor, sh: &fake_lsp::Shared) -> bool {
+    lsp_wait(e, |e| sh.text().as_deref() == Some(e.cur(1).buf.text().as_str()))
+}
+
+#[test]
+fn lsp_を起動して差分で同期し_診断を出す() {
+    let t = Tmp::new("lsp-basic");
+    let p = t.path("a.rs");
+    std::fs::write(&p, "fn main() {}\nlet あ = ERR;\n").unwrap();
+    let mut e = ed("");
+    let sh = with_fake_lsp(&mut e, false, 2);
+    e.resize(1, 60, 10);
+    open(&mut e, &p);
+    // 診断の列は、診断が届く前から出す
+    assert_eq!(screen(&mut e)[0], "  fn main() {}");
+    assert!(mode_line(&mut e).contains("[fake-lsp"), "{}", mode_line(&mut e));
+    e.resize(1, 60, 10);
+    assert!(lsp_wait(&mut e, |e| !diag_lines(e).is_empty()));
+    assert_eq!(diag_lines(&e), [(1, 1)]);
+    assert_eq!(&screen(&mut e)[..2], ["  fn main() {}", "E let あ = ERR;"]);
+    // 範囲に下線（エラーの色）
+    let (rows, _) = e.render(1).unwrap();
+    let err = rows[1].iter().find(|s| s.text == "ERR").expect("ERR だけのスパン");
+    assert_eq!(err.style, style::UNDERLINE_ERROR);
+    assert!(mode_line(&mut e).contains("[fake-lsp E1]"), "{}", mode_line(&mut e));
+    e.resize(1, 60, 10);
+    // 編集を差分で送る（UTF-16 の位置。日本語の前後を変える）
+    keys(&mut e, "C-n C-a");
+    typing(&mut e, 1, "日本語 ");
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, " WARN\n😀 ERR");
+    keys(&mut e, "M-< C-d");
+    assert!(lsp_synced(&mut e, &sh), "{:?} / {:?}", sh.text(), e.cur(1).buf.text());
+    assert!(lsp_wait(&mut e, |e| diag_lines(e) == [(1, 1), (1, 2), (2, 1)]), "{:?}", diag_lines(&e));
+    // 診断の範囲は、いまのテキストの ERR の所
+    let b = e.views[&1].buf;
+    let text = e.cur(1).buf.text();
+    let ranges: Vec<String> = e.diagnostics(b).iter().map(|d| text[d.range.clone()].to_string()).collect();
+    assert_eq!(ranges, ["ERR", "WARN", "ERR"]);
+    // 次 / 前の診断へ。エコー領域に出す
+    keys(&mut e, "M-< M-g n");
+    assert_eq!(e.point(1), text.find("ERR").unwrap());
+    assert_eq!(echo(&e), "E: ERR があった（2 行目）（fake）");
+    keys(&mut e, "M-g n M-g n");
+    assert_eq!(e.point(1), text.rfind("ERR").unwrap());
+    keys(&mut e, "M-g n");
+    assert_eq!(echo(&e), "これより後に診断は無い");
+    keys(&mut e, "M-g p");
+    assert_eq!(e.point(1), text.find("WARN").unwrap());
+    // ポイントの行に診断があれば、移っただけでもエコー領域に出す
+    keys(&mut e, "M-< C-n");
+    assert_eq!(echo(&e), "E: ERR があった（2 行目）（fake）");
+    keys(&mut e, "C-p");
+    assert_eq!(echo(&e), "");
+    // 保存を知らせ、閉じたら閉じたことを知らせる
+    save(&mut e);
+    assert!(lsp_wait(&mut e, |_| sh.got("textDocument/didSave")));
+    keys(&mut e, "C-x k RET");
+    assert!(lsp_wait(&mut e, |_| sh.got("textDocument/didClose")));
+}
+
+#[test]
+fn lsp_の_utf_8_と全体の同期() {
+    for (utf8, sync) in [(true, 2), (true, 1), (false, 1)] {
+        let t = Tmp::new(&format!("lsp-sync-{utf8}-{sync}"));
+        let p = t.path("a.rs");
+        std::fs::write(&p, "αβγ ERR\n").unwrap();
+        let mut e = ed("");
+        let sh = with_fake_lsp(&mut e, utf8, sync);
+        open(&mut e, &p);
+        assert!(lsp_wait(&mut e, |e| diag_lines(e) == [(0, 1)]));
+        keys(&mut e, "C-f C-f");
+        typing(&mut e, 1, "日本\n");
+        assert!(lsp_synced(&mut e, &sh), "{utf8} {sync}: {:?}", sh.text());
+        assert!(lsp_wait(&mut e, |e| diag_lines(e) == [(1, 1)]), "{utf8} {sync}: {:?}", diag_lines(&e));
+        let b = e.views[&1].buf;
+        let text = e.cur(1).buf.text();
+        assert_eq!(&text[e.diagnostics(b)[0].range.clone()], "ERR");
+    }
+}
+
+#[test]
+fn lsp_のサーバーが止まったら知らせ_起動し直せる() {
+    let t = Tmp::new("lsp-crash");
+    let p = t.path("a.rs");
+    std::fs::write(&p, "ERR\n").unwrap();
+    let mut e = ed("");
+    let sh = with_fake_lsp(&mut e, true, 2);
+    open(&mut e, &p);
+    assert!(lsp_wait(&mut e, |e| !diag_lines(e).is_empty()));
+    typing(&mut e, 1, "CRASH ");
+    assert!(lsp_wait(&mut e, |e| mode_line(e).contains("[fake-lsp 止まった]")));
+    assert!(diag_lines(&e).is_empty(), "止まったら診断を消す");
+    e.resize(1, 100, 6);
+    // 直してから起動し直す（CRASH を消す）
+    keys(&mut e, "C-a M-d C-d");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "lsp-restart\n");
+    assert!(echo(&e).contains("fake-lsp を起動し直した"), "{}", echo(&e));
+    assert!(lsp_wait(&mut e, |e| diag_lines(e) == [(0, 1)]), "{:?}", diag_lines(&e));
+    assert_eq!(*sh.starts.lock().unwrap(), 2);
+}
+
+#[test]
+fn lsp_はプロジェクトの外と_見つからないコマンドには付けない() {
+    let t = Tmp::new("lsp-outside");
+    std::fs::create_dir_all(t.path("proj")).unwrap();
+    let inside = t.path("proj").join("a.rs");
+    let outside = t.path("b.rs");
+    std::fs::write(&inside, "x\n").unwrap();
+    std::fs::write(&outside, "x\n").unwrap();
+    let mut e = ed("");
+    let _sh = with_fake_lsp(&mut e, true, 2);
+    e.project = Some(t.path("proj"));
+    open(&mut e, &outside);
+    assert!(e.cur(1).lsp.is_none());
+    open(&mut e, &inside);
+    assert!(e.cur(1).lsp.is_some());
+    // 見つからないコマンド（偽物を外す）。*Messages* に 1 度だけ知らせる
+    let mut e = ed("");
+    e.lsp.enable(std::sync::Arc::new(|| {}));
+    e.global.lsp_rust = vec!["syake-no-such-lsp".into()];
+    open(&mut e, &outside);
+    open(&mut e, &inside);
+    assert!(e.cur(1).lsp.is_none());
+    let b = e.buffer_by_name("*Messages*").unwrap();
+    let msgs = e.bufs[&b].buf.text();
+    assert_eq!(msgs.matches("syake-no-such-lsp が見つからないので、Rust の LSP は使わない").count(), 1, "{msgs}");
+}
+
+#[test]
+fn プログラムを動かすプロジェクトの設定は信頼するまで使わない() {
+    let t = Tmp::new("trust");
+    let user = t.path("user.toml");
+    std::fs::write(&user, "[filer]\nprogram = \"user-filer\"\n").unwrap();
+    std::fs::create_dir_all(t.path(".syake")).unwrap();
+    let proj = t.path(".syake").join("config.toml");
+    let content = "[editor]\ntab_width = 3\n\n[lsp]\nrust.command = [\"proj-lsp\"]\n";
+    std::fs::write(&proj, content).unwrap();
+    let mut e = ed("");
+    e.resize(1, 100, 10);
+    e.set_config_paths(vec![user.clone(), proj.clone()]);
+    // プログラムを動かさない設定は使い、動かす設定は外す。ユーザーの設定はいつも信頼する
+    assert_eq!(e.global.tab_width, 3);
+    assert_eq!(e.global.lsp_rust, ["rust-analyzer"]);
+    assert_eq!(e.global.filer_program, "user-filer");
+    assert_eq!(e.config.untrusted, [("lsp.rust.command", "config.toml:5".to_string())]);
+    // 起動のときの知らせは、最初のビューに出す（ed() はビューを先に作るので、ここでは全員に出る）
+    assert!(echo(&e).contains("lsp.rust.command はプログラムを動かすので、信頼するまで使わない"), "{}", echo(&e));
+    let p = t.path("a.txt");
+    std::fs::write(&p, "x\n").unwrap();
+    open(&mut e, &p);
+    assert!(mode_line(&mut e).contains("[未信頼の設定]"));
+    // 内容を見せて尋ねる。n なら信頼しない
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "trust-project\n");
+    assert_eq!(e.cur(1).name, "*trust*");
+    assert!(text(&e).contains("lsp.rust.command（config.toml:5）"), "{}", text(&e));
+    assert!(text(&e).contains("rust.command = [\"proj-lsp\"]"), "{}", text(&e));
+    typing(&mut e, 1, "n");
+    assert!(echo(&e).starts_with("信頼しなかった"), "{}", echo(&e));
+    assert_eq!(e.global.lsp_rust, ["rust-analyzer"]);
+    // y で信頼する
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "trust-project\n");
+    typing(&mut e, 1, "y");
+    assert!(echo(&e).contains("を信頼した"), "{}", echo(&e));
+    assert_eq!(e.global.lsp_rust, ["proj-lsp"]);
+    assert!(e.config.untrusted.is_empty());
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "a.txt\n");
+    assert!(!mode_line(&mut e).contains("[未信頼の設定]"));
+    // 内容が変われば、また信頼が要る。前に信頼した内容からの差分を見せる
+    std::fs::write(&proj, content.replace("proj-lsp", "evil")).unwrap();
+    e.check_config();
+    assert_eq!(e.global.lsp_rust, ["rust-analyzer"]);
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "trust-project\n");
+    assert!(text(&e).contains("-rust.command = [\"proj-lsp\"]"), "{}", text(&e));
+    assert!(text(&e).contains("+rust.command = [\"evil\"]"), "{}", text(&e));
+    // 尋ねている間にファイルが変わったら、見せた内容しか信頼しない
+    std::fs::write(&proj, content.replace("proj-lsp", "evil2")).unwrap();
+    typing(&mut e, 1, "y");
+    assert!(echo(&e).contains("まだ信頼していない"), "{}", echo(&e));
+    assert_eq!(e.global.lsp_rust, ["rust-analyzer"]);
+    // 信頼をやめる（いまの内容は信頼していないので、前の信頼を消す）
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "untrust-project\n");
+    assert!(echo(&e).contains("の信頼をやめた"), "{}", echo(&e));
+    // プロジェクトの filer.program も信頼が要る
+    std::fs::write(&proj, "[filer]\nprogram = \"proj-filer\"\n").unwrap();
+    e.check_config();
+    assert_eq!(e.global.filer_program, "user-filer");
+    assert_eq!(e.config.untrusted.len(), 1);
+}
