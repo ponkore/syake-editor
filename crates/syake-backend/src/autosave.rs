@@ -64,7 +64,10 @@ pub fn now_ms() -> u64 {
 
 /// 比べるためのパス（親のフォルダをたどったもの。/var と /private/var のようなシンボリックリンクをそろえる）
 pub fn key_path(path: &Path) -> PathBuf {
-    match (path.parent().and_then(|p| p.canonicalize().ok()), path.file_name()) {
+    match (
+        path.parent().and_then(|p| p.canonicalize().ok()).map(|c| syake_protocol::project::simplify(&c)),
+        path.file_name(),
+    ) {
         (Some(dir), Some(name)) => dir.join(name),
         _ => path.to_path_buf(),
     }

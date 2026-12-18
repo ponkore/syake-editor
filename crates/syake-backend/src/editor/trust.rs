@@ -36,8 +36,10 @@ impl Editor {
         let Some((path, content)) = self.config.untrusted_file.clone() else {
             return Err("信頼が要る設定は無い（プログラムを動かす設定が無いか、もう信頼している）".into());
         };
-        let mut text =
-            format!("{}\n\nこのファイルには、プログラムを動かす設定がある（信頼するまで使わない）:\n", path.display());
+        let mut text = format!(
+            "{}\n\nこのファイルには、プログラムを動かす設定がある（信頼するまで使わない）:\n",
+            self.show_path(&path)
+        );
         for (k, at) in &self.config.untrusted {
             text.push_str(&format!("  {k}（{at}）\n"));
         }
@@ -85,7 +87,7 @@ impl Editor {
             return Err("プロジェクトの設定は無い".into());
         };
         if !self.trust.untrust(&path)? {
-            return Err(format!("{} は信頼していない", path.display()));
+            return Err(format!("{} は信頼していない", self.show_path(&path)));
         }
         self.reload_config(Some(id));
         self.echo(id, "プロジェクトの設定の信頼をやめた");

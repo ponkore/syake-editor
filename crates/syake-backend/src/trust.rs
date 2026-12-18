@@ -32,7 +32,8 @@ impl TrustStore {
                 if let (Some(p), Some(c)) =
                     (t.get("config").and_then(Item::as_str), t.get("content").and_then(Item::as_str))
                 {
-                    map.insert(PathBuf::from(p), c.to_string());
+                    // 前の版が残した Windows の `\\?\C:\...` も、ふつうの形で覚える
+                    map.insert(syake_protocol::project::simplify(Path::new(p)), c.to_string());
                 }
             }
         }
@@ -92,7 +93,7 @@ impl TrustStore {
 
 /// 覚えるときの名前（シンボリックリンクなどで別の名前になっても同じものにする）
 fn key(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    syake_protocol::project::canonical(p)
 }
 
 #[cfg(test)]

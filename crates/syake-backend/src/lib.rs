@@ -327,7 +327,8 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         }
     };
     let mut txs: BTreeMap<u32, UnboundedSender<S2C>> = BTreeMap::new();
-    let mut replied_interrupt = 0u64;
+    // 返事をした C-g の seq（クライアントごと。seq はクライアントごとに 1 から数える）
+    let mut replied_interrupt: BTreeMap<u32, u64> = BTreeMap::new();
     // 次に自動保存を確かめる時刻
     let mut deadline: Option<Instant> = None;
     loop {
@@ -356,6 +357,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Disconnect { id } => {
                     ed.remove_view(id);
                     txs.remove(&id);
+                    replied_interrupt.remove(&id);
                 }
                 Ev::FsChanged | Ev::Recheck => check(&mut ed),
                 Ev::Syntax => ed.poll_syntax(),
@@ -393,8 +395,9 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     }
                     C2S::Interrupt { seq } => {
                         // 実行中のコマンドが無いときの C-g
-                        if seq > replied_interrupt {
-                            replied_interrupt = seq;
+                        let replied = replied_interrupt.entry(id).or_default();
+                        if seq > *replied {
+                            *replied = seq;
                             shared.interrupt.store(false, Ordering::SeqCst);
                             ed.keyboard_quit(id);
                             if let Some(tx) = txs.get(&id) {
@@ -446,7 +449,13 @@ fn send_frames(ed: &mut Editor, txs: &BTreeMap<u32, UnboundedSender<S2C>>) {
 }
 
 /// 試験用のコマンド: 中断フラグを見ながら `ms` ミリ秒 CPU を使い続ける（Steel のコマンドやホスト関数の代わり）。
-fn run_busy(ed: &mut Editor, shared: &Shared, txs: &BTreeMap<u32, UnboundedSender<S2C>>, ms: u64, replied: &mut u64) {
+fn run_busy(
+    ed: &mut Editor,
+    shared: &Shared,
+    txs: &BTreeMap<u32, UnboundedSender<S2C>>,
+    ms: u64,
+    replied: &mut BTreeMap<u32, u64>,
+) {
     let start = Instant::now();
     let end = start + Duration::from_millis(ms);
     let mut x = 0u64;
@@ -464,7 +473,8 @@ fn run_busy(ed: &mut Editor, shared: &Shared, txs: &BTreeMap<u32, UnboundedSende
     if interrupted {
         let seq = shared.interrupt_seq.load(Ordering::SeqCst);
         let who = shared.interrupt_client.load(Ordering::SeqCst);
-        *replied = (*replied).max(seq);
+        let r = replied.entry(who).or_default();
+        *r = (*r).max(seq);
         ed.echo_all(format!("C-g でコマンドを中断した（{el} ms 実行）"));
         if let Some(tx) = txs.get(&who) {
             let _ = tx.send(S2C::Interrupted { seq, busy: true, busy_ms: el });
@@ -532,6 +542,41 @@ mod tests {
         loop {
             if let S2C::Frame(f) = recv(&mut c).await
                 && f.ack == 199
+            {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn 前のクライアントの後でも_c_x_の後の_c_g_で止める() {
+        let (core, _rx) = Core::start(String::new(), false).unwrap();
+        // 前のクライアントが、たくさんキーを打ってから C-g を押して終わる
+        let mut a = connect(&core, 1).await;
+        write_msg(&mut a, &C2S::Interrupt { seq: 500 }).await.unwrap();
+        loop {
+            if let S2C::Interrupted { seq, .. } = recv(&mut a).await {
+                assert_eq!(seq, 500);
+                break;
+            }
+        }
+        drop(a);
+        // 次のクライアントの seq は 1 から。C-x の後の C-g は Quit になる
+        let mut b = connect(&core, 2).await;
+        write_msg(&mut b, &C2S::Key { seq: 1, ev: KeyEv::ctrl('x') }).await.unwrap();
+        write_msg(&mut b, &C2S::Interrupt { seq: 2 }).await.unwrap();
+        loop {
+            match recv(&mut b).await {
+                S2C::Interrupted { seq, busy, .. } => {
+                    assert_eq!((seq, busy), (2, false));
+                    break;
+                }
+                _ => continue,
+            }
+        }
+        loop {
+            if let S2C::Frame(f) = recv(&mut b).await
+                && f.rows.iter().any(|(_, r)| r.iter().any(|s| s.text.starts_with("Quit")))
             {
                 break;
             }

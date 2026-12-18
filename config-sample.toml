@@ -46,6 +46,10 @@
 # （端末が 2 桁で描くのに 1 のままだと、行の後ろがずれる。WezTerm なら treat_east_asian_ambiguous_width_as_wide）
 # ambiguous_width = 1
 
+# Windows で、ミニバッファ（C-x C-f など）やエコー領域に見せるパスの区切り。"/" か "\\"。
+# どちらで打っても開ける。macOS と Linux では、いつも /
+# path_separator = "/"
+
 
 # ---------------------------------------------------------------------------
 # ミニバッファの候補（C-x C-f、C-x b、M-x など）と、LSP の補完

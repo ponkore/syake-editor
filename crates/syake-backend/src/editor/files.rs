@@ -47,10 +47,20 @@ pub(super) fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
+/// ミニバッファやエコー領域に見せるパス。Windows では区切りを `sep` にそろえる（macOS と Linux では、そのまま）
+pub(super) fn path_text(p: &Path, sep: char) -> String {
+    let s = p.display().to_string();
+    match sep {
+        _ if !cfg!(windows) => s,
+        '/' => s.replace('\\', "/"),
+        _ => s.replace('/', "\\"),
+    }
+}
+
 /// パスを比べられる形にする（シンボリックリンクと、Windows の大文字と小文字）
 pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     let canon = |p: &Path| {
-        let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let c = syake_protocol::project::canonical(p);
         if cfg!(windows) { PathBuf::from(c.to_string_lossy().to_lowercase()) } else { c }
     };
     a == b || canon(a) == canon(b)
@@ -73,6 +83,26 @@ impl Editor {
     fn new_file_format(&self, path: &Path) -> file::Format {
         let d = file::parse_coding(&self.global.new_file_coding).expect("読み込むときに確かめた");
         EditorConfig::for_path(path).new_file_format_or(d)
+    }
+
+    /// 見せるパスの区切り（設定の display.path_separator。Windows だけで効く）
+    pub(super) fn path_sep(&self) -> char {
+        if cfg!(windows) && self.global.path_separator == "\\" { '\\' } else { '/' }
+    }
+
+    /// ミニバッファやエコー領域に見せるパス（区切りを設定に合わせる）
+    pub(super) fn show_path(&self, p: &Path) -> String {
+        path_text(p, self.path_sep())
+    }
+
+    /// ディレクトリを、ミニバッファの最初の文字列にする（後ろに区切りを付ける）
+    pub(super) fn dir_input(&self, dir: &Path) -> String {
+        let sep = self.path_sep();
+        let mut s = self.show_path(dir);
+        if !s.ends_with(sep) {
+            s.push(sep);
+        }
+        s
     }
 
     /// ファイルを開くときの既定のディレクトリ（表示しているバッファのファイルのディレクトリ）
@@ -103,7 +133,7 @@ impl Editor {
             return;
         }
         if let Err(e) = self.try_find_file(id, path, force) {
-            self.echo(id, format!("{} を開けない: {e}", path.display()));
+            self.echo(id, format!("{} を開けない: {e}", self.show_path(path)));
         }
     }
 
@@ -172,9 +202,9 @@ impl Editor {
         if let Some(b) = self.buffer_of_path(path) {
             return Ok(b);
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("{} を開けない: {e}", path.display()))?;
+        let bytes = std::fs::read(path).map_err(|e| format!("{} を開けない: {e}", self.show_path(path)))?;
         if bytes.len() as u64 > self.global.large_file_mib << 20 || file::looks_binary(&bytes) {
-            return Err(format!("{} は大きいかバイナリなので開かない（C-x C-f で開ける）", path.display()));
+            return Err(format!("{} は大きいかバイナリなので開かない（C-x C-f で開ける）", self.show_path(path)));
         }
         let ec = self.editorconfig(path);
         let decoded = file::decode(&bytes, &ec);
@@ -239,7 +269,7 @@ impl Editor {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                self.echo(id, format!("{} を読めない: {err}", path.display()));
+                self.echo(id, format!("{} を読めない: {err}", self.show_path(&path)));
                 return;
             }
         };
@@ -326,14 +356,14 @@ impl Editor {
                 let f = e.file.as_mut().expect("上で確かめた");
                 (f.disk_hash, f.conflict, f.missing) = (Some(file::hash(&bytes)), None, false);
                 let how = if method == file::Method::InPlace { "（その場で書き換えた）" } else { "" };
-                self.echo(id, format!("{} を保存した{how}", path.display()));
+                self.echo(id, format!("{} を保存した{how}", self.show_path(&path)));
                 self.lsp_saved(b);
                 // 設定のファイルなら、監視を待たずに読み直す
                 if self.config_paths.contains(&path) {
                     self.check_config();
                 }
             }
-            Err(err) => self.echo(id, format!("{} を保存できない: {err}", path.display())),
+            Err(err) => self.echo(id, format!("{} を保存できない: {err}", self.show_path(&path))),
         }
     }
 
@@ -341,7 +371,7 @@ impl Editor {
     pub(super) fn write_file(&mut self, id: u32, path: PathBuf, force: bool) {
         let b = self.views[&id].buf;
         if path.is_dir() {
-            self.echo(id, format!("{} はディレクトリ", path.display()));
+            self.echo(id, format!("{} はディレクトリ", self.show_path(&path)));
             return;
         }
         let same = self.bufs[&b].file.as_ref().is_some_and(|f| same_file(&f.path, &path));

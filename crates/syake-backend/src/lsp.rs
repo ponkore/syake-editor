@@ -358,11 +358,13 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         }
     }
     let s = String::from_utf8(bytes).ok()?;
-    // `/C:/x` → `C:/x`
+    // `/c:/x` → `C:/x`（サーバーはドライブ文字を小文字で返すことがある。開いたファイルのパスとそろえる）
     let s = match s.as_bytes() {
-        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => s[1..].to_string(),
+        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => format!("{}{}", d.to_ascii_uppercase() as char, &s[2..]),
         _ => s,
     };
+    // Windows では区切りも `\\` にそろえる
+    let s = if cfg!(windows) { s.replace('/', "\\") } else { s };
     Some(PathBuf::from(s))
 }
 
@@ -403,6 +405,7 @@ mod tests {
         assert_eq!(u, "file:///tmp/a%20b/%E6%97%A5%E6%9C%AC.rs");
         assert_eq!(uri_to_path(&u).unwrap(), p);
         assert_eq!(uri_to_path("file:///C:/x/y.rs").unwrap(), PathBuf::from("C:/x/y.rs"));
+        assert_eq!(uri_to_path("file:///c%3A/x/y.rs").unwrap(), PathBuf::from("C:/x/y.rs"));
         assert_eq!(uri_to_path("untitled:x"), None);
     }
 

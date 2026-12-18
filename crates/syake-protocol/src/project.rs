@@ -73,8 +73,29 @@ impl Project {
     }
 }
 
-fn canonical(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+/// パスを正規化する（シンボリックリンクとジャンクションをたどる）。たどれなければそのまま。
+/// Windows では `\\?\` を外した、ふつうの形にする（[`simplify`]）
+pub fn canonical(p: &Path) -> PathBuf {
+    p.canonicalize().map(|c| simplify(&c)).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Windows の `\\?\C:\...`（canonicalize の結果）を `C:\...` に、`\\?\UNC\srv\share` を `\\srv\share` にする。
+/// LSP のサーバー、git、ミニバッファに渡すパスを、ふつうの形にそろえる（サーバーは `\\?\` の URI を
+/// 自分の知っているファイルと結び付けられない）。ふつうの形で扱えない長さ（260 文字以上）なら、そのまま
+pub fn simplify(p: &Path) -> PathBuf {
+    let Some(s) = p.to_str() else { return p.to_path_buf() };
+    let out = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\")
+        && let [d, b':', more @ ..] = rest.as_bytes()
+        && d.is_ascii_alphabetic()
+        && matches!(more, [] | [b'\\', ..])
+    {
+        rest.to_string()
+    } else {
+        return p.to_path_buf();
+    };
+    if out.len() >= 260 { p.to_path_buf() } else { PathBuf::from(out) }
 }
 
 /// `ceiling` があれば、それより上は探さない（テストで、一時フォルダの外にある本物のホームなどを
@@ -96,13 +117,9 @@ fn detect_with(dir: &Path, home: Option<&Path>, ceiling: Option<&Path>) -> Proje
         .map_or(Project::None, Project::Root)
 }
 
-/// Windows の `\\?\C:\...`（canonicalize の結果）を、表示用に `C:\...` にする。
+/// Windows の `\\?\C:\...`（canonicalize の結果）を、表示用に `C:\...` にする（[`simplify`]）
 pub fn display_path(p: &Path) -> String {
-    let s = p.display().to_string();
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
-        _ => s,
-    }
+    simplify(p).display().to_string()
 }
 
 #[cfg(test)]
@@ -116,7 +133,8 @@ mod tests {
             let p = std::env::temp_dir().join(format!("syake-project-test-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(&p).unwrap();
-            Tmp(p.canonicalize().unwrap())
+            // detect と同じ形（Windows では `\\?\` を外した形）にする
+            Tmp(canonical(&p))
         }
         fn mk(&self, rel: &str) -> PathBuf {
             let p = self.0.join(rel);
@@ -212,7 +230,23 @@ mod tests {
     #[test]
     fn 表示用のパス() {
         assert_eq!(display_path(Path::new(r"\\?\C:\Users\a")), r"C:\Users\a");
-        assert_eq!(display_path(Path::new(r"\\?\UNC\srv\share")), r"\\?\UNC\srv\share");
+        assert_eq!(display_path(Path::new(r"\\?\UNC\srv\share")), r"\\srv\share");
         assert_eq!(display_path(Path::new("/home/a")), "/home/a");
+    }
+
+    #[test]
+    fn ふつうの形のパスにする() {
+        let s = |p: &str| simplify(Path::new(p));
+        assert_eq!(s(r"\\?\C:\"), PathBuf::from(r"C:\"));
+        assert_eq!(s(r"\\?\c:\Projects\a.rs"), PathBuf::from(r"c:\Projects\a.rs"));
+        assert_eq!(s(r"\\?\UNC\srv\share\a.rs"), PathBuf::from(r"\\srv\share\a.rs"));
+        // ドライブ文字でないもの、長すぎるものはそのまま
+        assert_eq!(s(r"\\?\Volume{x}\a"), PathBuf::from(r"\\?\Volume{x}\a"));
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(s(&long), PathBuf::from(&long));
+        assert_eq!(s("/home/a"), PathBuf::from("/home/a"));
+        // Windows では canonicalize の結果から外す
+        let d = canonical(&std::env::temp_dir());
+        assert!(!d.display().to_string().starts_with(r"\\?\"), "{}", d.display());
     }
 }

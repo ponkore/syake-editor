@@ -492,8 +492,7 @@ impl Editor {
 
             // --- ファイルとバッファ ---
             FindFile => {
-                let dir = self.default_directory(id);
-                let initial = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+                let initial = self.dir_input(&self.default_directory(id));
                 self.read(id, "Find file: ", &initial, None, Read::FindFile);
             }
             SaveBuffer => {
@@ -650,8 +649,7 @@ impl Editor {
     }
 
     pub(super) fn start_write_file(&mut self, id: u32) {
-        let dir = self.default_directory(id);
-        let initial = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+        let initial = self.dir_input(&self.default_directory(id));
         self.read(id, "Write file: ", &initial, None, Read::WriteFile);
     }
 
@@ -664,7 +662,7 @@ impl Editor {
         for e in self.bufs.values().filter(|e| e.name != NAME) {
             let m = if e.buf.is_modified() && e.file.is_some() { '*' } else { ' ' };
             let r = if e.read_only { '%' } else { ' ' };
-            let file = e.file.as_ref().map(|f| f.path.display().to_string()).unwrap_or_default();
+            let file = e.file.as_ref().map(|f| self.show_path(&f.path)).unwrap_or_default();
             let pad = 26usize.saturating_sub(unicode_width::UnicodeWidthStr::width(e.name.as_str()));
             text.push_str(&format!(" {m}{r} {}{} {:>6}  {file}\n", e.name, " ".repeat(pad), e.buf.len_bytes()));
         }

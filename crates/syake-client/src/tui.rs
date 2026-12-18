@@ -109,6 +109,15 @@ enum Popup {
     Field,
 }
 
+/// ガターの背景と行番号の文字（emacs の line-number に合わせる。24 ビットの色が使えなければ、256 色の近い色）
+fn gutter_bg() -> Color {
+    if truecolor() { Color::Rgb { r: 0x1e, g: 0x1e, b: 0x1e } } else { Color::AnsiValue(234) }
+}
+
+fn gutter_number_fg() -> Color {
+    if truecolor() { Color::Rgb { r: 0x98, g: 0x98, b: 0x98 } } else { Color::AnsiValue(246) }
+}
+
 /// 補完の小窓とスニペットの欄の背景（24 ビットの色が使えなければ、256 色の近い色）
 fn popup_bg(p: Popup) -> Color {
     match (truecolor(), p) {
@@ -186,6 +195,11 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
                     )?
                 }
                 style::SNIPPET_FIELD => queue!(out, SetBackgroundColor(popup_bg(Popup::Field)))?,
+                // ガター。印の色（構文の色の番号）は残し、背景だけを変える。ポイントの行の番号は端末の文字の色
+                style::GUTTER | style::GUTTER_CURRENT => queue!(out, SetBackgroundColor(gutter_bg()))?,
+                style::GUTTER_NUMBER => {
+                    queue!(out, SetBackgroundColor(gutter_bg()), SetForegroundColor(gutter_number_fg()))?
+                }
                 _ => {}
             }
             queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;

@@ -173,6 +173,12 @@ pub mod style {
     pub const POPUP_SELECTED_MATCH: u8 = 21;
     /// スニペットの、いまの欄
     pub const SNIPPET_FIELD: u8 = 22;
+    /// ガター（行の左の帯）。背景に暗い灰色を付ける（印の色は構文の色の番号で付ける）
+    pub const GUTTER: u8 = 23;
+    /// ガターの行番号（灰色の文字）
+    pub const GUTTER_NUMBER: u8 = 24;
+    /// ガターの、ポイントのある行の行番号（明るい文字）
+    pub const GUTTER_CURRENT: u8 = 25;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。

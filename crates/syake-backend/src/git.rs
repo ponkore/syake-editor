@@ -330,14 +330,14 @@ fn err(e: impl std::fmt::Display) -> String {
 fn base(repos: &mut Repos, path: &Path, coding: Coding) -> Result<Option<Base>, String> {
     // シンボリックリンクをたどったフォルダで探す（/var と /private/var のような違いをそろえる）
     let dir = path.parent().ok_or("フォルダの無いパス")?;
-    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let dir = syake_protocol::project::canonical(dir);
     let Some(repo) = repos.for_dir(&dir)? else { return Ok(None) };
     let workdir = repo.workdir().expect("作業ツリーのあるものだけ").to_path_buf();
     let name = path.file_name().ok_or("ファイル名の無いパス")?;
     let full = dir.join(name);
     let rel = full
         .strip_prefix(&workdir)
-        .or_else(|_| full.strip_prefix(workdir.canonicalize().unwrap_or_default()))
+        .or_else(|_| full.strip_prefix(syake_protocol::project::canonical(&workdir)))
         .map_err(|_| format!("{} は作業ツリー {} の中に無い", full.display(), workdir.display()))?;
     let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let rel = rel.join("/");

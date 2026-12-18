@@ -251,7 +251,7 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x #", Cmd::ServerEdit),
     ("C-c C-a", Cmd::SendContextToAgent),
     ("C-c C-r", Cmd::SendRegion),
-    ("C-c C-t", Cmd::SelectSendTarget),
+    ("C-c C-s", Cmd::SelectSendTarget),
     ("C-c C-d", Cmd::DiffOverlayMode),
     ("M-x", Cmd::ExecuteExtendedCommand),
     ("C-g", Cmd::KeyboardQuit),

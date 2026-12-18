@@ -161,7 +161,7 @@ impl Editor {
                     .map(|b| {
                         let e = &self.bufs[b];
                         let m = if e.file.is_some() && e.buf.is_modified() { "* " } else { "" };
-                        let f = e.file.as_ref().map(|f| f.path.display().to_string()).unwrap_or_default();
+                        let f = e.file.as_ref().map(|f| self.show_path(&f.path)).unwrap_or_default();
                         Cand::new(&e.name, format!("{m}{f}"))
                     })
                     .filter(|c| *kind == Read::KillBuffer || c.text != MESSAGES || ids.len() == 1)
@@ -224,6 +224,7 @@ impl Editor {
 
     /// ミニバッファの入力中のキー
     pub(super) fn mini_key(&mut self, id: u32, ev: KeyEv) {
+        let sep = self.path_sep();
         let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
         let m = v.mini.as_mut().expect("呼んだ側で確かめた");
         if let Kind::YesNo(what) = &m.kind {
@@ -279,7 +280,7 @@ impl Editor {
                     Some((text, is_dir)) => {
                         m.text = text;
                         if is_dir {
-                            m.text.push(std::path::MAIN_SEPARATOR);
+                            m.text.push(sep);
                         }
                         m.cursor = m.text.len();
                     }
@@ -376,13 +377,14 @@ impl Editor {
 
     /// RET: 入力を決める。候補を選んでいれば、その候補で決める（`as_input` なら入力そのもので決める）
     fn mini_accept(&mut self, id: u32, as_input: bool) {
+        let sep = self.path_sep();
         let v = self.views.get_mut(&id).expect("ある");
         let m = v.mini.as_mut().expect("ある");
         let selected = m.comp.as_ref().filter(|_| !as_input).and_then(Comp::selected);
         let text = match selected {
             // ディレクトリを選んだら、その中へ進む（vertico-directory-enter）
             Some((dir, true)) => {
-                m.text = dir + std::path::MAIN_SEPARATOR_STR;
+                m.text = format!("{dir}{sep}");
                 m.cursor = m.text.len();
                 self.mini_refresh(id);
                 return;
@@ -463,7 +465,7 @@ impl Editor {
     fn answer(&mut self, id: u32, what: YesNo, yes: bool) {
         match what {
             YesNo::Open(p) if yes => self.find_file(id, &p, true),
-            YesNo::Open(p) => self.echo(id, format!("{} を開くのをやめた", p.display())),
+            YesNo::Open(p) => self.echo(id, format!("{} を開くのをやめた", self.show_path(&p))),
             YesNo::Overwrite(b) if yes && self.bufs.contains_key(&b) => self.save_buffer(id, b, true),
             YesNo::WriteOver(b, p) if yes && self.views[&id].buf == b => self.write_file(id, p, true),
             YesNo::Overwrite(_) | YesNo::WriteOver(..) => self.echo(id, "保存をやめた"),

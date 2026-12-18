@@ -15,6 +15,7 @@ use syake_buffer::{AnchorId, Bias, Buffer};
 
 use super::Editor;
 use super::complete::Cand;
+use super::files::path_text;
 use super::lsp::ServerKey;
 use super::minibuf::Read;
 use crate::lsp as proto;
@@ -83,20 +84,20 @@ fn parse_locations(v: &Value) -> Vec<Loc> {
 }
 
 /// パスを短く見せる（ルートの中なら相対、ホームの中なら `~/…`）
-fn short_path(p: &Path, root: &Path) -> String {
+fn short_path(p: &Path, root: &Path, sep: char) -> String {
     if let Ok(r) = p.strip_prefix(root) {
-        return r.display().to_string();
+        return path_text(r, sep);
     }
     if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         && let Ok(r) = p.strip_prefix(&home)
     {
-        return format!("~{}{}", std::path::MAIN_SEPARATOR, r.display());
+        return format!("~{sep}{}", path_text(r, sep));
     }
-    p.display().to_string()
+    path_text(p, sep)
 }
 
 fn canon(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    syake_protocol::project::canonical(p)
 }
 
 impl Editor {
@@ -161,6 +162,7 @@ impl Editor {
         let cur = self.bufs[&req.buf].file.as_ref().map(|f| canon(&f.path));
         locs.sort_by_key(|l| (Some(canon(&l.path)) != cur, l.path.clone(), l.line, l.character));
         let mut texts: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        let sep = self.path_sep();
         let labels = locs
             .iter()
             .map(|l| {
@@ -171,7 +173,7 @@ impl Editor {
                         .unwrap_or_default(),
                 });
                 let text = lines.get(l.line as usize).map_or("", |s| s.trim());
-                format!("{}:{}:{}: {text}", short_path(&l.path, &req.key.root), l.line + 1, l.character + 1)
+                format!("{}:{}:{}: {text}", short_path(&l.path, &req.key.root, sep), l.line + 1, l.character + 1)
             })
             .collect();
         let origin = (req.buf, self.point(id));

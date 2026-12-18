@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use syake_protocol::endpoint::{self, Endpoint};
-use syake_protocol::project::{Project, display_path};
+use syake_protocol::project::{Project, display_path, simplify};
 use syake_protocol::sys;
 
 use conn::{ConnectError, connect_or_spawn, request_shutdown, stats};
@@ -33,7 +33,7 @@ fn rt() -> io::Result<tokio::runtime::Runtime> {
 
 fn absolute(p: &Path) -> io::Result<PathBuf> {
     match p.canonicalize() {
-        Ok(c) => Ok(c),
+        Ok(c) => Ok(simplify(&c)),
         Err(_) if p.is_absolute() => Ok(p.to_path_buf()),
         Err(_) => Ok(std::env::current_dir()?.join(p)),
     }

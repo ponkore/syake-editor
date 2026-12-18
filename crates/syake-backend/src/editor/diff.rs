@@ -218,7 +218,7 @@ impl Editor {
                 (old, format!("{}: HEAD（{head}）からの変更", e.name), format!("HEAD {head}"), "いま")
             }
         };
-        let label = e.file.as_ref().map_or(e.name.clone(), |f| f.path.display().to_string());
+        let label = e.file.as_ref().map_or(e.name.clone(), |f| self.show_path(&f.path));
         let help = match kind {
             DiffKind::Reviewed => "n / p: 次 / 前の変更  RET: その位置へ  r: 確認済みにする  g: 作り直す  q: 戻る",
             _ => "n / p: 次 / 前の変更  RET: その位置へ  g: 作り直す  q: 戻る",

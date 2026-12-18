@@ -530,7 +530,7 @@ impl Editor {
         if !pending.is_empty() {
             let names: Vec<String> = pending.iter().map(|p| files::file_name(p)).collect();
             for p in &pending {
-                self.log_message(&format!("自動保存が残っている: {}", p.display()));
+                self.log_message(&format!("自動保存が残っている: {}", self.show_path(p)));
             }
             let msg = format!("自動保存が残っている: {}（開くと復元するか尋ねる）", names.join("、"));
             self.views.get_mut(&id).expect("加えた").echo = msg;
@@ -643,7 +643,7 @@ impl Editor {
         );
         for p in &self.config_paths {
             let state = if p.exists() { "" } else { "（無い）" };
-            text.push_str(&format!("  {}{state}\n", p.display()));
+            text.push_str(&format!("  {}{state}\n", self.show_path(p)));
         }
         if self.config_paths.is_empty() {
             text.push_str("  （設定のファイルを使っていない）\n");
@@ -678,7 +678,7 @@ impl Editor {
         if let Some(dir) = path.parent()
             && let Err(e) = std::fs::create_dir_all(dir)
         {
-            self.echo(id, format!("{} を作れない: {e}", dir.display()));
+            self.echo(id, format!("{} を作れない: {e}", self.show_path(dir)));
             return;
         }
         self.find_file(id, path, false);
@@ -763,7 +763,7 @@ impl Editor {
     /// 残っている自動保存のうち、このプロジェクトのファイルで、まだ開いていないもの
     fn pending_autosaves(&self) -> Vec<PathBuf> {
         let Some(a) = &self.autosave else { return Vec::new() };
-        let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let canon = syake_protocol::project::canonical;
         let ours = self.project.as_deref().map(canon);
         let open: Vec<PathBuf> =
             self.bufs.values().filter_map(|e| Some(autosave::key_path(&e.file.as_ref()?.path))).collect();

@@ -646,7 +646,7 @@ fn ミニバッファでファイルを開く() {
     e.default_dir = t.0.clone();
     keys(&mut e, "C-x C-f");
     let m = e.views[&1].mini.as_ref().unwrap();
-    assert_eq!(m.text, format!("{}{}", t.0.display(), std::path::MAIN_SEPARATOR), "既定のディレクトリを入れておく");
+    assert_eq!(m.text, format!("{}/", super::files::path_text(&t.0, '/')), "既定のディレクトリを入れておく");
     typing(&mut e, 1, "a.txt");
     keys(&mut e, "RET");
     assert_eq!((e.cur(1).name.as_str(), text(&e)), ("a.txt", "hello\n".into()));
@@ -1120,8 +1120,9 @@ fn ファイル名の候補とディレクトリの移動() {
     std::fs::write(t.path("notes.txt"), "notes\n").unwrap();
     let mut e = ed("");
     e.default_dir = t.0.clone();
-    let sep = std::path::MAIN_SEPARATOR;
-    let root = format!("{}{sep}", t.0.display());
+    // 見せるパスの区切りは、既定で / （Windows でも）
+    let sep = '/';
+    let root = format!("{}{sep}", super::files::path_text(&t.0, sep));
     keys(&mut e, "C-x C-f");
     assert_eq!(selected(&e), None, "ディレクトリまでなら入力そのものを選ぶ");
     typing(&mut e, 1, "su");
@@ -1977,7 +1978,7 @@ fn 文脈送り_最初は送り先を選び_次からは記憶したペインに
 fn ペインが無くなっていれば選び直してから送る() {
     let (mut e, fake) = ed_in_wezterm("ls -l\necho 2\n");
     // シェルの送り先を選んでおく
-    keys(&mut e, "C-c C-t");
+    keys(&mut e, "C-c C-s");
     typing(&mut e, 1, "shell\n");
     e.poll_term();
     assert_eq!(e.views[&1].mini.as_ref().unwrap().comp.as_ref().unwrap().cand(0).text, "3  zsh");
@@ -2144,7 +2145,7 @@ fn リポジトリの外ではガターを出さず_行番号は切り替えら�
     assert_eq!(&screen(&mut e)[..3], [" 1 a", " 2 b", " 3 "]);
     // ポイントの行の番号は目立たせる
     let (rows, cursor) = e.render(1).unwrap();
-    assert_eq!((rows[1][0].style, rows[0][0].style, cursor), (style::TEXT, style::DIM, (3, 1)));
+    assert_eq!((rows[1][0].style, rows[0][0].style, cursor), (style::GUTTER_CURRENT, style::GUTTER_NUMBER, (3, 1)));
     // *Messages* には出さない
     keys(&mut e, "C-x b");
     typing(&mut e, 1, "*Messages*\n");
@@ -2245,7 +2246,9 @@ fn blame_の列は_いまの行に合わせる() {
 fn line_styles(e: &mut Editor) -> Vec<u8> {
     let (rows, _) = e.render(1).unwrap();
     let h = e.views[&1].text_rows();
-    rows[..h].iter().map(|r| r.iter().map(|s| s.style).find(|s| *s != style::TEXT).unwrap_or(style::TEXT)).collect()
+    // ガターの style は飛ばして、本文の style を見る
+    let skip = |s: &u8| !matches!(*s, style::TEXT | style::GUTTER | style::GUTTER_NUMBER | style::GUTTER_CURRENT);
+    rows[..h].iter().map(|r| r.iter().map(|s| s.style).find(skip).unwrap_or(style::TEXT)).collect()
 }
 
 #[test]

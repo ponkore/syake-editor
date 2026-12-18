@@ -4,7 +4,7 @@
 //!   入力欄に置き（Enter は送らない）、エージェントのペインへ移る。続けて指示を書ける
 //! - `send-region-to-agent`: リージョン（無ければ今の行）をエージェントの入力欄に貼り付けて、移る
 //! - `send-region`（C-c C-r）: リージョン（無ければ今の行）をシェルのペインに送って実行する（フォーカスは残す）
-//! - `select-send-target`（C-c C-t）: 送り先のペインを選び直す
+//! - `select-send-target`（C-c C-s）: 送り先のペインを選び直す
 //!
 //! 送り先のペインは、送り先の種類と端末の種類ごとに、プロジェクト単位で記憶する（状態のフォルダの
 //! `send-targets.tsv`。§4-8）。記憶が無い、端末を起動し直した、ペインが無くなったときは、一覧から選んでもらう。
@@ -181,7 +181,7 @@ impl Editor {
         self.send_to(id, target, Pending { ops: policy.plan(&text), focus, what, note: String::new() })
     }
 
-    /// C-c C-t: 送り先のペインを選び直す（まず送り先の種類を尋ねる）
+    /// C-c C-s: 送り先のペインを選び直す（まず送り先の種類を尋ねる）
     pub(super) fn select_send_target(&mut self, id: u32) -> Result<(), String> {
         let cands = detect::candidates(&self.term_env(id));
         if cands.is_empty() {
@@ -383,7 +383,7 @@ impl Editor {
     fn agent_path(&self, path: &Path) -> String {
         let rel = self.project.as_ref().and_then(|root| {
             path.strip_prefix(root).ok().map(Path::to_path_buf).or_else(|| {
-                let (p, r) = (path.canonicalize().ok()?, root.canonicalize().ok()?);
+                let (p, r) = (syake_protocol::project::canonical(path), syake_protocol::project::canonical(root));
                 p.strip_prefix(r).ok().map(Path::to_path_buf)
             })
         });

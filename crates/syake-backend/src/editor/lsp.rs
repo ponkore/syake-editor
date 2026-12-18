@@ -241,7 +241,7 @@ impl Editor {
 
     /// サーバーのルート（プロジェクトの中のファイルだけ。プロジェクトが無ければファイルのフォルダ）
     fn lsp_root(&self, path: &Path) -> Option<PathBuf> {
-        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let canon = syake_protocol::project::canonical;
         match &self.project {
             Some(root) => canon(path).starts_with(canon(root)).then(|| root.clone()),
             None => path.parent().map(Path::to_path_buf),

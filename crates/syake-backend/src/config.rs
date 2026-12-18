@@ -186,6 +186,8 @@ settings! {
         "kill ring に残す数";
     ambiguous_width: usize = 1, "display.ambiguous_width", View, Check::Range(1, 2),
         "幅が曖昧な文字（○、※、①、ギリシャ文字など）の幅。端末の設定に合わせる";
+    path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
+        "Windows で、ミニバッファやエコー領域に見せるパスの区切り（\"/\" か \"\\\\\"）。どちらで打っても開ける。macOS と Linux では、いつも /";
     completion_rows: usize = crate::editor::complete::MAX_ROWS, "completion.max_rows", View, Check::Range(1, 50),
         "completion の候補を並べる行の数の上限（端末の高さの 1/4 までに収める）";
     completion_auto: bool = true, "completion.auto", Global, Check::Any,

@@ -23,8 +23,8 @@ impl Env {
         let _ = std::fs::remove_dir_all(&base);
         let project = base.join("proj");
         std::fs::create_dir_all(project.join(".git")).unwrap();
-        let base = base.canonicalize().unwrap();
-        let project = project.canonicalize().unwrap();
+        let base = syake_protocol::project::canonical(&base);
+        let project = syake_protocol::project::canonical(&project);
         Env { base, project }
     }
 

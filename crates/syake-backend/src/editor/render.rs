@@ -694,11 +694,11 @@ impl Editor {
                     let first = r == 0;
                     if let Some((text, f)) = &blame_cell {
                         let text = if first { text.clone() } else { " ".repeat(BLAME_WIDTH) };
-                        spans.push(Span { text, style: style::TEXT, face: *f });
+                        spans.push(Span { text, style: style::GUTTER, face: *f });
                     }
                     if let Some(d) = gut.numbers {
                         let text = if first { format!("{:>d$} ", line + 1) } else { " ".repeat(d + 1) };
-                        let st = if line == point_line { style::TEXT } else { style::DIM };
+                        let st = if line == point_line { style::GUTTER_CURRENT } else { style::GUTTER_NUMBER };
                         spans.push(Span::new(text, st));
                     }
                     if gut.diag {
@@ -706,14 +706,14 @@ impl Editor {
                             Some(sev) => super::lsp::severity_glyph(sev),
                             None => (" ", face::NONE),
                         };
-                        spans.push(Span { text: format!("{g} "), style: style::TEXT, face: f });
+                        spans.push(Span { text: format!("{g} "), style: style::GUTTER, face: f });
                     }
                     if gut.mark {
                         let (g, f) = match mark.filter(|_| first) {
                             Some(k) => vc::mark_glyph(k),
                             None => (" ", face::NONE),
                         };
-                        spans.push(Span { text: format!("{g} "), style: style::TEXT, face: f });
+                        spans.push(Span { text: format!("{g} "), style: style::GUTTER, face: f });
                     }
                 }
                 let mut push = |text: &str, st: u8, f: u8| match spans.last_mut() {
@@ -890,11 +890,11 @@ fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, _mt: Metrics) -> R
     let mut spans: Vec<Span> = Vec::new();
     let blank = gut.width() - if gut.mark { 2 } else { 0 };
     if blank > 0 {
-        spans.push(Span::new(" ".repeat(blank), style::TEXT));
+        spans.push(Span::new(" ".repeat(blank), style::GUTTER));
     }
     if gut.mark {
         let g = if r == 0 { "- " } else { "  " };
-        spans.push(Span { text: g.into(), style: style::TEXT, face: face::DIFF_REMOVED });
+        spans.push(Span { text: g.into(), style: style::GUTTER, face: face::DIFF_REMOVED });
     }
     let range = &lay.rows[r];
     let mut text = String::new();
