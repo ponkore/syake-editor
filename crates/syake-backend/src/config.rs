@@ -736,4 +736,47 @@ mod tests {
         let cfg = Config::load(&[p]).unwrap_or_else(|e| panic!("{e:?}\n{uncommented}"));
         assert_eq!(cfg.resolve(&Ctx::global()).0, Settings::default());
     }
+
+    /// リポジトリのルートの config-sample.toml（設定を足したり既定値を変えたりしたら、こちらも直す）
+    const SAMPLE: &str = include_str!("../../../config-sample.toml");
+
+    #[test]
+    fn 設定のサンプルは読め_すべての設定を既定値で載せている() {
+        let d = Dir::new("sample");
+        // そのままなら、既定と同じ
+        let cfg = Config::load(&[d.write("as-is.toml", SAMPLE)]).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(cfg.resolve(&Ctx::global()).0, Settings::default());
+        // 値の行（表の名前、設定、キーバインド）のコメントを外しても通る
+        let value_line = |l: &str| {
+            let b = l.strip_prefix("# ").unwrap_or("");
+            (b.starts_with('[') && b.ends_with(']'))
+                || b.split_once(" = ").is_some_and(|(k, _)| {
+                    k.chars().all(|c| c.is_ascii_lowercase() || c == '_') || (k.starts_with('"') && k.ends_with('"'))
+                })
+        };
+        let uncommented: String = SAMPLE.lines().filter(|l| value_line(l)).map(|l| l[2..].to_string() + "\n").collect();
+        let cfg = Config::load(&[d.write("uncommented.toml", &uncommented)])
+            .unwrap_or_else(|e| panic!("{e:?}\n{uncommented}"));
+        assert!(cfg.keymap().is_ok());
+        assert!(!cfg.layers.is_empty());
+        // すべての設定が、その表の中に既定値で載っている
+        let mut section = String::new();
+        let mut found = Vec::new();
+        for l in SAMPLE.lines() {
+            let Some(b) = l.strip_prefix("# ") else { continue };
+            if b.starts_with("[profile") {
+                section.clear();
+            } else if let Some(t) = b.strip_prefix('[').and_then(|b| b.strip_suffix(']')) {
+                section = t.to_string();
+            } else if let Some((k, v)) = b.split_once(" = ")
+                && !section.is_empty()
+            {
+                found.push((format!("{section}.{k}"), v.to_string()));
+            }
+        }
+        for s in SCHEMA {
+            let def = Settings::default().get(s.key).expect("一覧にある");
+            assert!(found.contains(&(s.key.to_string(), def.clone())), "{} = {def} がサンプルに無い", s.key);
+        }
+    }
 }
