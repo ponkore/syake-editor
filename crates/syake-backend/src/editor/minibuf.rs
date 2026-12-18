@@ -8,8 +8,8 @@
 //! M-p / M-n（履歴）、RET（決める）、C-g（やめる）。
 //! 候補があるとき（vertico と同じ）: C-n / C-p と上下の矢印（選ぶ）、C-v / M-v と PageDown / PageUp、
 //! M-< / M->、TAB（選んだ候補を入力に入れる）、RET（選んだ候補で決める）、M-RET（入力そのもので決める）。
-//! ファイル名では、ディレクトリを選んで RET を押すとその中へ進み、`/` の直後の DEL で 1 つ上へ戻る。
-//! `//` と `/~/` を打つと、その前を捨てる（emacs の file-name-shadow と同じ）
+//! ファイル名では、ディレクトリを選んで RET を押すとその中へ進み、`/` の直後の DEL（C-l でも）で 1 つ上へ戻る。
+//! `/` の後に `/` か `~` を打つと、その前を捨てる（emacs の file-name-shadow と同じ）。Windows では `/C:/` でも
 
 use std::path::PathBuf;
 
@@ -247,9 +247,11 @@ impl Editor {
             return;
         }
         v.echo.clear();
+        let files = m.comp.as_ref().is_some_and(|c| c.source == Source::Files);
+        // ファイル名では、C-l は DEL と同じ（区切りの直後なら 1 つ上へ）
+        let ev = if files && ev == KeyEv::ctrl('l') { KeyEv::plain(Key::Backspace) } else { ev };
         let ctrl = |c: char| ev == KeyEv::ctrl(c);
         let alt = |c: char| ev == KeyEv::alt(c);
-        let files = m.comp.as_ref().is_some_and(|c| c.source == Source::Files);
         if let Some(c) = m.comp.as_mut() {
             let page = c.height.max(1) as isize;
             let moved = match ev.key {
@@ -296,7 +298,7 @@ impl Editor {
             Key::Char(c) if !ev.ctrl && !ev.alt => {
                 m.insert(c.encode_utf8(&mut [0; 4]));
                 if files && m.cursor == m.text.len() {
-                    shadow_file_name(&mut m.text);
+                    shadow_file_name(&mut m.text, cfg!(windows));
                     m.cursor = m.text.len();
                 }
             }
@@ -509,16 +511,24 @@ fn ends_with_sep(s: &str) -> bool {
     s.ends_with('/') || (cfg!(windows) && s.ends_with('\\'))
 }
 
-/// `//` と `/~/` を打ったら、その前を捨てる（emacs の file-name-shadow と同じ）
-fn shadow_file_name(text: &mut String) {
-    if !ends_with_sep(text) {
-        return;
-    }
-    let body = &text[..text.len() - 1];
-    if body.len() > 1 && ends_with_sep(body) {
-        *text = text[text.len() - 1..].to_string();
-    } else if body.len() > 2 && body.ends_with('~') && ends_with_sep(&body[..body.len() - 1]) {
-        *text = text[text.len() - 2..].to_string();
+/// 区切りの後に打ったら、その前を捨てる（emacs の file-name-shadow と同じ）。`//` なら `/`、`/~` なら `~`
+/// （emacs は `~/` まで待つが、`~` を打った時点で捨てる）。`windows` なら、`/C:/` で `C:/`（ドライブ文字）
+fn shadow_file_name(text: &mut String, windows: bool) {
+    let Some(last) = text.chars().next_back() else { return };
+    let body = &text[..text.len() - last.len_utf8()];
+    // 前に何かあって、区切りで終わっている
+    let after_sep = |s: &str| s.len() > 1 && ends_with_sep(s);
+    if last == '~' && after_sep(body) {
+        *text = "~".into();
+    } else if ends_with_sep(text) && after_sep(body) {
+        *text = text[body.len()..].to_string();
+    } else if windows
+        && ends_with_sep(text)
+        && let [.., d, b':'] = body.as_bytes()
+        && d.is_ascii_alphabetic()
+        && after_sep(&body[..body.len() - 2])
+    {
+        *text = text[body.len() - 2..].to_string();
     }
 }
 
@@ -527,4 +537,32 @@ fn word_start(s: &str, cursor: usize) -> usize {
     let before = &s[..cursor];
     let trimmed = before.trim_end_matches(|c: char| !c.is_alphanumeric());
     trimmed.trim_end_matches(char::is_alphanumeric).len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shadow(s: &str, windows: bool) -> String {
+        let mut t = s.to_string();
+        shadow_file_name(&mut t, windows);
+        t
+    }
+
+    #[test]
+    fn 区切りの後に打つと_その前を捨てる() {
+        assert_eq!(shadow("/a/b//", false), "/");
+        assert_eq!(shadow("/a/b/~", false), "~");
+        assert_eq!(shadow("~", false), "~");
+        assert_eq!(shadow("~/", false), "~/");
+        assert_eq!(shadow("/a/b~", false), "/a/b~", "名前の途中の ~ はそのまま");
+        assert_eq!(shadow("/a/b/c", false), "/a/b/c");
+        assert_eq!(shadow("/", false), "/");
+        // Windows のドライブ文字
+        assert_eq!(shadow("C:/Users/a/D:/", true), "D:/");
+        assert_eq!(shadow("C:/Users/a/d:/", true), "d:/");
+        assert_eq!(shadow("C:/", true), "C:/", "前に何も無ければそのまま");
+        assert_eq!(shadow("C:/Users/ab:/", true), "C:/Users/ab:/", "ドライブ文字は 1 文字");
+        assert_eq!(shadow("/a/C:/", false), "/a/C:/", "Windows でなければ捨てない");
+    }
 }

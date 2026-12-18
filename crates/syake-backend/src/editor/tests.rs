@@ -376,6 +376,12 @@ fn esc_は次のキーを_meta_にする() {
     keys(&mut e, "ESC ESC");
     // ESC ESC は M-ESC（未定義）
     assert_eq!(echo(&e), "M-ESC は未定義");
+    // C-[ も ESC と同じ
+    keys(&mut e, "M-< C-[ f");
+    assert_eq!(lc(&e), (0, 3));
+    keys(&mut e, "C-[ x");
+    assert_eq!(e.views[&1].mini.as_ref().map(|m| m.prompt.as_str()), Some("M-x "));
+    keys(&mut e, "C-g");
 }
 
 #[test]
@@ -1130,6 +1136,9 @@ fn ファイル名の候補とディレクトリの移動() {
     assert_eq!(mini_text(&e), format!("{root}sub{sep}"), "ディレクトリを選ぶと、その中へ進む");
     keys(&mut e, "DEL");
     assert_eq!(mini_text(&e), root, "/ の直後の DEL で 1 つ上へ");
+    typing(&mut e, 1, "sub/");
+    keys(&mut e, "C-l");
+    assert_eq!(mini_text(&e), root, "C-l も DEL と同じ");
     // 無い名前は、一致する候補があっても M-RET で入力そのもので開ける
     typing(&mut e, 1, "note");
     assert_eq!(selected(&e), Some(format!("{root}notes.txt")));
@@ -1146,6 +1155,13 @@ fn ファイル名の候補とディレクトリの移動() {
     keys(&mut e, "C-x C-f");
     typing(&mut e, 1, "/");
     assert_eq!(mini_text(&e), "/");
+    keys(&mut e, "C-g");
+    // ~ を打った時点で、その前を捨てる
+    keys(&mut e, "C-x C-f");
+    typing(&mut e, 1, "~");
+    assert_eq!(mini_text(&e), "~");
+    typing(&mut e, 1, "/");
+    assert_eq!(mini_text(&e), "~/");
     keys(&mut e, "C-g");
 }
 

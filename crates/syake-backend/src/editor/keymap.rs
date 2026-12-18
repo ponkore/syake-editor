@@ -292,6 +292,8 @@ pub fn normalize(ev: KeyEv) -> KeyEv {
     match ev {
         KeyEv { key: Key::Char('7' | '_'), ctrl: true, alt } => KeyEv { key: Key::Char('/'), ctrl: true, alt },
         KeyEv { key: Key::Char('@' | '2'), ctrl: true, alt } => KeyEv { key: Key::Char(' '), ctrl: true, alt },
+        // C-[ は ESC（端末によっては、Windows のコンソールなどで C-[ として届く）
+        KeyEv { key: Key::Char('['), ctrl: true, alt } => KeyEv { key: Key::Esc, ctrl: false, alt },
         ev => ev,
     }
 }
@@ -508,6 +510,7 @@ mod tests {
         assert_eq!(normalize(KeyEv::ctrl('7')), KeyEv::ctrl('/'));
         assert_eq!(normalize(KeyEv::ctrl('_')), KeyEv::ctrl('/'));
         assert_eq!(normalize(KeyEv::ctrl('@')), KeyEv::ctrl(' '));
+        assert_eq!(normalize(KeyEv::ctrl('[')), KeyEv::plain(Key::Esc));
         // S-TAB
         assert_eq!(parse_keys("<backtab>").unwrap(), parse_keys("S-TAB").unwrap());
         assert_eq!(keys_name(&parse_keys("S-TAB").unwrap()), "<backtab>");
