@@ -525,6 +525,10 @@ impl Editor {
             QuitWindow => self.quit_window(id),
             ServerEdit => self.server_edit(id)?,
             ServerEditAbort => self.server_edit_abort(id)?,
+            // C-u C-c C-a は参照ではなく、リージョンの中身を送る
+            SendContextToAgent if arg.is_some_and(|a| a.universal > 0) => {
+                self.send_region(id, crate::term::Target::Agent)?
+            }
             SendContextToAgent => self.send_context_to_agent(id)?,
             SendRegionToAgent => self.send_region(id, crate::term::Target::Agent)?,
             SendRegion => self.send_region(id, crate::term::Target::Shell)?,

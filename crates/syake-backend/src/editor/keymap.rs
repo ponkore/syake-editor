@@ -105,7 +105,7 @@ commands! {
     ServerEdit = "server-edit", "--wait で開いたファイルを保存して、編集を終える";
     ServerEditAbort = "server-edit-abort", "--wait で開いたファイルの編集を、保存せずに取りやめる";
     // 端末のほかのペインへ送る（§5-3 の 3、§5-5）
-    SendContextToAgent = "send-context-to-agent", "ファイルとリージョンの行を @path#L10-20 の形でエージェントの入力欄に置き、エージェントのペインへ移る";
+    SendContextToAgent = "send-context-to-agent", "ファイルとリージョンの行を @path#L10-20 の形でエージェントの入力欄に置き、エージェントのペインへ移る。C-u を付けると、リージョンの中身を貼り付ける（send-region-to-agent）";
     SendRegionToAgent = "send-region-to-agent", "リージョン（無ければ今の行）をエージェントの入力欄に貼り付け、エージェントのペインへ移る";
     SendRegion = "send-region", "リージョン（無ければ今の行）をシェルのペインに送って実行する";
     SelectSendTarget = "select-send-target", "送り先（エージェント、シェル）のペインを選び直す";

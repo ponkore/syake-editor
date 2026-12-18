@@ -1979,6 +1979,11 @@ fn 文脈送り_最初は送り先を選び_次からは記憶したペインに
     keys(&mut e, "C-a C-SPC C-e C-c C-a");
     e.poll_term();
     assert_eq!(fake.take(), ["paste 2 \"@src/a.rs \"", "focus 2", "paste 2 \"@src/a.rs#L4 \"", "focus 2"]);
+    // C-u を付けると、参照ではなくリージョンの中身を貼り付ける
+    keys(&mut e, "C-a C-SPC C-e C-u C-c C-a");
+    e.poll_term();
+    assert_eq!(fake.take(), ["paste 2 \"4\"", "focus 2"], "Enter は送らず、ペインへ移る");
+    assert!(echo(&e).contains("エージェント（WezTerm のペイン 2「✳ Claude Code」）"), "{}", echo(&e));
     // 未保存の変更があれば、そう添える（エージェントはディスクの内容を読む）
     typing(&mut e, 1, "x");
     keys(&mut e, "C-c C-a");
