@@ -577,6 +577,105 @@ fn 変わった行だけを送る() {
     assert_eq!((f.ack, f.rows.len()), (2, 0));
 }
 
+// ---------------------------------------------------------------------------
+// シェルのコマンド（M-!、M-|、M-&）。本物のシェル（Unix は $SHELL、Windows は cmd.exe）で動かす
+// ---------------------------------------------------------------------------
+
+fn shell(e: &mut Editor, k: &str, command: &str) {
+    keys(e, k);
+    typing(e, 1, &format!("{command}\n"));
+    e.shell_wait();
+}
+
+#[test]
+fn m_bang_の出力は_1_行ならエコー領域_2_行以上ならほかのウィンドウ() {
+    let mut e = ed("abc\n");
+    shell(&mut e, "M-!", "echo hello");
+    assert_eq!(echo(&e), "hello");
+    let out = e.buffer_by_name(shell::OUTPUT).unwrap();
+    assert_eq!(e.bufs[&out].buf.text(), "hello\n");
+    assert!(e.views[&1].wins.others.is_empty(), "1 行なら分けない");
+    // 2 行以上なら、ウィンドウを分けて出す（選んでいるのは元のウィンドウ）
+    shell(&mut e, "M-!", "echo a&& echo b");
+    assert_eq!(e.bufs[&out].buf.text(), "a\nb\n");
+    assert_eq!(e.cur(1).name, "t");
+    assert!(e.views[&1].shows(out));
+    assert_eq!(echo(&e), "出力は 2 行（*Shell Command Output*）");
+    // 終了コード
+    shell(&mut e, "M-!", "exit 3");
+    assert_eq!(echo(&e), "（シェルのコマンドは終了コード 3。出力は無い）");
+    shell(&mut e, "M-!", "echo x&& exit 2");
+    assert_eq!(echo(&e), "x（終了コード 2）");
+    // 起動できないシェル
+    e.global.shell_program = vec!["syake-no-such-shell".into(), "-c".into()];
+    shell(&mut e, "M-!", "echo x");
+    assert!(echo(&e).starts_with("syake-no-such-shell を起動できない"), "{}", echo(&e));
+}
+
+#[test]
+fn c_u_m_bang_はポイントに入れ_c_u_m_bar_はリージョンを置き換える() {
+    let mut e = ed("b\nc\na\n");
+    keys(&mut e, "M->");
+    shell(&mut e, "C-u M-!", "echo hi");
+    assert_eq!(text(&e), "b\nc\na\nhi\n");
+    // ポイントは入れた所の先頭、マークは末尾
+    assert_eq!((e.point(1), e.mark(1)), (6, Some(9)));
+    // リージョンを標準入力に渡す
+    keys(&mut e, "M-< C-SPC C-n C-n C-n");
+    shell(&mut e, "M-|", "sort");
+    assert_eq!(echo(&e), "出力は 3 行（*Shell Command Output*）");
+    let out = e.buffer_by_name(shell::OUTPUT).unwrap();
+    assert_eq!(e.bufs[&out].buf.text(), "a\nb\nc\n");
+    assert_eq!(text(&e), "b\nc\na\nhi\n", "C-u が無ければ変えない");
+    // C-u ならリージョンを置き換え、1 回の undo で戻る
+    keys(&mut e, "C-x 1 M-< C-SPC C-n C-n C-n");
+    shell(&mut e, "C-u M-|", "sort");
+    assert_eq!(text(&e), "a\nb\nc\nhi\n");
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "b\nc\na\nhi\n");
+    // マークが無ければ M-| は使えない。読み取り専用なら C-u M-! は使えない
+    let mut e = ed("x\n");
+    keys(&mut e, "M-|");
+    assert_eq!(echo(&e), "マークが無い");
+    e.cur_mut(1).read_only = true;
+    keys(&mut e, "C-u M-!");
+    assert_eq!(echo(&e), "t は読み取り専用");
+    assert!(e.views[&1].mini.is_none());
+}
+
+#[test]
+fn シェルのコマンドは_c_g_で止め_m_amp_は出力を足していく() {
+    let mut e = ed("abc\n");
+    let sleep = if cfg!(windows) { "ping -n 30 127.0.0.1 > nul" } else { "sleep 30" };
+    keys(&mut e, "M-!");
+    typing(&mut e, 1, &format!("{sleep}\n"));
+    assert!(echo(&e).starts_with("実行中: "));
+    // 待っている間にもう 1 つは動かせない
+    keys(&mut e, "M-!");
+    typing(&mut e, 1, "echo x\n");
+    assert_eq!(echo(&e), "ほかのシェルのコマンドを実行中（C-g で止める）");
+    let t = std::time::Instant::now();
+    e.keyboard_quit(1);
+    assert_eq!(echo(&e), "シェルのコマンドを止めた");
+    e.shell_wait();
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    // M-&（M-! の末尾の & も）は、出力のバッファをほかのウィンドウに出して足していく
+    shell(&mut e, "M-!", "echo one&& echo two &");
+    let b = e.buffer_by_name(shell::ASYNC).unwrap();
+    assert_eq!(e.bufs[&b].buf.text(), "one\ntwo\n");
+    assert!(!e.bufs[&b].buf.is_modified());
+    assert_eq!(echo(&e), "echo one&& echo two が終わった（終了コード 0）");
+    assert!(e.views[&1].shows(b));
+    // 動いていなければ、同じバッファを空にして使う。閉じると止める
+    keys(&mut e, "M-&");
+    typing(&mut e, 1, &format!("{sleep}\n"));
+    assert_eq!(e.bufs[&b].buf.text(), "");
+    e.keyboard_quit(1);
+    assert_eq!(e.shell_runs.len(), 1, "C-g では止めない");
+    e.kill_buffer_now(b);
+    e.shell_wait();
+}
+
 #[test]
 fn ウィンドウを上下に分け_ポイントはウィンドウごと() {
     let mut e = ed("one\ntwo\nthree\n");

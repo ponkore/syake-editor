@@ -28,6 +28,7 @@ mod git;
 mod log;
 mod lsp;
 mod merge;
+mod shell;
 mod syntax;
 mod term;
 mod trust;
@@ -130,6 +131,8 @@ enum Ev {
     Git,
     /// LSP のサーバーから届いた
     Lsp,
+    /// シェルのコマンドの出力が届いたか、終わった
+    Shell,
     /// 止める前に、未保存の変更を自動保存する
     Shutdown,
 }
@@ -301,6 +304,11 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     ed.lsp.enable(Arc::new(move || {
         let _ = w.send(Ev::Lsp);
     }));
+    // シェルのコマンド（M-! など。コマンドごとのスレッドが読む）
+    let w = etx.clone();
+    ed.shell.set_wake(Arc::new(move || {
+        let _ = w.send(Ev::Shell);
+    }));
     if shared.user_dirs {
         // OS のクリップボード（テストでは使わない）
         ed.clipboard.enable();
@@ -367,8 +375,10 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Term => ed.poll_term(),
                 Ev::Git => ed.poll_git(),
                 Ev::Lsp => ed.poll_lsp(),
+                Ev::Shell => ed.poll_shell(),
                 Ev::Shutdown => {
                     ed.lsp_shutdown_all();
+                    ed.shell_shutdown();
                     let n = ed.autosave_all();
                     if n > 0 {
                         log!("未保存のバッファ {n} 個を自動保存した");

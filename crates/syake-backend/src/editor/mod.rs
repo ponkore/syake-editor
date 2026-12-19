@@ -49,6 +49,7 @@ mod replace;
 mod search;
 mod send;
 mod server;
+mod shell;
 mod snippet;
 #[cfg(test)]
 mod tests;
@@ -299,6 +300,9 @@ pub struct Editor {
     pub clipboard: crate::clipboard::Clipboard,
     /// 端末のクリップボードに書いてもらう内容（OSC 52。クライアントごとに最後のものだけ）
     pub osc52: Vec<(u32, String)>,
+    /// シェルのコマンド（M-!、M-|、M-&。裏のスレッドで動かす）と、動いているものの出力の受け先
+    pub shell: crate::shell::ShellJobs,
+    shell_runs: HashMap<u64, shell::ShellRun>,
     /// ターミナルアダプタの呼び出し（編集スレッドが用意する。テストでは偽物の端末を使う）
     pub(crate) term: crate::term::TermJobs,
     /// 送り先のペインの記憶（テストでは書き出さない）
@@ -347,6 +351,8 @@ impl Editor {
             filer_requests: Vec::new(),
             clipboard: Default::default(),
             osc52: Vec::new(),
+            shell: Default::default(),
+            shell_runs: HashMap::new(),
             term: Default::default(),
             send_targets: Default::default(),
             git: Default::default(),
@@ -465,6 +471,8 @@ impl Editor {
 
     /// バッファを閉じる（未保存かどうかは呼んだ側で確かめる）
     fn kill_buffer_now(&mut self, b: u32) {
+        // その出力を受けているシェルのコマンドを止める
+        self.shell_buffer_killed(b);
         // そのファイルを --wait で待っているクライアントには、終わったことにする
         self.wait_buffer_killed(b);
         // 最後の 1 つなら *scratch* を作る（名前は閉じた後で付ける）
@@ -853,6 +861,7 @@ impl Editor {
     }
 
     pub fn remove_view(&mut self, id: u32) {
+        self.shell_view_removed(id);
         let Some(mut v) = self.views.remove(&id) else { return };
         self.drop_other_windows(&mut v);
         for (b, a) in v.points {
@@ -1135,6 +1144,11 @@ impl Editor {
 
     /// C-g: 打ちかけのキー、数引数、ミニバッファ、リージョンをやめる
     pub fn keyboard_quit(&mut self, id: u32) {
+        // シェルのコマンド（M-! と M-|）を待っていれば、止める
+        if self.shell_cancel_view(id) {
+            self.echo(id, "シェルのコマンドを止めた");
+            return;
+        }
         // 置き換えの途中なら終える（置き換えたものは残す）
         if self.views.get(&id).is_some_and(|v| v.replace.is_some()) {
             self.replace_finish(id);

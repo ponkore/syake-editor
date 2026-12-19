@@ -41,6 +41,8 @@ pub enum Read {
     ReplaceFrom,
     /// 置き換えた後の文字列（置き換える文字列）
     ReplaceTo(String),
+    /// シェルのコマンド（M-!、M-|、M-&）
+    Shell(super::shell::ShellKind),
 }
 
 impl Read {
@@ -56,6 +58,8 @@ impl Read {
             Read::Xref(_) => "xref",
             Read::ReplaceFrom => "replace-from",
             Read::ReplaceTo(_) => "replace-to",
+            // 3 つのコマンドで履歴を分けない（emacs の shell-command-history と同じ）
+            Read::Shell(_) => "shell",
         }
     }
 }
@@ -196,7 +200,7 @@ impl Editor {
             Read::SendPane(p) => Comp::new(Source::Choices, Self::send_pane_cands(p), true, hist),
             // 場所は並べた順（いまのファイルが先）のまま見せる
             Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
-            Read::GotoLine | Read::ReplaceFrom | Read::ReplaceTo(_) => return None,
+            Read::GotoLine | Read::ReplaceFrom | Read::ReplaceTo(_) | Read::Shell(_) => return None,
         };
         let mut comp = comp;
         comp.max_rows = self.views[&id].settings.completion_rows;
@@ -466,6 +470,11 @@ impl Editor {
             Read::Xref(p) => self.xref_chosen(id, *p, &text),
             Read::ReplaceFrom => self.replace_from_read(id, text),
             Read::ReplaceTo(from) => self.replace_start(id, from, text),
+            Read::Shell(k) => {
+                if let Err(e) = self.shell_command_start(id, k, text) {
+                    self.echo(id, e);
+                }
+            }
             Read::Coding(b) => match file::parse_coding(&text) {
                 Some(c) => self.revert(id, b, Some(c), false),
                 None => self.echo(id, format!("{text} という文字コードは無い")),

@@ -11,6 +11,7 @@ use super::diff::DiffKind;
 use super::keymap::Cmd;
 use super::minibuf::Read;
 use super::render::{byte_at_col, display_col};
+use super::shell::ShellKind;
 use super::{Arg, Editor};
 
 /// 単語の文字の種類（0 は単語の文字ではない）
@@ -95,7 +96,7 @@ impl Editor {
     }
 
     /// リージョン（マークとポイントの間）
-    fn region(&self, id: u32) -> Result<Range<usize>, String> {
+    pub(super) fn region(&self, id: u32) -> Result<Range<usize>, String> {
         let m = self.mark(id).ok_or("マークが無い")?;
         let p = self.point(id);
         Ok(m.min(p)..m.max(p))
@@ -333,6 +334,9 @@ impl Editor {
                 self.scroll(id, if cmd == ScrollUp { rows } else { -rows })?;
             }
             Recenter => self.recenter(id),
+            ShellCommand => self.shell_command_read(id, ShellKind::Command { insert: raw })?,
+            ShellCommandOnRegion => self.shell_command_read(id, ShellKind::Region { replace: raw })?,
+            AsyncShellCommand => self.shell_command_read(id, ShellKind::Async)?,
             SplitWindowBelow | SplitWindowRight => self.split_window(id, cmd == SplitWindowRight)?,
             OtherWindow => self.other_window(id, n)?,
             DeleteWindow => self.delete_window(id)?,

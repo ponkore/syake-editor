@@ -309,6 +309,34 @@ impl Editor {
         }
     }
 
+    /// バッファ `b` を、選んでいるウィンドウとは別のウィンドウに出す（emacs の display-buffer）。どれかのウィンドウが
+    /// 出していれば、そのまま。ウィンドウが 1 つなら上下に分ける（小さくて分けられなければ、選んでいるウィンドウに出す）
+    pub(super) fn show_in_other_window(&mut self, id: u32, b: u32) {
+        if self.views[&id].shows(b) {
+            return;
+        }
+        if self.views[&id].wins.others.is_empty() && self.split_window(id, false).is_err() {
+            self.switch_to(id, b);
+            return;
+        }
+        let v = &self.views[&id];
+        let ws = v.wins.layout.leaves();
+        let i = ws.iter().position(|w| *w == v.wins.sel).expect("ある");
+        let w = ws[(i + 1) % ws.len()];
+        self.views.get_mut(&id).expect("ある").swap_with(w);
+        self.switch_to(id, b);
+        self.views.get_mut(&id).expect("ある").swap_with(w);
+    }
+
+    /// バッファ `b` を出しているウィンドウそれぞれで `f` を実行する
+    pub(super) fn for_window_showing(&mut self, id: u32, b: u32, mut f: impl FnMut(&mut Editor, u32)) {
+        self.for_each_window(id, |ed, id| {
+            if ed.views[&id].buf == b {
+                f(ed, id);
+            }
+        });
+    }
+
     /// バッファ `b` を、ほかのクライアントか、このクライアントの選んでいないウィンドウが表示している
     pub(super) fn shown_elsewhere(&self, id: u32, b: u32) -> bool {
         self.views

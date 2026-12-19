@@ -56,6 +56,9 @@ commands! {
     ScrollUp = "scroll-up-command", "1 画面先へ";
     ScrollDown = "scroll-down-command", "1 画面前へ";
     Recenter = "recenter-top-bottom", "ポイントの行を画面の中央、上、下へ";
+    ShellCommand = "shell-command", "シェルのコマンドを動かし、出力を見せる（C-u なら出力をポイントに入れる。末尾が & なら非同期）";
+    ShellCommandOnRegion = "shell-command-on-region", "リージョンを標準入力にしてシェルのコマンドを動かす（C-u ならリージョンを出力で置き換える）";
+    AsyncShellCommand = "async-shell-command", "シェルのコマンドを裏で動かし、出力を *Async Shell Command* に足していく";
     SplitWindowBelow = "split-window-below", "ウィンドウを上下に分ける";
     SplitWindowRight = "split-window-right", "ウィンドウを左右に分ける";
     OtherWindow = "other-window", "次のウィンドウを選ぶ（数引数で、その数だけ先へ。負なら前へ）";
@@ -207,6 +210,9 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-M-i", Cmd::CompletionAtPoint),
     ("C-s", Cmd::IsearchForward),
     ("M-%", Cmd::QueryReplace),
+    ("M-!", Cmd::ShellCommand),
+    ("M-|", Cmd::ShellCommandOnRegion),
+    ("M-&", Cmd::AsyncShellCommand),
     ("C-x 2", Cmd::SplitWindowBelow),
     ("C-x 3", Cmd::SplitWindowRight),
     ("C-x o", Cmd::OtherWindow),
