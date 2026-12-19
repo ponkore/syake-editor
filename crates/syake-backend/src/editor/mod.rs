@@ -1179,6 +1179,8 @@ impl Editor {
         self.hover_after_command(id, cmd);
         // ポイントの所に診断があれば、エコー領域に出す
         self.echo_diagnostic_at_point(id);
+        // 拡張のフック（保存の後など）
+        self.ext_flush();
     }
 
     /// コマンドの前に undo を区切る。続けて入力した文字は UNDO_RUN 文字まで 1 つにまとめる

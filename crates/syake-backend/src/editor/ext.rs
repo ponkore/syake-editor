@@ -9,17 +9,19 @@
 //! - ホスト関数は、編集スレッドのスレッドローカル変数（[`CTX`]）からエディタに触れる。Steel を動かしている間だけ置く
 //! - 位置はバイトのオフセット（`isize` で受けて、範囲と文字の境界を確かめる）
 //! - 1 つのコマンドは 1 回の undo で戻る（コマンドの前で区切る。ほかのバッファは、最初に編集する前に区切る）
+//! - フック（`add-hook!`）と非同期（`read-string`、`run-process`、`run-at-time` など）はコールバックで書く
+//!   （§8 の C18）。コールバック、フック、タイマーは、作った Engine の世代を持ち、差し替えた後の古いものは動かさない
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use steel::SteelVal;
 use steel::rerrs::{ErrorKind, SteelErr};
-use steel::rvals::Custom;
+use steel::rvals::{Custom, IntoSteelVal};
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use syake_buffer::{AnchorId, AnchorSetId, Bias};
@@ -30,6 +32,33 @@ use crate::ext::Ctl;
 
 /// 拡張のファイルの名前
 pub const INIT: &str = "init.scm";
+
+/// フックの名前（引数）
+const HOOKS: &[&str] = &[
+    // 保存の前（バッファ）。ここでの編集も保存する
+    "before-save",
+    // 保存の後（バッファ）
+    "after-save",
+    // ファイルを開いた後（バッファ）
+    "after-open",
+    // バッファの言語（major mode）が変わった後（バッファ、言語の名前か #f）
+    "after-mode-change",
+];
+
+/// 待たせたフック
+struct Hook {
+    era: u64,
+    view: Option<u32>,
+    buf: u32,
+    name: &'static str,
+    args: Vec<SteelVal>,
+}
+
+/// 裏の仕事が済んだ（編集スレッドに届く）
+enum Done {
+    /// run-process: 世代、ビュー、コールバック、出力、終了コード
+    Process { era: u64, view: Option<u32>, cb: SteelVal, out: Result<(String, isize), String> },
+}
 
 /// バッファ（Steel の値）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,8 +116,25 @@ pub struct Ext {
     regexes: HashMap<String, Regex>,
     /// C-g で止めた（クライアント、C-g の番号、動かした ms）。編集スレッドのループがクライアントに答える
     interrupted: Vec<(u32, u64, u64)>,
+    /// 次の ext_run はコマンドの中（ext_command が立てる）
+    in_command: bool,
+    /// 次の ext_run のいまのバッファ（フック。無ければビューのバッファ）
+    run_buf: Option<u32>,
     /// プロジェクトの init.scm を、信頼していないので読まなかった（パス、中身）
     pub(super) untrusted: Option<(PathBuf, String)>,
+    /// いまの Engine の世代（差し替えるたびに増やす）
+    era: u64,
+    /// フック（名前 → 関数。いまの Engine のもの）
+    hooks: BTreeMap<String, Vec<SteelVal>>,
+    /// 動かすのを待っているフック（世代、ビュー、バッファ、名前、引数）
+    hook_queue: Vec<Hook>,
+    /// ミニバッファの答えを待つコールバック（番号 → 世代、関数）
+    callbacks: HashMap<u64, (u64, SteelVal)>,
+    next_cb: u64,
+    /// タイマー（番号 → 世代、時刻、ビュー、関数）
+    timers: BTreeMap<u64, (u64, Instant, Option<u32>, SteelVal)>,
+    /// 裏の仕事の結果
+    done: Option<(mpsc::Sender<Done>, mpsc::Receiver<Done>)>,
 }
 
 impl Ext {
@@ -112,6 +158,8 @@ struct Ctx {
     arg: Option<i64>,
     /// この呼び出しで編集したバッファ（undo を区切った）
     touched: Vec<u32>,
+    /// コマンドの中か（コマンドなら、表示しているバッファの undo はコマンドの前で区切ってある）
+    in_command: bool,
 }
 
 thread_local! {
@@ -175,6 +223,7 @@ impl Editor {
 
     /// Engine ができていれば、ファイルを読む
     pub fn poll_ext(&mut self) {
+        self.ext_poll_done();
         let Some(rx) = &self.ext.rx else { return };
         let r = match rx.try_recv() {
             Ok(r) => r,
@@ -182,6 +231,13 @@ impl Editor {
             Err(mpsc::TryRecvError::Disconnected) => Err("Engine を作るスレッドが落ちた".into()),
         };
         self.ext.rx = None;
+        self.ext_poll_r(r);
+        if std::mem::take(&mut self.ext.again) {
+            self.ext_build();
+        }
+    }
+
+    fn ext_poll_r(&mut self, r: Result<Engine, String>) {
         match r {
             Ok(engine) => self.ext_load(engine),
             Err(e) => {
@@ -189,9 +245,6 @@ impl Editor {
                 self.log_message(&format!("拡張の Engine を作れない: {e}"));
                 self.ext.ready = true;
             }
-        }
-        if std::mem::take(&mut self.ext.again) {
-            self.ext_build();
         }
     }
 
@@ -219,6 +272,9 @@ impl Editor {
         let startup = !self.ext.ready;
         let old_engine = self.ext.engine.replace(engine);
         let old_cmds = std::mem::take(&mut self.ext.cmds);
+        let old_hooks = std::mem::take(&mut self.ext.hooks);
+        let old_era = self.ext.era;
+        self.ext.era += 1;
         let first_anchor = self.ext.next_anchor;
         self.ext.seen = self.ext_hashes();
         self.ext.untrusted = None;
@@ -244,6 +300,8 @@ impl Editor {
             // 前の Engine の Anchor を外す
             let old: Vec<u64> = self.ext.anchors.range(..first_anchor).map(|(k, _)| *k).collect();
             self.ext_remove_anchors(&old);
+            self.ext_drop_era(old_era);
+            drop(old_hooks);
             drop(old_cmds);
             drop(old_engine);
             if !loaded.is_empty() {
@@ -261,8 +319,11 @@ impl Editor {
             // 前の Engine に戻す（読みかけの Anchor は外す）
             let new: Vec<u64> = self.ext.anchors.range(first_anchor..).map(|(k, _)| *k).collect();
             self.ext_remove_anchors(&new);
+            self.ext_drop_era(self.ext.era);
+            self.ext.era = old_era;
             self.ext.engine = old_engine;
             self.ext.cmds = old_cmds;
+            self.ext.hooks = old_hooks;
         }
         if let Some(first) = errors.first() {
             let keep = if keep_old { "（前の拡張のまま）" } else { "" };
@@ -329,6 +390,14 @@ impl Editor {
         }
     }
 
+    /// 世代 `era` のコールバック、タイマー、待っているフックを捨てる
+    fn ext_drop_era(&mut self, era: u64) {
+        let x = &mut self.ext;
+        x.callbacks.retain(|_, (g, _)| *g != era);
+        x.timers.retain(|_, (g, ..)| *g != era);
+        x.hook_queue.retain(|h| h.era != era);
+    }
+
     fn ext_remove_anchors(&mut self, serials: &[u64]) {
         for s in serials {
             if let Some((b, a)) = self.ext.anchors.remove(s)
@@ -362,12 +431,17 @@ impl Editor {
         let Some(mut engine) = self.ext.engine.take() else {
             return Err(ExtError::plain("拡張のコマンドの中から、拡張のコマンドは呼べない（関数として呼ぶ）"));
         };
-        let buf = match view {
-            Some(v) => self.views[&v].buf,
-            None => self.buffer_by_name(SCRATCH).or_else(|| self.bufs.keys().next().copied()).unwrap_or_default(),
+        let buf = match (self.ext.run_buf.take().filter(|b| self.bufs.contains_key(b)), view) {
+            (Some(b), _) => b,
+            (None, Some(v)) => self.views[&v].buf,
+            (None, None) => {
+                self.buffer_by_name(SCRATCH).or_else(|| self.bufs.keys().next().copied()).unwrap_or_default()
+            }
         };
         let ctl = self.ext.ctl.clone();
-        let ctx = Ctx { ed: self as *mut Editor, view, buf, arg: arg.map(|a| a.count()), touched: Vec::new() };
+        let in_command = std::mem::take(&mut self.ext.in_command);
+        let ctx =
+            Ctx { ed: self as *mut Editor, view, buf, arg: arg.map(|a| a.count()), touched: Vec::new(), in_command };
         CTX.with(|c| *c.borrow_mut() = Some(ctx));
         ctl.begin(engine.get_thread_state_controller());
         let t = Instant::now();
@@ -424,6 +498,7 @@ impl Editor {
             Some(c) => c.func.clone(),
             None => return Err(format!("{name} というコマンドは無い")),
         };
+        self.ext.in_command = true;
         self.ext_run(Some(id), arg, move |e| e.call_function_with_args(func, Vec::new()).map(|_| ())).map_err(|e| {
             if e.full != e.short {
                 self.log_message(&e.full);
@@ -440,6 +515,7 @@ impl Editor {
         }
         let before = self.bufs[&self.views[&id].buf].buf.version();
         self.before_command(id, Cmd::EvalExpression);
+        self.ext.in_command = true;
         let r = self.ext_run(Some(id), None, move |e| e.compile_and_run_raw_program(src));
         match r {
             Ok(vals) => {
@@ -551,7 +627,9 @@ impl Editor {
         let first = !ctx.touched.contains(&b);
         if first {
             ctx.touched.push(b);
-            if ctx.view.is_none_or(|v| self.views.get(&v).is_none_or(|v| v.buf != b)) {
+            let command_buf =
+                ctx.in_command && ctx.view.is_some_and(|v| self.views.get(&v).is_some_and(|v| v.buf == b));
+            if !command_buf {
                 e.buf.undo_boundary();
             }
         }
@@ -564,7 +642,8 @@ impl Editor {
         if let Some(r) = self.ext.regexes.get(re) {
             return Ok(r.clone());
         }
-        let r = Regex::new(re).map_err(|e| format!("正規表現が不正: {e}"))?;
+        // ^ と $ は行の先頭と末尾に合う（emacs と同じ）
+        let r = regex::RegexBuilder::new(re).multi_line(true).build().map_err(|e| format!("正規表現が不正: {e}"))?;
         if self.ext.regexes.len() > 64 {
             self.ext.regexes.clear();
         }
@@ -578,13 +657,16 @@ impl Editor {
         let b = ctx.buf;
         let p = self.ext_point(ctx, b);
         let buf = &self.bufs[&b].buf;
+        // 行の途中から切り出すと ^ と $ が切れ目に合ってしまうので、行の単位で切り出す
         let caps = if forward {
-            let text = buf.slice(p..buf.len_bytes());
-            r.captures(&text).map(|c| shift(&c, p))
+            let ls = buf.line_start(buf.line_of(p));
+            let text = buf.slice(ls..buf.len_bytes());
+            r.captures_at(&text, p - ls).map(|c| shift(&c, ls))
         } else {
             // 後ろへ: ポイントより前で終わる、最後の一致
-            let text = buf.slice(0..p);
-            r.captures_iter(&text).last().map(|c| shift(&c, 0))
+            let le = buf.line_end(buf.line_of(p));
+            let text = buf.slice(0..le);
+            r.captures_iter(&text).filter(|c| c.get(0).is_some_and(|m| m.end() <= p)).last().map(|c| shift(&c, 0))
         };
         let Some(groups) = caps else { return Ok(None) };
         let (s, e) = groups[0].expect("全体は合っている");
@@ -660,7 +742,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     // --- コマンド
     e.register_fn("define-command!", |name: String, doc: String, func: SteelVal| {
         with_ed(|ed, _| {
-            if !matches!(func, SteelVal::Closure(_) | SteelVal::FuncV(_) | SteelVal::BoxedFunction(_)) {
+            if !is_function(&func) {
                 return Err(format!("{name}: 3 つ目の引数は関数（lambda）"));
             }
             if Cmd::by_name(&name).is_some() {
@@ -913,6 +995,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
         })
     });
 
+    install_async(e);
     e.compile_and_run_raw_program(PRELUDE).map_err(|e| format!("拡張の準備（prelude）に失敗した: {e}"))?;
     Ok(())
 }
@@ -932,4 +1015,299 @@ pub fn init_files(config_dir: &Path, project: Option<&Path>) -> Vec<PathBuf> {
         v.push(root.join(".syake").join(INIT));
     }
     v
+}
+
+// ---------------------------------------------------------------------------
+// フックと非同期（コールバック。§8 の C18）
+// ---------------------------------------------------------------------------
+
+impl Editor {
+    /// フックを、いま動かせるなら動かし、動かせなければ待たせる（保存の前のフックは、その場で動かす）
+    pub(super) fn ext_hook(&mut self, view: Option<u32>, b: u32, name: &'static str, args: Vec<SteelVal>) {
+        if !self.ext.hooks.contains_key(name) {
+            return;
+        }
+        self.ext.hook_queue.push(Hook { era: self.ext.era, view, buf: b, name, args });
+    }
+
+    /// バッファの言語が変わった（after-mode-change）
+    pub(super) fn ext_mode_changed(&mut self, b: u32) {
+        let lang = self.bufs[&b].lang.map_or(SteelVal::BoolV(false), |l| SteelVal::StringV(l.name.into()));
+        self.ext_hook(None, b, "after-mode-change", vec![buf_val(b), lang]);
+    }
+
+    /// 保存の前のフック（その場で動かす。拡張のコマンドの中から保存したときは動かせないので、飛ばす）
+    pub(super) fn ext_before_save(&mut self, id: u32, b: u32) {
+        let Some(fs) = self.ext.hooks.get("before-save").cloned() else { return };
+        if self.ext.engine.is_none() {
+            log!("拡張のコマンドの中から保存したので、before-save のフックは動かさない");
+            return;
+        }
+        for f in fs {
+            let arg = buf_val(b);
+            self.ext_call(Some(id), Some(b), f, vec![arg], "before-save");
+        }
+    }
+
+    /// 待たせたフックと、時刻の来たタイマーを動かす。次のタイマーの時刻を返す（編集スレッドのループが呼ぶ）
+    pub fn ext_tick(&mut self, now: Instant) -> Option<Instant> {
+        self.ext_flush();
+        let due: Vec<u64> = self.ext.timers.iter().filter(|(_, t)| t.1 <= now).map(|(k, _)| *k).collect();
+        for k in due {
+            if let Some((era, _, view, f)) = self.ext.timers.remove(&k)
+                && era == self.ext.era
+            {
+                self.ext_call(view, None, f, Vec::new(), "タイマー");
+            }
+        }
+        self.ext_flush();
+        self.ext.timers.values().map(|t| t.1).min()
+    }
+
+    /// 待たせたフックを動かす（コマンドの後と、編集スレッドのループで）
+    pub(super) fn ext_flush(&mut self) {
+        // フックの中で保存すれば、またフックが積まれる。限りなく続かないように打ち切る
+        for _ in 0..100 {
+            if self.ext.hook_queue.is_empty() || self.ext.engine.is_none() {
+                return;
+            }
+            for Hook { era, view, buf: b, name, args } in std::mem::take(&mut self.ext.hook_queue) {
+                if era != self.ext.era || !self.bufs.contains_key(&b) {
+                    continue;
+                }
+                for f in self.ext.hooks.get(name).cloned().unwrap_or_default() {
+                    self.ext_call(view, Some(b), f, args.clone(), name);
+                }
+            }
+        }
+        log!("拡張のフックが続くので打ち切った");
+        self.ext.hook_queue.clear();
+    }
+
+    /// 裏の仕事（run-process）が済んでいれば、コールバックを動かす（poll_ext から）
+    fn ext_poll_done(&mut self) {
+        let Some((_, rx)) = &self.ext.done else { return };
+        let done: Vec<Done> = rx.try_iter().collect();
+        for d in done {
+            match d {
+                Done::Process { era, view, cb, out } if era == self.ext.era => match out {
+                    Ok((text, code)) => self.ext_call(
+                        view,
+                        None,
+                        cb,
+                        vec![SteelVal::StringV(text.into()), SteelVal::IntV(code)],
+                        "run-process",
+                    ),
+                    Err(e) => self.ext_report(view, e),
+                },
+                Done::Process { .. } => {}
+            }
+        }
+    }
+
+    /// コールバックやフックを動かす（エラーは知らせる）
+    fn ext_call(&mut self, view: Option<u32>, buf: Option<u32>, f: SteelVal, args: Vec<SteelVal>, what: &str) {
+        let view = view.filter(|v| self.views.contains_key(v));
+        let r = self.ext_run_in(view, buf, move |e| e.call_function_with_args(f, args).map(|_| ()));
+        if let Err(e) = r {
+            if e.full != e.short {
+                self.log_message(&e.full);
+            }
+            self.ext_report(view, format!("拡張の{what}のエラー: {}", e.short));
+        }
+    }
+
+    fn ext_report(&mut self, view: Option<u32>, msg: String) {
+        match view {
+            Some(v) if self.views.contains_key(&v) => self.echo(v, msg),
+            _ => {
+                log!("{msg}");
+                self.log_message(&msg);
+            }
+        }
+    }
+
+    /// ext_run と同じ。いまのバッファを `buf` にして動かす
+    fn ext_run_in<R>(
+        &mut self,
+        view: Option<u32>,
+        buf: Option<u32>,
+        f: impl FnOnce(&mut Engine) -> Result<R, SteelErr>,
+    ) -> Result<R, ExtError> {
+        self.ext.run_buf = buf;
+        self.ext_run(view, None, f)
+    }
+
+    /// コールバックを覚える（ミニバッファの答えを待つ）
+    fn ext_keep_callback(&mut self, f: SteelVal) -> u64 {
+        let n = self.ext.next_cb;
+        self.ext.next_cb += 1;
+        self.ext.callbacks.insert(n, (self.ext.era, f));
+        n
+    }
+
+    /// ミニバッファの答え（read-string、completing-read、y-or-n-p）
+    pub(super) fn ext_answer(&mut self, id: u32, n: u64, v: SteelVal) {
+        match self.ext.callbacks.remove(&n) {
+            Some((era, f)) if era == self.ext.era => self.ext_call(Some(id), None, f, vec![v], "コールバック"),
+            _ => self.echo(id, "拡張を読み直したので、取りやめた"),
+        }
+    }
+
+    /// completing-read の候補
+    pub(super) fn ext_choices(cands: &[String]) -> Vec<super::complete::Cand> {
+        cands.iter().map(|c| super::complete::Cand::new(c, "")).collect()
+    }
+}
+
+/// バッファの Steel の値（フックの引数）
+pub fn buffer_value(b: u32) -> SteelVal {
+    buf_val(b)
+}
+
+fn buf_val(b: u32) -> SteelVal {
+    BufRef(b).into_steelval().expect("Custom の型は値にできる")
+}
+
+/// 文字列か記号（フックの名前）
+fn name_of(v: &SteelVal) -> Option<String> {
+    match v {
+        SteelVal::StringV(s) => Some(s.to_string()),
+        SteelVal::SymbolV(s) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+fn is_function(f: &SteelVal) -> bool {
+    matches!(f, SteelVal::Closure(_) | SteelVal::FuncV(_) | SteelVal::BoxedFunction(_) | SteelVal::MutFunc(_))
+}
+
+/// フックと非同期のホスト API
+fn install_async(e: &mut Engine) {
+    e.register_fn("add-hook!", |name: SteelVal, f: SteelVal| {
+        with_ed(|ed, _| {
+            let n = name_of(&name).ok_or("フックの名前は文字列か記号")?;
+            let n = n.strip_suffix("-hook").unwrap_or(&n).to_string();
+            if !HOOKS.contains(&n.as_str()) {
+                return Err(format!("{n} というフックは無い（{}）", HOOKS.join("、")));
+            }
+            if !is_function(&f) {
+                return Err("add-hook! の 2 つ目の引数は関数".into());
+            }
+            ed.ext.hooks.entry(n).or_default().push(f);
+            Ok(())
+        })
+    });
+    e.register_fn("read-string", |prompt: String, f: SteelVal| {
+        with_ed(|ed, ctx| {
+            let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
+            if !is_function(&f) {
+                return Err("read-string の 2 つ目の引数は関数".into());
+            }
+            let n = ed.ext_keep_callback(f);
+            ed.read(id, prompt, "", None, super::minibuf::Read::Ext(n));
+            Ok(())
+        })
+    });
+    e.register_fn("completing-read", |prompt: String, cands: Vec<String>, f: SteelVal| {
+        with_ed(|ed, ctx| {
+            let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
+            if !is_function(&f) {
+                return Err("completing-read の 3 つ目の引数は関数".into());
+            }
+            let n = ed.ext_keep_callback(f);
+            ed.read(id, prompt, "", None, super::minibuf::Read::ExtChoice(n, cands));
+            Ok(())
+        })
+    });
+    e.register_fn("y-or-n-p", |prompt: String, f: SteelVal| {
+        with_ed(|ed, ctx| {
+            let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
+            if !is_function(&f) {
+                return Err("y-or-n-p の 2 つ目の引数は関数".into());
+            }
+            let n = ed.ext_keep_callback(f);
+            ed.ask(id, format!("{prompt} (y / n) "), super::minibuf::YesNo::Ext(n));
+            Ok(())
+        })
+    });
+    e.register_fn("run-process", |argv: Vec<String>, f: SteelVal| {
+        with_ed(|ed, ctx| {
+            if argv.is_empty() {
+                return Err(
+                    "run-process の 1 つ目の引数は、プログラムと引数のリスト（例: '(\"git\" \"status\")）".into()
+                );
+            }
+            if !is_function(&f) {
+                return Err("run-process の 2 つ目の引数は関数".into());
+            }
+            let dir = match ctx.view {
+                Some(v) if ed.views.contains_key(&v) => ed.default_directory(v),
+                _ => ed.default_dir.clone(),
+            };
+            let enc = crate::shell::encoding_of(crate::file::parse_coding(&ed.global.shell_coding));
+            let (tx, _) = ed.ext.done.get_or_insert_with(mpsc::channel);
+            let tx = tx.clone();
+            let wake = ed.ext.wake.clone();
+            let (era, view) = (ed.ext.era, ctx.view);
+            std::thread::Builder::new()
+                .name("ext-process".into())
+                .spawn(move || {
+                    let out = run_process(&argv, &dir, enc);
+                    let _ = tx.send(Done::Process { era, view, cb: f, out });
+                    if let Some(w) = wake {
+                        w();
+                    }
+                })
+                .map_err(|e| format!("スレッドを起動できない: {e}"))?;
+            Ok(())
+        })
+    });
+    e.register_fn("run-at-time", |secs: SteelVal, f: SteelVal| {
+        with_ed(|ed, ctx| {
+            let secs = match secs {
+                SteelVal::IntV(n) => n as f64,
+                SteelVal::NumV(x) => x,
+                _ => return Err("run-at-time の 1 つ目の引数は秒（数）".into()),
+            };
+            if !is_function(&f) {
+                return Err("run-at-time の 2 つ目の引数は関数".into());
+            }
+            if !(0.0..=86_400.0).contains(&secs) {
+                return Err(format!("秒は 0 から 86400 まで（{secs}）"));
+            }
+            let n = ed.ext.next_cb;
+            ed.ext.next_cb += 1;
+            let at = Instant::now() + Duration::from_secs_f64(secs);
+            ed.ext.timers.insert(n, (ed.ext.era, at, ctx.view, f));
+            Ok(n as isize)
+        })
+    });
+    e.register_fn("cancel-timer!", |n: isize| {
+        with_ed(|ed, _| Ok(n >= 0 && ed.ext.timers.remove(&(n as u64)).is_some()))
+    });
+}
+
+/// プログラムを動かし、標準出力と標準エラー（続けて）と終了コードを返す（裏のスレッドで）
+fn run_process(
+    argv: &[String],
+    dir: &Path,
+    enc: Option<&'static encoding_rs::Encoding>,
+) -> Result<(String, isize), String> {
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .env("PAGER", "cat")
+        .env("GIT_PAGER", "cat");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let o = cmd.output().map_err(|e| format!("{} を起動できない: {e}", argv[0]))?;
+    let mut bytes = o.stdout;
+    bytes.extend_from_slice(&o.stderr);
+    Ok((crate::shell::decode_all(&bytes, enc), o.status.code().map_or(-1, |c| c as isize)))
 }

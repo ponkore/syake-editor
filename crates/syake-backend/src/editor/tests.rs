@@ -4353,3 +4353,120 @@ fn プロジェクトの拡張は信頼するまで読まない() {
     ext_wait(&mut e);
     assert!(e.ext_has_command("project-cmd"));
 }
+
+#[test]
+fn 拡張のフック_保存の前と後_開いた後_言語() {
+    let (mut e, t) = ext_ed(
+        "",
+        r#"
+(define events '())
+(define (note s) (set! events (cons s events)))
+;; 保存の前に、行末の空白を消す（ここでの編集も保存する）
+(add-hook! 'before-save
+  (lambda (b)
+    (save-excursion
+      (goto-char! 0)
+      (let loop ()
+        (when (search-forward "[ \t]+$")
+          (delete-region! (match-beginning 0) (match-end 0))
+          (loop))))))
+(add-hook! "after-save" (lambda (b) (note (string-append "saved " (buffer-name b)))))
+(add-hook! 'after-open-hook (lambda (b) (note (string-append "opened " (buffer-name b)))))
+(add-hook! 'after-mode-change (lambda (b lang) (note (if lang lang "none"))))
+(define-command! "show-log" "" (lambda () (message (apply string-append (reverse events)))))
+"#,
+    );
+    let f = t.path("a.rs");
+    std::fs::write(&f, "fn main() {}\n").unwrap();
+    e.find_file(1, &f, false);
+    e.ext_flush();
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, " x  ");
+    keys(&mut e, "C-x C-s");
+    assert_eq!(
+        std::fs::read_to_string(&f).unwrap(),
+        "fn main() {} x\n",
+        "保存の前のフックで、行末の空白を消してから書く"
+    );
+    assert!(!e.cur(1).buf.is_modified(), "フックの編集も保存した");
+    mx(&mut e, "show-log");
+    assert_eq!(echo(&e), "rustopened a.rssaved a.rs");
+    assert!(eval(&mut e, "(add-hook! 'no-such (lambda () 1))").contains("no-such というフックは無い"));
+}
+
+#[test]
+fn 拡張のミニバッファとタイマーとプロセス() {
+    let (mut e, _t) = ext_ed(
+        "",
+        r#"
+(define-command! "ask-name" ""
+  (lambda () (read-string "名前: " (lambda (s) (insert! (string-append "こんにちは " s))))))
+(define-command! "pick" ""
+  (lambda () (completing-read "色: " '("赤" "青" "緑") (lambda (s) (insert! s)))))
+(define-command! "confirm" ""
+  (lambda () (y-or-n-p "消す？" (lambda (yes) (message (if yes "はい" "いいえ"))))))
+(define-command! "later" ""
+  (lambda () (run-at-time 0 (lambda () (insert! "[時間]")))))
+"#,
+    );
+    mx(&mut e, "ask-name");
+    typing(&mut e, 1, "鮭");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "こんにちは 鮭");
+    keys(&mut e, "C-x u");
+    assert_eq!(text(&e), "", "コールバックの編集も 1 回の undo で戻る");
+    mx(&mut e, "pick");
+    typing(&mut e, 1, "青");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "青");
+    mx(&mut e, "confirm");
+    typing(&mut e, 1, "n");
+    assert_eq!(echo(&e), "いいえ");
+    mx(&mut e, "later");
+    assert_eq!(text(&e), "青");
+    let next = e.ext_tick(std::time::Instant::now());
+    assert!(next.is_none());
+    assert_eq!(text(&e), "青[時間]");
+    // 取り消したタイマーは動かない
+    eval(&mut e, "(cancel-timer! (run-at-time 0 (lambda () (insert! \"x\"))))");
+    e.ext_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert_eq!(text(&e), "青[時間]");
+    // プロセス（裏のスレッドで動かし、終わったらコールバック）
+    #[cfg(unix)]
+    let argv = r#"'("sh" "-c" "echo 出力; exit 3")"#;
+    #[cfg(windows)]
+    let argv = r#"'("cmd.exe" "/d" "/c" "echo 出力& exit 3")"#;
+    eval(
+        &mut e,
+        &format!(
+            "(run-process {argv} (lambda (out code) (message (string-append (trim out) \" \" (number->string code)))))"
+        ),
+    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !echo(&e).starts_with("出力") {
+        assert!(std::time::Instant::now() < until, "プロセスの結果が来ない: {}", echo(&e));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        e.poll_ext();
+    }
+    assert_eq!(echo(&e), "出力 3");
+    assert!(eval(&mut e, "(run-process '(\"no-such-program-x\") (lambda (o c) 1))").is_empty());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !echo(&e).contains("を起動できない") {
+        assert!(std::time::Instant::now() < until, "起動できないことが知らされない: {}", echo(&e));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        e.poll_ext();
+    }
+}
+
+#[test]
+fn 拡張を読み直したら古いコールバックは動かさない() {
+    let (mut e, t) =
+        ext_ed("", r#"(define-command! "ask" "" (lambda () (read-string "?: " (lambda (s) (insert! s)))))"#);
+    mx(&mut e, "ask");
+    std::fs::write(t.path("init.scm"), "(define x 1)").unwrap();
+    ext_wait(&mut e);
+    typing(&mut e, 1, "abc");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "");
+    assert_eq!(echo(&e), "拡張を読み直したので、取りやめた");
+}

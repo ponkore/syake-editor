@@ -16,6 +16,7 @@ impl Editor {
         if e.lang != lang {
             e.lang = lang;
             self.restart_syntax(b);
+            self.ext_mode_changed(b);
         }
     }
 

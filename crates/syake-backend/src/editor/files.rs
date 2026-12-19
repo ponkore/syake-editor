@@ -177,6 +177,7 @@ impl Editor {
         let b = self.file_buffer(path, decoded, disk_hash);
         self.switch_to(id, b);
         self.update_watch();
+        self.ext_hook(Some(id), b, "after-open", vec![super::ext::buffer_value(b)]);
         let name = &self.bufs[&b].name;
         let msg = match (lossy, disk_hash) {
             (true, _) => format!("{name} に読めないバイトがあった。壊さないように、このバッファは保存しない"),
@@ -332,8 +333,10 @@ impl Editor {
                 return;
             }
         }
-        let e = self.bufs.get_mut(&b).expect("ある");
-        let f = e.file.as_ref().expect("上で確かめた");
+        // 拡張の保存の前のフック（ここでの編集も保存する）
+        self.ext_before_save(id, b);
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        let Some(f) = e.file.as_ref() else { return };
         // 末尾に改行が無ければ加える（元のファイルか editorconfig に従う）。undo できる 1 つの編集にする
         let len = e.buf.len_bytes();
         if f.format.final_newline && len > 0 && e.buf.slice(e.buf.prev_char(len)..len) != "\n" {
@@ -362,6 +365,7 @@ impl Editor {
                 let how = if method == file::Method::InPlace { "（その場で書き換えた）" } else { "" };
                 self.echo(id, format!("{} を保存した{how}", self.show_path(&path)));
                 self.lsp_saved(b);
+                self.ext_hook(Some(id), b, "after-save", vec![super::ext::buffer_value(b)]);
                 // 設定のファイルなら、監視を待たずに読み直す
                 if self.config_paths.contains(&path) {
                     self.check_config();

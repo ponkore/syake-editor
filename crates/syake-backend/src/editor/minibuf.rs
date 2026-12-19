@@ -45,6 +45,10 @@ pub enum Read {
     Shell(super::shell::ShellKind),
     /// Steel の式（M-:）
     Eval,
+    /// 拡張の read-string（コールバックの番号）
+    Ext(u64),
+    /// 拡張の completing-read（コールバックの番号、候補）
+    ExtChoice(u64, Vec<String>),
 }
 
 impl Read {
@@ -63,6 +67,7 @@ impl Read {
             // 3 つのコマンドで履歴を分けない（emacs の shell-command-history と同じ）
             Read::Shell(_) => "shell",
             Read::Eval => "eval",
+            Read::Ext(_) | Read::ExtChoice(..) => "ext",
         }
     }
 }
@@ -92,6 +97,8 @@ pub enum YesNo {
     AbortWait,
     /// エージェント（MCP）が求めた保存を承認する（承認の番号）
     McpSave(u64),
+    /// 拡張の y-or-n-p（コールバックの番号）
+    Ext(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,7 +219,10 @@ impl Editor {
             Read::SendPane(p) => Comp::new(Source::Choices, Self::send_pane_cands(p), true, hist),
             // 場所は並べた順（いまのファイルが先）のまま見せる
             Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
-            Read::GotoLine | Read::ReplaceFrom | Read::ReplaceTo(_) | Read::Shell(_) | Read::Eval => return None,
+            Read::ExtChoice(_, c) => Comp::new(Source::Choices, Self::ext_choices(c), true, hist),
+            Read::GotoLine | Read::ReplaceFrom | Read::ReplaceTo(_) | Read::Shell(_) | Read::Eval | Read::Ext(_) => {
+                return None;
+            }
         };
         let mut comp = comp;
         comp.max_rows = self.views[&id].settings.completion_rows;
@@ -493,6 +503,7 @@ impl Editor {
             Read::Xref(p) => self.xref_chosen(id, *p, &text),
             Read::ReplaceFrom => self.replace_from_read(id, text),
             Read::Eval => self.ext_eval(id, text),
+            Read::Ext(n) | Read::ExtChoice(n, _) => self.ext_answer(id, n, steel::SteelVal::StringV(text.into())),
             Read::ReplaceTo(from) => self.replace_start(id, from, text),
             Read::Shell(k) => {
                 if let Err(e) = self.shell_command_start(id, k, text) {
@@ -525,6 +536,7 @@ impl Editor {
             YesNo::Trust(path, content) => self.trust_answer(id, path, content, yes),
             YesNo::AbortWait => self.abort_wait_answer(id, yes),
             YesNo::McpSave(a) => self.mcp_answer(id, a, yes),
+            YesNo::Ext(n) => self.ext_answer(id, n, steel::SteelVal::BoolV(yes)),
             YesNo::SaveSome(mut rest) => {
                 let b = rest.remove(0);
                 if yes && self.bufs.contains_key(&b) {
