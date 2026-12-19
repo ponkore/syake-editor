@@ -75,6 +75,8 @@ pub enum YesNo {
     WriteOver(u32, PathBuf),
     /// 未保存の変更があるバッファを閉じる
     KillModified(u32),
+    /// プロセスが動いているバッファ（comint）を閉じる
+    KillProcess(u32),
     /// 未保存のバッファを順に保存する（先頭が、いま尋ねているもの）
     SaveSome(Vec<u32>),
     /// 開いたファイルを自動保存から復元する
@@ -494,6 +496,8 @@ impl Editor {
             YesNo::Overwrite(_) | YesNo::WriteOver(..) => self.echo(id, "保存をやめた"),
             YesNo::KillModified(b) if yes && self.bufs.contains_key(&b) => self.kill_buffer_now(b),
             YesNo::KillModified(_) => self.echo(id, "閉じるのをやめた"),
+            YesNo::KillProcess(b) if yes && self.bufs.contains_key(&b) => self.kill_buffer_now(b),
+            YesNo::KillProcess(_) => self.echo(id, "閉じるのをやめた"),
             YesNo::Recover(b) if yes => self.recover(id, b),
             YesNo::Recover(_) => self.echo(id, "復元しなかった（自動保存は、このバッファを変更して書き出すまで残る）"),
             YesNo::Revert(b, c) if yes => self.revert(id, b, c, true),
@@ -523,6 +527,9 @@ impl Editor {
         if e.file.is_some() && e.buf.is_modified() {
             let q = format!("{} に未保存の変更がある。それでも閉じる？ (y / n) ", e.name);
             self.ask(id, q, YesNo::KillModified(b));
+        } else if self.comint_running(b) {
+            let q = format!("{} のシェルは動いている。止めて閉じる？ (y / n) ", e.name);
+            self.ask(id, q, YesNo::KillProcess(b));
         } else {
             self.kill_buffer_now(b);
         }

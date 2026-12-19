@@ -59,6 +59,19 @@ commands! {
     ShellCommand = "shell-command", "シェルのコマンドを動かし、出力を見せる（C-u なら出力をポイントに入れる。末尾が & なら非同期）";
     ShellCommandOnRegion = "shell-command-on-region", "リージョンを標準入力にしてシェルのコマンドを動かす（C-u ならリージョンを出力で置き換える）";
     AsyncShellCommand = "async-shell-command", "シェルのコマンドを裏で動かし、出力を *Async Shell Command* に足していく";
+    Shell = "shell", "シェルを *shell* で動かす（comint。あれば表示し、終わっていれば起動し直す。C-u なら新しいバッファで）";
+    ComintSendInput = "comint-send-input", "入力をシェルに送る（前の行で押したら、その行の入力を末尾に写して送る）";
+    ComintInterruptSubjob = "comint-interrupt-subjob", "シェルで動いているコマンドを止める（C-c を送る）";
+    ComintStopSubjob = "comint-stop-subjob", "シェルで動いているコマンドを一時停止する（C-z を送る）";
+    ComintQuitSubjob = "comint-quit-subjob", "シェルで動いているコマンドを終わらせる（C-\\ を送る）";
+    ComintSendEof = "comint-send-eof", "入力を（改行を付けずに）送り、EOF（C-d）を送る";
+    ComintDelcharOrMaybeEof = "comint-delchar-or-maybe-eof", "文字を消す。入力が空で末尾にいれば EOF（C-d）を送る";
+    ComintPreviousInput = "comint-previous-input", "入力を、履歴の前のものに置き換える";
+    ComintNextInput = "comint-next-input", "入力を、履歴の後のものに置き換える";
+    ComintKillInput = "comint-kill-input", "入力を消す（kill ring に入れる）";
+    ComintBol = "comint-bol", "プロンプトの後ろへ移る（そこにいれば行の先頭へ）";
+    ComintPreviousPrompt = "comint-previous-prompt", "前のプロンプトの後ろへ移る";
+    ComintNextPrompt = "comint-next-prompt", "次のプロンプトの後ろへ移る";
     SplitWindowBelow = "split-window-below", "ウィンドウを上下に分ける";
     SplitWindowRight = "split-window-right", "ウィンドウを左右に分ける";
     OtherWindow = "other-window", "次のウィンドウを選ぶ（数引数で、その数だけ先へ。負なら前へ）";
@@ -295,6 +308,22 @@ pub const LOG_KEYS: &[(&str, Cmd)] = &[
     ("q", Cmd::QuitWindow),
     ("SPC", Cmd::ScrollUp),
     ("DEL", Cmd::ScrollDown),
+];
+
+/// comint（M-x shell）のバッファのキー（emacs の comint-mode と shell-mode に合わせる）
+pub const SHELL_KEYS: &[(&str, Cmd)] = &[
+    ("RET", Cmd::ComintSendInput),
+    ("C-c C-c", Cmd::ComintInterruptSubjob),
+    ("C-c C-z", Cmd::ComintStopSubjob),
+    ("C-c C-\\", Cmd::ComintQuitSubjob),
+    ("C-c C-d", Cmd::ComintSendEof),
+    ("C-d", Cmd::ComintDelcharOrMaybeEof),
+    ("M-p", Cmd::ComintPreviousInput),
+    ("M-n", Cmd::ComintNextInput),
+    ("C-c C-u", Cmd::ComintKillInput),
+    ("C-a", Cmd::ComintBol),
+    ("C-c C-p", Cmd::ComintPreviousPrompt),
+    ("C-c C-n", Cmd::ComintNextPrompt),
 ];
 
 pub const DIFF_KEYS: &[(&str, Cmd)] = &[

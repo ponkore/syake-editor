@@ -1,0 +1,21 @@
+# syake の comint（M-x shell）のシェル統合: bash（docs/concept-r4.md §5-6）。
+# syake は bash --rcfile このファイル -i で起動する。利用者の ~/.bashrc を読んでから、OSC 133 と OSC 7 を出す
+[ -f ~/.bashrc ] && . ~/.bashrc
+
+__syake_first=1
+# 終了コードを覚え、そのまま返す（後に続く PROMPT_COMMAND も同じ $? を見る）
+__syake_status() { __syake_ec=$?; return $__syake_ec; }
+__syake_prompt() {
+  # 最初のプロンプトの前にはコマンドが無い（D は出さない）
+  if [ -z "$__syake_first" ]; then printf '\e]133;D;%d\a' "$__syake_ec"; fi
+  __syake_first=
+  printf '\e]7;file://%s%s\a' "$HOSTNAME" "${PWD// /%20}"
+  if [ "$PS1" != "$__syake_ps1" ]; then __syake_base=$PS1; fi
+  __syake_ps1='\[\e]133;A\a\]'"$__syake_base"'\[\e]133;B\a\]'
+  PS1=$__syake_ps1
+}
+PROMPT_COMMAND="__syake_status${PROMPT_COMMAND:+;$PROMPT_COMMAND};__syake_prompt"
+# C（コマンドの開始）は PS0 で出す（bash 4.4 から。macOS の /bin/bash 3.2 には無い）
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
+  PS0='\[\e]133;C\a\]'"$PS0"
+fi

@@ -248,6 +248,8 @@ settings! {
         "C-x d で使うファイラー（yazi）の実行ファイル。PATH から探す。yazi と同じく --chooser-file を受け付けるもの";
     shell_program: Vec<String> = Vec::new(), "shell.program", Global, Check::Program,
         "M-! などで使うシェルと、コマンドの前に付ける引数（[\"pwsh\", \"-NoProfile\", \"-Command\"] など）。空なら、Unix は $SHELL -c（無ければ /bin/sh -c）、Windows は cmd.exe /d /s /c";
+    shell_interactive: String = String::new(), "shell.interactive", Global, Check::Program,
+        "M-x shell で動かすシェル（\"zsh\"、\"pwsh\" など。引数は付けない）。空なら、Unix は $SHELL（無ければ /bin/sh）、Windows は pwsh（PATH に無ければ cmd.exe）。zsh、bash、pwsh、cmd は、ふだんの設定を読んだうえでシェル統合（OSC 133、OSC 7）を足して起動する";
     shell_coding: String = String::new(), "shell.coding", Global, Check::Coding { allow_empty: true },
         "シェルのコマンドの入出力の文字コード。空なら、出力が UTF-8 として読めれば UTF-8、読めなければ OS の既定（Windows は OEM のコードページ。日本語なら CP932）で読み、入力は UTF-8 で渡す。入力の改行は Windows は CRLF、ほかは LF（-unix / -dos を付けるとそれに従う）";
     mcp_exclude: Vec<String> = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ecdsa*", "id_ed25519*", ".git/**"].map(String::from).to_vec(),

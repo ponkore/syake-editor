@@ -107,6 +107,10 @@ impl Editor {
 
     /// ファイルを開くときの既定のディレクトリ（表示しているバッファのファイルのディレクトリ）
     pub(super) fn default_directory(&self, id: u32) -> PathBuf {
+        // シェルのバッファでは、シェルのカレントディレクトリ（OSC 7）
+        if let Some(d) = self.comint_dir(self.views[&id].buf) {
+            return d;
+        }
         self.cur(id)
             .file
             .as_ref()

@@ -163,12 +163,17 @@ fn ghostty_vt(force: bool) -> Result<(), String> {
     download(&format!("{base}/libghostty-vt-{v}.tar.gz"), &src_tgz, GHOSTTY_VT_SHA256)?;
     download(&format!("{base}/libghostty-vt-{v}-deps.tar.gz"), &deps_tgz, GHOSTTY_VT_DEPS_SHA256)?;
 
-    // 展開し直す（前のビルドの残りを使わない）。OS ごとに分ける（共有したフォルダで同時に作っても混ざらない）
-    let build = work.join(format!("build-{}", host()));
+    // 展開し直す（前のビルドの残りを使わない）。OS ごとに分ける（共有したフォルダで同時に作っても混ざらない）。
+    // 名前は短くする: Windows では、ビルドの途中で動かす道具のパスが 260 文字の上限を超えると失敗する
+    // （.zig-cache の下の exe を、依存のフォルダからの相対パスで呼ぶ）
+    let build = work.join(format!("b-{}", std::env::consts::OS));
     let _ = std::fs::remove_dir_all(&build);
     std::fs::create_dir_all(&build).map_err(|e| e.to_string())?;
-    for tgz in [&src_tgz, &deps_tgz] {
+    for (tgz, dir, name) in
+        [(&src_tgz, format!("libghostty-vt-{v}"), "src"), (&deps_tgz, format!("libghostty-vt-{v}-deps"), "deps")]
+    {
         run(Command::new(system_tool("tar")).arg("-xzf").arg(tgz).arg("-C").arg(&build))?;
+        std::fs::rename(build.join(&dir), build.join(name)).map_err(|e| format!("{dir} を {name} にできない: {e}"))?;
     }
 
     // Zig のキャッシュは新しい空のものにする（PACKAGING-LIBGHOSTTY.md の注意。ほかの Zig のビルドが
@@ -179,10 +184,10 @@ fn ghostty_vt(force: bool) -> Result<(), String> {
         .arg("--prefix")
         .arg(&prefix)
         .arg("--system")
-        .arg(build.join(format!("libghostty-vt-{v}-deps")))
+        .arg(build.join("deps"))
         .args(["-Doptimize=ReleaseFast", "-Dcpu=baseline"])
         .env("ZIG_GLOBAL_CACHE_DIR", build.join("zig-cache"))
-        .current_dir(build.join(format!("libghostty-vt-{v}")));
+        .current_dir(build.join("src"));
     if let Some(t) = zig_target() {
         cmd.arg(format!("-Dtarget={t}"));
     }

@@ -21,6 +21,7 @@ macro_rules! log {
 
 mod autosave;
 mod clipboard;
+mod comint;
 mod config;
 mod editor;
 mod file;
@@ -133,6 +134,8 @@ enum Ev {
     Lsp,
     /// シェルのコマンドの出力が届いたか、終わった
     Shell,
+    /// comint（M-x shell）のシェルの出力が届いたか、終わった
+    Comint,
     /// MCP の道具の呼び出し（`syake mcp` から。答えは tx に送る）
     Mcp {
         tx: UnboundedSender<S2C>,
@@ -320,6 +323,11 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     ed.shell.set_wake(Arc::new(move || {
         let _ = w.send(Ev::Shell);
     }));
+    // comint（M-x shell。シェルごとの PTY の読みのスレッドが起こす）
+    let w = etx.clone();
+    ed.set_comint_wake(Arc::new(move || {
+        let _ = w.send(Ev::Comint);
+    }));
     if shared.user_dirs {
         // OS のクリップボード（テストでは使わない）
         ed.clipboard.enable();
@@ -387,6 +395,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Git => ed.poll_git(),
                 Ev::Lsp => ed.poll_lsp(),
                 Ev::Shell => ed.poll_shell(),
+                Ev::Comint => ed.poll_comint(),
                 Ev::Mcp { tx, req, tool, args } => {
                     log!("MCP: {tool}");
                     ed.mcp_call(
@@ -404,6 +413,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Shutdown => {
                     ed.lsp_shutdown_all();
                     ed.shell_shutdown();
+                    ed.comint_shutdown();
                     let n = ed.autosave_all();
                     if n > 0 {
                         log!("未保存のバッファ {n} 個を自動保存した");
@@ -449,6 +459,8 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         }
         // MCP の保存の承認を、ミニバッファが空いたクライアントで尋ねる
         ed.mcp_tick();
+        // comint の端末の大きさを、ウィンドウの大きさに合わせる
+        ed.comint_tick();
         // ファイラーの起動をクライアントに頼む
         for (id, r) in std::mem::take(&mut ed.filer_requests) {
             if let Some(tx) = txs.get(&id) {

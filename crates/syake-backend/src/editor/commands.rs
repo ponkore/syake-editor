@@ -239,7 +239,7 @@ impl Editor {
         }
     }
 
-    fn kill(&mut self, id: u32, range: Range<usize>, before: bool) {
+    pub(super) fn kill(&mut self, id: u32, range: Range<usize>, before: bool) {
         let text = self.buf(id).slice(range.clone());
         self.push_kill(id, text, before);
         self.edit(id, range.clone(), "");
@@ -337,6 +337,23 @@ impl Editor {
             ShellCommand => self.shell_command_read(id, ShellKind::Command { insert: raw })?,
             ShellCommandOnRegion => self.shell_command_read(id, ShellKind::Region { replace: raw })?,
             AsyncShellCommand => self.shell_command_read(id, ShellKind::Async)?,
+            Shell => self.shell(id, raw)?,
+            ComintSendInput => self.comint_send_input(id)?,
+            ComintInterruptSubjob => self.comint_send_control(id, 0x03)?,
+            ComintStopSubjob => self.comint_send_control(id, 0x1a)?,
+            ComintQuitSubjob => self.comint_send_control(id, 0x1c)?,
+            ComintSendEof => self.comint_send_eof(id)?,
+            ComintDelcharOrMaybeEof => {
+                if !self.comint_maybe_eof(id)? {
+                    return self.exec(id, DeleteChar, arg, ch);
+                }
+            }
+            ComintPreviousInput => self.comint_history(id, -n)?,
+            ComintNextInput => self.comint_history(id, n)?,
+            ComintKillInput => self.comint_kill_input(id)?,
+            ComintBol => self.comint_bol(id)?,
+            ComintPreviousPrompt => self.comint_prompt_move(id, -n)?,
+            ComintNextPrompt => self.comint_prompt_move(id, n)?,
             SplitWindowBelow | SplitWindowRight => self.split_window(id, cmd == SplitWindowRight)?,
             OtherWindow => self.other_window(id, n)?,
             DeleteWindow => self.delete_window(id)?,

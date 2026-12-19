@@ -31,6 +31,7 @@
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
 mod capf;
+mod comint;
 mod commands;
 pub(crate) mod complete;
 mod diff;
@@ -143,6 +144,8 @@ pub struct BufEntry {
     lsp: Option<lsp::LspDoc>,
     /// 定義へ移って開いた、サーバーのルートの外のファイル: つなぐサーバー（飛んできた元）
     lsp_foreign: Option<lsp::ServerKey>,
+    /// comint（M-x shell）のバッファなら、その状態
+    comint: Option<comint::ShellBuf>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -263,6 +266,16 @@ pub struct Editor {
     diff_keymap: Keymap,
     /// 履歴のバッファの中だけで使うキー
     log_keymap: Keymap,
+    /// comint（M-x shell）のバッファの中だけで使うキー
+    shell_keymap: Keymap,
+    /// comint: 出力が届いたら起こしてもらう口（lib.rs が設定する）
+    comint_wake: Option<crate::comint::Wake>,
+    /// comint: 起こしてから poll_comint を呼ぶまでの間（何度も起こさない）
+    comint_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// comint: シェル統合のファイルを置くフォルダ
+    comint_files: PathBuf,
+    /// comint: シェルに足す環境変数（テストで HOME を差し替える）
+    comint_env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
     kill_ring: Vec<String>,
     /// yank-pop で次に使う kill ring の位置
     yank_idx: usize,
@@ -336,6 +349,11 @@ impl Editor {
             keymap: Keymap::default(),
             diff_keymap: Keymap::from_table(keymap::DIFF_KEYS),
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
+            shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
+            comint_wake: None,
+            comint_pending: Default::default(),
+            comint_files: syake_protocol::dirs::runtime_dir().join("shell-integration"),
+            comint_env: Vec::new(),
             kill_ring: Vec::new(),
             yank_idx: 0,
             typing: None,
@@ -413,6 +431,7 @@ impl Editor {
             overlay: None,
             lsp: None,
             lsp_foreign: None,
+            comint: None,
         };
         self.bufs.insert(id, e);
         id
@@ -481,6 +500,8 @@ impl Editor {
     fn kill_buffer_now(&mut self, b: u32) {
         // その出力を受けているシェルのコマンドを止める
         self.shell_buffer_killed(b);
+        // comint のシェルを止める
+        self.comint_buffer_killed(b);
         // そのファイルを --wait で待っているクライアントには、終わったことにする
         self.wait_buffer_killed(b);
         // 最後の 1 つなら *scratch* を作る（名前は閉じた後で付ける）
@@ -1053,6 +1074,8 @@ impl Editor {
             Some(&self.diff_keymap)
         } else if e.log.is_some() {
             Some(&self.log_keymap)
+        } else if e.comint.is_some() {
+            Some(&self.shell_keymap)
         } else {
             None
         };

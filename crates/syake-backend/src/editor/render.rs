@@ -351,7 +351,7 @@ fn fit_tail(s: &str, cols: usize, m: Metrics) -> String {
 
 impl Editor {
     /// ウィンドウの幅（分けていなければ端末の幅）
-    fn term_cols(&self, id: u32) -> usize {
+    pub(super) fn term_cols(&self, id: u32) -> usize {
         self.views[&id].win_rect().w.max(4)
     }
 
@@ -906,7 +906,10 @@ impl Editor {
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
         let (line, col) = self.line_col(id, p);
         let lang = e.lang.map(|l| format!("  ({})", l.label)).unwrap_or_default();
-        let lang = lang + &self.lsp_label(e.id).unwrap_or_default() + self.overlay_label(e.id).unwrap_or("");
+        let lang = lang
+            + &self.lsp_label(e.id).unwrap_or_default()
+            + self.overlay_label(e.id).unwrap_or("")
+            + &self.comint_label(e.id).unwrap_or_default();
         let mode = format!(
             "-:{state}-  {}{flags}   {}  L{} C{}{lang}{format} ",
             e.name,

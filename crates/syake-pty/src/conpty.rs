@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Console::{COORD, HPCON};
+use windows::Win32::System::Console::{COORD, HPCON, SetConsoleCtrlHandler};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::JobObjects::*;
@@ -730,6 +730,14 @@ fn spawn_child(opts: &PtyOptions, hpc: HPCON, job: &Handle, warnings: &mut Vec<S
         let mut pi = PROCESS_INFORMATION::default();
         // Job に入れる前に孫を作られないよう、止めた状態で作ってから入れて動かす
         let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
+        // Ctrl-C を無視する印は子に継がれる。このプロセスが CREATE_NEW_PROCESS_GROUP で作られていると（エディタの
+        // バックエンドがそう）、擬似コンソールの Ctrl-C でシェルの中のコマンドが止まらない。ふだんの扱いに戻してから作る
+        // （このプロセスにコンソールが無ければ、このプロセスに Ctrl-C は来ない）
+        if let Err(e) = SetConsoleCtrlHandler(None, false) {
+            warnings.push(format!(
+                "Ctrl-C の扱いを戻せません（シェルの中のコマンドを Ctrl-C で止められないことがある）: {e}"
+            ));
+        }
         let cwd_p = cwd.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
         CreateProcessW(
             PCWSTR::null(),
@@ -1033,6 +1041,47 @@ mod tests {
         assert_eq!(status.code, Some(0));
         assert!(!status.closed_by_us);
         drop(pty);
+    }
+
+    /// Ctrl-C を無視するプロセス（CREATE_NEW_PROCESS_GROUP で作られたエディタのバックエンド）から作っても、
+    /// 擬似コンソールの Ctrl-C でシェルの中のコマンドが止まること
+    #[test]
+    fn ctrl_c_reaches_child_of_ignoring_process() {
+        unsafe { SetConsoleCtrlHandler(None, true) }.unwrap();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let opts = PtyOptions {
+            argv: vec!["cmd.exe".into(), "/q".into(), "/k".into(), "prompt".into(), "[ready]".into()],
+            env: terminal_env(),
+            conpty_search: Vec::new(),
+            ..Default::default()
+        };
+        let mut pty = Pty::spawn(
+            &opts,
+            move |d| {
+                let _ = tx.send(d.to_vec());
+            },
+            |_| {},
+        )
+        .unwrap();
+        let mut out = String::new();
+        let mut wait_for = |what: &str, n: usize| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while out.matches(what).count() < n {
+                assert!(Instant::now() < deadline, "{what} が来ない: {out:?}");
+                if let Ok(d) = rx.recv_timeout(Duration::from_millis(100)) {
+                    out.push_str(&String::from_utf8_lossy(&d));
+                }
+            }
+        };
+        wait_for("[ready]", 1);
+        assert!(pty.write(b"ping -n 30 127.0.0.1\r"));
+        // ping の応答が届いてから（入力の行は描き直されることがあるので、出力で数える）
+        wait_for("TTL=", 2);
+        assert!(pty.write(b"\x03"));
+        // 止まれば、30 秒を待たずに次のコマンドを動かす（1042 は入力の行には出ない）
+        assert!(pty.write(b"set /a 6*7+1000\r"));
+        wait_for("1042", 1);
+        pty.close(Duration::from_secs(5));
     }
 
     /// 再配布版（`cargo xtask fetch-conpty` で vendor/conpty に置いたもの）なら起動直後に `CSI c` が届く。

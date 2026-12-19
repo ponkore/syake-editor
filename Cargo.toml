@@ -2,9 +2,9 @@
 #
 # クレートの依存の向き（クレート同士の依存も、使うときに加える）:
 #   syake（実行ファイル） → syake-client → syake-protocol
-#                         → syake-backend → syake-protocol、syake-buffer、syake-grammar、syake-term
+#                         → syake-backend → syake-protocol、syake-buffer、syake-grammar、syake-term、syake-vt、syake-pty
 #   syake-term（ターミナルアダプタ） → syake-protocol
-#   syake-vt（libghostty-vt の FFI）、syake-pty（PTY）は comint で使う（§5-6。EmbTerm から取り込んだ）
+#   syake-vt（libghostty-vt の FFI）、syake-pty（PTY）は comint（M-x shell）で使う（§5-6。EmbTerm から取り込んだ）
 #   xtask は開発用のタスク（cargo xtask ghostty-vt で libghostty-vt をビルドする）
 # syake-client は syake-buffer と syake-backend に依存しない（クライアントを軽く保つため。§4-2）。
 # grammars/ の下は tree-sitter の文法（1 つずつ動的ライブラリにする）。バックエンドが実行時に読み込むので、
@@ -34,6 +34,8 @@ syake-buffer = { path = "crates/syake-buffer" }
 syake-backend = { path = "crates/syake-backend" }
 syake-client = { path = "crates/syake-client" }
 syake-term = { path = "crates/syake-term" }
+syake-vt = { path = "crates/syake-vt" }
+syake-pty = { path = "crates/syake-pty" }
 syake-grammar = { path = "grammars/abi" }
 syake-grammar-rust = { path = "grammars/rust" }
 

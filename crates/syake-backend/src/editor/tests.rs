@@ -3882,3 +3882,279 @@ fn 説明を自動でエコー領域に出し_キーで小窓に出す() {
     e.keyboard_quit(1);
     assert!(e.views[&1].hover_popup.is_none());
 }
+
+// ---------------------------------------------------------------------------
+// comint（M-x shell）
+// ---------------------------------------------------------------------------
+
+/// OSC 133 の印を付けたプロンプト
+const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
+
+/// PTY を使わないシェルの *shell*（端末は 30 桁 × 6 行）
+fn comint_ed() -> (Editor, u32) {
+    let mut e = ed("");
+    e.resize(1, 40, 10);
+    let b = e.comint_test_open(1, crate::comint::Session::detached(30, 6));
+    (e, b)
+}
+
+/// シェルの出力のつもりで渡し、バッファに写す
+fn comint_feed(e: &mut Editor, b: u32, s: &str) {
+    e.comint_session(b).unwrap().feed(s.as_bytes());
+    e.poll_comint();
+}
+
+/// シェルに送ったもの（送った分は消す）
+fn comint_sent(e: &Editor, b: u32) -> String {
+    let s = e.comint_session(b).unwrap();
+    String::from_utf8(std::mem::take(&mut s.info.lock().unwrap().sent)).unwrap()
+}
+
+#[test]
+fn comint_で入力を送り_出力を写す() {
+    let (mut e, b) = comint_ed();
+    comint_feed(&mut e, b, PROMPT);
+    assert_eq!(text(&e), "$ ");
+    assert_eq!(e.point(1), 2);
+    assert!(screen(&mut e).iter().any(|l| l.contains("*shell*") && l.contains("(Shell:run)")));
+    typing(&mut e, 1, "echo hi");
+    keys(&mut e, "RET");
+    assert_eq!(comint_sent(&e, b), "echo hi\r");
+    assert_eq!(text(&e), "$ echo hi", "エコーが届くまでは、送った入力をそのまま見せる");
+    comint_feed(&mut e, b, &format!("echo hi\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07{PROMPT}"));
+    assert_eq!(text(&e), "$ echo hi\nhi\n$ ");
+    assert_eq!(e.point(1), text(&e).len(), "ポイントは出力の後ろへ動く");
+    // 入力の途中で出力が届いても、入力は残る
+    typing(&mut e, 1, "pw");
+    comint_feed(&mut e, b, "bg\r\n");
+    assert_eq!(text(&e), "$ echo hi\nhi\n$ bg\npw");
+    assert_eq!(e.point(1), text(&e).len());
+    keys(&mut e, "C-c C-u");
+    assert_eq!(text(&e), "$ echo hi\nhi\n$ bg\n");
+    // 履歴
+    keys(&mut e, "M-p");
+    assert!(text(&e).ends_with("bg\necho hi"));
+    keys(&mut e, "M-p");
+    assert_eq!(echo(&e), "履歴の始まり");
+    keys(&mut e, "M-n");
+    assert!(text(&e).ends_with("bg\n"), "履歴の後ろは空の入力");
+    // 制御文字: C-c C-c、入力が空なら C-d は EOF
+    keys(&mut e, "C-c C-c C-d");
+    assert_eq!(comint_sent(&e, b), "\x03\x04");
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-b C-d");
+    assert!(comint_sent(&e, b).is_empty(), "入力があれば C-d は文字を消す");
+    assert!(text(&e).ends_with("bg\n"));
+}
+
+#[test]
+fn comint_の_c_a_と_前の行での_ret() {
+    let (mut e, b) = comint_ed();
+    comint_feed(&mut e, b, &format!("{PROMPT}ls\r\n\x1b]133;C\x07a b\r\n\x1b]133;D;0\x07{PROMPT}"));
+    assert_eq!(text(&e), "$ ls\na b\n$ ");
+    typing(&mut e, 1, "abc");
+    keys(&mut e, "C-a");
+    assert_eq!(e.point(1), "$ ls\na b\n$ ".len(), "プロンプトの後ろ");
+    keys(&mut e, "C-a");
+    assert_eq!(e.point(1), "$ ls\na b\n".len(), "そこにいれば行の先頭");
+    keys(&mut e, "C-c C-p");
+    assert_eq!(e.point(1), 2, "前のプロンプトの後ろ");
+    keys(&mut e, "C-c C-n");
+    assert_eq!(e.point(1), "$ ls\na b\n$ ".len());
+    // 前の行で RET: その行の入力（プロンプトを除く）を末尾に写して送る
+    keys(&mut e, "M-< C-e RET");
+    assert_eq!(comint_sent(&e, b), "ls\r");
+    assert_eq!(text(&e), "$ ls\na b\n$ ls");
+    comint_feed(&mut e, b, &format!("ls\r\n\x1b]133;C\x07a b\r\n\x1b]133;D;0\x07{PROMPT}"));
+    assert_eq!(text(&e), "$ ls\na b\n$ ls\na b\n$ ");
+    keys(&mut e, "M-p");
+    assert!(text(&e).ends_with("\n$ ls"), "送り直したものも履歴に入る");
+    keys(&mut e, "M-p");
+    assert_eq!(echo(&e), "履歴の始まり", "同じものは続けて入れない");
+}
+
+#[test]
+fn comint_は画面から押し出された行を失わない() {
+    let (mut e, b) = comint_ed();
+    // 写す前に libghostty-vt のスクロールバック（約 600 行）を超えても、行は失わない
+    let mut out = String::new();
+    for i in 1..=3000 {
+        out.push_str(&format!("line {i}\r\n"));
+    }
+    e.comint_session(b).unwrap().feed(out.as_bytes());
+    comint_feed(&mut e, b, PROMPT);
+    let t = text(&e);
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(lines.len(), 3001);
+    assert_eq!((lines[0], lines[2999], lines[3000]), ("line 1", "line 3000", "$ "));
+    // 端末の幅（30 桁）を超える行は、つないで 1 行にする（画面から押し出されて確定したものも）
+    let long = "0123456789".repeat(10);
+    comint_feed(&mut e, b, &format!("{long}\r\n{}", "x\r\n".repeat(10)));
+    assert!(text(&e).contains(&format!("\n$ {long}\nx\n")), "{}", text(&e));
+}
+
+#[test]
+fn comint_のシェルが終わる_osc7_のディレクトリ_大きさ() {
+    let (mut e, b) = comint_ed();
+    comint_feed(&mut e, b, &format!("\x1b]7;file://host/tmp/a%20b\x07{PROMPT}"));
+    assert_eq!(e.default_directory(1), PathBuf::from("/tmp/a b"), "C-x C-f などは、シェルのディレクトリから");
+    // ウィンドウの大きさに合わせる（幅は 1 桁減らす）
+    e.resize(1, 60, 12);
+    e.comint_tick();
+    let (cols, _) = e.comint_session(b).unwrap().size();
+    assert_eq!(cols, 59);
+    // 終わったら、そう書く
+    e.comint_session(b).unwrap().info.lock().unwrap().exited =
+        Some(syake_pty::ExitStatus { code: Some(3), closed_by_us: false });
+    e.poll_comint();
+    assert_eq!(text(&e), "$ \nプロセス test は終了した（終了コード 3）\n");
+    assert!(screen(&mut e).iter().any(|l| l.contains("(Shell:exit 3)")));
+    keys(&mut e, "RET");
+    assert!(echo(&e).contains("シェルは動いていない"), "{}", echo(&e));
+}
+
+#[test]
+fn comint_のバッファを閉じるときは尋ねる() {
+    let (mut e, b) = comint_ed();
+    keys(&mut e, "C-x k RET");
+    assert!(e.views[&1].mini.as_ref().unwrap().prompt.contains("のシェルは動いている"));
+    typing(&mut e, 1, "y");
+    assert!(!e.bufs.contains_key(&b));
+}
+
+/// 本物のシェルの出力が、条件を満たすまで待つ
+fn comint_wait(e: &mut Editor, what: &str, cond: impl Fn(&Editor) -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !cond(e) {
+        assert!(std::time::Instant::now() < until, "{what} を待ったが来ない:\n{}", text(e));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        e.poll_comint();
+    }
+}
+
+/// 本物のシェルを M-x shell で起動する。ふだんの設定は読ませない（HOME と ZDOTDIR を一時フォルダにする）
+fn comint_real(t: &Tmp, program: &str) -> Editor {
+    let mut e = ed("");
+    e.resize(1, 80, 20);
+    e.default_dir = t.0.clone();
+    e.comint_files = t.path("integration");
+    e.comint_env = vec![
+        ("HOME".into(), Some(t.0.clone().into())),
+        ("SYAKE_USER_ZDOTDIR".into(), Some(t.0.clone().into())),
+        ("HISTFILE".into(), Some(t.path("history").into())),
+    ];
+    e.global.shell_interactive = program.into();
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "shell");
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "*shell*", "{}", echo(&e));
+    e
+}
+
+/// OSC 133;D で知らされた終了コード
+fn comint_ends(e: &Editor) -> Vec<Option<i32>> {
+    let b = e.views[&1].buf;
+    e.comint_session(b).unwrap().info.lock().unwrap().command_ends.clone()
+}
+
+#[cfg(unix)]
+fn comint_real_unix(program: &str, prompt_end: &'static str) {
+    let t = Tmp::new(&format!("comint-{program}"));
+    std::fs::create_dir_all(t.path("sub dir")).unwrap();
+    // ふだんの設定（starship のように、プロンプトを毎回作り直す）を読んだうえで、印を足す
+    std::fs::write(
+        t.path(".bashrc"),
+        "alias hello='echo from-user-config'\nPROMPT_COMMAND='PS1=\"custom-$((++n))\\$ \"'\n",
+    )
+    .unwrap();
+    std::fs::write(t.path(".zshrc"), "alias hello='echo from-user-config'\nprecmd() { PS1=\"custom-$((++n))%# \" }\n")
+        .unwrap();
+    let mut e = comint_real(&t, program);
+    comint_wait(&mut e, "プロンプト", |e| text(e).ends_with(prompt_end));
+    typing(&mut e, 1, "hello");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "ふだんの設定", |e| {
+        text(e).lines().any(|l| l == "from-user-config") && text(e).ends_with(prompt_end)
+    });
+    // プロンプトの印: C-a は入力の始まりへ、C-c C-p は前のプロンプトの後ろへ
+    typing(&mut e, 1, "xy");
+    keys(&mut e, "C-a");
+    assert_eq!(e.point(1), text(&e).len() - 2, "{}", text(&e));
+    keys(&mut e, "C-c C-p");
+    let (p, t2) = (e.point(1), text(&e));
+    let line = &t2[t2[..p].rfind('\n').map_or(0, |i| i + 1)..p];
+    assert!(line.starts_with("custom-") && line.ends_with(prompt_end), "前のプロンプト: {line:?}");
+    keys(&mut e, "M-> C-c C-u");
+    typing(&mut e, 1, "echo comint-$((1+2)) 日本語");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "出力", |e| text(e).lines().any(|l| l == "comint-3 日本語") && text(e).ends_with(prompt_end));
+    typing(&mut e, 1, "cd 'sub dir'; (exit 7)");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "終了コード", |e| comint_ends(e).contains(&Some(7)));
+    comint_wait(&mut e, "ディレクトリ", |e| e.default_directory(1).ends_with("sub dir"));
+    // 入力の履歴、プロンプトの後ろ
+    keys(&mut e, "M-p");
+    assert!(text(&e).ends_with("(exit 7)"));
+    keys(&mut e, "C-c C-u");
+    typing(&mut e, 1, "exit");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "終わり", |e| text(e).contains(&format!("プロセス {program} は終了した")));
+}
+
+#[cfg(unix)]
+#[test]
+fn comint_で_bash_を動かす() {
+    comint_real_unix("bash", "$ ");
+}
+
+#[cfg(unix)]
+#[test]
+fn comint_で_zsh_を動かす() {
+    if !std::path::Path::new("/bin/zsh").exists() && !std::path::Path::new("/usr/bin/zsh").exists() {
+        eprintln!("zsh が無いので飛ばす");
+        return;
+    }
+    comint_real_unix("zsh", "% ");
+}
+
+#[cfg(windows)]
+#[test]
+fn comint_で_cmd_を動かす() {
+    let t = Tmp::new("comint-cmd");
+    std::fs::create_dir_all(t.path("sub dir")).unwrap();
+    let mut e = comint_real(&t, "cmd.exe");
+    comint_wait(&mut e, "プロンプト", |e| text(e).ends_with('>'));
+    typing(&mut e, 1, "echo comint-win 日本語");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "出力", |e| text(e).lines().any(|l| l == "comint-win 日本語"));
+    typing(&mut e, 1, "cd \"sub dir\"");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "ディレクトリ", |e| e.default_directory(1).ends_with("sub dir"));
+    typing(&mut e, 1, "exit");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "終わり", |e| text(e).contains("プロセス cmd.exe は終了した"));
+}
+
+/// pwsh は CI だけで動かす（手元では、利用者のプロファイルを読み、PSReadLine の履歴のファイルに書いてしまう）
+#[cfg(windows)]
+#[test]
+fn comint_で_pwsh_を動かす() {
+    if std::env::var_os("CI").is_none() {
+        eprintln!("CI ではないので飛ばす");
+        return;
+    }
+    let t = Tmp::new("comint-pwsh");
+    std::fs::create_dir_all(t.path("sub dir")).unwrap();
+    let mut e = comint_real(&t, "pwsh.exe");
+    comint_wait(&mut e, "プロンプト", |e| text(e).ends_with("> "));
+    typing(&mut e, 1, "echo comint-pwsh 日本語");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "出力", |e| text(e).lines().any(|l| l == "comint-pwsh") && text(e).ends_with("> "));
+    typing(&mut e, 1, "cd 'sub dir'; cmd /c exit 7");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "終了コード", |e| comint_ends(e).contains(&Some(7)));
+    comint_wait(&mut e, "ディレクトリ", |e| e.default_directory(1).ends_with("sub dir"));
+    typing(&mut e, 1, "exit");
+    keys(&mut e, "RET");
+    comint_wait(&mut e, "終わり", |e| text(e).contains("プロセス pwsh.exe は終了した"));
+}
