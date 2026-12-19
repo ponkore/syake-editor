@@ -1333,6 +1333,15 @@ fn 文字コードを指定して読み直す() {
 // 設定（手順 9）
 // ---------------------------------------------------------------------------
 
+/// 知らせに出すパス（ホームの下なら ~ から。Windows の一時フォルダはホームの下にある）
+fn home_short(e: &Editor, p: &Path) -> String {
+    let home = std::env::home_dir().filter(|h| !h.as_os_str().is_empty());
+    match home.and_then(|h| p.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => e.show_path(&Path::new("~").join(rest)),
+        None => e.show_path(p),
+    }
+}
+
 /// 設定のファイル `config.toml` を `text` にして読んだ状態
 fn with_config(t: &Tmp, text: &str) -> (Editor, PathBuf) {
     let p = t.path("config.toml");
@@ -1343,6 +1352,52 @@ fn with_config(t: &Tmp, text: &str) -> (Editor, PathBuf) {
 }
 
 #[test]
+fn 補完の小窓の色を設定で変え_変わったときだけ送る() {
+    use syake_protocol::msg::{Palette, Rgb};
+    let t = Tmp::new("cfg-colors");
+    let (mut e, p) = with_config(&t, "");
+    assert_eq!(e.palette_update(1), None, "既定のままなら送らない（クライアントは既定の色から始める）");
+    std::fs::write(&p, "[colors]\npopup_bg = \"#112233\"\npopup_match_fg = \"9\"\n").unwrap();
+    e.check_config();
+    let want = Palette { popup_bg: Rgb::Rgb(0x11, 0x22, 0x33), popup_match_fg: Rgb::Index(9), ..Palette::default() };
+    assert_eq!(e.palette_update(1), Some(want));
+    assert_eq!(e.palette_update(1), None, "送った後は、変わるまで送らない");
+    // 色の書き方が違えばエラー（前の設定のまま）
+    std::fs::write(&p, "[colors]\npopup_bg = \"blue\"\n").unwrap();
+    e.check_config();
+    assert!(echo(&e).contains("\"#rrggbb\" か、256 色の番号"), "{}", echo(&e));
+    assert_eq!(e.palette_update(1), None);
+    // 消せば既定に戻す
+    std::fs::write(&p, "").unwrap();
+    e.check_config();
+    assert_eq!(e.palette_update(1), Some(Palette::default()));
+}
+
+#[test]
+fn 読み直した知らせに_どの設定のファイルかを出す() {
+    let t = Tmp::new("cfg-label");
+    let user = t.path("config.toml");
+    let proj = t.path("proj/.syake/config.toml");
+    std::fs::create_dir_all(proj.parent().unwrap()).unwrap();
+    std::fs::write(&user, "").unwrap();
+    std::fs::write(&proj, "").unwrap();
+    let mut e = ed("");
+    e.set_config_paths(vec![user.clone(), proj.clone()]);
+    let sep = e.path_sep();
+    let proj_label = format!("プロジェクトの設定（.syake{sep}config.toml）");
+    std::fs::write(&proj, "[editor]\ntab_width = 2\n").unwrap();
+    e.check_config();
+    assert_eq!(echo(&e), format!("{proj_label}を読み直した"));
+    std::fs::write(&user, "[editor]\ntab_width = 3\n").unwrap();
+    e.check_config();
+    assert_eq!(echo(&e), format!("設定（{}）を読み直した", home_short(&e, &user)));
+    // M-x reload-config（変わっていなければ、あるファイルすべて）
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "reload-config\n");
+    assert_eq!(echo(&e), format!("設定（{}）と{proj_label}を読み直した", home_short(&e, &user)));
+}
+
+#[test]
 fn 設定を保存したら読み直し_エラーなら前の設定のまま() {
     let t = Tmp::new("cfg-reload");
     let (mut e, p) = with_config(&t, "[editor]\ntab_width = 4\n");
@@ -1350,7 +1405,7 @@ fn 設定を保存したら読み直し_エラーなら前の設定のまま() {
     // 書き換えると読み直す（監視やフォーカスのきっかけで check_config が呼ばれる）
     std::fs::write(&p, "[editor]\ntab_width = 2\n[keys]\n\"C-z\" = \"move-end-of-line\"\n").unwrap();
     e.check_config();
-    assert_eq!(echo(&e), "設定を読み直した");
+    assert_eq!(echo(&e), format!("設定（{}）を読み直した", home_short(&e, &p)));
     assert_eq!(screen(&mut e)[0], "a b");
     keys(&mut e, "C-z");
     assert_eq!(lc(&e), (0, 3), "キーバインドも変わる");
@@ -1797,7 +1852,7 @@ fn 複数のファイルは順に終え_開いていたバッファは残す() {
 }
 
 #[test]
-fn 取りやめると保存せず_バッファを閉じても終えたことにする() {
+fn 取りやめると保存せず_閉じただけなら終えない() {
     let t = Tmp::new("wait-abort");
     let p = t.path("a.txt");
     std::fs::write(&p, "a\n").unwrap();
@@ -1816,16 +1871,72 @@ fn 取りやめると保存せず_バッファを閉じても終えたことに�
     assert_eq!(e.finished, [(1, true)]);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\n");
     assert!(e.buffer_by_name("a.txt").is_some());
-    // バッファを閉じると、終えたことにする（emacs と同じ）
-    e.finished.clear();
+    // バッファを閉じても終えない（emacs とは違う）。その後の C-x # で、保存せずに終えたことにする
     let mut e = ed("");
     e.open_file(1, &p, true);
+    typing(&mut e, 1, "x");
     keys(&mut e, "C-x k RET");
+    typing(&mut e, 1, "y");
+    assert!(e.buffer_by_name("a.txt").is_none());
+    assert!(e.finished.is_empty(), "閉じただけでは戻らない");
+    assert!(echo(&e).contains("C-x # で、保存せずに編集を終える"), "{}", echo(&e));
+    // 開き直せば、また待っているファイル（C-x # で保存して終える）
+    open(&mut e, &p);
+    keys(&mut e, "C-x k RET");
+    keys(&mut e, "C-x #");
     assert_eq!(e.finished, [(1, false)]);
+    assert!(echo(&e).contains("保存せずに編集を終えた"), "{}", echo(&e));
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\n");
+    // 2 つ待っていて 1 つを閉じても、残りを C-x # で終えれば戻る
+    let b = t.path("b.txt");
+    std::fs::write(&b, "b\n").unwrap();
+    let mut e = ed("");
+    e.open_file(1, &p, true);
+    e.open_file(1, &b, true);
+    keys(&mut e, "C-x k RET");
+    assert!(e.finished.is_empty());
+    assert_eq!(e.cur(1).name, "a.txt");
+    keys(&mut e, "C-x #");
+    assert_eq!(e.finished, [(1, false)]);
+    // ほかのバッファを見ていれば、C-x # は残っている待っているファイルへ移る
+    let mut e = ed("");
+    e.open_file(1, &p, true);
+    e.open_file(1, &b, true);
+    keys(&mut e, "C-x k RET C-x b");
+    typing(&mut e, 1, "*scratch*\n");
+    keys(&mut e, "C-x #");
+    assert!(e.finished.is_empty());
+    assert_eq!(e.cur(1).name, "a.txt");
     // 開けないもの（ディレクトリ）だけなら、すぐに取りやめる
     let mut e = ed("");
     e.open_file(1, &t.0, true);
     assert_eq!(e.finished, [(1, true)]);
+}
+
+#[test]
+fn wait_の_c_x_c_c_は取りやめるか尋ねる() {
+    let t = Tmp::new("wait-quit");
+    let p = t.path("a.txt");
+    std::fs::write(&p, "a\n").unwrap();
+    let mut e = ed("");
+    e.open_file(1, &p, true);
+    // 変更が無くても尋ねる。n なら編集に戻る
+    keys(&mut e, "C-x C-c");
+    assert!(echo_line(&mut e).contains("変更をとりやめますか？"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "n");
+    assert!(e.finished.is_empty());
+    assert!(echo(&e).contains("編集に戻った"), "{}", echo(&e));
+    assert_eq!(e.cur(1).name, "a.txt");
+    // y なら server-edit-abort と同じ（保存しない。終了コードは 0 でない）
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-x C-c");
+    typing(&mut e, 1, "y");
+    assert_eq!(e.finished, [(1, true)]);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\n");
+    // 待っていなければ、尋ねずにクライアントを終える
+    let mut e = ed("");
+    keys(&mut e, "C-x C-c");
+    assert_eq!(e.finished, [(1, false)]);
 }
 
 #[test]

@@ -289,4 +289,105 @@ pub enum S2C {
         /// 始める場所（ファイルなら、そのフォルダでそのファイルにカーソルを置く）
         start: String,
     },
+    /// 描くときに使う色（設定で変えられるもの）。最初の描画の前と、設定で変わったときに送る
+    Palette(Palette),
+}
+
+/// 色（設定では `"#rrggbb"` か、256 色の番号 `"0"`〜`"255"`）
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rgb {
+    /// 24 ビットの色（端末が使えなければ、クライアントが 256 色の近い色にする）
+    Rgb(u8, u8, u8),
+    /// 256 色の番号
+    Index(u8),
+}
+
+impl Rgb {
+    /// 設定の表記を読む（`"#rrggbb"` か `"0"`〜`"255"`）
+    pub fn parse(s: &str) -> Option<Rgb> {
+        let s = s.trim();
+        if let Some(h) = s.strip_prefix('#') {
+            if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+            return Some(Rgb::Rgb(c(0)?, c(2)?, c(4)?));
+        }
+        s.parse().ok().map(Rgb::Index)
+    }
+
+    /// 256 色の番号にする（24 ビットの色なら、6x6x6 の色のうち、いちばん近いもの。灰色に近い色（成分の差が 16 未満）
+    /// だけは、24 段の灰色も比べる。暗い黄土色などが灰色になって色合いを失わないように）
+    pub fn to_index(self) -> u8 {
+        let (r, g, b) = match self {
+            Rgb::Index(i) => return i,
+            Rgb::Rgb(r, g, b) => (i32::from(r), i32::from(g), i32::from(b)),
+        };
+        const LEVELS: [i32; 6] = [0, 95, 135, 175, 215, 255];
+        let near = |v: i32| (0..6).min_by_key(|&i| (LEVELS[i] - v).abs()).unwrap_or(0);
+        let (ri, gi, bi) = (near(r), near(g), near(b));
+        let cube = (LEVELS[ri], LEVELS[gi], LEVELS[bi]);
+        // 灰色は 8, 18, …, 238（232〜255）
+        let avg = (r + g + b) / 3;
+        let gi_ = ((avg - 8 + 5) / 10).clamp(0, 23);
+        let gv = 8 + gi_ * 10;
+        let dist = |(x, y, z): (i32, i32, i32)| (x - r).pow(2) + (y - g).pow(2) + (z - b).pow(2);
+        let spread = r.max(g).max(b) - r.min(g).min(b);
+        if spread < 16 && dist((gv, gv, gv)) < dist(cube) {
+            232 + gi_ as u8
+        } else {
+            16 + (ri * 36 + gi * 6 + bi) as u8
+        }
+    }
+}
+
+/// 描くときに使う色のうち、設定で変えられるもの（§5-13 のテーマの手前。いまは補完の小窓とスニペットの欄）
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// 補完の小窓の背景
+    pub popup_bg: Rgb,
+    /// 選んでいる候補の背景と文字
+    pub popup_selected_bg: Rgb,
+    pub popup_selected_fg: Rgb,
+    /// 候補の注釈（型など）の文字
+    pub popup_annotation_fg: Rgb,
+    /// 打った文字に合った所の文字
+    pub popup_match_fg: Rgb,
+    /// スニペットの欄の背景
+    pub snippet_field_bg: Rgb,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Palette {
+            popup_bg: Rgb::Rgb(0x30, 0x30, 0x30),
+            popup_selected_bg: Rgb::Rgb(0x26, 0x4f, 0x78),
+            popup_selected_fg: Rgb::Index(15),
+            popup_annotation_fg: Rgb::Index(246),
+            popup_match_fg: Rgb::Index(11),
+            snippet_field_bg: Rgb::Rgb(0x4a, 0x40, 0x1c),
+        }
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::Rgb;
+
+    #[test]
+    fn 色を読み_256_色にする() {
+        assert_eq!(Rgb::parse("#264F78"), Some(Rgb::Rgb(0x26, 0x4f, 0x78)));
+        assert_eq!(Rgb::parse("236"), Some(Rgb::Index(236)));
+        assert_eq!(Rgb::parse("#12345"), None);
+        assert_eq!(Rgb::parse("256"), None);
+        assert_eq!(Rgb::parse("red"), None);
+        // これまで手で選んでいた 256 色と同じになる
+        assert_eq!(Rgb::Rgb(0x30, 0x30, 0x30).to_index(), 236);
+        assert_eq!(Rgb::Rgb(0x26, 0x4f, 0x78).to_index(), 24);
+        assert_eq!(Rgb::Rgb(0x4a, 0x40, 0x1c).to_index(), 58);
+        assert_eq!(Rgb::Rgb(0x1e, 0x1e, 0x1e).to_index(), 234);
+        assert_eq!(Rgb::Rgb(0x1d, 0x3b, 0x24).to_index(), 22);
+        assert_eq!(Rgb::Rgb(0xff, 0, 0).to_index(), 196);
+        assert_eq!(Rgb::Index(7).to_index(), 7);
+    }
 }

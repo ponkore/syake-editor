@@ -73,6 +73,8 @@ pub enum YesNo {
     Revert(u32, Option<Coding>),
     /// プロジェクトの設定（このファイルの、この内容）を信頼する
     Trust(PathBuf, String),
+    /// `--wait` の編集を取りやめる（C-x C-c）
+    AbortWait,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,6 +480,7 @@ impl Editor {
             YesNo::Revert(b, c) if yes => self.revert(id, b, c, true),
             YesNo::Revert(..) => self.echo(id, "読み直すのをやめた"),
             YesNo::Trust(path, content) => self.trust_answer(id, path, content, yes),
+            YesNo::AbortWait => self.abort_wait_answer(id, yes),
             YesNo::SaveSome(mut rest) => {
                 let b = rest.remove(0);
                 if yes && self.bufs.contains_key(&b) {

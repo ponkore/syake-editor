@@ -6,16 +6,21 @@
 //!   すべて終われば、クライアントに [`syake_protocol::msg::S2C::WaitDone`] を送る（クライアントは終了する）
 //! - `M-x server-edit-abort` は保存せずに取りやめる（クライアントは 0 でない終了コードで終わる。
 //!   git はコミットを取りやめる）
-//! - バッファを閉じても「終わった」にする
 //! - 待つために開いたバッファは、終わったら閉じる（emacs の server-kill-new-buffers と同じ）。
 //!   未保存の変更が残っていれば閉じない
 //!
-//! C-x C-c はクライアントがそのまま終わる（終了コードは 0。emacsclient と同じ）。
+//! emacsclient と違うところ（2026-12-19。利用者が決めた）:
+//! - バッファを閉じても終わらない（呼び元に戻らない）。閉じた後の `C-x #` で、保存せずに「終わった」にして戻る
+//!   （終了コードは 0）。閉じたファイルを開き直せば、また待っているファイルになる
+//! - `C-x C-c` は、変更が無くても「変更をとりやめますか？」と尋ね、y なら server-edit-abort と同じ（終了コードは
+//!   0 でない）、n なら編集に戻る。待っていないクライアントの C-x C-c は、クライアントだけで処理する（バックエンドが
+//!   止まっていても終われるように）。`--wait` のクライアントはバックエンドに送る
 
 use std::path::{Path, PathBuf};
 
 use super::files::same_file;
 use super::keymap::Cmd;
+use super::minibuf::YesNo;
 use super::{Editor, View};
 
 /// 待っているファイル
@@ -23,6 +28,8 @@ pub(super) struct WaitFile {
     path: PathBuf,
     /// 待つために開いた（開く前にはバッファが無かった）
     new_buf: bool,
+    /// バッファを閉じた（`C-x #` で、保存せずに終わったことにする）
+    closed: bool,
 }
 
 impl View {
@@ -55,7 +62,7 @@ impl Editor {
             }
             return;
         }
-        v.wait.push(WaitFile { path: path.to_path_buf(), new_buf: !existed });
+        v.wait.push(WaitFile { path: path.to_path_buf(), new_buf: !existed, closed: false });
         if !asking {
             // 開いたときの知らせ（行数など）の後ろに付ける（*Messages* には残さない）
             let hint = format!("編集が終わったら {done}（保存して戻る）。取りやめるなら M-x server-edit-abort");
@@ -80,8 +87,14 @@ impl Editor {
             // 待っているファイルのバッファではない。待っているファイルへ移る
             let next = v.wait.iter().find_map(|w| self.buffer_of_path(&w.path));
             let Some(n) = next else {
+                let wait = std::mem::take(&mut self.views.get_mut(&id).expect("ある").wait);
+                // どれもバッファを閉じた: 保存せずに終わったことにする
+                if wait.iter().all(|w| w.closed) {
+                    self.finished.push((id, false));
+                    self.echo(id, "待っているファイルは閉じてあるので、保存せずに編集を終えた");
+                    return Ok(());
+                }
                 // 開くのをやめた（大きいファイルを開くか尋ねて n と答えた、など）
-                self.views.get_mut(&id).expect("ある").wait.clear();
                 self.finished.push((id, true));
                 return Err("待っているファイルを開いていないので、取りやめた".into());
             };
@@ -141,15 +154,39 @@ impl Editor {
         Ok(())
     }
 
-    /// バッファを閉じる前に: そのファイルを待っているビューでは「終わった」にする（emacs と同じ）
+    /// C-x C-c（`--wait` のクライアントから届く）: 編集を取りやめるか尋ねる。待っていなければ、クライアントを終える
+    pub(super) fn kill_terminal(&mut self, id: u32) {
+        if self.views.get(&id).is_some_and(View::waiting) {
+            self.ask(id, "変更をとりやめますか？ (y / n) ", YesNo::AbortWait);
+        } else {
+            self.finished.push((id, false));
+        }
+    }
+
+    /// 「変更をとりやめますか？」の答え
+    pub(super) fn abort_wait_answer(&mut self, id: u32, yes: bool) {
+        if !yes {
+            let done = self.keymap.keys_for(Cmd::ServerEdit).unwrap_or_else(|| "M-x server-edit".into());
+            self.echo(id, format!("編集に戻った（終えるなら {done}）"));
+        } else if let Err(e) = self.server_edit_abort(id) {
+            self.echo(id, e);
+        }
+    }
+
+    /// バッファを閉じる前に: そのファイルを待っているビューでは「閉じた」と覚える（終わりにはしない。C-x # で戻る）
     pub(super) fn wait_buffer_killed(&mut self, b: u32) {
         let Some(path) = self.bufs.get(&b).and_then(|e| e.file.as_ref()).map(|f| f.path.clone()) else { return };
+        let done = self.keymap.keys_for(Cmd::ServerEdit).unwrap_or_else(|| "M-x server-edit".into());
+        let mut ids = Vec::new();
         for (id, v) in self.views.iter_mut() {
-            let before = v.wait.len();
-            v.wait.retain(|w| !same_file(&w.path, &path));
-            if before > 0 && v.wait.is_empty() {
-                self.finished.push((*id, false));
+            for w in v.wait.iter_mut().filter(|w| same_file(&w.path, &path)) {
+                w.closed = true;
+                ids.push(*id);
             }
+        }
+        let name = self.bufs[&b].name.clone();
+        for id in ids {
+            self.echo(id, format!("待っている {name} を閉じた（{done} で、保存せずに編集を終える）"));
         }
     }
 }

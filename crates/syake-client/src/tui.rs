@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
-use syake_protocol::msg::{C2S, Frame, Key, KeyEv, S2C, TermInfo, face, style};
+use syake_protocol::msg::{C2S, Frame, Key, KeyEv, Palette, Rgb, S2C, TermInfo, face, style};
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
@@ -101,14 +101,6 @@ fn truecolor() -> bool {
     *TC.get_or_init(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"))
 }
 
-#[derive(Clone, Copy)]
-enum Popup {
-    Normal,
-    Selected,
-    /// スニペットの欄
-    Field,
-}
-
 /// ガターの背景と行番号の文字（emacs の line-number に合わせる。24 ビットの色が使えなければ、256 色の近い色）
 fn gutter_bg() -> Color {
     if truecolor() { Color::Rgb { r: 0x1e, g: 0x1e, b: 0x1e } } else { Color::AnsiValue(234) }
@@ -118,19 +110,15 @@ fn gutter_number_fg() -> Color {
     if truecolor() { Color::Rgb { r: 0x98, g: 0x98, b: 0x98 } } else { Color::AnsiValue(246) }
 }
 
-/// 補完の小窓とスニペットの欄の背景（24 ビットの色が使えなければ、256 色の近い色）
-fn popup_bg(p: Popup) -> Color {
-    match (truecolor(), p) {
-        (true, Popup::Normal) => Color::Rgb { r: 0x30, g: 0x30, b: 0x30 },
-        (true, Popup::Selected) => Color::Rgb { r: 0x26, g: 0x4f, b: 0x78 },
-        (true, Popup::Field) => Color::Rgb { r: 0x4a, g: 0x40, b: 0x1c },
-        (false, Popup::Normal) => Color::AnsiValue(236),
-        (false, Popup::Selected) => Color::AnsiValue(24),
-        (false, Popup::Field) => Color::AnsiValue(58),
+/// 設定の色（[`Palette`]）を端末の色にする（24 ビットの色が使えなければ、256 色の近い色）
+fn color(c: Rgb) -> Color {
+    match c {
+        Rgb::Rgb(r, g, b) if truecolor() => Color::Rgb { r, g, b },
+        _ => Color::AnsiValue(c.to_index()),
     }
 }
 
-fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
+fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
     queue!(out, cursor::Hide)?;
     if f.full {
         queue!(out, terminal::Clear(ClearType::All))?;
@@ -177,24 +165,28 @@ fn paint(out: &mut impl Write, f: &Frame) -> io::Result<()> {
                     queue!(out, SetAttribute(Attribute::Underlined))?
                 }
                 style::REMOVED_LINE => queue!(out, SetBackgroundColor(diff_bg(false)))?,
-                // 補完の小窓。暗い灰色の背景に、選んでいる候補は青い背景
-                style::POPUP => queue!(out, SetBackgroundColor(popup_bg(Popup::Normal)))?,
-                style::POPUP_SELECTED => {
-                    queue!(out, SetBackgroundColor(popup_bg(Popup::Selected)), SetForegroundColor(Color::White))?
-                }
-                style::POPUP_ANNOT => {
-                    queue!(out, SetBackgroundColor(popup_bg(Popup::Normal)), SetForegroundColor(Color::AnsiValue(246)))?
-                }
+                // 補完の小窓。既定は暗い灰色の背景に、選んでいる候補は青い背景（設定の colors.*）
+                style::POPUP => queue!(out, SetBackgroundColor(color(pal.popup_bg)))?,
+                style::POPUP_SELECTED => queue!(
+                    out,
+                    SetBackgroundColor(color(pal.popup_selected_bg)),
+                    SetForegroundColor(color(pal.popup_selected_fg))
+                )?,
+                style::POPUP_ANNOT => queue!(
+                    out,
+                    SetBackgroundColor(color(pal.popup_bg)),
+                    SetForegroundColor(color(pal.popup_annotation_fg))
+                )?,
                 style::POPUP_MATCH | style::POPUP_SELECTED_MATCH => {
-                    let p = if sp.style == style::POPUP_MATCH { Popup::Normal } else { Popup::Selected };
+                    let bg = if sp.style == style::POPUP_MATCH { pal.popup_bg } else { pal.popup_selected_bg };
                     queue!(
                         out,
-                        SetBackgroundColor(popup_bg(p)),
-                        SetForegroundColor(Color::Yellow),
+                        SetBackgroundColor(color(bg)),
+                        SetForegroundColor(color(pal.popup_match_fg)),
                         SetAttribute(Attribute::Bold)
                     )?
                 }
-                style::SNIPPET_FIELD => queue!(out, SetBackgroundColor(popup_bg(Popup::Field)))?,
+                style::SNIPPET_FIELD => queue!(out, SetBackgroundColor(color(pal.snippet_field_bg)))?,
                 // ガター。印の色（構文の色の番号）は残し、背景だけを変える。ポイントの行の番号は端末の文字の色
                 style::GUTTER | style::GUTTER_CURRENT => queue!(out, SetBackgroundColor(gutter_bg()))?,
                 style::GUTTER_NUMBER => {
@@ -217,6 +209,7 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     let (tx, mut rx) = unbounded_channel::<Input>();
     let reader = Reader { gate: Arc::new(Gate::default()), alive: Arc::new(AtomicBool::new(true)) };
     let (gate, alive) = (reader.gate.clone(), reader.alive.clone());
+    let waiting = wait;
     std::thread::spawn(move || {
         let mut prev_cx = false;
         let mut last_key = Instant::now();
@@ -235,8 +228,9 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     let Some(kev) = map_key(k) else { continue };
                     let is = |c: char| kev.ctrl && kev.key == Key::Char(c);
-                    // C-x C-c はクライアントで処理する（バックエンドが止まっていても終われるように）
-                    if prev_cx && is('c') {
+                    // C-x C-c はクライアントで処理する（バックエンドが止まっていても終われるように）。
+                    // --wait では、編集を取りやめるかをバックエンドが尋ねるので、そのまま送る
+                    if prev_cx && is('c') && !waiting {
                         let _ = tx.send(Input::Quit);
                         break;
                     }
@@ -344,10 +338,13 @@ async fn run_session(
 ) -> io::Result<End> {
     hello(conn, files, wait).await?;
     let mut seq = 0u64;
+    // 描く色（設定で変えていれば、バックエンドが最初の描画の前に送ってくる）
+    let mut palette = Palette::default();
     loop {
         tokio::select! {
             m = read_msg::<_, S2C>(&mut conn.rd) => match m {
-                Ok((S2C::Frame(f), _)) => paint(out, &f)?,
+                Ok((S2C::Frame(f), _)) => paint(out, &f, &palette)?,
+                Ok((S2C::Palette(p), _)) => palette = p,
                 Ok((S2C::Bye, _)) => return Ok(End::Stopped),
                 Ok((S2C::WaitDone { aborted }, _)) => {
                     let _ = write_msg(&mut conn.wr, &C2S::Detach).await;

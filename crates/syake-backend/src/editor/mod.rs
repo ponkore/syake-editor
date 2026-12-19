@@ -55,11 +55,11 @@ mod vc;
 mod xref;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use syake_buffer::{AnchorId, Bias, Buffer, Version};
-use syake_protocol::msg::{Key, KeyEv, Row, TermInfo};
+use syake_protocol::msg::{Key, KeyEv, Palette, Rgb, Row, TermInfo};
 
 pub use files::{FileState, Recheck};
 use keymap::{Cmd, Keymap, Lookup};
@@ -202,6 +202,8 @@ pub struct View {
     prev_buf: Option<u32>,
     /// このビューの設定（端末のプロファイルを当てはめたもの）
     pub settings: Settings,
+    /// クライアントに送った色（クライアントは既定の色から始める）
+    palette: Palette,
     /// `--wait` で開いて、編集が終わるのを待っているファイル
     wait: Vec<server::WaitFile>,
     /// クライアントにファイラーを頼んで、終わるのを待っている
@@ -497,6 +499,7 @@ impl Editor {
             last: None,
             ack: 0,
             sent_ack: 0,
+            palette: Palette::default(),
             last_cursor: None,
             keys: Vec::new(),
             meta: false,
@@ -566,9 +569,51 @@ impl Editor {
         }
     }
 
+    /// 設定のファイルの呼び名（`i` は 0 が全体の設定、1 がプロジェクトの設定）。例: 「プロジェクトの設定（.syake/config.toml）」
+    fn config_label(&self, i: usize) -> String {
+        let p = &self.config_paths[i];
+        if i == 0 {
+            let home = std::env::home_dir().filter(|h| !h.as_os_str().is_empty());
+            let shown = match home.and_then(|h| p.strip_prefix(&h).ok().map(Path::to_path_buf)) {
+                Some(rest) => Path::new("~").join(rest),
+                None => p.clone(),
+            };
+            format!("設定（{}）", self.show_path(&shown))
+        } else {
+            let rest: PathBuf = p.components().rev().take(2).collect::<Vec<_>>().into_iter().rev().collect();
+            format!("プロジェクトの設定（{}）", self.show_path(&rest))
+        }
+    }
+
+    /// 描くときの色が、クライアントに送ったものから変わっていれば返す（描画の前に送る。設定の `colors.*`）
+    pub fn palette_update(&mut self, id: u32) -> Option<Palette> {
+        let v = self.views.get_mut(&id)?;
+        let s = &v.settings;
+        let c = |t: &str, d: Rgb| Rgb::parse(t).unwrap_or(d);
+        let d = Palette::default();
+        let p = Palette {
+            popup_bg: c(&s.color_popup_bg, d.popup_bg),
+            popup_selected_bg: c(&s.color_popup_selected_bg, d.popup_selected_bg),
+            popup_selected_fg: c(&s.color_popup_selected_fg, d.popup_selected_fg),
+            popup_annotation_fg: c(&s.color_popup_annotation_fg, d.popup_annotation_fg),
+            popup_match_fg: c(&s.color_popup_match_fg, d.popup_match_fg),
+            snippet_field_bg: c(&s.color_snippet_field_bg, d.snippet_field_bg),
+        };
+        (p != v.palette).then(|| {
+            v.palette = p;
+            p
+        })
+    }
+
     /// 設定を読み直して当てはめる。エラーがあれば、どれも当てはめずに知らせる（`id` が無ければ全員に）
     pub(super) fn reload_config(&mut self, id: Option<u32>) {
-        self.config_seen = config::file_hashes(&self.config_paths);
+        let before = std::mem::replace(&mut self.config_seen, config::file_hashes(&self.config_paths));
+        // 変わったファイル（M-x reload-config などで変わっていなければ、あるファイルすべて）
+        let mut changed: Vec<usize> =
+            (0..self.config_seen.len()).filter(|&i| before.get(i) != self.config_seen.get(i)).collect();
+        if changed.is_empty() {
+            changed = (0..self.config_seen.len()).filter(|&i| self.config_seen[i].1.is_some()).collect();
+        }
         let startup = self.views.is_empty();
         let loaded = Config::load_with_trust(&self.config_paths, |p, src| self.config_trusted(p, src));
         let msg = match loaded {
@@ -605,7 +650,12 @@ impl Editor {
                 if startup {
                     return;
                 }
-                "設定を読み直した".to_string()
+                let what: Vec<String> = changed.iter().map(|&i| self.config_label(i)).collect();
+                if what.is_empty() {
+                    "設定を読み直した".to_string()
+                } else {
+                    format!("{}を読み直した", what.join("と"))
+                }
             }
             Err(errs) => {
                 for e in &errs {
@@ -656,6 +706,7 @@ impl Editor {
                 config::Check::Range(lo, hi) => format!("{lo}〜{hi}。"),
                 config::Check::OneOf(xs) => format!("{}。", xs.join(" / ")),
                 config::Check::Coding { .. } => "文字コードの名前（C-x RET r と同じ）。".into(),
+                config::Check::Color => "\"#rrggbb\" か、256 色の番号 \"0\"〜\"255\"。".into(),
                 config::Check::Program => {
                     "プログラムを動かすので、プロジェクトの設定に書いたものは信頼したときだけ使う。".into()
                 }

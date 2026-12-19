@@ -442,7 +442,13 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
 fn send_frames(ed: &mut Editor, txs: &BTreeMap<u32, UnboundedSender<S2C>>) {
     let ids: Vec<u32> = ed.views.keys().copied().collect();
     for id in ids {
-        if let (Some(f), Some(tx)) = (ed.frame(id), txs.get(&id)) {
+        // 色が変わっていれば、描画の前に送る
+        let (p, f) = (ed.palette_update(id), ed.frame(id));
+        let Some(tx) = txs.get(&id) else { continue };
+        if let Some(p) = p {
+            let _ = tx.send(S2C::Palette(p));
+        }
+        if let Some(f) = f {
             let _ = tx.send(S2C::Frame(f));
         }
     }

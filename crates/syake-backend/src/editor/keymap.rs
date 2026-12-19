@@ -104,6 +104,7 @@ commands! {
     // $EDITOR として待つクライアント（§5-3 の 4）
     ServerEdit = "server-edit", "--wait で開いたファイルを保存して、編集を終える";
     ServerEditAbort = "server-edit-abort", "--wait で開いたファイルの編集を、保存せずに取りやめる";
+    SaveBuffersKillTerminal = "save-buffers-kill-terminal", "クライアントを終える（--wait では、編集を取りやめるか尋ねる）。ふだんの C-x C-c はクライアントだけで処理する";
     // 端末のほかのペインへ送る（§5-3 の 3、§5-5）
     SendContextToAgent = "send-context-to-agent", "ファイルとリージョンの行を @path#L10-20 の形でエージェントの入力欄に置き、エージェントのペインへ移る。C-u を付けると、リージョンの中身を貼り付ける（send-region-to-agent）";
     SendRegionToAgent = "send-region-to-agent", "リージョン（無ければ今の行）をエージェントの入力欄に貼り付け、エージェントのペインへ移る";
@@ -249,6 +250,8 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x v l", Cmd::VcPrintLog),
     ("C-x v g", Cmd::VcAnnotate),
     ("C-x #", Cmd::ServerEdit),
+    // --wait のクライアントだけが送ってくる（ほかのクライアントは自分で終わる）
+    ("C-x C-c", Cmd::SaveBuffersKillTerminal),
     ("C-c C-a", Cmd::SendContextToAgent),
     ("C-c C-r", Cmd::SendRegion),
     ("C-c C-s", Cmd::SelectSendTarget),

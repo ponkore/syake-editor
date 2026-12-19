@@ -39,6 +39,8 @@ pub enum Check {
     Coding {
         allow_empty: bool,
     },
+    /// 色（`"#rrggbb"` か、256 色の番号 `"0"`〜`"255"`）
+    Color,
     /// プログラムを動かす設定（実行ファイルの名前か、コマンドと引数の配列）。プロジェクトの設定に書いたものは、
     /// 信頼したときだけ使う（docs/concept-r4.md §5-10）
     Program,
@@ -105,6 +107,9 @@ impl SettingValue for String {
             )),
             Check::Coding { allow_empty } if !(allow_empty && s.is_empty()) && file::parse_coding(s).is_none() => {
                 Err(format!("\"{s}\" という文字コードは無い（\"utf-8\"、\"shift_jis\"、\"euc-jp\" など）"))
+            }
+            Check::Color if syake_protocol::msg::Rgb::parse(s).is_none() => {
+                Err(format!("\"#rrggbb\" か、256 色の番号 \"0\"〜\"255\" を書く（\"{s}\" が書いてある）"))
             }
             _ => Ok(s.to_string()),
         }
@@ -188,6 +193,18 @@ settings! {
         "幅が曖昧な文字（○、※、①、ギリシャ文字など）の幅。端末の設定に合わせる";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
         "Windows で、ミニバッファやエコー領域に見せるパスの区切り（\"/\" か \"\\\\\"）。どちらで打っても開ける。macOS と Linux では、いつも /";
+    color_popup_bg: String = "#303030".into(), "colors.popup_bg", View, Check::Color,
+        "補完の小窓の背景の色";
+    color_popup_selected_bg: String = "#264f78".into(), "colors.popup_selected_bg", View, Check::Color,
+        "補完の小窓で、選んでいる候補の背景の色";
+    color_popup_selected_fg: String = "15".into(), "colors.popup_selected_fg", View, Check::Color,
+        "補完の小窓で、選んでいる候補の文字の色";
+    color_popup_annotation_fg: String = "246".into(), "colors.popup_annotation_fg", View, Check::Color,
+        "補完の小窓の、候補の注釈（型など）の文字の色";
+    color_popup_match_fg: String = "11".into(), "colors.popup_match_fg", View, Check::Color,
+        "補完の小窓で、打った文字に合った所の文字の色（太字にする）";
+    color_snippet_field_bg: String = "#4a401c".into(), "colors.snippet_field_bg", View, Check::Color,
+        "スニペットの欄（TAB で移る所）の背景の色";
     completion_rows: usize = crate::editor::complete::MAX_ROWS, "completion.max_rows", View, Check::Range(1, 50),
         "completion の候補を並べる行の数の上限（端末の高さの 1/4 までに収める）";
     completion_auto: bool = true, "completion.auto", Global, Check::Any,
