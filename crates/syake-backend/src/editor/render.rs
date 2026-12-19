@@ -896,7 +896,7 @@ impl Editor {
             Some(f) if f.missing => " [ディスクから消えた]",
             Some(_) if e.unreviewed_external => " [未確認の外部の変更]",
             // プロジェクトの設定に、信頼していないので外した設定がある
-            Some(_) if !self.config.untrusted.is_empty() => " [未信頼の設定]",
+            Some(_) if !self.config.untrusted.is_empty() || self.ext.untrusted.is_some() => " [未信頼の設定]",
             _ => match &e.diff {
                 Some(d) if !self.bufs.contains_key(&d.source) => " [元のバッファが無い]",
                 Some(d) if self.diff_is_stale(d) => " [古い。g で作り直す]",

@@ -24,6 +24,7 @@ mod clipboard;
 mod comint;
 mod config;
 mod editor;
+mod ext;
 mod file;
 mod git;
 mod log;
@@ -104,6 +105,8 @@ struct Shared {
     /// ユーザーのフォルダ（自動保存、設定）を使うか（テストでは使わない。本物のフォルダに触れないように）
     user_dirs: bool,
     shutdown: UnboundedSender<()>,
+    /// 拡張（Steel）を動かしている間の C-g（読み取りタスクが止める）
+    ext: Arc<ext::Ctl>,
 }
 
 /// 編集スレッドへの入力。
@@ -136,6 +139,8 @@ enum Ev {
     Shell,
     /// comint（M-x shell）のシェルの出力が届いたか、終わった
     Comint,
+    /// 拡張（Steel）の Engine ができた
+    Ext,
     /// MCP の道具の呼び出し（`syake mcp` から。答えは tx に送る）
     Mcp {
         tx: UnboundedSender<S2C>,
@@ -150,6 +155,8 @@ enum Ev {
 /// 止める。未保存の変更を編集スレッドに自動保存させてから止める。
 /// 編集スレッドがコマンドを実行していて答えなければ、待たずに止める
 fn request_shutdown(shared: &Arc<Shared>, etx: &mpsc::Sender<Ev>) {
+    // 拡張が動き続けていれば止める（自動保存できるように）
+    shared.ext.interrupt(0, 0);
     let _ = etx.send(Ev::Shutdown);
     let s = shared.clone();
     std::thread::spawn(move || {
@@ -160,6 +167,9 @@ fn request_shutdown(shared: &Arc<Shared>, etx: &mpsc::Sender<Ev>) {
 }
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+
+/// 編集スレッドのスタック
+const EDITOR_STACK: usize = 32 * 1024 * 1024;
 
 #[derive(Clone)]
 struct Core {
@@ -181,11 +191,16 @@ impl Core {
             project,
             user_dirs,
             shutdown,
+            ext: Default::default(),
         });
         let (etx, erx) = mpsc::channel();
         let s = shared.clone();
         let etx2 = etx.clone();
-        std::thread::Builder::new().name("editor".into()).spawn(move || editor_loop(erx, etx2, s))?;
+        // スタックは広めに取る（拡張の Steel は編集スレッドで動き、再帰が深くなることがある）
+        std::thread::Builder::new()
+            .name("editor".into())
+            .stack_size(EDITOR_STACK)
+            .spawn(move || editor_loop(erx, etx2, s))?;
         Ok((Core { shared, etx }, shutdown_rx))
     }
 }
@@ -232,6 +247,8 @@ where
                 shared.interrupt_seq.store(seq, Ordering::SeqCst);
                 shared.interrupt_client.store(id, Ordering::SeqCst);
                 shared.interrupt.store(true, Ordering::SeqCst);
+                // 拡張を動かしていれば、Steel を止める
+                shared.ext.interrupt(id, seq);
                 let _ = etx.send(Ev::Msg { id, msg: C2S::Interrupt { seq } });
             }
             C2S::Stats => {
@@ -342,6 +359,16 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
             paths.push(root.join(".syake").join("config.toml"));
         }
         ed.set_config_paths(paths);
+        // 拡張（init.scm）。Engine は裏で作る（最初の描画を待たせない。§4-5）
+        let files = editor::ext::init_files(&syake_protocol::dirs::config_dir(), ed.project.as_deref());
+        let w = etx.clone();
+        ed.ext_start(
+            files,
+            shared.ext.clone(),
+            Arc::new(move || {
+                let _ = w.send(Ev::Ext);
+            }),
+        );
     }
     // 開いているファイルを確かめる。消えていたら、少し待ってからもう一度
     let check = |ed: &mut Editor| {
@@ -396,6 +423,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Lsp => ed.poll_lsp(),
                 Ev::Shell => ed.poll_shell(),
                 Ev::Comint => ed.poll_comint(),
+                Ev::Ext => ed.poll_ext(),
                 Ev::Mcp { tx, req, tool, args } => {
                     log!("MCP: {tool}");
                     ed.mcp_call(
@@ -455,6 +483,15 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     }
                     _ => {}
                 },
+            }
+            // 拡張を C-g で止めたら、そのクライアントに答える（後から届く同じ C-g は、答えたものとして捨てる）
+            for (who, seq, ms) in ed.take_ext_interrupted() {
+                let r = replied_interrupt.entry(who).or_default();
+                *r = (*r).max(seq);
+                shared.interrupt.store(false, Ordering::SeqCst);
+                if let Some(tx) = txs.get(&who) {
+                    let _ = tx.send(S2C::Interrupted { seq, busy: true, busy_ms: ms });
+                }
             }
         }
         // MCP の保存の承認を、ミニバッファが空いたクライアントで尋ねる

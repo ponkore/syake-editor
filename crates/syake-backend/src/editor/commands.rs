@@ -663,7 +663,10 @@ impl Editor {
                     return Err("設定のファイルを使っていない".into());
                 }
                 self.reload_config(Some(id));
+                self.ext_reload();
             }
+            EvalExpression => self.read(id, "Eval: ", "", None, Read::Eval),
+            ExtCommand => self.ext_command(id, arg)?,
 
             // --- 検索 ---
             IsearchForward | IsearchBackward => self.isearch_start(id, cmd == IsearchForward),

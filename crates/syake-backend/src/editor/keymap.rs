@@ -5,6 +5,7 @@
 //! [`normalize`] でそろえてから引く。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use syake_protocol::msg::{Key, KeyEv};
 
@@ -173,7 +174,10 @@ commands! {
     DescribeSettings = "describe-settings", "設定の一覧と、いまの値を見せる";
     FindConfigFile = "find-config-file", "ユーザーの設定のファイルを開く（無ければ雛形を入れる）";
     FindProjectConfigFile = "find-project-config-file", "プロジェクトの設定のファイルを開く（無ければ雛形を入れる）";
-    ReloadConfig = "reload-config", "設定を読み直す（ふだんは保存すれば読み直す）";
+    ReloadConfig = "reload-config", "設定と拡張（init.scm）を読み直す（ふだんは保存すれば読み直す）";
+    // 拡張（Steel。§4-5）
+    EvalExpression = "eval-expression", "Steel の式を評価して、値を見せる";
+    ExtCommand = "extension-command", "拡張のコマンドを実行する（キーや M-x から。名前で呼ぶ）";
     DescribeKey = "describe-key", "次に打つキーのコマンドを見せる";
 }
 
@@ -288,6 +292,7 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-c C-s", Cmd::SelectSendTarget),
     ("C-c C-d", Cmd::DiffOverlayMode),
     ("M-x", Cmd::ExecuteExtendedCommand),
+    ("M-:", Cmd::EvalExpression),
     ("C-g", Cmd::KeyboardQuit),
     ("C-u", Cmd::UniversalArgument),
     ("M--", Cmd::NegativeArgument),
@@ -428,17 +433,36 @@ fn try_parse_key(s: &str) -> Option<KeyEv> {
     Some(KeyEv { key, ctrl, alt })
 }
 
+/// キーに割り当てたもの: 組み込みのコマンドか、拡張（Steel の `define-command!`）のコマンドの名前
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Bound {
+    Cmd(Cmd),
+    Ext(Arc<str>),
+}
+
+impl Bound {
+    /// 設定に書いた名前から。組み込みに無い名前は拡張のコマンドとみなす（拡張を読んだ後で、無ければ知らせる）
+    pub fn from_name(name: &str) -> Bound {
+        match Cmd::by_name(name) {
+            Some(c) => Bound::Cmd(c),
+            None => Bound::Ext(name.into()),
+        }
+    }
+}
+
 /// 引いた結果
 #[derive(Debug, PartialEq, Eq)]
 pub enum Lookup {
     Command(Cmd),
+    /// 拡張のコマンド（名前）
+    Ext(Arc<str>),
     /// プレフィックス（続きを待つ）
     Prefix,
     None,
 }
 
 pub struct Keymap {
-    bindings: HashMap<Vec<KeyEv>, Cmd>,
+    bindings: HashMap<Vec<KeyEv>, Bound>,
     prefixes: HashMap<Vec<KeyEv>, ()>,
 }
 
@@ -463,12 +487,12 @@ impl Keymap {
         for n in 1..keys.len() {
             self.prefixes.insert(keys[..n].to_vec(), ());
         }
-        self.bindings.insert(keys, cmd);
+        self.bindings.insert(keys, Bound::Cmd(cmd));
     }
 
     /// 設定からの割り当て（`cmd` が None なら外す）。プレフィックスと重なるものは受け付けない
     /// （`C-x` にコマンドを割り当てると `C-x C-f` などが使えなくなるため。emacs と同じ）
-    pub fn set(&mut self, keys: &[KeyEv], cmd: Option<Cmd>) -> Result<(), String> {
+    pub fn set(&mut self, keys: &[KeyEv], cmd: Option<Bound>) -> Result<(), String> {
         let Some(cmd) = cmd else {
             self.bindings.remove(keys);
             self.rebuild_prefixes();
@@ -500,7 +524,10 @@ impl Keymap {
 
     pub fn lookup(&self, keys: &[KeyEv]) -> Lookup {
         if let Some(c) = self.bindings.get(keys) {
-            Lookup::Command(*c)
+            match c {
+                Bound::Cmd(c) => Lookup::Command(*c),
+                Bound::Ext(n) => Lookup::Ext(n.clone()),
+            }
         } else if self.prefixes.contains_key(keys) {
             Lookup::Prefix
         } else {
@@ -510,9 +537,32 @@ impl Keymap {
 
     /// コマンドに割り当てたキー（M-x で実行したときに知らせる）
     pub fn keys_for(&self, cmd: Cmd) -> Option<String> {
-        let mut v: Vec<_> = self.bindings.iter().filter(|(_, c)| **c == cmd).map(|(k, _)| keys_name(k)).collect();
+        self.keys_for_bound(&Bound::Cmd(cmd))
+    }
+
+    /// 拡張のコマンドに割り当てたキー
+    pub fn keys_for_ext(&self, name: &str) -> Option<String> {
+        self.keys_for_bound(&Bound::Ext(name.into()))
+    }
+
+    fn keys_for_bound(&self, b: &Bound) -> Option<String> {
+        let mut v: Vec<_> = self.bindings.iter().filter(|(_, c)| *c == b).map(|(k, _)| keys_name(k)).collect();
         v.sort_by_key(|s| s.len());
         v.into_iter().next()
+    }
+
+    /// 拡張のコマンドの割り当て（キー、名前）
+    pub fn ext_bindings(&self) -> Vec<(String, Arc<str>)> {
+        let mut v: Vec<_> = self
+            .bindings
+            .iter()
+            .filter_map(|(k, b)| match b {
+                Bound::Ext(n) => Some((keys_name(k), n.clone())),
+                Bound::Cmd(_) => None,
+            })
+            .collect();
+        v.sort();
+        v
     }
 }
 
@@ -539,12 +589,16 @@ mod tests {
     fn 設定からの割り当て() {
         let mut m = Keymap::default();
         let k = |s: &str| parse_keys(s).unwrap();
-        m.set(&k("C-x C-g"), Some(Cmd::KeyboardQuit)).unwrap();
+        m.set(&k("C-x C-g"), Some(Bound::Cmd(Cmd::KeyboardQuit))).unwrap();
         assert_eq!(m.lookup(&k("C-x C-g")), Lookup::Command(Cmd::KeyboardQuit));
         m.set(&k("C-x C-f"), None).unwrap();
         assert_eq!(m.lookup(&k("C-x C-f")), Lookup::None);
-        assert!(m.set(&k("C-x"), Some(Cmd::Undo)).unwrap_err().contains("プレフィックス"));
-        assert!(m.set(&k("C-f C-g"), Some(Cmd::Undo)).unwrap_err().contains("C-f はコマンド"));
+        assert!(m.set(&k("C-x"), Some(Bound::Cmd(Cmd::Undo))).unwrap_err().contains("プレフィックス"));
+        assert!(m.set(&k("C-f C-g"), Some(Bound::Cmd(Cmd::Undo))).unwrap_err().contains("C-f はコマンド"));
+        // 組み込みに無い名前は、拡張のコマンド
+        m.set(&k("C-c t"), Some(Bound::from_name("my-command"))).unwrap();
+        assert_eq!(m.lookup(&k("C-c t")), Lookup::Ext("my-command".into()));
+        assert_eq!(m.keys_for_ext("my-command").as_deref(), Some("C-c t"));
         // M-g の割り当てを全部外せば、M-g はプレフィックスでなくなる
         for keys in ["M-g g", "M-g M-g", "M-g n", "M-g p"] {
             m.set(&k(keys), None).unwrap();

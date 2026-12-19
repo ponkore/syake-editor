@@ -35,6 +35,7 @@ mod comint;
 mod commands;
 pub(crate) mod complete;
 mod diff;
+pub mod ext;
 pub mod filer;
 mod files;
 mod highlight;
@@ -268,6 +269,8 @@ pub struct Editor {
     log_keymap: Keymap,
     /// comint（M-x shell）のバッファの中だけで使うキー
     shell_keymap: Keymap,
+    /// 拡張（Steel。§4-5）
+    pub ext: ext::Ext,
     /// comint: 出力が届いたら起こしてもらう口（lib.rs が設定する）
     comint_wake: Option<crate::comint::Wake>,
     /// comint: 起こしてから poll_comint を呼ぶまでの間（何度も起こさない）
@@ -350,6 +353,7 @@ impl Editor {
             diff_keymap: Keymap::from_table(keymap::DIFF_KEYS),
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
+            ext: ext::Ext::default(),
             comint_wake: None,
             comint_pending: Default::default(),
             comint_files: syake_protocol::dirs::runtime_dir().join("shell-integration"),
@@ -502,6 +506,7 @@ impl Editor {
         self.shell_buffer_killed(b);
         // comint のシェルを止める
         self.comint_buffer_killed(b);
+        self.ext_buffer_killed(b);
         // そのファイルを --wait で待っているクライアントには、終わったことにする
         self.wait_buffer_killed(b);
         // 最後の 1 つなら *scratch* を作る（名前は閉じた後で付ける）
@@ -628,6 +633,8 @@ impl Editor {
             // 設定のフォルダが後から作られたら、そこも監視する
             self.update_watch();
         }
+        // 拡張（init.scm。設定と同じフォルダにある）
+        self.ext_check();
     }
 
     /// 設定のファイルの呼び名（`i` は 0 が全体の設定、1 がプロジェクトの設定）。例: 「プロジェクトの設定（.syake/config.toml）」
@@ -680,6 +687,7 @@ impl Editor {
         let msg = match loaded {
             Ok(cfg) => {
                 self.keymap = cfg.keymap().expect("読み込むときに確かめた");
+                self.ext_after_config();
                 let untrusted_before = std::mem::take(&mut self.config.untrusted);
                 self.config = cfg;
                 self.apply_settings();
@@ -1081,6 +1089,7 @@ impl Editor {
         };
         let lookup = |keys: &[KeyEv]| match local.map(|m| m.lookup(keys)) {
             Some(Lookup::Command(c)) => Lookup::Command(c),
+            Some(Lookup::Ext(n)) => Lookup::Ext(n),
             _ => self.keymap.lookup(keys),
         };
         match lookup(&v.keys) {
@@ -1089,12 +1098,18 @@ impl Editor {
                 let keys = std::mem::take(&mut v.keys);
                 let name = keymap::keys_name(&keys);
                 let cmd = match lookup(&keys) {
-                    Lookup::Command(c) => Some(c),
-                    _ if matches!(ev, KeyEv { key: Key::Char(_), ctrl: false, alt: false }) => Some(Cmd::SelfInsert),
+                    Lookup::Command(c) => Some((c.name().to_string(), c.doc().to_string())),
+                    Lookup::Ext(n) => {
+                        let doc = self.ext_doc(&n).unwrap_or("（拡張のコマンド。init.scm に無い）").to_string();
+                        Some((n.to_string(), doc))
+                    }
+                    _ if matches!(ev, KeyEv { key: Key::Char(_), ctrl: false, alt: false }) => {
+                        Some((Cmd::SelfInsert.name().into(), Cmd::SelfInsert.doc().into()))
+                    }
                     _ => None,
                 };
                 let msg = match cmd {
-                    Some(c) => format!("{name} は {}: {}", c.name(), c.doc()),
+                    Some((n, doc)) => format!("{name} は {n}: {doc}"),
                     None => format!("{name} は未定義"),
                 };
                 self.echo(id, msg);
@@ -1102,6 +1117,11 @@ impl Editor {
             Lookup::Command(c) => {
                 v.keys.clear();
                 self.run_with(id, c, None);
+            }
+            Lookup::Ext(n) => {
+                v.keys.clear();
+                self.ext.next = Some(n.to_string());
+                self.run_with(id, Cmd::ExtCommand, None);
             }
             Lookup::None => {
                 let keys = std::mem::take(&mut v.keys);

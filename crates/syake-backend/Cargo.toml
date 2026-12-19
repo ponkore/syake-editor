@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 syake-vt.workspace = true
 syake-pty.workspace = true
+steel-core.workspace = true
+regex.workspace = true
 syake-protocol.workspace = true
 syake-buffer.workspace = true
 syake-term.workspace = true

@@ -4163,3 +4163,193 @@ fn comint_で_pwsh_を動かす() {
     keys(&mut e, "RET");
     comint_wait(&mut e, "終わり", |e| text(e).contains("プロセス pwsh.exe は終了した"));
 }
+
+// ---------------------------------------------------------------------------
+// 拡張（Steel。§4-5）
+// ---------------------------------------------------------------------------
+
+/// init.scm を書いて、拡張を読んだエディタ（Engine はいまのスレッドで作る）
+fn ext_ed(text: &str, scm: &str) -> (Editor, Tmp) {
+    let t = Tmp::new(&format!("ext-{}", std::thread::current().name().unwrap_or("x").replace("::", "-")));
+    std::fs::write(t.path("init.scm"), scm).unwrap();
+    let mut e = ed(text);
+    e.ext_start_now(vec![t.path("init.scm"), t.path("project-init.scm")]);
+    (e, t)
+}
+
+/// 裏で作っている Engine を待って読む
+fn ext_wait(e: &mut Editor) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    e.ext_check();
+    while e.ext.building() {
+        assert!(std::time::Instant::now() < until, "Engine ができない");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.poll_ext();
+    }
+}
+
+fn mx(e: &mut Editor, name: &str) {
+    keys(e, "M-x");
+    typing(e, 1, name);
+    keys(e, "RET");
+}
+
+fn eval(e: &mut Editor, src: &str) -> String {
+    keys(e, "M-:");
+    typing(e, 1, src);
+    keys(e, "RET");
+    echo(e)
+}
+
+const DUP: &str = r#"
+(define (current-line) (buffer-substring (line-beginning-position) (line-end-position)))
+(define-command! "dup-line" "行を複製する"
+  (lambda ()
+    (let ([t (current-line)])
+      (goto-char! (line-end-position))
+      (insert! (string-append "\n" t))
+      (message (string-append "複製した: " t)))))
+"#;
+
+#[test]
+fn 拡張のコマンドを_m_x_とキーから呼び_1_回の_undo_で戻す() {
+    let (mut e, _t) = ext_ed("あいう\nxyz", DUP);
+    mx(&mut e, "dup-line");
+    assert_eq!(text(&e), "あいう\nあいう\nxyz");
+    assert_eq!(echo(&e), "複製した: あいう");
+    assert_eq!(e.point(1), "あいう\nあいう".len());
+    // 設定の [keys] で、拡張のコマンドに割り当てる
+    let k = keymap::parse_keys("C-c d").unwrap();
+    e.keymap.set(&k, Some(keymap::Bound::from_name("dup-line"))).unwrap();
+    keys(&mut e, "C-c d");
+    assert_eq!(text(&e), "あいう\nあいう\nあいう\nxyz");
+    keys(&mut e, "C-x u");
+    assert_eq!(text(&e), "あいう\nあいう\nxyz", "1 回の undo で、コマンドの編集をまとめて戻す");
+    // describe-key と M-x の候補
+    keys(&mut e, "C-h k C-c d");
+    assert_eq!(echo(&e), "C-c d は dup-line: 行を複製する");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "dup-li");
+    let shown = screen(&mut e).join("\n");
+    assert!(shown.contains("dup-line"), "{shown}");
+    keys(&mut e, "C-g");
+    // 無いコマンド
+    let k = keymap::parse_keys("C-c z").unwrap();
+    e.keymap.set(&k, Some(keymap::Bound::from_name("no-such"))).unwrap();
+    keys(&mut e, "C-c z");
+    assert_eq!(echo(&e), "no-such というコマンドは無い");
+}
+
+#[test]
+fn 拡張の式を_m_colon_で評価する() {
+    let (mut e, _t) = ext_ed("abc", "");
+    assert_eq!(eval(&mut e, "(+ 1 2)"), "3");
+    assert_eq!(eval(&mut e, "(buffer-name (current-buffer))"), "t");
+    eval(&mut e, "(begin (goto-char! 1) (insert! \"日本\"))");
+    assert_eq!(text(&e), "a日本bc");
+    assert_eq!(e.point(1), 1 + "日本".len());
+    // 位置を確かめる
+    assert_eq!(eval(&mut e, "(goto-char! -1)"), "位置 -1 はバッファの範囲の外（0〜9）");
+    assert!(eval(&mut e, "(goto-char! 2)").contains("位置 2 は文字の境界ではない"), "{}", echo(&e));
+    assert_eq!(eval(&mut e, "(forward-chars 1 2)"), (1 + "日本".len()).to_string());
+    // 見つからない名前は、場所つきで
+    let m = eval(&mut e, "(no-such-function)");
+    assert!(m.contains("FreeIdentifier") || m.contains("no-such-function"), "{m}");
+}
+
+#[test]
+fn 拡張の正規表現_anchor_ほかのバッファ() {
+    let (mut e, _t) = ext_ed("foo=1 日本=22 bar=333", "");
+    assert_eq!(eval(&mut e, "(search-forward \"(\\\\p{Han}+)=(\\\\d+)\")"), "foo=1 日本=22".len().to_string());
+    assert_eq!(eval(&mut e, "(match-string 1)"), "日本");
+    assert_eq!(eval(&mut e, "(match-string 2)"), "22");
+    assert_eq!(eval(&mut e, "(search-forward \"nothing\")"), "#false");
+    assert_eq!(eval(&mut e, "(search-backward \"o=\")"), "2");
+    // Anchor は編集してもずれない。save-excursion はポイントを戻す
+    eval(&mut e, "(define a (make-anchor 4))");
+    eval(&mut e, "(save-excursion (goto-char! 0) (insert! \"[\"))");
+    assert_eq!(e.point(1), 3, "ポイントは「[」の分だけ後ろへ（Anchor で戻す）");
+    assert_eq!(eval(&mut e, "(anchor-pos a)"), "5");
+    eval(&mut e, "(delete-anchor! a)");
+    assert!(eval(&mut e, "(anchor-pos a)").contains("この Anchor は消された"));
+    // ほかのバッファを編集する（そのバッファの undo は、別に区切る）
+    let other = e.create_buffer("other", Buffer::from_text("x"));
+    eval(&mut e, "(with-current-buffer (get-buffer \"other\") (goto-char! (point-max)) (insert! \"yz\"))");
+    assert_eq!(e.bufs[&other].buf.text(), "xyz");
+    assert_eq!(text(&e), "[foo=1 日本=22 bar=333", "表示しているバッファは変えない");
+    e.bufs.get_mut(&other).unwrap().read_only = true;
+    assert!(
+        eval(&mut e, "(with-current-buffer (get-buffer \"other\") (insert! \"!\"))").contains("other は読み取り専用")
+    );
+}
+
+#[test]
+fn 拡張のエラーと読み直し() {
+    let (mut e, t) = ext_ed("", DUP);
+    assert!(e.ext_has_command("dup-line"));
+    // 書き換えて保存すれば、Engine を作り直して読み直す
+    std::fs::write(t.path("init.scm"), "(define-command! \"hello\" \"挨拶\" (lambda () (insert! \"hi\")))").unwrap();
+    ext_wait(&mut e);
+    assert_eq!(echo(&e), "拡張を読み直した（init.scm）");
+    assert!(e.ext_has_command("hello"));
+    assert!(!e.ext_has_command("dup-line"), "前の Engine の定義は残らない");
+    // エラーなら、前の拡張のまま
+    std::fs::write(t.path("init.scm"), "(define-command! \"bye\" \"\" (lambda () 1))\n(oops\n").unwrap();
+    ext_wait(&mut e);
+    assert!(echo(&e).starts_with("拡張のエラー（前の拡張のまま）"), "{}", echo(&e));
+    assert!(e.ext_has_command("hello") && !e.ext_has_command("bye"));
+    let messages = e.bufs[&e.buffer_by_name(MESSAGES).unwrap()].buf.text();
+    assert!(messages.contains("init.scm"), "*Messages* にはファイルと位置を残す: {messages}");
+    // コマンドの中のエラー
+    std::fs::write(t.path("init.scm"), "(define-command! \"bad\" \"\" (lambda () (car '())))").unwrap();
+    ext_wait(&mut e);
+    mx(&mut e, "bad");
+    assert!(echo(&e).starts_with("init.scm:1:"), "エラーはファイルと位置つきの 1 行で: {}", echo(&e));
+    // ファイルを消せば、拡張を外す
+    std::fs::remove_file(t.path("init.scm")).unwrap();
+    ext_wait(&mut e);
+    assert_eq!(echo(&e), "拡張を外した");
+    assert!(!e.ext_has_command("bad"));
+}
+
+#[test]
+fn 拡張の無限ループを_c_g_で止める() {
+    let (mut e, _t) =
+        ext_ed("", "(define (spin n) (spin (+ n 1)))\n(define-command! \"spin\" \"\" (lambda () (spin 0)))");
+    let ctl = e.ext.ctl.clone();
+    let h = std::thread::spawn(move || {
+        // 動き始めるまで待って止める
+        for _ in 0..1000 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            if ctl.interrupt(1, 7) {
+                return true;
+            }
+        }
+        false
+    });
+    mx(&mut e, "spin");
+    assert!(h.join().unwrap(), "動いている間に止められる");
+    assert!(echo(&e).starts_with("C-g で中断した"), "{}", echo(&e));
+    let r = e.take_ext_interrupted();
+    assert_eq!((r.len(), r[0].0, r[0].1), (1, 1, 7), "C-g を送ったクライアントに答える");
+    // 止めた後も使える
+    assert_eq!(eval(&mut e, "(+ 40 2)"), "42");
+}
+
+#[test]
+fn プロジェクトの拡張は信頼するまで読まない() {
+    let t = Tmp::new("ext-trust");
+    std::fs::write(t.path("init.scm"), "(define-command! \"user-cmd\" \"\" (lambda () 1))").unwrap();
+    std::fs::create_dir_all(t.path(".syake")).unwrap();
+    std::fs::write(t.path(".syake/init.scm"), "(define-command! \"project-cmd\" \"\" (lambda () 1))").unwrap();
+    let mut e = ed("");
+    e.config_paths = vec![t.path("config.toml"), t.path(".syake/config.toml")];
+    e.ext_start_now(vec![t.path("init.scm"), t.path(".syake/init.scm")]);
+    assert!(e.ext_has_command("user-cmd"));
+    assert!(!e.ext_has_command("project-cmd"));
+    assert!(echo(&e).contains("信頼するまで読まない"), "{}", echo(&e));
+    mx(&mut e, "trust-project");
+    typing(&mut e, 1, "y");
+    ext_wait(&mut e);
+    assert!(e.ext_has_command("project-cmd"));
+}

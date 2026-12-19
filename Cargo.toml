@@ -59,6 +59,10 @@ imara-diff = "0.2.0"
 gix = { version = "0.91", default-features = false, features = ["sha1", "blame"] }
 # 設定（TOML。コメントを保ったまま書き換えられる。§4-6）
 toml_edit = "0.25"
+# 拡張言語（§4-5）。sync: Engine を裏のスレッドで作り、編集スレッドに渡すため（2026-12-20 に決めた）
+steel-core = { version = "=0.8.3", features = ["sync"] }
+# 拡張の search-forward などの正規表現
+regex = "1"
 # 構文解析（§7-1）。文法は grammars/ の下で 1 つずつ動的ライブラリにし、実行時に読み込む
 tree-sitter = "0.27"
 tree-sitter-language = "0.1"

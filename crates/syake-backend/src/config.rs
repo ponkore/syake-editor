@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use syake_protocol::msg::KeyEv;
 use toml_edit::{Item, Table, Value};
 
-use crate::editor::keymap::{self, Cmd, Keymap};
+use crate::editor::keymap::{self, Bound, Keymap};
 use crate::file;
 
 /// 設定の効く範囲
@@ -339,7 +339,7 @@ impl When {
 #[derive(Clone, Debug)]
 enum Entry {
     Set { key: &'static str, value: Value, at: String },
-    Key { keys: Vec<KeyEv>, cmd: Option<Cmd> },
+    Key { keys: Vec<KeyEv>, cmd: Option<Bound> },
 }
 
 /// 1 つのファイルの基本の設定、または 1 つのプロファイル
@@ -451,16 +451,8 @@ impl Reader<'_> {
                 self.error(item.span(), format!("\"{k}\" にはコマンドの名前（文字列）を書く"));
                 continue;
             };
-            let cmd = match name {
-                "" => None,
-                n => match Cmd::by_name(n) {
-                    Some(c) => Some(c),
-                    None => {
-                        self.error(item.span(), format!("{n} というコマンドは無い"));
-                        continue;
-                    }
-                },
-            };
+            // 組み込みに無い名前は、拡張（init.scm）のコマンドとみなす。拡張を読んだ後で、無ければ知らせる
+            let cmd = (!name.is_empty()).then(|| Bound::from_name(name));
             layer.entries.push(Entry::Key { keys, cmd });
         }
     }
@@ -630,7 +622,7 @@ impl Config {
         for l in self.layers_for(&ctx) {
             for e in &l.entries {
                 if let Entry::Key { keys, cmd } = e {
-                    m.set(keys, *cmd)?;
+                    m.set(keys, cmd.clone())?;
                 }
             }
         }
@@ -657,7 +649,7 @@ pub fn template() -> String {
         out.push_str(&format!("# {}{scope}\n# {name} = {def}\n", s.doc));
     }
     out.push_str(
-        "\n# キーバインド（左にキー、右にコマンドの名前。\"\" で割り当てを外す）\n\
+        "\n# キーバインド（左にキー、右にコマンドの名前。\"\" で割り当てを外す。init.scm で定義したコマンドも書ける）\n\
          # [keys]\n\
          # \"C-x C-g\" = \"keyboard-quit\"\n\
          # \"C-z\" = \"undo\"\n\
@@ -714,7 +706,7 @@ mod tests {
         assert!(origins.contains(&("editor.tab_width", "proj.toml:1".into())), "{origins:?}");
         let m = cfg.keymap().unwrap();
         let k = |s: &str| keymap::parse_keys(s).unwrap();
-        assert_eq!(m.lookup(&k("C-z")), keymap::Lookup::Command(Cmd::Undo));
+        assert_eq!(m.lookup(&k("C-z")), keymap::Lookup::Command(keymap::Cmd::Undo));
         assert_eq!(m.lookup(&k("C-x C-f")), keymap::Lookup::None);
         assert_eq!(cfg.files[2].1, None, "無いファイルも覚える（作られたら読む）");
     }
@@ -751,7 +743,6 @@ mod tests {
                 "3:1: editor.no_such という設定は無い",
                 "6:11: files.charset: \"sjis-x\" という文字コードは無い（\"utf-8\"、\"shift_jis\"、\"euc-jp\" など）",
                 "9:1: キーの表記が不正: \"C-x <f5>\"（例: \"C-x C-f\"、\"M-<\"、\"<f5>\" は使えない）",
-                "10:9: no-such-command というコマンドは無い",
                 "15:1: autosave.enabled は全体で 1 つの設定なので、term の条件のあるプロファイルには書けない",
             ]
         );

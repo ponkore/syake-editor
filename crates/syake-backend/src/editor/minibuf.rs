@@ -43,6 +43,8 @@ pub enum Read {
     ReplaceTo(String),
     /// シェルのコマンド（M-!、M-|、M-&）
     Shell(super::shell::ShellKind),
+    /// Steel の式（M-:）
+    Eval,
 }
 
 impl Read {
@@ -60,6 +62,7 @@ impl Read {
             Read::ReplaceTo(_) => "replace-to",
             // 3 つのコマンドで履歴を分けない（emacs の shell-command-history と同じ）
             Read::Shell(_) => "shell",
+            Read::Eval => "eval",
         }
     }
 }
@@ -185,14 +188,19 @@ impl Editor {
                 Comp::new(Source::Buffers, cands, *kind == Read::KillBuffer, hist)
             }
             Read::Command => {
-                let cands = Cmd::ALL
+                let mut cands: Vec<Cand> = Cmd::ALL
                     .iter()
-                    .filter(|c| **c != Cmd::SelfInsert)
+                    .filter(|c| !matches!(**c, Cmd::SelfInsert | Cmd::ExtCommand))
                     .map(|c| {
                         let keys = self.keymap.keys_for(*c).map(|k| format!("{k}  ")).unwrap_or_default();
                         Cand::new(c.name(), format!("{keys}{}", c.doc()))
                     })
                     .collect();
+                // 拡張（init.scm）のコマンド
+                for (n, doc) in self.ext_command_names() {
+                    let keys = self.keymap.keys_for_ext(&n).map(|k| format!("{k}  ")).unwrap_or_default();
+                    cands.push(Cand::new(&n, format!("{keys}{doc}")));
+                }
                 Comp::new(Source::Commands, cands, true, hist)
             }
             Read::Coding(_) => {
@@ -204,7 +212,7 @@ impl Editor {
             Read::SendPane(p) => Comp::new(Source::Choices, Self::send_pane_cands(p), true, hist),
             // 場所は並べた順（いまのファイルが先）のまま見せる
             Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
-            Read::GotoLine | Read::ReplaceFrom | Read::ReplaceTo(_) | Read::Shell(_) => return None,
+            Read::GotoLine | Read::ReplaceFrom | Read::ReplaceTo(_) | Read::Shell(_) | Read::Eval => return None,
         };
         let mut comp = comp;
         comp.max_rows = self.views[&id].settings.completion_rows;
@@ -458,7 +466,18 @@ impl Editor {
                 Ok(n) => self.goto_line(id, n),
                 Err(_) => self.echo(id, format!("行の番号ではない: {text}")),
             },
-            Read::Command => match Cmd::by_name(text.trim()) {
+            Read::Command => match Cmd::by_name(text.trim()).filter(|c| *c != Cmd::ExtCommand) {
+                None if self.ext_has_command(text.trim()) || !self.ext_ready() => {
+                    let name = text.trim().to_string();
+                    let keys = self.keymap.keys_for_ext(&name);
+                    self.ext.next = Some(name);
+                    self.run_with(id, Cmd::ExtCommand, None);
+                    if let Some(keys) = keys
+                        && self.views.get(&id).is_some_and(|v| v.echo.is_empty() && v.mini.is_none())
+                    {
+                        self.echo(id, format!("このコマンドは {keys} でも実行できる"));
+                    }
+                }
                 Some(cmd) => {
                     self.run_with(id, cmd, None);
                     if let Some(keys) = self.keymap.keys_for(cmd)
@@ -473,6 +492,7 @@ impl Editor {
             Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
             Read::Xref(p) => self.xref_chosen(id, *p, &text),
             Read::ReplaceFrom => self.replace_from_read(id, text),
+            Read::Eval => self.ext_eval(id, text),
             Read::ReplaceTo(from) => self.replace_start(id, from, text),
             Read::Shell(k) => {
                 if let Err(e) = self.shell_command_start(id, k, text) {
