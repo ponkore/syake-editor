@@ -1937,6 +1937,7 @@ name = "syake-client"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "serde_json",
  "syake-protocol",
  "tokio",
 ]
