@@ -190,7 +190,8 @@ impl Pty {
         }
         let (mut master_fd, mut slave_fd) = (-1 as RawFd, -1 as RawFd);
         let mut ws = winsize(opts.cols, opts.rows);
-        if unsafe { libc::openpty(&mut master_fd, &mut slave_fd, ptr::null_mut(), ptr::null_mut(), &mut ws) } != 0 {
+        // 大きさは、macOS では *mut、Linux では *const で受け取る（生ポインタにすれば、どちらにも渡せる）
+        if unsafe { libc::openpty(&mut master_fd, &mut slave_fd, ptr::null_mut(), ptr::null_mut(), &raw mut ws) } != 0 {
             return last_error();
         }
         let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
