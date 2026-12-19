@@ -239,6 +239,46 @@ fn quoted_insert() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn kill_したらクリップボードに書き_c_y_の前にほかのアプリのものを読む() {
+    let mut e = ed("abc\ndef\n");
+    let clip = e.clipboard.fake();
+    // 続けて kill したら、つないだ全体を書く。OSC 52 はクライアントごとに最後のものだけ
+    keys(&mut e, "C-k C-k");
+    assert_eq!(clip.lock().unwrap().as_deref(), Some("abc\n"));
+    assert_eq!(e.osc52, [(1, "abc\n".to_string())]);
+    // 自分が書いたものは、読んでも kill ring に足さない
+    keys(&mut e, "C-y");
+    assert_eq!(e.kill_ring.len(), 1);
+    assert_eq!(text(&e), "abc\ndef\n");
+    // ほかのアプリでコピーした（改行は \n にそろえる）
+    *clip.lock().unwrap() = Some("外から\r\n".into());
+    keys(&mut e, "C-y");
+    assert_eq!(text(&e), "abc\n外から\ndef\n");
+    assert_eq!(e.kill_ring, ["外から\n", "abc\n"]);
+    // 同じ内容では、もう足さない。M-y で前の kill に替えられる
+    keys(&mut e, "C-y M-y");
+    assert_eq!(e.kill_ring.len(), 2);
+    assert_eq!(text(&e), "abc\n外から\nabc\ndef\n");
+    // M-w も書く
+    keys(&mut e, "M-< C-SPC C-f M-w");
+    assert_eq!(clip.lock().unwrap().as_deref(), Some("a"));
+}
+
+#[test]
+fn クリップボードは設定で切れる() {
+    let mut e = ed("abc\n");
+    let clip = e.clipboard.fake();
+    e.global.clipboard_os = false;
+    e.views.get_mut(&1).unwrap().settings.clipboard_osc52 = false;
+    keys(&mut e, "C-k");
+    assert_eq!(*clip.lock().unwrap(), None);
+    assert!(e.osc52.is_empty());
+    *clip.lock().unwrap() = Some("外".into());
+    keys(&mut e, "C-y");
+    assert_eq!(text(&e), "abc\n", "読まない");
+}
+
+#[test]
 fn 続けた_kill_はまとめて_yank_する() {
     let mut e = ed("one\ntwo\nthree\n");
     keys(&mut e, "C-k C-k C-k");

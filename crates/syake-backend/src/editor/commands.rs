@@ -62,6 +62,9 @@ fn modifies(c: Cmd) -> bool {
 
 type R = Result<(), String>;
 
+/// OSC 52 で送る大きさの上限（バイト）。大きすぎると受け付けない端末がある
+const OSC52_MAX: usize = 100_000;
+
 impl Editor {
     pub(super) fn buf(&self, id: u32) -> &Buffer {
         &self.cur(id).buf
@@ -203,6 +206,34 @@ impl Editor {
             }
         } else if !text.is_empty() {
             self.kill_ring.insert(0, text);
+            self.kill_ring.truncate(self.global.kill_ring_max);
+        } else {
+            return;
+        }
+        let t = self.kill_ring[0].clone();
+        self.clipboard_out(id, t);
+    }
+
+    /// kill した内容を、OS のクリップボードと端末のクリップボード（OSC 52）に書く（設定で切れる）
+    fn clipboard_out(&mut self, id: u32, text: String) {
+        if self.global.clipboard_os
+            && let Some(msg) = self.clipboard.write(&text)
+        {
+            self.log_message(&msg);
+        }
+        if self.views[&id].settings.clipboard_osc52 && text.len() <= OSC52_MAX {
+            self.osc52.retain(|(x, _)| *x != id);
+            self.osc52.push((id, text));
+        }
+    }
+
+    /// C-y の前に: ほかのアプリでコピーしたものが OS のクリップボードにあれば、kill ring の先頭に入れる
+    fn clipboard_in(&mut self) {
+        if self.global.clipboard_os
+            && let Some(t) = self.clipboard.take_new()
+            && self.kill_ring.first() != Some(&t)
+        {
+            self.kill_ring.insert(0, t);
             self.kill_ring.truncate(self.global.kill_ring_max);
         }
     }
@@ -435,7 +466,10 @@ impl Editor {
                 self.cur_mut(id).mark_active = false;
                 self.echo(id, "kill ring に入れた");
             }
-            Yank => self.yank_text(id, if raw { (n.max(1) - 1) as usize } else { 0 })?,
+            Yank => {
+                self.clipboard_in();
+                self.yank_text(id, if raw { (n.max(1) - 1) as usize } else { 0 })?
+            }
             YankPop => {
                 if !matches!(self.views[&id].last_cmd, Some(Yank | YankPop)) {
                     return Err("直前のコマンドが yank ではない".into());

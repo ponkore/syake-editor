@@ -291,6 +291,10 @@ pub struct Editor {
     pub finished: Vec<(u32, bool)>,
     /// クライアントに頼むファイラーの起動（ビューと頼み。編集スレッドがクライアントに送る）
     pub filer_requests: Vec<(u32, filer::FilerRequest)>,
+    /// OS のクリップボード（kill ring とつなぐ）
+    pub clipboard: crate::clipboard::Clipboard,
+    /// 端末のクリップボードに書いてもらう内容（OSC 52。クライアントごとに最後のものだけ）
+    pub osc52: Vec<(u32, String)>,
     /// ターミナルアダプタの呼び出し（編集スレッドが用意する。テストでは偽物の端末を使う）
     pub(crate) term: crate::term::TermJobs,
     /// 送り先のペインの記憶（テストでは書き出さない）
@@ -337,6 +341,8 @@ impl Editor {
             highlighter: Highlighter::new(Vec::new()),
             finished: Vec::new(),
             filer_requests: Vec::new(),
+            clipboard: Default::default(),
+            osc52: Vec::new(),
             term: Default::default(),
             send_targets: Default::default(),
             git: Default::default(),

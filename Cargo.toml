@@ -69,6 +69,7 @@ tree-sitter-typescript = "0.23"
 # OS
 libc = "0.2"
 windows = "0.62"
+clipboard-win = "5.5"
 
 [profile.release]
 codegen-units = 1

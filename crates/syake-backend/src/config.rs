@@ -205,6 +205,10 @@ settings! {
         "補完の小窓で、打った文字に合った所の文字の色（太字にする）";
     color_snippet_field_bg: String = "#4a401c".into(), "colors.snippet_field_bg", View, Check::Color,
         "スニペットの欄（TAB で移る所）の背景の色";
+    clipboard_os: bool = true, "clipboard.os", Global, Check::Any,
+        "OS のクリップボードと kill ring をつなぐ（kill したら書き、C-y の前に読む。ほかのアプリでコピーしたものがあれば、kill ring の先頭に入れる）";
+    clipboard_osc52: bool = true, "clipboard.osc52", View, Check::Any,
+        "kill したら、端末のクリップボードにも書く（OSC 52。SSH 越しでも手元の端末に届く。tmux の中では set-clipboard を on にする）";
     completion_rows: usize = crate::editor::complete::MAX_ROWS, "completion.max_rows", View, Check::Range(1, 50),
         "completion の候補を並べる行の数の上限（端末の高さの 1/4 までに収める）";
     completion_auto: bool = true, "completion.auto", Global, Check::Any,

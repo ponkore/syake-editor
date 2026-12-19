@@ -110,6 +110,27 @@ fn gutter_number_fg() -> Color {
     if truecolor() { Color::Rgb { r: 0x98, g: 0x98, b: 0x98 } } else { Color::AnsiValue(246) }
 }
 
+/// 端末のクリップボードに書く OSC 52 の列（ESC ] 52 ; c ; <base64> BEL）
+fn osc52(text: &str) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let b = text.as_bytes();
+    let mut s = String::with_capacity(b.len().div_ceil(3) * 4 + 8);
+    s.push_str("\x1b]52;c;");
+    for c in b.chunks(3) {
+        let n =
+            (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                s.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s.push('\x07');
+    s
+}
+
 /// 設定の色（[`Palette`]）を端末の色にする（24 ビットの色が使えなければ、256 色の近い色）
 fn color(c: Rgb) -> Color {
     match c {
@@ -345,6 +366,10 @@ async fn run_session(
             m = read_msg::<_, S2C>(&mut conn.rd) => match m {
                 Ok((S2C::Frame(f), _)) => paint(out, &f, &palette)?,
                 Ok((S2C::Palette(p), _)) => palette = p,
+                Ok((S2C::SetClipboard { text }, _)) => {
+                    out.write_all(osc52(&text).as_bytes())?;
+                    out.flush()?;
+                }
                 Ok((S2C::Bye, _)) => return Ok(End::Stopped),
                 Ok((S2C::WaitDone { aborted }, _)) => {
                     let _ = write_msg(&mut conn.wr, &C2S::Detach).await;
@@ -393,5 +418,19 @@ mod tests {
         assert_eq!(k(KeyCode::Char('日'), KeyModifiers::NONE), Some(KeyEv::ch('日')));
         assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), None);
         assert_eq!(k(KeyCode::BackTab, KeyModifiers::SHIFT), Some(KeyEv::plain(Key::BackTab)));
+    }
+}
+
+#[cfg(test)]
+mod osc52_tests {
+    use super::osc52;
+
+    #[test]
+    fn base64_で包む() {
+        assert_eq!(osc52(""), "\x1b]52;c;\x07");
+        assert_eq!(osc52("f"), "\x1b]52;c;Zg==\x07");
+        assert_eq!(osc52("fo"), "\x1b]52;c;Zm8=\x07");
+        assert_eq!(osc52("foo"), "\x1b]52;c;Zm9v\x07");
+        assert_eq!(osc52("日本"), "\x1b]52;c;5pel5pys\x07");
     }
 }

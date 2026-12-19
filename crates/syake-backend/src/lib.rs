@@ -20,6 +20,7 @@ macro_rules! log {
 }
 
 mod autosave;
+mod clipboard;
 mod config;
 mod editor;
 mod file;
@@ -301,6 +302,8 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         let _ = w.send(Ev::Lsp);
     }));
     if shared.user_dirs {
+        // OS のクリップボード（テストでは使わない）
+        ed.clipboard.enable();
         ed.send_targets = editor::Targets::load(syake_protocol::dirs::send_targets_file(), shared.project.clone());
         // 信頼したプロジェクトの設定（設定を読む前に）
         ed.trust = trust::TrustStore::load(syake_protocol::dirs::trust_file());
@@ -413,6 +416,12 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         for (id, r) in std::mem::take(&mut ed.filer_requests) {
             if let Some(tx) = txs.get(&id) {
                 let _ = tx.send(S2C::RunFiler { program: r.program, start: r.start.display().to_string() });
+            }
+        }
+        // kill した内容を、クライアントの端末のクリップボードに書いてもらう（OSC 52）
+        for (id, text) in std::mem::take(&mut ed.osc52) {
+            if let Some(tx) = txs.get(&id) {
+                let _ = tx.send(S2C::SetClipboard { text });
             }
         }
         // --wait の編集が終わったクライアントに知らせる（クライアントは終了する）
