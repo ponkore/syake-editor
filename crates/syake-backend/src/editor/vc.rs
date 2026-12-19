@@ -525,8 +525,8 @@ impl Editor {
         x.buf.clear_undo();
         x.buf.set_base();
         x.log = Some(info);
-        for v in self.views.values_mut().filter(|v| v.buf == b) {
-            v.top = super::render::Top::default();
+        for v in self.views.values_mut() {
+            v.reset_top_for(b);
         }
         self.switch_to(id, b);
         let off = self.cur(id).buf.line_start(first + at);

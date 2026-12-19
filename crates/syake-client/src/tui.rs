@@ -156,6 +156,9 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
             }
             match sp.style {
                 style::MODE_LINE => queue!(out, SetAttribute(Attribute::Reverse))?,
+                style::MODE_LINE_INACTIVE => {
+                    queue!(out, SetBackgroundColor(Color::DarkGrey), SetForegroundColor(Color::Grey))?
+                }
                 style::ECHO => queue!(out, SetForegroundColor(Color::Cyan))?,
                 style::DIM => queue!(out, SetForegroundColor(Color::DarkGrey))?,
                 style::REGION => queue!(out, SetBackgroundColor(Color::DarkBlue))?,

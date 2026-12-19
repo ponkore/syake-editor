@@ -246,7 +246,7 @@ impl Editor {
             self.set_point(id, p);
         }
         for &o in &pick.opened {
-            let shown_elsewhere = self.views.iter().any(|(vid, v)| *vid != id && v.buf == o);
+            let shown_elsewhere = self.shown_elsewhere(id, o);
             if Some(o) != keep && self.bufs.get(&o).is_some_and(|e| !e.buf.is_modified()) && !shown_elsewhere {
                 self.kill_buffer_now(o);
             }

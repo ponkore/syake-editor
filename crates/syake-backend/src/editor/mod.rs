@@ -54,6 +54,7 @@ mod snippet;
 mod tests;
 mod trust;
 mod vc;
+mod window;
 mod xref;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -198,6 +199,8 @@ pub struct View {
     mini: Option<Mini>,
     /// インクリメンタルサーチ
     isearch: Option<isearch::Isearch>,
+    /// ウィンドウの分割（buf、points、goal、top などは選んでいるウィンドウのもの）
+    wins: window::Windows,
     /// 尋ねながら置き換えている途中（M-%）
     replace: Option<replace::Replace>,
     /// エコー領域
@@ -236,7 +239,8 @@ pub struct View {
 
 impl View {
     fn text_rows(&self) -> usize {
-        (self.term.rows as usize).saturating_sub(2 + self.mini_rows()).max(1)
+        // 描いている（選んでいる）ウィンドウの高さから、モードラインの 1 行を引く
+        self.win_rect().h.saturating_sub(1).max(1)
     }
 
     /// completion の候補に使う行の数
@@ -467,15 +471,18 @@ impl Editor {
         let new = (self.bufs.len() == 1).then(|| self.create_buffer("", Buffer::new()));
         let ids: Vec<u32> = self.views.keys().copied().collect();
         for id in ids {
-            if self.views[&id].buf == b {
-                let other = self.other_buffer(id, b).expect("ほかにもある");
-                self.switch_to(id, other);
-            }
-            let v = self.views.get_mut(&id).expect("ある");
-            v.points.remove(&b);
-            if v.prev_buf == Some(b) {
-                v.prev_buf = None;
-            }
+            // どのウィンドウでも
+            self.for_each_window(id, |ed, id| {
+                if ed.views[&id].buf == b {
+                    let other = ed.other_buffer(id, b).expect("ほかにもある");
+                    ed.switch_to(id, other);
+                }
+                let v = ed.views.get_mut(&id).expect("ある");
+                v.points.remove(&b);
+                if v.prev_buf == Some(b) {
+                    v.prev_buf = None;
+                }
+            });
         }
         self.lsp_detach(b, true);
         let e = self.bufs.remove(&b).expect("呼んだ側で確かめた");
@@ -524,6 +531,7 @@ impl Editor {
             recenter_cycle: 0,
             mini: None,
             isearch: None,
+            wins: window::Windows::default(),
             replace: None,
             echo: String::new(),
             prev_buf: None,
@@ -845,7 +853,8 @@ impl Editor {
     }
 
     pub fn remove_view(&mut self, id: u32) {
-        let Some(v) = self.views.remove(&id) else { return };
+        let Some(mut v) = self.views.remove(&id) else { return };
+        self.drop_other_windows(&mut v);
         for (b, a) in v.points {
             if let Some(e) = self.bufs.get_mut(&b) {
                 if b == v.buf {

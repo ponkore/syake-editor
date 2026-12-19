@@ -179,6 +179,8 @@ pub mod style {
     pub const GUTTER_NUMBER: u8 = 24;
     /// ガターの、ポイントのある行の行番号（明るい文字）
     pub const GUTTER_CURRENT: u8 = 25;
+    /// 選んでいないウィンドウのモードラインと、左右に分けたウィンドウの区切りの線
+    pub const MODE_LINE_INACTIVE: u8 = 26;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。

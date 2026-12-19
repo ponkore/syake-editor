@@ -578,6 +578,87 @@ fn 変わった行だけを送る() {
 }
 
 #[test]
+fn ウィンドウを上下に分け_ポイントはウィンドウごと() {
+    let mut e = ed("one\ntwo\nthree\n");
+    e.resize(1, 30, 12);
+    keys(&mut e, "C-n C-x 2");
+    // 上のウィンドウ（本文 5 行とモードライン）、下のウィンドウ（本文 4 行とモードライン）、エコー領域
+    let s = screen_trim(&mut e);
+    assert_eq!(s.len(), 12);
+    assert_eq!(&s[..3], ["one", "two", "three"]);
+    assert_eq!(&s[6..9], ["one", "two", "three"]);
+    assert!(s[5].starts_with("-:---  t ") && s[10].starts_with("-:---  t "), "{s:?}");
+    let (rows, cur) = e.render(1).unwrap();
+    assert_eq!((rows[5][0].style, rows[10][0].style), (style::MODE_LINE, style::MODE_LINE_INACTIVE));
+    assert_eq!(cur, (0, 1), "選んでいるのは上");
+    // 下を選んで動かしても、上のポイントは変わらない
+    keys(&mut e, "C-x o C-n C-e");
+    assert_eq!(lc(&e), (2, 5));
+    let (rows, cur) = e.render(1).unwrap();
+    assert_eq!(cur, (5, 8));
+    assert_eq!((rows[5][0].style, rows[10][0].style), (style::MODE_LINE_INACTIVE, style::MODE_LINE));
+    keys(&mut e, "C-x o");
+    assert_eq!(lc(&e), (1, 0));
+    // 片方での編集は、もう片方にも出る。もう片方のポイントは編集に追従する
+    keys(&mut e, "M-< x");
+    assert_eq!(screen_trim(&mut e)[6], "xone");
+    keys(&mut e, "C-x o");
+    assert_eq!(lc(&e), (2, 5));
+    // C-u -1 C-x o は前へ。2 つなら同じ
+    keys(&mut e, "C-x 2");
+    let s = screen_trim(&mut e);
+    // 下のウィンドウを分けた（上は 3 行、下は 2 行）
+    assert!([5, 8, 10].iter().all(|&i| s[i].starts_with("-:---  t ")), "{s:?}");
+    assert_eq!(e.views[&1].wins.layout.leaves(), [0, 1, 2]);
+    assert_eq!(e.views[&1].wins.sel, 1);
+    keys(&mut e, "C-u - 1 C-x o");
+    assert_eq!(e.views[&1].wins.sel, 0);
+    keys(&mut e, "C-u 2 C-x o");
+    assert_eq!(e.views[&1].wins.sel, 2);
+    // C-x 0 は選んでいるウィンドウを消し、場所を引き継いだウィンドウを選ぶ
+    keys(&mut e, "C-x 0");
+    assert_eq!(e.views[&1].wins.layout.leaves(), [0, 1]);
+    assert_eq!(e.views[&1].wins.sel, 1);
+    assert_eq!(lc(&e), (2, 5));
+    // C-x 1 はほかをすべて消す
+    keys(&mut e, "C-x 1");
+    assert_eq!(e.views[&1].wins.layout.leaves(), [1]);
+    assert_eq!(screen_trim(&mut e).iter().filter(|l| l.starts_with("-:")).count(), 1);
+    keys(&mut e, "C-x 0");
+    assert_eq!(echo(&e), "ウィンドウが 1 つだけなので消せない");
+    keys(&mut e, "C-x o");
+    assert_eq!(echo(&e), "ほかのウィンドウが無い");
+}
+
+#[test]
+fn ウィンドウを左右に分け_別のバッファを表示する() {
+    let mut e = ed("left side text\n");
+    e.resize(1, 41, 6);
+    keys(&mut e, "C-x 3 C-x o C-x b");
+    typing(&mut e, 1, "*scratch*\n");
+    // 左は 20 桁、区切りの線、右は 20 桁
+    let s = screen(&mut e);
+    assert!(s[0].starts_with(&format!("{:<20}|", "left side text")), "{s:?}");
+    assert!(s[4].starts_with("-:---  t ") && s[4][21..].starts_with("-:---  *scratch*"), "{s:?}");
+    let (rows, cur) = e.render(1).unwrap();
+    assert_eq!(cur.0, 21, "カーソルは右のウィンドウ");
+    assert!(rows[0].iter().any(|s| s.text == "|" && s.style == style::MODE_LINE_INACTIVE));
+    // 狭いと分けられない
+    e.resize(1, 30, 6);
+    keys(&mut e, "C-x 3");
+    assert_eq!(echo(&e), "ウィンドウが小さすぎて分けられない");
+    // 選んでいない左のウィンドウが表示しているバッファを閉じると、左も別のバッファにする
+    let t = e.buffer_by_name("t").unwrap();
+    e.kill_buffer_now(t);
+    assert_eq!(e.cur(1).name, "*scratch*");
+    keys(&mut e, "C-x o");
+    assert_eq!(e.cur(1).name, "*scratch*");
+    let s = screen(&mut e);
+    // 30 桁の端末では、左は 14 桁、右は 15 桁
+    assert!(s[4].starts_with("-:---  *scratc|-:---  *scratch"), "{s:?}");
+}
+
+#[test]
 fn ビューごとに表示位置を持つ() {
     let body: String = (0..100).map(|i| format!("line {i}\n")).collect();
     let mut e = ed(&body);

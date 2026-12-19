@@ -83,7 +83,7 @@ impl Editor {
         }
         let msg = format!("{} の文法を読み込めないので、色を付けない: {err}", lang.label);
         self.log_message(&msg);
-        for v in self.views.values_mut().filter(|v| v.buf == b) {
+        for v in self.views.values_mut().filter(|v| v.shows(b)) {
             v.echo = msg.clone();
         }
     }

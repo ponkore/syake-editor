@@ -285,8 +285,8 @@ impl Editor {
         let first_hunk = info.hunks.first().copied();
         x.diff = Some(info);
         // 中身を入れ替えたので、このバッファを表示しているビューの表示位置は使えない
-        for v in self.views.values_mut().filter(|v| v.buf == b) {
-            v.top = super::render::Top::default();
+        for v in self.views.values_mut() {
+            v.reset_top_for(b);
         }
         self.switch_to(id, b);
         let line = match (first, keep_line) {

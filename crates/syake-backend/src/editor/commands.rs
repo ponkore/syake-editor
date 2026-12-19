@@ -333,6 +333,10 @@ impl Editor {
                 self.scroll(id, if cmd == ScrollUp { rows } else { -rows })?;
             }
             Recenter => self.recenter(id),
+            SplitWindowBelow | SplitWindowRight => self.split_window(id, cmd == SplitWindowRight)?,
+            OtherWindow => self.other_window(id, n)?,
+            DeleteWindow => self.delete_window(id)?,
+            DeleteOtherWindows => self.delete_other_windows(id)?,
             GotoLine => match arg.and_then(|a| a.value) {
                 Some(k) => self.goto_line(id, k.max(1) as usize),
                 None => {

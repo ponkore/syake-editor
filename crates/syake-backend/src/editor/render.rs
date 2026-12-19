@@ -350,8 +350,13 @@ fn fit_tail(s: &str, cols: usize, m: Metrics) -> String {
 }
 
 impl Editor {
-    /// 端末の幅
+    /// ウィンドウの幅（分けていなければ端末の幅）
     fn term_cols(&self, id: u32) -> usize {
+        self.views[&id].win_rect().w.max(4)
+    }
+
+    /// 端末の幅（エコー領域とミニバッファ）
+    fn term_cols_full(&self, id: u32) -> usize {
         (self.views[&id].term.cols as usize).max(4)
     }
 
@@ -379,7 +384,7 @@ impl Editor {
             // 差分を重ねていれば、その印を出す
             mark: (git.is_some() && s.gutter_git) || e.overlay.is_some(),
         };
-        if (v.term.cols as usize) < g.width() + MIN_TEXT_COLS { Gutter::default() } else { g }
+        if self.term_cols(id) < g.width() + MIN_TEXT_COLS { Gutter::default() } else { g }
     }
 
     fn layout(&self, id: u32, line: usize) -> Disp {
@@ -567,6 +572,97 @@ impl Editor {
         let v = self.views.get_mut(&id).expect("ある");
         let avail = super::complete::available_rows(v.term.rows as usize);
         let cand_rows = v.mini.as_mut().and_then(|m| m.comp.as_mut()).map_or(0, |c| c.rows(avail));
+        let mt = self.metrics(id);
+        // ウィンドウごとに本文とモードラインを描いて、画面に並べる（左右に分けたら、間に区切りの線）
+        let v = &self.views[&id];
+        let area = v.win_area();
+        let sel = v.wins.sel;
+        let mut out: Vec<Row> = vec![Vec::new(); area.h];
+        let mut cursor = (0u16, 0u16);
+        for (w, r) in v.wins.layout.rects(area) {
+            let active = w == sel;
+            let v = self.views.get_mut(&id).expect("ある");
+            if !active {
+                v.swap_with(w);
+            }
+            v.wins.drawing = Some(r);
+            let (rows, c) = self.render_window(id, active);
+            let v = self.views.get_mut(&id).expect("ある");
+            v.wins.drawing = None;
+            if !active {
+                v.swap_with(w);
+            }
+            if active {
+                cursor = ((r.x + c.0 as usize) as u16, (r.y + c.1 as usize) as u16);
+            }
+            let sep = r.x + r.w < area.w;
+            for (i, mut row) in rows.into_iter().take(r.h).enumerate() {
+                // 右にウィンドウがあれば、幅まで空白で埋めてから区切りの線（右端のウィンドウは埋めない）
+                if sep {
+                    let rw: usize = row.iter().map(|s| width_of(&s.text, mt)).sum();
+                    if rw < r.w {
+                        row.push(Span::new(" ".repeat(r.w - rw), style::TEXT));
+                    }
+                    row.push(Span::new("|", style::MODE_LINE_INACTIVE));
+                }
+                splice(&mut out[r.y + i], r.x, row, r.w + sep as usize, mt);
+            }
+        }
+        let tcols = self.term_cols_full(id);
+        // エコー領域かミニバッファ
+        let v = &self.views[&id];
+        let note = (!v.echo.is_empty()).then(|| format!("  [{}]", v.echo.lines().next().unwrap_or("")));
+        match &v.mini {
+            Some(m) => {
+                // vertico と同じく、プロンプトの前に「選んでいる番号/候補の数」を出す
+                let count = m.comp.as_ref().map_or(String::new(), |c| {
+                    let cur = c.sel.map_or("*".to_string(), |s| (s + 1).to_string());
+                    format!("{:<6} ", format!("{cur}/{}", c.shown.len()))
+                });
+                let (prompt, pw) = fit(&(count + &m.prompt), tcols.saturating_sub(1), mt);
+                let before = &m.text[..m.cursor];
+                let room = tcols.saturating_sub(pw + 1);
+                let shown_before = fit_tail(before, room, mt);
+                let bw = fit(&shown_before, room, mt).1;
+                let (after, aw) = fit(&m.text[m.cursor..], room - bw, mt);
+                cursor = ((pw + bw) as u16, (out.len()) as u16);
+                let mut row = vec![Span::new(prompt, style::PROMPT), Span::new(shown_before + &after, style::TEXT)];
+                if let Some(n) = &note {
+                    row.extend(fit_spans(&[(n, style::DIM)], tcols.saturating_sub(pw + bw + aw), mt).0);
+                }
+                out.push(row);
+                if let Some(c) = &m.comp {
+                    out.extend(candidate_rows(c, cand_rows, tcols, mt));
+                }
+            }
+            None if v.replace.is_some() && v.echo.is_empty() => {
+                let q = v.replace.as_ref().expect("上で確かめた").prompt();
+                out.push(fit_spans(&[(q.as_str(), style::PROMPT)], tcols, mt).0);
+            }
+            None => match &v.isearch {
+                Some(is) => {
+                    let (prompt, ok, bad) = is.prompt();
+                    let mut segs = vec![(prompt.as_str(), style::PROMPT), (ok.as_str(), style::TEXT)];
+                    segs.push((bad.as_str(), style::FAIL));
+                    if let Some(n) = &note {
+                        segs.push((n, style::DIM));
+                    }
+                    out.push(fit_spans(&segs, tcols, mt).0);
+                }
+                None => {
+                    let first = v.echo.lines().next().unwrap_or("");
+                    out.push(vec![Span::new(fit(first, tcols, mt).0, style::ECHO)]);
+                }
+            },
+        }
+        out.truncate(v.term.rows as usize);
+        Some((out, cursor))
+    }
+
+    /// 描いているウィンドウ（[`super::window::Windows::drawing`]。無ければ選んでいるウィンドウ）の本文と
+    /// モードライン。カーソルの位置はウィンドウの中のもの。`active` でなければ、リージョンや検索の一致、
+    /// 小窓は出さず、モードラインを暗くする
+    fn render_window(&mut self, id: u32, active: bool) -> (Vec<Row>, (u16, u16)) {
         let p = self.point(id);
         self.recenter_if_needed(id, p);
         let hl = self.highlight_view(id);
@@ -622,17 +718,18 @@ impl Editor {
         // 前の行の blame（同じコミットが続けば出さない）
         let mut prev_blame: Option<Option<Option<crate::git::ObjectId>>> = None;
         let point_line = b.line_of(p);
-        let region = (e.mark_active && e.mark_set).then(|| {
+        let region = (active && e.mark_active && e.mark_set).then(|| {
             let m = b.anchor(Buffer::MARKS, e.mark);
             m.min(p)..m.max(p)
         });
         let (found, lazy) = match (&v.replace, &v.isearch) {
+            _ if !active => Default::default(),
             (Some(r), _) => r.highlight(),
             (None, Some(is)) => is.highlight(),
             (None, None) => Default::default(),
         };
         // スニペットのいまの欄
-        let field = self.snippet_field(id).filter(|r| !r.is_empty());
+        let field = self.snippet_field(id).filter(|r| active && !r.is_empty());
         let mut out: Vec<Row> = Vec::with_capacity(v.term.rows as usize);
         let mut cursor = (0u16, 0u16);
         let (mut line, mut row) = (v.top.line, v.top.row);
@@ -768,7 +865,7 @@ impl Editor {
         }
         // 補完の小窓。ポイントの下（余地が無ければ上）に、候補の文字を絞り込む文字の始まりにそろえて重ねる
         // （小窓の左端の 1 桁は空けるので、その分だけ左から）
-        {
+        if active {
             let (cx, cy) = (cursor.0 as usize, cursor.1 as usize);
             let (below, above) = (h.saturating_sub(cy + 1), cy);
             let pv = self.capf_view(id, tcols.saturating_sub(gw), below.max(above), mt);
@@ -819,55 +916,8 @@ impl Editor {
         );
         let (mut mode, w) = fit(&mode, tcols, mt);
         mode.push_str(&"-".repeat(tcols.saturating_sub(w)));
-        out.push(vec![Span::new(mode, style::MODE_LINE)]);
-        // エコー領域かミニバッファ
-        let v = &self.views[&id];
-        let note = (!v.echo.is_empty()).then(|| format!("  [{}]", v.echo.lines().next().unwrap_or("")));
-        match &v.mini {
-            Some(m) => {
-                // vertico と同じく、プロンプトの前に「選んでいる番号/候補の数」を出す
-                let count = m.comp.as_ref().map_or(String::new(), |c| {
-                    let cur = c.sel.map_or("*".to_string(), |s| (s + 1).to_string());
-                    format!("{:<6} ", format!("{cur}/{}", c.shown.len()))
-                });
-                let (prompt, pw) = fit(&(count + &m.prompt), tcols.saturating_sub(1), mt);
-                let before = &m.text[..m.cursor];
-                let room = tcols.saturating_sub(pw + 1);
-                let shown_before = fit_tail(before, room, mt);
-                let bw = fit(&shown_before, room, mt).1;
-                let (after, aw) = fit(&m.text[m.cursor..], room - bw, mt);
-                cursor = ((pw + bw) as u16, (out.len()) as u16);
-                let mut row = vec![Span::new(prompt, style::PROMPT), Span::new(shown_before + &after, style::TEXT)];
-                if let Some(n) = &note {
-                    row.extend(fit_spans(&[(n, style::DIM)], tcols.saturating_sub(pw + bw + aw), mt).0);
-                }
-                out.push(row);
-                if let Some(c) = &m.comp {
-                    out.extend(candidate_rows(c, cand_rows, tcols, mt));
-                }
-            }
-            None if v.replace.is_some() && v.echo.is_empty() => {
-                let q = v.replace.as_ref().expect("上で確かめた").prompt();
-                out.push(fit_spans(&[(q.as_str(), style::PROMPT)], tcols, mt).0);
-            }
-            None => match &v.isearch {
-                Some(is) => {
-                    let (prompt, ok, bad) = is.prompt();
-                    let mut segs = vec![(prompt.as_str(), style::PROMPT), (ok.as_str(), style::TEXT)];
-                    segs.push((bad.as_str(), style::FAIL));
-                    if let Some(n) = &note {
-                        segs.push((n, style::DIM));
-                    }
-                    out.push(fit_spans(&segs, tcols, mt).0);
-                }
-                None => {
-                    let first = v.echo.lines().next().unwrap_or("");
-                    out.push(vec![Span::new(fit(first, tcols, mt).0, style::ECHO)]);
-                }
-            },
-        }
-        out.truncate(v.term.rows as usize);
-        Some((out, cursor))
+        out.push(vec![Span::new(mode, if active { style::MODE_LINE } else { style::MODE_LINE_INACTIVE })]);
+        (out, cursor)
     }
 
     /// 前回からの差分のフレームを作る。変化が無ければ None

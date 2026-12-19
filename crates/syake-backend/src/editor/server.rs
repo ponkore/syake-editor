@@ -116,7 +116,7 @@ impl Editor {
     /// 1 つのファイルを終えた後: 待つために開いたバッファを閉じ、残りがあれば次を表示する。無ければ終わりを知らせる
     fn finish_wait_file(&mut self, id: u32, b: u32, w: &WaitFile) {
         let name = self.bufs[&b].name.clone();
-        let shown_elsewhere = self.views.iter().any(|(vid, v)| *vid != id && v.buf == b);
+        let shown_elsewhere = self.shown_elsewhere(id, b);
         if w.new_buf && !shown_elsewhere && !self.bufs[&b].buf.is_modified() {
             self.kill_buffer_now(b);
         }
@@ -144,7 +144,7 @@ impl Editor {
         for w in wait.iter().filter(|w| w.new_buf) {
             if let Some(b) = self.buffer_of_path(&w.path)
                 && !self.bufs[&b].buf.is_modified()
-                && !self.views.iter().any(|(vid, v)| *vid != id && v.buf == b)
+                && !self.shown_elsewhere(id, b)
             {
                 self.kill_buffer_now(b);
             }
