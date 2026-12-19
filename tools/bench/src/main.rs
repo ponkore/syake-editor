@@ -28,8 +28,6 @@ use term::{Session, Spec};
 const KEYS: usize = 100;
 const PAGES: usize = 20;
 const JUMPS: usize = 5;
-/// Steel のヒープ（§7-1。Phase 3 で載せる）。バックエンドのメモリの目標には、これを含める
-const STEEL_MIB: f64 = 24.0;
 
 struct Out {
     text: String,
@@ -429,9 +427,6 @@ impl Judge {
         let v = value.map(|v| format!("{}{unit}", fmt_opt(Some(v)))).unwrap_or_else(|| "—".into());
         self.rows.push((what.into(), target, v, value.map(ok)));
     }
-    fn add_raw(&mut self, what: &str, target: String, value: String, ok: Option<bool>) {
-        self.rows.push((what.into(), target, value, ok));
-    }
 }
 
 fn main() {
@@ -722,11 +717,13 @@ fn main() {
             // 構文木の分（1 万行で約 9 MiB）を見込んで上げた（§8 の A4。2026-12-16）
             let t = pick(50.0, 55.0);
             let b = to_mib(m.backend_bytes());
-            j.add_raw(
-                &format!("メモリ（{}）: バックエンド（Steel の分を足す）", mem::METRIC),
+            // Phase 3 で Steel を載せた（バックエンドは起動時に裏で Engine を作る。測るのは、開いて 1 秒待った後）
+            j.add(
+                &format!("メモリ（{}）: バックエンド（Steel を含む）", mem::METRIC),
                 format!("{t} MiB 以下"),
-                format!("{} MiB ＋ {STEEL_MIB} MiB ＝ {} MiB", fmt_opt(Some(b)), fmt_opt(Some(b + STEEL_MIB))),
-                Some(b + STEEL_MIB <= t),
+                Some(b),
+                " MiB",
+                |v| v <= t,
             );
         }
         o.line(format!(

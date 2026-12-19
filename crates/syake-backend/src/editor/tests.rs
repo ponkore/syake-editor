@@ -4433,9 +4433,10 @@ fn 拡張のミニバッファとタイマーとプロセス() {
     assert_eq!(text(&e), "青[時間]");
     // プロセス（裏のスレッドで動かし、終わったらコールバック）
     #[cfg(unix)]
-    let argv = r#"'("sh" "-c" "echo 出力; exit 3")"#;
+    let (argv, want) = (r#"'("sh" "-c" "echo 出力; exit 3")"#, "出力");
+    // CI の cmd.exe のコードページ（437）では日本語を出せないので、ASCII にする
     #[cfg(windows)]
-    let argv = r#"'("cmd.exe" "/d" "/c" "echo 出力& exit 3")"#;
+    let (argv, want) = (r#"'("cmd.exe" "/d" "/c" "echo out& exit 3")"#, "out");
     eval(
         &mut e,
         &format!(
@@ -4443,12 +4444,12 @@ fn 拡張のミニバッファとタイマーとプロセス() {
         ),
     );
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !echo(&e).starts_with("出力") {
+    while !echo(&e).starts_with(want) {
         assert!(std::time::Instant::now() < until, "プロセスの結果が来ない: {}", echo(&e));
         std::thread::sleep(std::time::Duration::from_millis(10));
         e.poll_ext();
     }
-    assert_eq!(echo(&e), "出力 3");
+    assert_eq!(echo(&e), format!("{want} 3"));
     assert!(eval(&mut e, "(run-process '(\"no-such-program-x\") (lambda (o c) 1))").is_empty());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !echo(&e).contains("を起動できない") {
