@@ -12,3 +12,5 @@ publish.workspace = true
 syake-protocol.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 crossterm.workspace = true
+# MCP（syake mcp）の JSON-RPC
+serde_json.workspace = true

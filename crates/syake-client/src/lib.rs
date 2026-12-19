@@ -6,6 +6,7 @@
 
 pub mod conn;
 mod filer;
+mod mcp;
 mod tui;
 
 use std::io;
@@ -142,7 +143,7 @@ pub fn kill(all: bool) -> io::Result<()> {
     })
 }
 
-/// 標準入出力の MCP サーバー（`syake mcp`。§5-4。Phase 3）。
+/// 標準入出力の MCP サーバー（`syake mcp`。§5-4）。
 pub fn mcp() -> io::Result<()> {
-    Err(io::Error::other("mcp はまだ実装していません（Phase 3）"))
+    mcp::serve()
 }

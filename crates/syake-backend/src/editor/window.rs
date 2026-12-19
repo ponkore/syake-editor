@@ -315,8 +315,14 @@ impl Editor {
         if self.views[&id].shows(b) {
             return;
         }
+        self.with_other_window(id, |ed, id| ed.switch_to(id, b));
+    }
+
+    /// 選んでいるウィンドウの次のウィンドウで `f` を実行する（選ぶウィンドウは変えない）。ウィンドウが 1 つなら上下に
+    /// 分ける（小さくて分けられなければ、選んでいるウィンドウで）
+    pub(super) fn with_other_window(&mut self, id: u32, f: impl FnOnce(&mut Editor, u32)) {
         if self.views[&id].wins.others.is_empty() && self.split_window(id, false).is_err() {
-            self.switch_to(id, b);
+            f(self, id);
             return;
         }
         let v = &self.views[&id];
@@ -324,7 +330,7 @@ impl Editor {
         let i = ws.iter().position(|w| *w == v.wins.sel).expect("ある");
         let w = ws[(i + 1) % ws.len()];
         self.views.get_mut(&id).expect("ある").swap_with(w);
-        self.switch_to(id, b);
+        f(self, id);
         self.views.get_mut(&id).expect("ある").swap_with(w);
     }
 

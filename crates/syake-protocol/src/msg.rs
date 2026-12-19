@@ -132,6 +132,13 @@ pub enum C2S {
         paths: Vec<String>,
         error: Option<String>,
     },
+    /// MCP の道具を呼ぶ（`syake mcp` が送る。Hello は要らない。docs/concept-r4.md §5-4）。`args` は JSON の文字列。
+    /// 答えは [`S2C::McpResult`]（保存は、利用者が承認するまで返さない）
+    Mcp {
+        req: u64,
+        tool: String,
+        args: String,
+    },
 }
 
 /// [`Span`] のスタイルの番号
@@ -295,6 +302,12 @@ pub enum S2C {
     Palette(Palette),
     /// kill した内容を、端末のクリップボードに書く（OSC 52。SSH 越しでも手元の端末に届く）
     SetClipboard {
+        text: String,
+    },
+    /// [`C2S::Mcp`] の答え。`ok` でなければ `text` は利用者に見せる失敗の理由
+    McpResult {
+        req: u64,
+        ok: bool,
         text: String,
     },
 }

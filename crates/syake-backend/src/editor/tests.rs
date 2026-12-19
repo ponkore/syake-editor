@@ -864,6 +864,189 @@ fn opened(t: &Tmp, name: &str, text: &str) -> (Editor, PathBuf) {
     (e, p)
 }
 
+// ---------------------------------------------------------------------------
+// MCP（syake mcp の道具の中身）
+// ---------------------------------------------------------------------------
+
+/// MCP の答えを受け取る口と、すぐに返った答え（保存の承認を待っていれば None）
+type McpTry = (std::sync::mpsc::Receiver<Result<String, String>>, Option<Result<serde_json::Value, String>>);
+
+/// MCP の道具を呼ぶ
+fn mcp_try(e: &mut Editor, tool: &str, args: serde_json::Value) -> McpTry {
+    let (tx, rx) = std::sync::mpsc::channel();
+    e.mcp_call(
+        tool,
+        &args.to_string(),
+        Box::new(move |r| {
+            let _ = tx.send(r);
+        }),
+    );
+    let r = rx.try_recv().ok().map(|r| r.map(|t| serde_json::from_str(&t).unwrap_or(serde_json::Value::String(t))));
+    (rx, r)
+}
+
+fn mcp(e: &mut Editor, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    mcp_try(e, tool, args).1.expect("すぐに答える")
+}
+
+/// プロジェクトのルートを `t` にして、a.txt と .env を置き、a.txt を開いた状態
+fn mcp_ed(t: &Tmp) -> Editor {
+    std::fs::write(t.path("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(t.path(".env"), "SECRET=1\n").unwrap();
+    let mut e = ed("");
+    e.project = Some(t.0.clone());
+    e.default_dir = t.0.clone();
+    open(&mut e, &t.path("a.txt"));
+    e
+}
+
+#[test]
+fn mcp_でエディタの状態とバッファを読む() {
+    let t = Tmp::new("mcp-read");
+    let mut e = mcp_ed(&t);
+    keys(&mut e, "C-n C-SPC C-e");
+    let s = mcp(&mut e, "get_editor_state", serde_json::json!({})).unwrap();
+    let sel = &s["active_client"]["selected"];
+    assert_eq!(sel["file"], "a.txt");
+    assert_eq!(sel["cursor"], serde_json::json!({ "line": 2, "column": 4 }));
+    assert_eq!(sel["selection"]["text"], "two");
+    assert_eq!(sel["selection"]["start"], serde_json::json!({ "line": 2, "column": 1 }));
+    assert_eq!(s["open_files"][0]["file"], "a.txt");
+    assert_eq!(s["clients"], 1);
+    // 保存していない変更も読める
+    keys(&mut e, "C-g C-e x");
+    let r = mcp(&mut e, "read_buffer", serde_json::json!({ "file": "a.txt", "start_line": 2 })).unwrap();
+    assert_eq!(
+        (r["text"].as_str(), r["modified"].as_bool(), r["total_lines"].as_u64()),
+        (Some("twox\nthree\n"), Some(true), Some(4))
+    );
+    let r = mcp(&mut e, "read_buffer", serde_json::json!({ "file": t.path("a.txt"), "end_line": 1 })).unwrap();
+    assert_eq!(r["text"], "one\n", "絶対パスでもよい");
+    // 見せないもの: .env、ルートの外、開いていないファイル
+    open(&mut e, &t.path(".env"));
+    let s = mcp(&mut e, "get_editor_state", serde_json::json!({})).unwrap();
+    assert_eq!(s["active_client"]["selected"]["file"], serde_json::Value::Null);
+    assert_eq!(s["open_files"].as_array().unwrap().len(), 1, ".env は一覧に出さない");
+    let err = mcp(&mut e, "read_buffer", serde_json::json!({ "file": ".env" })).unwrap_err();
+    assert!(err.contains("見せないファイル"), "{err}");
+    assert!(mcp(&mut e, "read_buffer", serde_json::json!({ "file": "../x.txt" })).is_err());
+    assert!(mcp(&mut e, "read_buffer", serde_json::json!({ "file": "b.txt" })).unwrap_err().contains("開いていない"));
+    assert!(
+        mcp(&mut e, "get_diagnostics", serde_json::json!({})).unwrap()["diagnostics"].as_array().unwrap().is_empty()
+    );
+    assert!(mcp(&mut e, "no_such_tool", serde_json::json!({})).is_err());
+    // プロジェクトが無ければ使えない
+    e.project = None;
+    assert!(mcp(&mut e, "get_editor_state", serde_json::json!({})).unwrap_err().contains("プロジェクトが無い"));
+}
+
+#[test]
+fn mcp_でバッファを編集し_ファイルを開いて見せる() {
+    let t = Tmp::new("mcp-edit");
+    let mut e = mcp_ed(&t);
+    let r = mcp(
+        &mut e,
+        "edit_buffer",
+        serde_json::json!({ "file": "a.txt", "old_string": "two\n", "new_string": "2\n2b\n" }),
+    )
+    .unwrap();
+    assert_eq!((r["replacements"].as_u64(), r["line"].as_u64()), (Some(1), Some(2)));
+    assert_eq!(text(&e), "one\n2\n2b\nthree\n");
+    assert_eq!(std::fs::read_to_string(t.path("a.txt")).unwrap(), "one\ntwo\nthree\n", "ディスクには書かない");
+    assert!(echo(&e).starts_with("エージェント（MCP）が a.txt を変えた"));
+    // 1 回の undo で戻る
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "one\ntwo\nthree\n");
+    // 1 か所に決まらない、見つからない
+    let err = mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "a.txt", "old_string": "o", "new_string": "0" }))
+        .unwrap_err();
+    assert!(err.contains("2 か所"), "{err}");
+    let r = mcp(
+        &mut e,
+        "edit_buffer",
+        serde_json::json!({ "file": "a.txt", "old_string": "o", "new_string": "0", "replace_all": true }),
+    )
+    .unwrap();
+    assert_eq!(r["replacements"], 2);
+    assert_eq!(text(&e), "0ne\ntw0\nthree\n");
+    assert!(
+        mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "a.txt", "old_string": "zzz", "new_string": "" }))
+            .is_err()
+    );
+    // 開いていないファイルは開いて変える。無いファイルは old_string が空なら作る（どちらも表示はしない）
+    std::fs::write(t.path("b.txt"), "bee\n").unwrap();
+    mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "b.txt", "old_string": "bee", "new_string": "B" })).unwrap();
+    mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "sub/new.txt", "old_string": "", "new_string": "new\n" }))
+        .unwrap();
+    let nb = e.buffer_of_path(&t.path("sub/new.txt")).unwrap();
+    assert_eq!(e.bufs[&nb].buf.text(), "new\n");
+    assert!(!t.path("sub/new.txt").exists());
+    assert_eq!(e.cur(1).name, "a.txt");
+    assert!(
+        mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "none.txt", "old_string": "x", "new_string": "y" }))
+            .is_err()
+    );
+    assert!(
+        mcp(&mut e, "edit_buffer", serde_json::json!({ "file": ".env", "old_string": "", "new_string": "y" })).is_err()
+    );
+    // 開いて見せる
+    let r = mcp(&mut e, "open_file", serde_json::json!({ "file": "b.txt", "line": 1, "column": 2 })).unwrap();
+    assert_eq!(r["cursor"], serde_json::json!({ "line": 1, "column": 2 }));
+    assert_eq!(e.cur(1).name, "b.txt");
+    assert_eq!(text(&e), "B\n");
+}
+
+#[test]
+fn mcp_の保存は差分を見せて尋ね_y_のときだけ保存する() {
+    let t = Tmp::new("mcp-save");
+    let mut e = mcp_ed(&t);
+    e.resize(1, 60, 20);
+    mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "a.txt", "old_string": "two", "new_string": "2" })).unwrap();
+    // y: 保存する
+    let (rx, r) = mcp_try(&mut e, "save_buffer", serde_json::json!({ "file": "a.txt" }));
+    assert!(r.is_none(), "答えるまで待つ");
+    let m = e.views[&1].mini.as_ref().unwrap();
+    assert_eq!(m.prompt, "エージェントが a.txt の保存を求めている。保存する？ (y / n) ");
+    let s = screen_trim(&mut e);
+    assert!(s.iter().any(|l| l.contains("*diff a.txt*")), "差分をほかのウィンドウに出す: {s:?}");
+    assert!(s.iter().any(|l| l.starts_with("+2")), "変えた行が見える: {s:?}");
+    assert_eq!(e.cur(1).name, "a.txt", "選んでいるウィンドウは変えない");
+    typing(&mut e, 1, "y");
+    assert!(rx.try_recv().unwrap().is_ok());
+    assert_eq!(std::fs::read_to_string(t.path("a.txt")).unwrap(), "one\n2\nthree\n");
+    // 変更が無ければ尋ねない
+    assert!(mcp(&mut e, "save_buffer", serde_json::json!({ "file": "a.txt" })).unwrap_err().contains("変更は無い"));
+    // n と C-g は断る
+    mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "a.txt", "old_string": "one", "new_string": "1" })).unwrap();
+    let (rx, _) = mcp_try(&mut e, "save_buffer", serde_json::json!({ "file": "a.txt" }));
+    typing(&mut e, 1, "n");
+    assert!(rx.try_recv().unwrap().unwrap_err().contains("断った"));
+    let (rx, _) = mcp_try(&mut e, "save_buffer", serde_json::json!({ "file": "a.txt" }));
+    e.keyboard_quit(1);
+    assert!(rx.try_recv().unwrap().unwrap_err().contains("断った"));
+    assert_eq!(std::fs::read_to_string(t.path("a.txt")).unwrap(), "one\n2\nthree\n");
+    // ミニバッファを使っている間は、終わってから尋ねる
+    keys(&mut e, "C-x b");
+    let (rx, _) = mcp_try(&mut e, "save_buffer", serde_json::json!({ "file": "a.txt" }));
+    assert!(
+        e.views[&1].mini.as_ref().unwrap().prompt.contains("Switch")
+            || e.views[&1].mini.as_ref().unwrap().prompt.contains("バッファ")
+    );
+    e.keyboard_quit(1);
+    e.mcp_tick();
+    assert!(e.views[&1].mini.as_ref().unwrap().prompt.starts_with("エージェントが a.txt の保存"));
+    typing(&mut e, 1, "y");
+    assert!(rx.try_recv().unwrap().is_ok());
+    assert_eq!(std::fs::read_to_string(t.path("a.txt")).unwrap(), "1\n2\nthree\n");
+    // クライアントが無ければ承認を求められない
+    mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "a.txt", "old_string": "three", "new_string": "3" }))
+        .unwrap();
+    e.remove_view(1);
+    assert!(
+        mcp(&mut e, "save_buffer", serde_json::json!({ "file": "a.txt" })).unwrap_err().contains("クライアントが無い")
+    );
+}
+
 #[test]
 fn ミニバッファでファイルを開く() {
     let t = Tmp::new("find");

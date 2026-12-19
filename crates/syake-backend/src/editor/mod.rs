@@ -42,6 +42,7 @@ mod isearch;
 pub mod keymap;
 mod lsp;
 mod marks;
+mod mcp;
 mod minibuf;
 mod overlay;
 mod render;
@@ -202,6 +203,8 @@ pub struct View {
     isearch: Option<isearch::Isearch>,
     /// ウィンドウの分割（buf、points、goal、top などは選んでいるウィンドウのもの）
     wins: window::Windows,
+    /// 最後にキーを打った時（Editor の tick。MCP の「いま使っているクライアント」を決める）
+    last_input: u64,
     /// 尋ねながら置き換えている途中（M-%）
     replace: Option<replace::Replace>,
     /// エコー領域
@@ -303,6 +306,9 @@ pub struct Editor {
     /// シェルのコマンド（M-!、M-|、M-&。裏のスレッドで動かす）と、動いているものの出力の受け先
     pub shell: crate::shell::ShellJobs,
     shell_runs: HashMap<u64, shell::ShellRun>,
+    /// MCP の保存の承認を待っているもの（届いた順）
+    approvals: Vec<mcp::Approval>,
+    next_approval: u64,
     /// ターミナルアダプタの呼び出し（編集スレッドが用意する。テストでは偽物の端末を使う）
     pub(crate) term: crate::term::TermJobs,
     /// 送り先のペインの記憶（テストでは書き出さない）
@@ -353,6 +359,8 @@ impl Editor {
             osc52: Vec::new(),
             shell: Default::default(),
             shell_runs: HashMap::new(),
+            approvals: Vec::new(),
+            next_approval: 0,
             term: Default::default(),
             send_targets: Default::default(),
             git: Default::default(),
@@ -540,6 +548,7 @@ impl Editor {
             mini: None,
             isearch: None,
             wins: window::Windows::default(),
+            last_input: 0,
             replace: None,
             echo: String::new(),
             prev_buf: None,
@@ -741,6 +750,9 @@ impl Editor {
                 config::Check::Program => {
                     "プログラムを動かすので、プロジェクトの設定に書いたものは信頼したときだけ使う。".into()
                 }
+                config::Check::Guarded => {
+                    "守りに関わるので、プロジェクトの設定に書いたものは信頼したときだけ使う。".into()
+                }
                 config::Check::Any => String::new(),
             };
             let scope =
@@ -862,6 +874,7 @@ impl Editor {
 
     pub fn remove_view(&mut self, id: u32) {
         self.shell_view_removed(id);
+        self.mcp_view_removed(id);
         let Some(mut v) = self.views.remove(&id) else { return };
         self.drop_other_windows(&mut v);
         for (b, a) in v.points {
@@ -965,6 +978,8 @@ impl Editor {
             return;
         }
         self.ack(id, seq);
+        self.tick += 1;
+        self.views.get_mut(&id).expect("上で確かめた").last_input = self.tick;
         let ev = keymap::normalize(*ev);
         let v = self.views.get_mut(&id).expect("上で確かめた");
         if v.quoted {
@@ -1175,6 +1190,10 @@ impl Editor {
         // 定義や参照を選んでいれば、元の場所に戻す
         if let Some(minibuf::Mini { kind: minibuf::Kind::Read(minibuf::Read::Xref(p)), .. }) = &mini {
             self.xref_cancel(id, p);
+        }
+        // エージェントの保存の承認を尋ねていれば、断ったことにする
+        if let Some(minibuf::Mini { kind: minibuf::Kind::YesNo(minibuf::YesNo::McpSave(a)), .. }) = &mini {
+            self.mcp_answer(id, *a, false);
         }
         self.capf_close(id);
         self.snippet_end(id);

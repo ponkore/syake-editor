@@ -133,6 +133,13 @@ enum Ev {
     Lsp,
     /// シェルのコマンドの出力が届いたか、終わった
     Shell,
+    /// MCP の道具の呼び出し（`syake mcp` から。答えは tx に送る）
+    Mcp {
+        tx: UnboundedSender<S2C>,
+        req: u64,
+        tool: String,
+        args: String,
+    },
     /// 止める前に、未保存の変更を自動保存する
     Shutdown,
 }
@@ -241,6 +248,10 @@ where
                 let _ = tx.send(S2C::Bye);
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 request_shutdown(&shared, &etx);
+            }
+            // MCP（syake mcp）はクライアントとして名乗らずに呼ぶ
+            C2S::Mcp { req, tool, args } => {
+                let _ = etx.send(Ev::Mcp { tx: tx.clone(), req, tool, args });
             }
             C2S::Detach => break,
             m if connected => {
@@ -376,6 +387,20 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Git => ed.poll_git(),
                 Ev::Lsp => ed.poll_lsp(),
                 Ev::Shell => ed.poll_shell(),
+                Ev::Mcp { tx, req, tool, args } => {
+                    log!("MCP: {tool}");
+                    ed.mcp_call(
+                        &tool,
+                        &args,
+                        Box::new(move |r| {
+                            let (ok, text) = match r {
+                                Ok(t) => (true, t),
+                                Err(e) => (false, e),
+                            };
+                            let _ = tx.send(S2C::McpResult { req, ok, text });
+                        }),
+                    );
+                }
                 Ev::Shutdown => {
                     ed.lsp_shutdown_all();
                     ed.shell_shutdown();
@@ -422,6 +447,8 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 },
             }
         }
+        // MCP の保存の承認を、ミニバッファが空いたクライアントで尋ねる
+        ed.mcp_tick();
         // ファイラーの起動をクライアントに頼む
         for (id, r) in std::mem::take(&mut ed.filer_requests) {
             if let Some(tx) = txs.get(&id) {

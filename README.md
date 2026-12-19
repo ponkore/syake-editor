@@ -33,6 +33,8 @@ syake list           # 動いているバックエンドの一覧
 syake kill           # このプロジェクトのバックエンドを止める（kill-all で全部）
 ```
 
+- MCP: `claude mcp add syake -- syake mcp` で Claude Code に加えると、エージェントが、利用者がエディタで見ているファイル、カーソル、選択範囲、診断を読み、バッファを編集できる（保存は、エディタで差分を見せて y / n で尋ねる）。`.env` や鍵などは見せない（設定の `mcp.exclude`）
+
 - プロジェクトのルートは、開くファイル（無ければカレントディレクトリ）から親へたどって決める。`.syake-project` → `.git` → `.jj` / `.hg` / `.vscode` の順。どれも無ければ「プロジェクトなし」のバックエンドになる
 - バックエンドのログは `~/.local/state/syake/logs/`（Windows は `%LOCALAPPDATA%\syake\state\logs\`）
 - 自動保存は `~/.local/state/syake/autosave/`（Windows は `%LOCALAPPDATA%\syake\state\autosave\`）。元のファイルの隣には置かない

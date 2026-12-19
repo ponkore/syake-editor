@@ -44,12 +44,15 @@ pub enum Check {
     /// プログラムを動かす設定（実行ファイルの名前か、コマンドと引数の配列）。プロジェクトの設定に書いたものは、
     /// 信頼したときだけ使う（docs/concept-r4.md §5-10）
     Program,
+    /// 守りに関わる設定（MCP で見せないファイルなど）。プロジェクトの設定に書いたものは、`Program` と同じく
+    /// 信頼したときだけ使う（エージェントがプロジェクトの設定を書き換えて、守りを外せないように）
+    Guarded,
 }
 
 impl Check {
-    /// プログラムを動かす設定か（プロジェクトの設定では、信頼が要る）
+    /// プロジェクトの設定に書いたとき、信頼が要る設定か（プログラムを動かすもの、守りに関わるもの）
     pub fn runs_program(self) -> bool {
-        matches!(self, Check::Program)
+        matches!(self, Check::Program | Check::Guarded)
     }
 }
 
@@ -247,6 +250,9 @@ settings! {
         "M-! などで使うシェルと、コマンドの前に付ける引数（[\"pwsh\", \"-NoProfile\", \"-Command\"] など）。空なら、Unix は $SHELL -c（無ければ /bin/sh -c）、Windows は cmd.exe /d /s /c";
     shell_coding: String = String::new(), "shell.coding", Global, Check::Coding { allow_empty: true },
         "シェルのコマンドの入出力の文字コード。空なら、出力が UTF-8 として読めれば UTF-8、読めなければ OS の既定（Windows は OEM のコードページ。日本語なら CP932）で読み、入力は UTF-8 で渡す。入力の改行は Windows は CRLF、ほかは LF（-unix / -dos を付けるとそれに従う）";
+    mcp_exclude: Vec<String> = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ecdsa*", "id_ed25519*", ".git/**"].map(String::from).to_vec(),
+        "mcp.exclude", Global, Check::Guarded,
+        "MCP（syake mcp）でエージェントに見せないファイルのパターン（* は / をまたがず、** はまたぐ。/ を含まないパターンはファイルやフォルダの名前と比べる）";
     lsp_enabled: bool = true, "lsp.enabled", Global, Check::Any,
         "LSP を使う（言語ごとのサーバーのコマンドが PATH にあれば、その言語のファイルを開いたときに起動する）";
     lsp_rust: Vec<String> = vec!["rust-analyzer".into()], "lsp.rust.command", Global, Check::Program,

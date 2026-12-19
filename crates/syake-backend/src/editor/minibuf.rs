@@ -85,6 +85,8 @@ pub enum YesNo {
     Trust(PathBuf, String),
     /// `--wait` の編集を取りやめる（C-x C-c）
     AbortWait,
+    /// エージェント（MCP）が求めた保存を承認する（承認の番号）
+    McpSave(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,6 +500,7 @@ impl Editor {
             YesNo::Revert(..) => self.echo(id, "読み直すのをやめた"),
             YesNo::Trust(path, content) => self.trust_answer(id, path, content, yes),
             YesNo::AbortWait => self.abort_wait_answer(id, yes),
+            YesNo::McpSave(a) => self.mcp_answer(id, a, yes),
             YesNo::SaveSome(mut rest) => {
                 let b = rest.remove(0);
                 if yes && self.bufs.contains_key(&b) {

@@ -80,7 +80,7 @@ impl Editor {
     }
 
     /// 新しいファイルの形式（editorconfig、無ければ設定の files.new_file_coding）
-    fn new_file_format(&self, path: &Path) -> file::Format {
+    pub(super) fn new_file_format(&self, path: &Path) -> file::Format {
         let d = file::parse_coding(&self.global.new_file_coding).expect("読み込むときに確かめた");
         EditorConfig::for_path(path).new_file_format_or(d)
     }
@@ -185,7 +185,7 @@ impl Editor {
     }
 
     /// 読んだファイルのバッファを作る（言語、git、LSP をつなぐ。表示はしない）
-    fn file_buffer(&mut self, path: &Path, decoded: file::Decoded, disk_hash: Option<u64>) -> u32 {
+    pub(super) fn file_buffer(&mut self, path: &Path, decoded: file::Decoded, disk_hash: Option<u64>) -> u32 {
         let b = self.create_buffer(&file_name(path), Buffer::from_text(&decoded.text));
         let lossy = decoded.lossy;
         self.bufs.get_mut(&b).expect("作った").file =
