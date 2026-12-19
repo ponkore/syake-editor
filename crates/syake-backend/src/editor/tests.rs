@@ -1166,6 +1166,92 @@ fn ファイル名の候補とディレクトリの移動() {
 }
 
 // ---------------------------------------------------------------------------
+// 尋ねながら置き換える（M-%）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn m_パーセントで尋ねながら置き換え_1_回の_undo_で戻す() {
+    let mut e = ed("foo x foo x Foo x FOO\n");
+    keys(&mut e, "M-%");
+    typing(&mut e, 1, "foo\nbar\n");
+    assert_eq!(echo_line(&mut e), "foo を bar に置き換える？ (y / n / ! / . / q / ?)");
+    assert_eq!(lc(&e), (0, 3), "ポイントは一致の末尾");
+    typing(&mut e, 1, "y");
+    assert_eq!(text(&e), "bar x foo x Foo x FOO\n");
+    assert_eq!(lc(&e), (0, 9), "次の一致へ");
+    typing(&mut e, 1, "n");
+    // 残りをすべて。大文字と小文字は一致に合わせる
+    typing(&mut e, 1, "!");
+    assert_eq!(text(&e), "bar x foo x Bar x BAR\n");
+    assert!(e.views[&1].replace.is_none());
+    assert_eq!(echo(&e), "3 個置き換えた");
+    assert_eq!(e.mark(1), Some(0), "始めた位置にマーク");
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "foo x foo x Foo x FOO\n", "1 回の undo で全部戻る");
+    // 何も打たずに RET なら前回の組。. で置き換えて終える
+    keys(&mut e, "M-<");
+    keys(&mut e, "M-%");
+    assert!(echo_line(&mut e).contains("既定は foo → bar"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "\n.");
+    assert_eq!(text(&e), "bar x foo x Foo x FOO\n");
+    assert_eq!(echo(&e), "1 個置き換えた");
+}
+
+#[test]
+fn 置き換えはリージョンの中だけ_ほかのキーと_c_g_で終える() {
+    let mut e = ed("a a a\na a\n");
+    // 1 行目だけをリージョンにする
+    keys(&mut e, "C-SPC C-e M-%");
+    typing(&mut e, 1, "a\nb\n!");
+    assert_eq!(text(&e), "b b b\na a\n");
+    assert_eq!(echo(&e), "3 個置き換えた");
+    // 大文字を打てば区別する。置き換えた後の文字列はそのまま
+    let mut e = ed("A a A\n");
+    keys(&mut e, "M-%");
+    typing(&mut e, 1, "A\nx\n!");
+    assert_eq!(text(&e), "x a x\n");
+    // ほかのキーは置き換えを終え、そのキーを実行する
+    let mut e = ed("ab ab\n");
+    keys(&mut e, "M-%");
+    typing(&mut e, 1, "ab\ncd\n");
+    keys(&mut e, "C-e");
+    assert!(e.views[&1].replace.is_none());
+    assert_eq!(lc(&e), (0, 5));
+    // C-g でも終える（置き換えたものは残す）
+    keys(&mut e, "M-<");
+    keys(&mut e, "M-%");
+    typing(&mut e, 1, "\ny");
+    keys(&mut e, "C-g");
+    assert!(e.views[&1].replace.is_none());
+    assert_eq!(text(&e), "cd ab\n");
+    // 一致が無ければ、すぐに終える
+    keys(&mut e, "M-%");
+    typing(&mut e, 1, "zz\nyy\n");
+    assert!(e.views[&1].replace.is_none());
+    assert_eq!(echo(&e), "0 個置き換えた");
+}
+
+#[test]
+fn 検索の途中の_m_パーセントは検索の文字列を置き換える() {
+    let mut e = ed("foo bar foo\n");
+    keys(&mut e, "C-s");
+    typing(&mut e, 1, "foo");
+    keys(&mut e, "M-%");
+    assert!(echo_line(&mut e).contains("foo を置き換える文字列"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "baz\n!");
+    assert_eq!(text(&e), "baz bar baz\n", "いまの一致の先頭から置き換える");
+}
+
+#[test]
+fn 読み取り専用のバッファは置き換えない() {
+    let mut e = ed("foo\n");
+    let b = e.views[&1].buf;
+    e.bufs.get_mut(&b).unwrap().read_only = true;
+    keys(&mut e, "M-%");
+    assert!(echo(&e).contains("読み取り専用"), "{}", echo(&e));
+}
+
+// ---------------------------------------------------------------------------
 // インクリメンタルサーチ（手順 8）
 // ---------------------------------------------------------------------------
 

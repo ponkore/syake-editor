@@ -37,6 +37,10 @@ pub enum Read {
     SendPane(Box<super::send::PanePick>),
     /// 定義や参照の場所
     Xref(Box<super::xref::XrefPick>),
+    /// 置き換える文字列（M-%）
+    ReplaceFrom,
+    /// 置き換えた後の文字列（置き換える文字列）
+    ReplaceTo(String),
 }
 
 impl Read {
@@ -50,6 +54,8 @@ impl Read {
             Read::SendTarget => "send-target",
             Read::SendPane(_) => "pane",
             Read::Xref(_) => "xref",
+            Read::ReplaceFrom => "replace-from",
+            Read::ReplaceTo(_) => "replace-to",
         }
     }
 }
@@ -190,7 +196,7 @@ impl Editor {
             Read::SendPane(p) => Comp::new(Source::Choices, Self::send_pane_cands(p), true, hist),
             // 場所は並べた順（いまのファイルが先）のまま見せる
             Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
-            Read::GotoLine => return None,
+            Read::GotoLine | Read::ReplaceFrom | Read::ReplaceTo(_) => return None,
         };
         let mut comp = comp;
         comp.max_rows = self.views[&id].settings.completion_rows;
@@ -458,6 +464,8 @@ impl Editor {
             Read::SendTarget => self.send_target_chosen(id, &text),
             Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
             Read::Xref(p) => self.xref_chosen(id, *p, &text),
+            Read::ReplaceFrom => self.replace_from_read(id, text),
+            Read::ReplaceTo(from) => self.replace_start(id, from, text),
             Read::Coding(b) => match file::parse_coding(&text) {
                 Some(c) => self.revert(id, b, Some(c), false),
                 None => self.echo(id, format!("{text} という文字コードは無い")),

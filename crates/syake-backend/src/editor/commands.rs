@@ -56,6 +56,7 @@ fn modifies(c: Cmd) -> bool {
             | Undo
             | UndoRedo
             | CompletionAccept
+            | QueryReplace
     )
 }
 
@@ -67,7 +68,7 @@ impl Editor {
     }
 
     /// 表示しているバッファを編集する
-    fn edit(&mut self, id: u32, range: Range<usize>, text: &str) {
+    pub(super) fn edit(&mut self, id: u32, range: Range<usize>, text: &str) {
         self.cur_mut(id).buf.edit(range, text);
     }
 
@@ -607,6 +608,7 @@ impl Editor {
 
             // --- 検索 ---
             IsearchForward | IsearchBackward => self.isearch_start(id, cmd == IsearchForward),
+            QueryReplace => self.query_replace(id),
 
             // --- その他 ---
             ExecuteExtendedCommand => self.read(id, "M-x ", "", None, Read::Command),

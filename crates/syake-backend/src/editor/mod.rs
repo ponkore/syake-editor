@@ -11,6 +11,7 @@
 //! - [`minibuf`] … ミニバッファ（文字列の入力、y / n）
 //! - [`complete`] … ミニバッファの completion（vertico ＋ orderless 相当）
 //! - [`isearch`] … インクリメンタルサーチ
+//! - [`replace`] … 尋ねながら置き換える（M-%）
 //! - [`search`] … 文字列の検索
 //! - [`files`] … ファイルを開く・保存する、外部変更（§5-14）
 //! - [`diff`] … 差分の画面（「前回見た時点から」の差分、未保存の変更。§5-3 の 2）
@@ -44,6 +45,7 @@ mod marks;
 mod minibuf;
 mod overlay;
 mod render;
+mod replace;
 mod search;
 mod send;
 mod server;
@@ -196,6 +198,8 @@ pub struct View {
     mini: Option<Mini>,
     /// インクリメンタルサーチ
     isearch: Option<isearch::Isearch>,
+    /// 尋ねながら置き換えている途中（M-%）
+    replace: Option<replace::Replace>,
     /// エコー領域
     pub echo: String,
     /// 直前に表示していたバッファ（C-x b の既定値）
@@ -268,6 +272,8 @@ pub struct Editor {
     tick: u64,
     /// インクリメンタルサーチの文字列の履歴（全体で 1 つ）
     search_ring: Vec<String>,
+    /// 前回の置き換えの組（M-% で何も打たずに RET したときに使う）
+    replace_last: Option<(String, String)>,
     /// 設定のファイル（ユーザー、プロジェクトの順。テストでは空）
     config_paths: Vec<PathBuf>,
     config: Config,
@@ -321,6 +327,7 @@ impl Editor {
             autosave: None,
             tick: 0,
             search_ring: Vec::new(),
+            replace_last: None,
             config_paths: Vec::new(),
             config: Config::default(),
             config_seen: Vec::new(),
@@ -429,6 +436,7 @@ impl Editor {
         v.goal = None;
         v.top = Top::default();
         v.isearch = None;
+        v.replace = None;
         self.typing = None;
         self.tick += 1;
         e.shown_at = self.tick;
@@ -510,6 +518,7 @@ impl Editor {
             recenter_cycle: 0,
             mini: None,
             isearch: None,
+            replace: None,
             echo: String::new(),
             prev_buf: None,
             settings,
@@ -971,6 +980,10 @@ impl Editor {
             return;
         }
         let v = self.views.get_mut(&id).expect("上で確かめた");
+        if v.replace.is_some() && self.replace_key(id, ev) {
+            return;
+        }
+        let v = self.views.get_mut(&id).expect("上で確かめた");
         if v.isearch.is_some() && self.isearch_key(id, ev) {
             return;
         }
@@ -1107,6 +1120,11 @@ impl Editor {
 
     /// C-g: 打ちかけのキー、数引数、ミニバッファ、リージョンをやめる
     pub fn keyboard_quit(&mut self, id: u32) {
+        // 置き換えの途中なら終える（置き換えたものは残す）
+        if self.views.get(&id).is_some_and(|v| v.replace.is_some()) {
+            self.replace_finish(id);
+            return;
+        }
         let Some(v) = self.views.get_mut(&id) else { return };
         // 補完の小窓を出していれば、閉じるだけ（クライアントは C-g を優先の経路で送る）
         if v.popup.is_some() && v.keys.is_empty() && v.mini.is_none() {

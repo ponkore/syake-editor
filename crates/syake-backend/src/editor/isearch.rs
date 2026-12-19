@@ -8,6 +8,7 @@
 //! - RET: 検索を終える（始めた位置にマークを置く）。ほかのキーも検索を終え、そのキーのコマンドを実行する
 //! - C-w: ポイントの後ろの単語（単語の文字でなければ 1 文字）を加える。C-y / M-y: kill ring の先頭を加える。
 //!   C-j: 改行を加える。M-c: 大文字と小文字を区別するかを切り替える（既定は、大文字を打てば区別する）
+//! - M-%: 検索の文字列を置き換える（[`super::replace`]）
 //! - 見えている範囲の一致すべてに色を付ける（lazy highlight）
 //! - ほかのクライアントや外部の変更でバッファが変わったら、覚えている位置を編集ログで動かす
 
@@ -171,6 +172,21 @@ impl Editor {
             | KeyEv { key: Key::Char('y'), ctrl: false, alt: true } => {
                 if let Some(s) = self.kill_ring.first().cloned() {
                     self.isearch_add(id, &s);
+                }
+            }
+            // M-%: 検索の文字列を置き換える（emacs の isearch-query-replace）
+            KeyEv { key: Key::Char('%'), ctrl: false, alt: true } => {
+                let c = self.views[&id].isearch.as_ref().expect("ある").cur().clone();
+                let pat = c.pat;
+                self.isearch_exit(id);
+                // いまの一致の先頭から置き換える（emacs と同じ）
+                if let Some(r) = c.found.filter(|_| !c.failing) {
+                    self.set_point(id, r.start);
+                }
+                if pat.is_empty() {
+                    self.query_replace(id);
+                } else {
+                    self.replace_from_read(id, pat);
                 }
             }
             KeyEv { key: Key::Char('c'), ctrl: false, alt: true } => {

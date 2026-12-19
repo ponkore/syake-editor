@@ -562,6 +562,7 @@ impl Editor {
     pub fn render(&mut self, id: u32) -> Option<(Vec<Row>, (u16, u16))> {
         self.views.get(&id)?;
         self.isearch_sync(id);
+        self.replace_sync(id);
         // completion の候補の行（選んでいる候補が見えるように、表示の先頭も直す）
         let v = self.views.get_mut(&id).expect("ある");
         let avail = super::complete::available_rows(v.term.rows as usize);
@@ -625,7 +626,11 @@ impl Editor {
             let m = b.anchor(Buffer::MARKS, e.mark);
             m.min(p)..m.max(p)
         });
-        let (found, lazy) = v.isearch.as_ref().map(|is| is.highlight()).unwrap_or_default();
+        let (found, lazy) = match (&v.replace, &v.isearch) {
+            (Some(r), _) => r.highlight(),
+            (None, Some(is)) => is.highlight(),
+            (None, None) => Default::default(),
+        };
         // スニペットのいまの欄
         let field = self.snippet_field(id).filter(|r| !r.is_empty());
         let mut out: Vec<Row> = Vec::with_capacity(v.term.rows as usize);
@@ -840,6 +845,10 @@ impl Editor {
                 if let Some(c) = &m.comp {
                     out.extend(candidate_rows(c, cand_rows, tcols, mt));
                 }
+            }
+            None if v.replace.is_some() && v.echo.is_empty() => {
+                let q = v.replace.as_ref().expect("上で確かめた").prompt();
+                out.push(fit_spans(&[(q.as_str(), style::PROMPT)], tcols, mt).0);
             }
             None => match &v.isearch {
                 Some(is) => {

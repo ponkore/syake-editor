@@ -60,6 +60,7 @@ commands! {
     // 検索
     IsearchForward = "isearch-forward", "インクリメンタルサーチ（前へ）";
     IsearchBackward = "isearch-backward", "インクリメンタルサーチ（後ろへ）";
+    QueryReplace = "query-replace", "尋ねながら置き換える（リージョンがあればその中、無ければポイントから末尾まで）";
     // 編集
     SelfInsert = "self-insert-command", "打った文字を入れる";
     Newline = "newline", "改行を入れる";
@@ -200,6 +201,7 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("M-TAB", Cmd::CompletionAtPoint),
     ("C-M-i", Cmd::CompletionAtPoint),
     ("C-s", Cmd::IsearchForward),
+    ("M-%", Cmd::QueryReplace),
     ("C-r", Cmd::IsearchBackward),
     ("RET", Cmd::Newline),
     ("C-m", Cmd::Newline),
