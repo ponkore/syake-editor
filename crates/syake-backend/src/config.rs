@@ -215,7 +215,7 @@ settings! {
     autosave_edits: u64 = crate::autosave::EDITS, "autosave.edits", Global, Check::Range(1, 1_000_000),
         "編集を続けていても、この回数ごとに自動保存する";
     syntax: bool = true, "syntax.enabled", Global, Check::Any,
-        "tree-sitter で構文に色を付ける（文法のある言語だけ。いまは Rust、TOML、JSON、Python）";
+        "tree-sitter で構文に色を付ける（文法のある言語だけ。いまは Rust、TOML、JSON、Python、JavaScript、TypeScript）";
     gutter_git: bool = true, "gutter.git", View, Check::Any,
         "行の左に、git の HEAD からの変更の印（+ 加えた、~ 変えた、- 消した）の列を出す（git のリポジトリのファイルだけ）";
     gutter_line_numbers: bool = false, "gutter.line_numbers", View, Check::Any,
@@ -232,6 +232,9 @@ settings! {
         "TOML の LSP サーバーのコマンドと引数。空の配列なら使わない";
     lsp_json: Vec<String> = vec!["vscode-json-language-server".into(), "--stdio".into()], "lsp.json.command", Global,
         Check::Program, "JSON の LSP サーバーのコマンドと引数。空の配列なら使わない";
+    lsp_typescript: Vec<String> = vec!["tsc".into(), "--lsp".into(), "--stdio".into()], "lsp.typescript.command",
+        Global, Check::Program,
+        "JavaScript と TypeScript（JSX、TSX も）の LSP サーバーのコマンドと引数。既定は TypeScript 7 の tsc。TypeScript 6 までなら [\"typescript-language-server\", \"--stdio\"]。同じルートなら 1 つのサーバーで扱う。空の配列なら使わない";
 }
 
 pub fn spec(key: &str) -> Option<&'static Spec> {

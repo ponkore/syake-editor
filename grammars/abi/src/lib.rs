@@ -27,6 +27,12 @@ pub type LanguageFn = unsafe extern "C" fn() -> *const ();
 /// `syake_grammar_highlights` の型（長さを `len` に書き、文字列の先頭を返す）
 pub type HighlightsFn = unsafe extern "C" fn(len: *mut usize) -> *const u8;
 
+/// いくつかのハイライトの問い合わせを、この順につなげる（1 度だけ作る）。TypeScript のように、ほかの言語の
+/// 問い合わせに重ねて使う文法のため。同じ範囲に色がいくつも付けば、先に書いた方が勝つ
+pub fn join(cell: &'static std::sync::OnceLock<String>, parts: &[&str]) -> &'static str {
+    cell.get_or_init(|| parts.join("\n")).as_str()
+}
+
 /// 文法のライブラリの関数を書き出す。`$lang` は tree-sitter-language の `LanguageFn`、`$highlights` は
 /// ハイライトの問い合わせ（`&'static str`）
 #[macro_export]

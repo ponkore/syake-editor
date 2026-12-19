@@ -63,6 +63,9 @@ tree-sitter-rust = "0.24"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-json = "0.24"
 tree-sitter-python = "0.25"
+tree-sitter-javascript = "0.25"
+# TypeScript と TSX（JavaScript の問い合わせに重ねて使う）
+tree-sitter-typescript = "0.23"
 # OS
 libc = "0.2"
 windows = "0.62"

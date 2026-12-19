@@ -264,7 +264,7 @@
 | VT エンジン | **libghostty-vt 1.0.0**。FFI とラッパは **EmbTerm の `crates/vt`（et-vt）を取り込む**。各 OS 向けのビルドは §8 の C1 | Ghostty 本体は MIT。静的ライブラリに入っている部品もすべて §7-4 の範囲（2026-12-14 確認。一覧は §7-4）。et-vt は自作（MIT OR Apache-2.0。作者が同じなので MIT として取り込める） |
 | PTY | **EmbTerm の `crates/pty`（et-pty）を取り込む**。Windows は ConPTY（再配布版の `conpty.dll` を優先し、無ければ OS 同梱）＋ Job Object、Unix は `openpty` ＋ プロセスグループ。portable-pty は使わない（ConPTY のフラグや `OpenConsole.exe` の差し替えに手が届きにくいため。EmbTerm ADR 0003） | et-pty は自作（同上）。依存は windows クレートと libc（どちらも MIT OR Apache-2.0。2026-12-14 確認）。再配布版の ConPTY は MIT（同） |
 | ターミナルアダプタ | ライブラリは使わず、各端末の CLI（`wezterm cli`、`tmux`、`rex`）を外部コマンドとして呼ぶ（使用中。`crates/syake-term`）。CLI の出す JSON は serde_json で読む | 外部コマンドを呼ぶだけなので、ライセンスの影響を受けない。serde_json は MIT OR Apache-2.0（2026-12-17。cargo-deny で確認） |
-| 構文解析 | tree-sitter 0.27（使用中。文法は libloading 0.9 で動的にロード）。キー入力のたびには差分の再解析と画面の範囲の問い合わせだけを行う（§7-1）。同梱する文法: tree-sitter-rust 0.24、tree-sitter-toml-ng 0.7、tree-sitter-json 0.24、tree-sitter-python 0.25 | 本体と tree-sitter-language は MIT（2026-12-14 確認）、libloading は ISC。同梱する 4 つの文法は、どれも MIT（2026-12-16 確認。ハイライトの問い合わせも文法のクレートに含まれるもの） |
+| 構文解析 | tree-sitter 0.27（使用中。文法は libloading 0.9 で動的にロード）。キー入力のたびには差分の再解析と画面の範囲の問い合わせだけを行う（§7-1）。同梱する文法: tree-sitter-rust 0.24、tree-sitter-toml-ng 0.7、tree-sitter-json 0.24、tree-sitter-python 0.25、tree-sitter-javascript 0.25、tree-sitter-typescript 0.23 | 本体と tree-sitter-language は MIT（2026-12-14 確認）、libloading は ISC。同梱する 6 つの文法は、どれも MIT（2026-12-16、JavaScript と TypeScript は 2026-12-19 確認。ハイライトの問い合わせも文法のクレートに含まれるもの） |
 | LSP | lsp-types など | lsp-types は MIT（2026-12-14 確認）。Phase 2 の手順 7-1 では使わず、serde_json で必要な所だけを読み書きした（使う部分が少なく、位置の変換などは自分で持つので） |
 | git | **gix 0.91**（使用中。HEAD の内容、ファイルの履歴、blame。feature は `sha1` と `blame` だけ）。git のコマンドは呼ばない（Phase 2 の手順 4 で決めた。§5-7） | gix は MIT OR Apache-2.0（2026-12-14 確認）。推移的な依存を含めて cargo-deny を通した（2026-12-17）。バックエンドの依存は 78 から 216 クレートに増え、実行ファイルは 4.8 から 7.8 MB になった（macOS、リリースビルド） |
 | ファイル監視 | notify 9.0.0（使用中） | CC0-1.0（2026-12-14 確認）。notify 9 は xxhash-rust（BSL-1.0）を使う。BSL-1.0 は許可リストに加えた（§7-4、§8 の A7） |
@@ -725,7 +725,7 @@
   - 文法のライブラリ: `grammars/` の下に、1 つの言語を 1 つのクレート（cdylib）にする。syake との取り決めは `grammars/abi`（`syake-grammar`）にまとめた。ライブラリは 3 つの関数（取り決めの版、tree-sitter の言語、ハイライトの問い合わせ）を書き出す。問い合わせもライブラリに入れるので、文法と問い合わせの版がずれない
   - 置き場所: `cargo build`（ワークスペースのルートで）で、実行ファイルと同じフォルダにできる。バックエンドはそこから読み込む。`cargo build -p syake` と `cargo test` では作られない。配布するときも、実行ファイルの隣に置く予定。利用者が文法を加える置き場所（§4-8 のキャッシュや設定のフォルダ）はまだ作っていない
   - 読み込んだライブラリは閉じない（言語の表を構文木が使い続けるため）。言語ごとに 1 度だけ読み込み、問い合わせのコンパイルも 1 度だけ行う
-  - 同梱する言語: Rust、TOML、JSON、Python（ハイライトの問い合わせは、文法のクレートに含まれるもの）。言語はファイル名（拡張子と `Cargo.lock`）で決め、モードラインに `(Rust)` のように出す。major mode の定義（§5-9）はまだ
+  - 同梱する言語: Rust、TOML、JSON、Python（ハイライトの問い合わせは、文法のクレートに含まれるもの）。2026-12-19 に JavaScript（.js .mjs .cjs）、JSX（.jsx）、TypeScript（.ts .mts .cts）、TSX（.tsx）を加えた（利用者が決めた）。文法は JavaScript（JSX を含む）、TypeScript、TSX の 3 つで、JSX は JavaScript の文法を使う。TypeScript と TSX の問い合わせは、TypeScript の分を JavaScript（と JSX）の分に重ねる（TypeScript の分を先に書いて勝たせる）。JSX のタグの名前（`@tag`）は型の色にした。言語はファイル名（拡張子と `Cargo.lock`）で決め、モードラインに `(Rust)` のように出す。major mode の定義（§5-9）はまだ
   - 解析: ファイルを開いたら、文法の読み込みと全体の解析を裏のスレッドで行う。その間の編集は、行と桁つきの編集（`syake-buffer` の `PointEdit`）としてバッファに溜め、解析が済んだら構文木に当ててから差分の再解析をする。済んだら編集スレッドを起こして描き直す。描画の前には、溜まった編集で差分の再解析をし、画面に見えている行の範囲だけを問い合わせる（手順 11 で、再解析は描画を送った後に回した。下の「Phase 1 の終わりの計測」）
   - 色: ハイライトの名前（`@keyword.function` など）を、7 つの色の番号（プロトコルの `face`。コメント、文字列、キーワード、関数、型、定数、属性）にまとめる。同じノードにいくつも名前が付いたら、問い合わせの中で先に書いた方を採る（色を付けない名前は数えない）。入れ子になったら内側の色が勝つ。クライアントは端末の通常の 8 色で描き、スタイル（リージョン、検索の一致など）の色で上書きする。リージョンは背景だけを変えるので、構文の色が残る。プロトコルの版は 5 にした
   - 文法を読み込めなければ、言語ごとに 1 度だけ、エコー領域と `*Messages*` に理由を出し、色を付けずに続ける
@@ -1004,13 +1004,13 @@ Steel は Phase 3 だが、§4-3 の「編集スレッド ＝ Steel のワーカ
    3. **定義へ移動、hover、参照**。**済み**（2026-12-17）。細部は下の「定義、参照、説明（7-3 で作った内容）」
 
    LSP（7-1 で作った内容）。サーバーの起動の仕方は利用者が決めた（【決定】）。細部は【案】
-   - **【決定】** 言語ごとに既定のサーバーを持ち（Rust は `rust-analyzer`、Python は `ruff server`、TOML は `taplo lsp stdio`、JSON は `vscode-json-language-server --stdio`）、PATH にあれば、その言語のファイルを開いたときに起動する（helix と同じ）。設定の `lsp.<言語>.command`（文字列の配列。空なら使わない）と `lsp.enabled` で変える。見つからなければ *Messages* に 1 度だけ知らせる
+   - **【決定】** 言語ごとに既定のサーバーを持ち（Rust は `rust-analyzer`、Python は `ruff server`、TOML は `taplo lsp stdio`、JSON は `vscode-json-language-server --stdio`、JavaScript と TypeScript は `tsc --lsp --stdio`。最後のものは 2026-12-19 に加えた）、PATH にあれば、その言語のファイルを開いたときに起動する（helix と同じ）。設定の `lsp.<言語>.command`（文字列の配列。空なら使わない）と `lsp.enabled` で変える。見つからなければ *Messages* に 1 度だけ知らせる
    - サーバーは（プロジェクトのルート, 言語）ごとに 1 つ。プロジェクトの外のファイルには付けない（§4-2）。プロジェクトが無ければ、ファイルのフォルダをルートにする
    - サーバーとのやりとりは、サーバーごとに読む・書く・標準エラーのスレッドを立てる（git と同じく、編集スレッドは止めない）。メッセージは serde_json で必要な所だけを読み書きし、lsp-types は使わない。サーバーの標準エラーはバックエンドのログに書き、止まったときは最後の行をエコー領域に出す（`M-x lsp-restart` で起動し直す）。サーバーからの要求（workspace/configuration など）には空の答えを返す
    - 同期: 前回送ったスナップショットといまの内容の、同じ先頭と末尾を除いた 1 つの置き換えを送る（サーバーが差分を受け付けなければ全体）。描画を送ってから送る。位置は UTF-8 で数えることを申し出て、サーバーが UTF-16 を選べば変換する
    - 診断: 届いた診断を、その版のスナップショット（最近の 32 版を覚えておく）で位置にし、編集ログでいまの版に合わせて Anchor に載せる（git の差分マーカーと同じ）。ガターに 1 桁の列（E / W / I / H。行の中でいちばん重いもの）を足し、範囲に下線を引く（色はエラー赤、警告黄、情報水色。ヒントは引かない）。ポイントの行に診断があれば、コマンドの後でエコー領域に出す。モードラインにサーバーの名前と、エラーと警告の数、起動中や進み具合（`$/progress`）を出す。プロトコルに face と style を加え、版を 11 にした
    - 計測（1 万行の Rust ファイル。rust-analyzer の代わりに ruff server をつないで同期だけを動かした）: キー入力の中央値は、LSP なしで 1.90 ms、つないで 2.26 ms（ゆらぎの中）
-   - まだ: 診断の一覧（flymake-show-buffer-diagnostics）、pull 型の診断（textDocument/diagnostic）、サーバーごとの初期化の設定（initializationOptions）、ファイルの監視の通知（workspace/didChangeWatchedFiles）
+   - まだ: 診断の一覧（flymake-show-buffer-diagnostics）、~~pull 型の診断（textDocument/diagnostic）~~（2026-12-19 に作った。下の「JavaScript と TypeScript」）、サーバーごとの初期化の設定（initializationOptions）、ファイルの監視の通知（workspace/didChangeWatchedFiles）
 
    補完（7-2 で作った内容）。出し方、きっかけ、スニペットの扱いは利用者が決めた（【決定】）。細部は【案】
    - **【決定】** 候補は**ポイントの下に小窓**で出す（corfu や VS Code と同じ。下に余地が無ければ上）。プロトコルは変えずに、バックエンドが画面の行に重ねて描く（幅の広い文字が小窓の境目にかかれば空白にする）。候補の文字を、打っている単語の始まりにそろえる。ラベル（引数などの labelDetails.detail は薄く）、右に説明（labelDetails.description か detail）と種類（`fn`、`meth`、`st` など）。候補が多ければ右端にスクロールの印。行の数は `completion.max_rows`（既定 10）まで
@@ -1029,6 +1029,14 @@ Steel は Phase 3 だが、§4-3 の「編集スレッド ＝ Steel のワーカ
    - 頼んだ後にバッファを替えたり、ポイントを動かしたりしていれば、返事は捨てる（説明は版とポイントも比べる）
    - 計測（1 万行の Rust ファイル。rust-analyzer を自動で起動した状態と、LSP なし。自動の説明は動かしたまま）: キー入力の中央値は、LSP なしで 1.89 ms、rust-analyzer を動かして 0.41 ms（7-2 と同じ傾向）
    - まだ: 型の定義へ（textDocument/typeDefinition）、実装へ（textDocument/implementation）、引数のヒント（textDocument/signatureHelp）、記号の名前を変える（textDocument/rename）、参照の一覧を残すバッファ（*xref*）
+
+   JavaScript と TypeScript（2026-12-19 に加えた）。対象と既定のサーバーは利用者が決めた（【決定】）。細部は【案】
+   - **【決定】** 対象は JavaScript、JSX、TypeScript、TSX のすべて（色付けと LSP）
+   - **【決定】** 既定のサーバーは TypeScript 7 の `tsc --lsp --stdio`（設定の `lsp.typescript.command`）。TypeScript 7 には tsserver が無いので、tsserver を包む typescript-language-server は動かない。TypeScript 6 までの環境（2026-12-19 の Windows の PC は 5.9）では `["typescript-language-server", "--stdio"]` に変える（機械ごとなら OS のプロファイルに書く）。どちらも mac で、診断、説明、定義へ移動、補完、JSX が動くことを確かめた
+   - サーバーの単位: 言語に「サーバーの単位」（`Lang::server`）と、文書の `languageId`（`javascript`、`javascriptreact`、`typescript`、`typescriptreact`）を分けて持たせた。4 つの言語は同じルートなら 1 つのサーバーを共有する（tsserver は重いので、言語ごとに立てない）。文法の名前（`Lang::grammar`）も分けた
+   - **pull 型の診断**: TypeScript 7 のサーバーは、診断を送ってこず（publishDiagnostics を使わない）、問い合わせ（textDocument/diagnostic）にだけ答える。サーバーが diagnosticProvider を持っていれば、文書を開いたときと、変更を送った後に問い合わせる。問い合わせ中の変更は、返事が届いてから 1 回にまとめて問い合わせ直す。保存したときは、ファイルをまたぐ依存（interFileDependencies）があれば、ほかの開いている文書も問い合わせ直す。workspace/diagnostic/refresh を受けたら、そのサーバーの文書をすべて問い合わせ直す。返事の版は、問い合わせたときの版として、送られる診断と同じく編集ログでいまの位置に合わせる
+   - 両方を使うサーバー（rust-analyzer は、pull に対応していると申し出ると、自前の診断を pull で、cargo check の結果を push で返す）のために、診断は出どころ（push と pull）ごとに分けて持ち、見せるときに合わせる。rust-analyzer で、エラーが出て、直して保存すると消え、cargo check の警告が出ることを確かめた
+   - まだ: previousResultId（変わっていなければ unchanged で返してもらう）、ワークスペース全体の診断（workspace/diagnostic）、プロジェクトの node_modules の中の tsc を優先すること
 
 Phase 2 の完了条件（案）: 「**エージェントが変えたところを差分で確かめ、直した範囲を `@path#L…` でエージェントに送り返す**」が日常的にできること。あわせて、LSP の診断と git の差分マーカーを載せた状態で、§7-1 の目標を macOS と Windows で満たすこと。
 
@@ -1200,3 +1208,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 25） | 2026-12-18 | C-[ を ESC と同じにした。ファイル名のミニバッファで、C-l を DEL と同じにし、`~` を打った時点と、Windows で `/` の後に `C:/` を打った時点で、その前を捨てるようにした。§5-2 を更新 |
 | r4（追記 26） | 2026-12-19 | Phase 2 を締めるまでの作業（完了条件、日常の使用、締める手続き）と、Phase 3 に入る前に要ることを整理した（§10-4）。§10 を更新 |
 | r4（追記 27） | 2026-12-19 | C-u C-c C-a で、リージョンの中身をエージェントに貼り付けるようにした（send-region-to-agent。C-c C-a は参照のまま）。§5-2、§5-3 を更新 |
+| r4（追記 28） | 2026-12-19 | JavaScript、JSX、TypeScript、TSX に対応した（tree-sitter の文法 3 つと LSP）。対象と既定のサーバー（TypeScript 7 の `tsc --lsp --stdio`）を決めた。pull 型の診断（textDocument/diagnostic）を作り、診断を出どころごとに持つようにした。§4-7、§7-1、§10-3 を更新 |

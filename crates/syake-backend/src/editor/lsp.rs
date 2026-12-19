@@ -7,6 +7,10 @@
 //!   数えることを先に申し出て、サーバーが UTF-16 を選べば変換する
 //! - 診断: 届いた診断を、送った版のスナップショットで位置にし、編集ログでいまの版に合わせて Anchor に載せる。
 //!   ガターの列（E / W / I）、下線、ポイントの行のエコー、`M-g n` / `M-g p` で見せる
+//! - 診断は、サーバーが送ってくるもの（push。textDocument/publishDiagnostics）と、こちらから問い合わせるもの
+//!   （pull。textDocument/diagnostic。TypeScript 7 の `tsc --lsp` はこれだけ）の両方を受ける。両方を返すサーバー
+//!   （rust-analyzer は cargo check の結果を push で、ほかを pull で返す）のために、出どころごとに分けて持ち、
+//!   見せるときに合わせる。pull は、開いたときと送った後に問い合わせる（返事を待つ間の変更は、まとめて 1 回）
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -110,18 +114,38 @@ impl Server {
 pub(super) struct LspDoc {
     pub key: ServerKey,
     pub(super) uri: String,
+    /// 文書の言語（languageId。1 つのサーバーが JavaScript と TypeScript を扱うので、サーバーの鍵とは別）
+    language_id: &'static str,
     version: i32,
     /// サーバーに送った内容（まだ開いていなければ None）
     pub(super) sent: Option<Snapshot>,
     /// 送った版（診断の位置を合わせるのに使う）
     history: VecDeque<(i32, Snapshot)>,
-    diags: Vec<Diag>,
+    /// 診断（出どころごと。[`PUSH`] と [`PULL`]）
+    diags: [DiagSet; 2],
+    /// 問い合わせ中の pull の診断（頼んだ番号と、そのときの版）
+    pull: Option<(i64, i32)>,
+    /// 問い合わせ中に変わったので、返事が届いたらもう一度問い合わせる
+    pull_again: bool,
+}
+
+/// 診断の出どころ: サーバーが送ってきたもの
+const PUSH: usize = 0;
+/// 診断の出どころ: 問い合わせて返ってきたもの
+const PULL: usize = 1;
+
+/// 出どころ 1 つ分の診断（位置は Anchor の集まりに載せる）
+#[derive(Default)]
+struct DiagSet {
     set: Option<AnchorSetId>,
+    diags: Vec<Diag>,
 }
 
 impl LspDoc {
-    fn new(key: ServerKey, uri: String) -> Self {
-        Self { key, uri, version: 0, sent: None, history: VecDeque::new(), diags: Vec::new(), set: None }
+    fn new(key: ServerKey, uri: String, language_id: &'static str) -> Self {
+        let history = VecDeque::new();
+        let diags = Default::default();
+        Self { key, uri, language_id, version: 0, sent: None, history, diags, pull: None, pull_again: false }
     }
 }
 
@@ -199,6 +223,7 @@ fn initialize_params(root: &Path) -> Value {
             "textDocument": {
                 "synchronization": { "didSave": true, "dynamicRegistration": false },
                 "publishDiagnostics": { "versionSupport": true, "relatedInformation": false },
+                "diagnostic": { "dynamicRegistration": false, "relatedDocumentSupport": false },
                 "hover": { "contentFormat": ["markdown", "plaintext"] },
                 "definition": { "linkSupport": true },
                 "references": {},
@@ -217,7 +242,7 @@ fn initialize_params(root: &Path) -> Value {
                 }
             },
             "window": { "workDoneProgress": true, "showMessage": {} },
-            "workspace": { "workspaceFolders": true, "configuration": true }
+            "workspace": { "workspaceFolders": true, "configuration": true, "diagnostics": { "refreshSupport": true } }
         }
     })
 }
@@ -227,14 +252,15 @@ impl Editor {
     // 起動と、バッファをつなぐ
     // -----------------------------------------------------------------------
 
-    /// 言語のサーバーのコマンド（設定。空なら使わない）
-    fn lsp_command(&self, lang: &str) -> Vec<String> {
+    /// 言語のサーバーのコマンド（設定。空なら使わない）。`server` は言語の [`crate::syntax::Lang::server`]
+    fn lsp_command(&self, server: &str) -> Vec<String> {
         let g = &self.global;
-        match lang {
+        match server {
             "rust" => g.lsp_rust.clone(),
             "python" => g.lsp_python.clone(),
             "toml" => g.lsp_toml.clone(),
             "json" => g.lsp_json.clone(),
+            "typescript" => g.lsp_typescript.clone(),
             _ => Vec::new(),
         }
     }
@@ -264,17 +290,18 @@ impl Editor {
         }
         let Some(e) = self.bufs.get(&b) else { return };
         let (Some(f), Some(lang)) = (&e.file, e.lang) else { return };
-        let cmd = self.lsp_command(lang.name);
+        let cmd = self.lsp_command(lang.server);
         if cmd.is_empty() {
             return;
         }
         // 定義へ移って開いた、ルートの外のファイルは、飛んできた元のサーバーにつなぐ
-        let foreign = e.lsp_foreign.clone().or_else(|| self.lsp_foreign.clone()).filter(|k| k.lang == lang.name);
+        let foreign = e.lsp_foreign.clone().or_else(|| self.lsp_foreign.clone()).filter(|k| k.lang == lang.server);
         let key = match &foreign {
             Some(k) => k.clone(),
             None => {
                 let Some(root) = self.lsp_root(&f.path) else { return };
-                ServerKey { root, lang: lang.name }
+                // JavaScript と TypeScript は、同じルートなら 1 つのサーバーにつなぐ
+                ServerKey { root, lang: lang.server }
             }
         };
         let path = f.path.clone();
@@ -283,7 +310,7 @@ impl Editor {
         }
         let e = self.bufs.get_mut(&b).expect("ある");
         e.lsp_foreign = foreign;
-        e.lsp = Some(LspDoc::new(key, lsp::path_to_uri(&path)));
+        e.lsp = Some(LspDoc::new(key, lsp::path_to_uri(&path), lang.name));
         self.lsp_open(b);
     }
 
@@ -346,19 +373,22 @@ impl Editor {
         s.notify(
             "textDocument/didOpen",
             json!({ "textDocument": {
-                "uri": doc.uri, "languageId": doc.key.lang, "version": doc.version, "text": snap.text()
+                "uri": doc.uri, "languageId": doc.language_id, "version": doc.version, "text": snap.text()
             } }),
         );
         doc.history.push_back((doc.version, snap.clone()));
         doc.sent = Some(snap);
+        self.lsp_pull(b);
     }
 
     /// バッファから LSP を外す（`close` なら didClose を送る）
     pub(super) fn lsp_detach(&mut self, b: u32, close: bool) {
         let Some(e) = self.bufs.get_mut(&b) else { return };
         let Some(doc) = e.lsp.take() else { return };
-        if let Some(set) = doc.set {
-            e.buf.remove_anchor_set(set);
+        for d in &doc.diags {
+            if let Some(set) = d.set {
+                e.buf.remove_anchor_set(set);
+            }
         }
         if close
             && doc.sent.is_some()
@@ -441,7 +471,8 @@ impl Editor {
 
     /// 変わったバッファの内容をサーバーに送る（編集スレッドがイベントを処理するたびに呼ぶ）
     pub fn lsp_tick(&mut self) {
-        for e in self.bufs.values_mut() {
+        let mut sent = Vec::new();
+        for (b, e) in self.bufs.iter_mut() {
             let Some(doc) = &mut e.lsp else { continue };
             let Some(old) = &doc.sent else { continue };
             if old.version() == e.buf.version() {
@@ -473,15 +504,81 @@ impl Editor {
                 doc.history.pop_front();
             }
             doc.sent = Some(new);
+            sent.push(*b);
         }
+        for b in sent {
+            self.lsp_pull(b);
+        }
+    }
+
+    /// pull の診断を問い合わせる（サーバーが受け付けていれば）。問い合わせ中なら、返事が届いてからもう一度
+    fn lsp_pull(&mut self, b: u32) {
+        let Some(doc) = self.bufs.get_mut(&b).and_then(|e| e.lsp.as_mut()) else { return };
+        let Some(s) = self.servers.get_mut(&doc.key) else { return };
+        if doc.sent.is_none() || !s.has("diagnosticProvider") {
+            return;
+        }
+        if doc.pull.is_some() {
+            doc.pull_again = true;
+            return;
+        }
+        let mut params = json!({ "textDocument": { "uri": doc.uri } });
+        if let Some(i) = s.caps["diagnosticProvider"].get("identifier").and_then(Value::as_str) {
+            params["identifier"] = json!(i);
+        }
+        doc.pull = Some((s.request("textDocument/diagnostic", params), doc.version));
+        doc.pull_again = false;
+    }
+
+    /// pull の診断の返事。自分の返事でなければ false
+    fn pull_response(&mut self, key: &ServerKey, id: i64, result: &Result<Value, String>) -> bool {
+        let Some((b, version)) = self.bufs.iter().find_map(|(b, e)| {
+            let d = e.lsp.as_ref().filter(|d| d.key == *key)?;
+            d.pull.filter(|(i, _)| *i == id).map(|(_, v)| (*b, v))
+        }) else {
+            return false;
+        };
+        let doc = self.bufs.get_mut(&b).and_then(|e| e.lsp.as_mut()).expect("上で見つけた");
+        doc.pull = None;
+        let again = std::mem::take(&mut doc.pull_again);
+        let uri = doc.uri.clone();
+        match result {
+            Ok(r) if r.get("kind").and_then(Value::as_str) == Some("full") => {
+                let items = r.get("items").cloned().unwrap_or_else(|| json!([]));
+                self.lsp_diagnostics(key, &json!({ "uri": uri, "version": version, "diagnostics": items }), PULL);
+            }
+            // unchanged（前の結果のまま。previousResultId は送っていないので、ふつうは来ない）
+            Ok(_) => {}
+            Err(e) => log!("診断を問い合わせられなかった（{uri}）: {e}"),
+        }
+        if again {
+            self.lsp_pull(b);
+        }
+        true
     }
 
     /// 保存したことを知らせる
     pub(super) fn lsp_saved(&mut self, b: u32) {
         self.lsp_tick();
         let Some(doc) = self.bufs.get(&b).and_then(|e| e.lsp.as_ref()) else { return };
-        if let Some(s) = self.servers.get(&doc.key).filter(|s| s.state == State::Ready && s.save) {
+        let key = doc.key.clone();
+        if let Some(s) = self.servers.get(&key).filter(|s| s.state == State::Ready && s.save) {
             s.notify("textDocument/didSave", json!({ "textDocument": { "uri": doc.uri } }));
+        }
+        // ほかのファイルの診断も変わりうる（TypeScript で、書き出した型を変えたなど）なら、開いている文書を問い合わせ直す
+        let inter = self.servers.get(&key).is_some_and(|s| {
+            s.caps.get("diagnosticProvider").and_then(|d| d.get("interFileDependencies")) == Some(&json!(true))
+        });
+        if inter {
+            let bs: Vec<u32> = self
+                .bufs
+                .iter()
+                .filter(|(x, e)| **x != b && e.lsp.as_ref().is_some_and(|d| d.key == key))
+                .map(|(x, _)| *x)
+                .collect();
+            for x in bs {
+                self.lsp_pull(x);
+            }
         }
     }
 
@@ -516,6 +613,19 @@ impl Editor {
                     "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" => {
                         Ok(Value::Null)
                     }
+                    // pull の診断を、開いている文書のすべてについて問い合わせ直してほしい
+                    "workspace/diagnostic/refresh" => {
+                        let bs: Vec<u32> = self
+                            .bufs
+                            .iter()
+                            .filter(|(_, e)| e.lsp.as_ref().is_some_and(|d| d.key == key))
+                            .map(|(b, _)| *b)
+                            .collect();
+                        for b in bs {
+                            self.lsp_pull(b);
+                        }
+                        Ok(Value::Null)
+                    }
                     "workspace/workspaceFolders" => {
                         let name = key.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         Ok(json!([{ "uri": lsp::path_to_uri(&key.root), "name": name }]))
@@ -533,7 +643,7 @@ impl Editor {
                 }
             }
             Incoming::Notification { method, params } => match method.as_str() {
-                "textDocument/publishDiagnostics" => self.lsp_diagnostics(&key, &params),
+                "textDocument/publishDiagnostics" => self.lsp_diagnostics(&key, &params, PUSH),
                 "$/progress" => self.lsp_progress(&key, &params),
                 "window/showMessage" => {
                     let name = self.servers[&key].name.clone();
@@ -565,10 +675,13 @@ impl Editor {
                 // 診断は古くなるので消す
                 for e in self.bufs.values_mut() {
                     if let Some(doc) = e.lsp.as_mut().filter(|d| d.key == key) {
-                        if let Some(set) = doc.set.take() {
-                            e.buf.remove_anchor_set(set);
+                        for d in &mut doc.diags {
+                            if let Some(set) = d.set.take() {
+                                e.buf.remove_anchor_set(set);
+                            }
+                            d.diags.clear();
                         }
-                        doc.diags.clear();
+                        doc.pull = None;
                     }
                 }
             }
@@ -576,7 +689,8 @@ impl Editor {
     }
 
     fn lsp_response(&mut self, key: &ServerKey, id: i64, result: Result<Value, String>) {
-        if self.capf_response(key, id, &result)
+        if self.pull_response(key, id, &result)
+            || self.capf_response(key, id, &result)
             || self.xref_response(key, id, &result)
             || self.hover_response(key, id, &result)
         {
@@ -668,7 +782,8 @@ impl Editor {
         }
     }
 
-    fn lsp_diagnostics(&mut self, key: &ServerKey, params: &Value) {
+    /// 診断を載せる（`from` は出どころ。[`PUSH`] か [`PULL`]）。`params` は publishDiagnostics の形
+    fn lsp_diagnostics(&mut self, key: &ServerKey, params: &Value, from: usize) {
         let Some(uri) = params.get("uri").and_then(Value::as_str) else { return };
         // URI の書き方の違い（%3A など）があっても、同じパスなら同じ文書
         let path = lsp::uri_to_path(uri);
@@ -697,7 +812,7 @@ impl Editor {
         if let Some(v) = version {
             doc.history.retain(|(x, _)| i64::from(*x) >= v);
         }
-        let from = snap.version();
+        let base = snap.version();
         let log = e.buf.log();
         let mut items = Vec::new();
         let mut infos = Vec::new();
@@ -706,7 +821,7 @@ impl Editor {
             let pos = |k: &str| range.and_then(|r| r.get(k)).and_then(|p| offset(&snap, p, utf8));
             let (Some(s), Some(t)) = (pos("start"), pos("end")) else { continue };
             // 編集ログが残っていなければ捨てる（次の診断を待つ）
-            let (Some(s), Some(t)) = (log.transform(s, Bias::Right, from), log.transform(t.max(s), Bias::Left, from))
+            let (Some(s), Some(t)) = (log.transform(s, Bias::Right, base), log.transform(t.max(s), Bias::Left, base))
             else {
                 return;
             };
@@ -717,14 +832,14 @@ impl Editor {
             let source = d.get("source").and_then(Value::as_str).map(str::to_string);
             infos.push((sev, message, source));
         }
-        if let Some(set) = doc.set.take() {
+        if let Some(set) = doc.diags[from].set.take() {
             e.buf.remove_anchor_set(set);
         }
         let set = e.buf.add_anchor_set();
         let ids = e.buf.create_anchors(set, &items);
         let doc = e.lsp.as_mut().expect("上で確かめた");
-        doc.set = Some(set);
-        doc.diags = infos
+        doc.diags[from].set = Some(set);
+        doc.diags[from].diags = infos
             .into_iter()
             .zip(ids.chunks(2))
             .map(|((severity, message, source), a)| Diag { severity, message, source, start: a[0], end: a[1] })
@@ -772,14 +887,17 @@ impl Editor {
     pub(super) fn diagnostics(&self, b: u32) -> Vec<DiagView> {
         let Some(e) = self.bufs.get(&b) else { return Vec::new() };
         let Some(doc) = &e.lsp else { return Vec::new() };
-        let Some(set) = doc.set else { return Vec::new() };
+        // 出どころ（push と pull）を合わせる
         let mut out: Vec<DiagView> = doc
             .diags
             .iter()
-            .map(|d| {
-                let s = e.buf.anchor(set, d.start);
-                let t = e.buf.anchor(set, d.end).max(s);
-                DiagView { severity: d.severity, range: s..t, message: d.message.clone(), source: d.source.clone() }
+            .filter_map(|ds| Some((ds.set?, &ds.diags)))
+            .flat_map(|(set, diags)| {
+                diags.iter().map(move |d| {
+                    let s = e.buf.anchor(set, d.start);
+                    let t = e.buf.anchor(set, d.end).max(s);
+                    DiagView { severity: d.severity, range: s..t, message: d.message.clone(), source: d.source.clone() }
+                })
             })
             .collect();
         out.sort_by_key(|d| (d.range.start, d.severity));

@@ -25,10 +25,14 @@ use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, 
 /// 言語（major mode の代わり。major mode を宣言的に定義できるようにするのは §5-9）
 #[derive(Debug, PartialEq, Eq)]
 pub struct Lang {
-    /// 文法のライブラリの名前（`syake_grammar_<name>`）
+    /// 言語の名前。LSP の languageId にも使う（`typescriptreact` など）
     pub name: &'static str,
     /// モードラインに出す名前
     pub label: &'static str,
+    /// 文法のライブラリの名前（`syake_grammar_<grammar>`）。JSX は JavaScript の文法を使う
+    pub grammar: &'static str,
+    /// LSP のサーバーの単位（設定の `lsp.<server>.command`）。JavaScript と TypeScript は 1 つのサーバーを共有する
+    pub server: &'static str,
     /// 拡張子（小文字）
     exts: &'static [&'static str],
     /// ファイル名
@@ -37,11 +41,26 @@ pub struct Lang {
 
 /// 文法を同梱している言語（`grammars/` の下と同じ）
 pub static LANGS: &[Lang] = &[
-    Lang { name: "rust", label: "Rust", exts: &["rs"], files: &[] },
-    Lang { name: "toml", label: "TOML", exts: &["toml"], files: &["Cargo.lock"] },
-    Lang { name: "json", label: "JSON", exts: &["json"], files: &[] },
-    Lang { name: "python", label: "Python", exts: &["py", "pyi", "pyw"], files: &[] },
+    lang("rust", "Rust", "rust", "rust", &["rs"], &[]),
+    lang("toml", "TOML", "toml", "toml", &["toml"], &["Cargo.lock"]),
+    lang("json", "JSON", "json", "json", &["json"], &[]),
+    lang("python", "Python", "python", "python", &["py", "pyi", "pyw"], &[]),
+    lang("javascript", "JavaScript", "javascript", "typescript", &["js", "mjs", "cjs"], &[]),
+    lang("javascriptreact", "JSX", "javascript", "typescript", &["jsx"], &[]),
+    lang("typescript", "TypeScript", "typescript", "typescript", &["ts", "mts", "cts"], &[]),
+    lang("typescriptreact", "TSX", "tsx", "typescript", &["tsx"], &[]),
 ];
+
+const fn lang(
+    name: &'static str,
+    label: &'static str,
+    grammar: &'static str,
+    server: &'static str,
+    exts: &'static [&'static str],
+    files: &'static [&'static str],
+) -> Lang {
+    Lang { name, label, grammar, server, exts, files }
+}
 
 /// ファイル名から言語を決める
 pub fn detect(path: &Path) -> Option<&'static Lang> {
@@ -67,6 +86,8 @@ pub fn face_of(name: &str) -> u8 {
         ("type" | "constructor" | "module" | "namespace", _) => face::TYPE,
         ("constant" | "number" | "boolean" | "float" | "escape", _) => face::CONSTANT,
         ("attribute" | "label", _) => face::ATTRIBUTE,
+        // JSX のタグの名前（コンポーネントは型のようなもの）
+        ("tag", _) => face::TYPE,
         _ => face::NONE,
     }
 }
@@ -246,12 +267,12 @@ impl Highlighter {
 
     /// 言語の文法を使えるかもしれない（探す場所があるか、読み込んである）。テストのエディタは探す場所を持たない
     pub fn available(&self, lang: &Lang) -> bool {
-        !self.dirs.is_empty() || self.grammars.contains_key(lang.name)
+        !self.dirs.is_empty() || self.grammars.contains_key(lang.grammar)
     }
 
     /// 文法を読み込めなかったことを、まだ知らせていなければ true（言語ごとに 1 度だけ知らせる）
     pub fn report_once(&mut self, lang: &'static Lang) -> bool {
-        self.reported.insert(lang.name)
+        self.reported.insert(lang.grammar)
     }
 
     /// テスト用: 文法を読み込んだことにする
@@ -269,13 +290,13 @@ impl Highlighter {
         // スナップショットから後の編集を溜めておき、解析が済んだら構文木に当てる
         buf.track_points(true);
         let snap = buf.snapshot();
-        let cell = self.grammars.entry(lang.name).or_default().clone();
+        let cell = self.grammars.entry(lang.grammar).or_default().clone();
         let dirs = self.dirs.clone();
         let tx = self.tx.clone();
         let wake = self.wake.clone();
         self.jobs += 1;
         let job = move || {
-            let g = cell.get_or_init(|| Grammar::load(lang.name, &dirs).map(Arc::new)).clone();
+            let g = cell.get_or_init(|| Grammar::load(lang.grammar, &dirs).map(Arc::new)).clone();
             let result = g.and_then(|g| {
                 let tree = g.parse(&mut Parser::new(), &snap)?;
                 Ok((g, tree))
@@ -448,6 +469,15 @@ pub(crate) mod tests {
         assert_eq!(name("Cargo.lock"), Some("toml"));
         assert_eq!(name("x/package.json"), Some("json"));
         assert_eq!(name("t.py"), Some("python"));
+        assert_eq!(name("a.js"), Some("javascript"));
+        assert_eq!(name("a.MJS"), Some("javascript"));
+        assert_eq!(name("a.jsx"), Some("javascriptreact"));
+        assert_eq!(name("a.ts"), Some("typescript"));
+        assert_eq!(name("a.d.ts"), Some("typescript"));
+        assert_eq!(name("a.tsx"), Some("typescriptreact"));
+        // JSX は JavaScript の文法を使い、JavaScript と TypeScript は 1 つのサーバーを共有する
+        let l = detect(Path::new("a.jsx")).unwrap();
+        assert_eq!((l.grammar, l.server), ("javascript", "typescript"));
         assert_eq!(name("README.md"), None);
         assert_eq!(name("Makefile"), None);
     }
@@ -557,6 +587,10 @@ pub(crate) mod tests {
             ("a.toml", "[a]\nb = 1 # c\n", "# c", face::COMMENT),
             ("a.json", "{\"a\": true}\n", "true", face::CONSTANT),
             ("a.py", "def f():\n    return 1\n", "return", face::KEYWORD),
+            ("a.js", "const a = 1; // c\n", "// c", face::COMMENT),
+            ("a.jsx", "const a = <Foo x={1} />;\n", "Foo", face::TYPE),
+            ("a.ts", "let a: number = 1;\n", "number", face::TYPE),
+            ("a.tsx", "interface I {}\nconst a = <div />;\n", "interface", face::KEYWORD),
         ];
         assert_eq!(samples.len(), LANGS.len(), "同梱するすべての言語を確かめる");
         for (file, text, word, want) in samples {

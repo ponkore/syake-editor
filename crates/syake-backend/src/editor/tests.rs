@@ -2462,6 +2462,10 @@ mod fake_lsp {
         pub starts: Arc<Mutex<usize>>,
         /// `outside` の定義として返すファイル（ルートの外）
         pub outside: Arc<Mutex<Option<String>>>,
+        /// 開いた文書の languageId（開いた順）
+        pub langs: Arc<Mutex<Vec<String>>>,
+        /// 診断の返し方。0 は送る（push）だけ、1 は問い合わせ（pull）だけ、2 は両方（push は ERR、pull は WARN）
+        pub diag_mode: Arc<Mutex<u8>>,
     }
 
     impl Shared {
@@ -2499,9 +2503,13 @@ mod fake_lsp {
     }
 
     fn diags(text: &str, utf8: bool) -> Value {
+        diags_of(text, utf8, &["ERR", "WARN"])
+    }
+
+    fn diags_of(text: &str, utf8: bool, words: &[&str]) -> Value {
         let mut out = Vec::new();
         for (i, l) in text.split('\n').enumerate() {
-            for (word, sev) in [("ERR", 1), ("WARN", 2)] {
+            for (word, sev) in [("ERR", 1), ("WARN", 2)].into_iter().filter(|(w, _)| words.contains(w)) {
                 for (at, _) in l.match_indices(word) {
                     out.push(json!({
                         "range": { "start": { "line": i, "character": col(l, at, utf8) },
@@ -2598,10 +2606,14 @@ mod fake_lsp {
             match method.as_str() {
                 "initialize" => {
                     let enc = if utf8 { "utf-8" } else { "utf-16" };
-                    let caps = json!({ "positionEncoding": enc,
+                    let mut caps = json!({ "positionEncoding": enc,
                         "textDocumentSync": { "openClose": true, "change": sync, "save": true },
                         "completionProvider": { "triggerCharacters": ["."], "resolveProvider": true },
                         "hoverProvider": true, "definitionProvider": true, "referencesProvider": true });
+                    if *sh.diag_mode.lock().unwrap() > 0 {
+                        caps["diagnosticProvider"] =
+                            json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+                    }
                     let _ = write_message(
                         &mut w,
                         &json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "capabilities": caps } }),
@@ -2614,6 +2626,7 @@ mod fake_lsp {
                 "textDocument/didOpen" => {
                     let uri = p["textDocument"]["uri"].as_str().unwrap().to_string();
                     sh.docs.lock().unwrap().insert(uri.clone(), p["textDocument"]["text"].as_str().unwrap().into());
+                    sh.langs.lock().unwrap().push(p["textDocument"]["languageId"].as_str().unwrap().into());
                     publish = Some((uri, p["textDocument"]["version"].clone()));
                 }
                 "textDocument/didChange" => {
@@ -2648,6 +2661,13 @@ mod fake_lsp {
                     let result = navigate(&method, &uri, &text, &p["position"], utf8, outside);
                     let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "result": result }));
                 }
+                "textDocument/diagnostic" => {
+                    let uri = p["textDocument"]["uri"].as_str().unwrap();
+                    let text = sh.docs.lock().unwrap()[uri].clone();
+                    let words: &[&str] = if *sh.diag_mode.lock().unwrap() == 2 { &["WARN"] } else { &["ERR", "WARN"] };
+                    let result = json!({ "kind": "full", "items": diags_of(&text, utf8, words) });
+                    let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "result": result }));
+                }
                 "completionItem/resolve" => {
                     // HashMap には use を足す（rust-analyzer の自動 import と同じく、問い合わせて初めて返す）
                     let mut item = p.clone();
@@ -2662,13 +2682,15 @@ mod fake_lsp {
                 }
                 _ => {}
             }
-            if let Some((uri, version)) = publish {
+            let mode = *sh.diag_mode.lock().unwrap();
+            if let Some((uri, version)) = publish.filter(|_| mode != 1) {
                 let text = sh.docs.lock().unwrap()[&uri].clone();
                 if text.contains("CRASH") {
                     return;
                 }
+                let d = if mode == 2 { diags_of(&text, utf8, &["ERR"]) } else { diags(&text, utf8) };
                 let n = json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-                    "params": { "uri": uri, "version": version, "diagnostics": diags(&text, utf8) } });
+                    "params": { "uri": uri, "version": version, "diagnostics": d } });
                 let _ = write_message(&mut w, &n);
             }
         }
@@ -2720,6 +2742,55 @@ fn diag_lines(e: &Editor) -> Vec<(usize, u8)> {
 /// 偽のサーバーのテキストが、バッファと同じになるまで待つ
 fn lsp_synced(e: &mut Editor, sh: &fake_lsp::Shared) -> bool {
     lsp_wait(e, |e| sh.text().as_deref() == Some(e.cur(1).buf.text().as_str()))
+}
+
+#[test]
+fn javascript_と_typescript_は_1_つのサーバーを共有する() {
+    let t = Tmp::new("lsp-ts");
+    let files = ["a.ts", "b.jsx", "c.tsx", "d.mjs"];
+    for f in files {
+        std::fs::write(t.path(f), "let x = ERR;\n").unwrap();
+    }
+    let mut e = ed("");
+    let sh = with_fake_lsp(&mut e, false, 2);
+    e.global.lsp_rust = Vec::new();
+    e.global.lsp_typescript = vec!["fake-lsp".into()];
+    e.project = Some(t.0.clone());
+    for f in files {
+        open(&mut e, &t.path(f));
+    }
+    assert!(lsp_wait(&mut e, |_| sh.langs.lock().unwrap().len() == 4), "{:?}", sh.langs.lock().unwrap());
+    assert_eq!(*sh.starts.lock().unwrap(), 1, "同じルートなら 1 つのサーバー");
+    assert_eq!(*sh.langs.lock().unwrap(), ["typescript", "javascriptreact", "typescriptreact", "javascript"]);
+    // 診断は、どの文書にも届く
+    assert!(lsp_wait(&mut e, |e| !diag_lines(e).is_empty()));
+    assert!(mode_line(&mut e).contains("(JavaScript)"), "{}", mode_line(&mut e));
+}
+
+#[test]
+fn 問い合わせる診断_pull_も出し_送られる診断と合わせる() {
+    for mode in [1u8, 2] {
+        let t = Tmp::new("lsp-pull");
+        let p = t.path("a.rs");
+        std::fs::write(&p, "let a = ERR;\nlet b = WARN;\n").unwrap();
+        let mut e = ed("");
+        let sh = with_fake_lsp(&mut e, false, 2);
+        *sh.diag_mode.lock().unwrap() = mode;
+        open(&mut e, &p);
+        assert!(lsp_wait(&mut e, |e| diag_lines(e) == [(0, 1), (1, 2)]), "{mode}: {:?}", diag_lines(&e));
+        assert!(sh.got("textDocument/diagnostic"), "開いたら問い合わせる");
+        // 編集すると、送った後に問い合わせ直す
+        keys(&mut e, "M->");
+        typing(&mut e, 1, "WARN ERR\n");
+        assert!(
+            lsp_wait(&mut e, |e| diag_lines(e) == [(0, 1), (1, 2), (2, 2), (2, 1)]),
+            "{mode}: {:?}",
+            diag_lines(&e)
+        );
+        // ERR を消すと、その診断も消える
+        keys(&mut e, "M-< C-k");
+        assert!(lsp_wait(&mut e, |e| diag_lines(e) == [(1, 2), (2, 2), (2, 1)]), "{mode}: {:?}", diag_lines(&e));
+    }
 }
 
 #[test]

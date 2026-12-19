@@ -130,7 +130,8 @@
 # ---------------------------------------------------------------------------
 # [syntax]
 
-# tree-sitter で構文に色を付ける（文法のある言語だけ。いまは Rust、TOML、JSON、Python）
+# tree-sitter で構文に色を付ける（文法のある言語だけ。いまは Rust、TOML、JSON、Python、JavaScript、TypeScript。
+# JSX と TSX も）
 # enabled = true
 
 
@@ -162,7 +163,7 @@
 # [lsp]
 
 # LSP を使う。言語ごとのサーバーのコマンドが PATH にあれば、その言語のファイルを開いたときに起動する。
-# サーバーは（プロジェクトのルート, 言語）ごとに 1 つ。止まったら M-x lsp-restart で起動し直す
+# サーバーは（プロジェクトのルート, 言語）ごとに 1 つ（JavaScript と TypeScript は 1 つを共有する）。止まったら M-x lsp-restart で起動し直す
 # enabled = true
 
 # 言語ごとのサーバーのコマンドと引数（文字列の配列）。空の配列 [] なら、その言語では使わない。
@@ -181,6 +182,13 @@
 
 # [lsp.json]
 # command = ["vscode-json-language-server", "--stdio"]
+
+# JavaScript と TypeScript（.js .mjs .cjs .jsx .ts .mts .cts .tsx）。既定は TypeScript 7 の tsc（npm install -g typescript
+# で入る）。TypeScript 6 までは tsc に --lsp が無いので、typescript-language-server を使う
+# （npm install -g typescript-language-server typescript@6）。例: ["typescript-language-server", "--stdio"]、
+# ["vtsls", "--stdio"]。機械ごとに変えるなら、下のプロファイル（when = { os = ... }）に書く
+# [lsp.typescript]
+# command = ["tsc", "--lsp", "--stdio"]
 
 
 # ---------------------------------------------------------------------------
