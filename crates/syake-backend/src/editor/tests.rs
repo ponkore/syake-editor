@@ -4071,6 +4071,7 @@ fn comint_real_unix(program: &str, prompt_end: &'static str) {
         .unwrap();
     let mut e = comint_real(&t, program);
     comint_wait(&mut e, "プロンプト", |e| text(e).ends_with(prompt_end));
+    assert_eq!(e.comint_marked_prompts(e.views[&1].buf), 1, "プロンプトに OSC 133 の印が付く");
     typing(&mut e, 1, "hello");
     keys(&mut e, "RET");
     comint_wait(&mut e, "ふだんの設定", |e| {
@@ -4146,14 +4147,18 @@ fn comint_で_pwsh_を動かす() {
     let t = Tmp::new("comint-pwsh");
     std::fs::create_dir_all(t.path("sub dir")).unwrap();
     let mut e = comint_real(&t, "pwsh.exe");
-    comint_wait(&mut e, "プロンプト", |e| text(e).ends_with("> "));
+    let b = e.views[&1].buf;
+    // プロンプトの形はプロファイルで変わる（CI の pwsh は `PS ` を付けない）ので、OSC 133 の印の数で待つ
+    let prompts = |e: &Editor, n: usize| e.comint_marked_prompts(b) >= n;
+    comint_wait(&mut e, "プロンプト", |e| prompts(e, 1));
     typing(&mut e, 1, "echo comint-pwsh 日本語");
     keys(&mut e, "RET");
-    comint_wait(&mut e, "出力", |e| text(e).lines().any(|l| l == "comint-pwsh") && text(e).ends_with("> "));
+    comint_wait(&mut e, "出力", |e| text(e).lines().any(|l| l == "comint-pwsh") && prompts(e, 2));
     typing(&mut e, 1, "cd 'sub dir'; cmd /c exit 7");
     keys(&mut e, "RET");
     comint_wait(&mut e, "終了コード", |e| comint_ends(e).contains(&Some(7)));
     comint_wait(&mut e, "ディレクトリ", |e| e.default_directory(1).ends_with("sub dir"));
+    comint_wait(&mut e, "次のプロンプト", |e| prompts(e, 3));
     typing(&mut e, 1, "exit");
     keys(&mut e, "RET");
     comint_wait(&mut e, "終わり", |e| text(e).contains("プロセス pwsh.exe は終了した"));

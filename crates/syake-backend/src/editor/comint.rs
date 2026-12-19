@@ -421,6 +421,12 @@ impl Editor {
     }
 
     /// プロンプトの終わり（入力の始まり）の位置。前から順に
+    /// OSC 133 の印が付いたプロンプトの数（テスト用。プロンプトの形によらずに、シェル統合が効いたかを見る）
+    #[cfg(test)]
+    pub(super) fn comint_marked_prompts(&self, b: u32) -> usize {
+        self.bufs[&b].comint.as_ref().map_or(0, |c| c.prompts.len() + c.live_prompts.len())
+    }
+
     fn comint_prompts(&self, id: u32) -> Vec<usize> {
         let e = self.cur(id);
         let Some(c) = e.comint.as_ref() else { return Vec::new() };
