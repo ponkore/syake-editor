@@ -1,5 +1,6 @@
 # CI（docs/concept-r4.md §7-5）
-# - macOS と Windows でビルドとテスト（Linux と BSD は libghostty-vt のビルドが済んでから加える。§8 の C1）
+# - macOS、Windows、Linux でビルドとテスト（Linux は 2026-12-19 に加えた。BSD と libghostty-vt のビルドは
+#   comint を作るときに加える。§8 の C1、§10-5）
 # - cargo deny check（依存の情報だけで全 OS 分を検査するので、1 つの OS で行う。§7-4）
 name: CI
 
@@ -27,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
