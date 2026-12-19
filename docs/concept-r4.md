@@ -262,8 +262,8 @@
 | Anchor | 自作 | — |
 | 端末の入出力と描画 | クライアント: crossterm で行を書く（スパイクのクライアントは crossterm だけで描画した）。バックエンド: 画面の組み立ては自作のセルのグリッドで行う。ratatui の `Buffer` などを使うかは実装時に判断する | crossterm、ratatui ともに MIT（2026-12-14 確認） |
 | IPC のメッセージ | **postcard**（serde）。「長さ ＋ postcard」で送る | MIT OR Apache-2.0（2026-12-14 確認） |
-| VT エンジン | **libghostty-vt 1.0.0**。FFI とラッパは **EmbTerm の `crates/vt`（et-vt）を取り込む**。各 OS 向けのビルドは §8 の C1 | Ghostty 本体は MIT。静的ライブラリに入っている部品もすべて §7-4 の範囲（2026-12-14 確認。一覧は §7-4）。et-vt は自作（MIT OR Apache-2.0。作者が同じなので MIT として取り込める） |
-| PTY | **EmbTerm の `crates/pty`（et-pty）を取り込む**。Windows は ConPTY（再配布版の `conpty.dll` を優先し、無ければ OS 同梱）＋ Job Object、Unix は `openpty` ＋ プロセスグループ。portable-pty は使わない（ConPTY のフラグや `OpenConsole.exe` の差し替えに手が届きにくいため。EmbTerm ADR 0003） | et-pty は自作（同上）。依存は windows クレートと libc（どちらも MIT OR Apache-2.0。2026-12-14 確認）。再配布版の ConPTY は MIT（同） |
+| VT エンジン | **libghostty-vt 1.1.0**（2026-12-20 に 1.0.0 から上げた。ヘッダの違いは足されたものだけ）。FFI とラッパは **EmbTerm の `crates/vt`（et-vt）を取り込む**（`crates/syake-vt`。画像の PNG のデコーダは外した）。各 OS で、ソースから Zig 0.17 でビルドする（`cargo xtask ghostty-vt`。§8 の C1） | Ghostty 本体は MIT。静的ライブラリに入っている部品もすべて §7-4 の範囲（2026-12-14 確認。一覧は §7-4）。et-vt は自作（MIT OR Apache-2.0。作者が同じなので MIT として取り込める） |
+| PTY | **EmbTerm の `crates/pty`（et-pty）を取り込む**（`crates/syake-pty`）。Windows は ConPTY（再配布版の `conpty.dll` を優先し、無ければ OS 同梱）＋ Job Object、Unix は `openpty` ＋ プロセスグループ。portable-pty は使わない（ConPTY のフラグや `OpenConsole.exe` の差し替えに手が届きにくいため。EmbTerm ADR 0003） | et-pty は自作（同上）。依存は windows クレートと libc（どちらも MIT OR Apache-2.0。2026-12-14 確認）。再配布版の ConPTY は MIT（同） |
 | ターミナルアダプタ | ライブラリは使わず、各端末の CLI（`wezterm cli`、`tmux`、`rex`）を外部コマンドとして呼ぶ（使用中。`crates/syake-term`）。CLI の出す JSON は serde_json で読む | 外部コマンドを呼ぶだけなので、ライセンスの影響を受けない。serde_json は MIT OR Apache-2.0（2026-12-17。cargo-deny で確認） |
 | 構文解析 | tree-sitter 0.27（使用中。文法は libloading 0.9 で動的にロード）。キー入力のたびには差分の再解析と画面の範囲の問い合わせだけを行う（§7-1）。同梱する文法: tree-sitter-rust 0.24、tree-sitter-toml-ng 0.7、tree-sitter-json 0.24、tree-sitter-python 0.25、tree-sitter-javascript 0.25、tree-sitter-typescript 0.23 | 本体と tree-sitter-language は MIT（2026-12-14 確認）、libloading は ISC。同梱する 6 つの文法は、どれも MIT（2026-12-16、JavaScript と TypeScript は 2026-12-19 確認。ハイライトの問い合わせも文法のクレートに含まれるもの） |
 | LSP | lsp-types など | lsp-types は MIT（2026-12-14 確認）。Phase 2 の手順 7-1 では使わず、serde_json で必要な所だけを読み書きした（使う部分が少なく、位置の変換などは自分で持つので） |
@@ -873,6 +873,7 @@
   - MPL-2.0 のクレートは、文書にリポジトリの URL を載せることで「ソースの入手先を知らせる」義務を満たす（改変しない限り、それ以外の義務は無い）
 - **【決定】** Cargo の管理外の依存は手作業で確認し、表記に加える。
   - **libghostty-vt 1.0.0**: 静的ライブラリに入っている 12 個のオブジェクトから部品を特定した。macOS の xcframework（x86_64、arm64）と、Windows でソースからビルドした `ghostty-vt-static.lib` で、部品の構成は同じだった
+    - **1.1.0**（2026-12-20）: オブジェクトが 1 つ増えて 13 個（`utf8_count`）。Ghostty 自身のコード（`src/simd/utf8_count.cpp`。simdutf を呼ぶだけ）なので、下の表は変わらない。依存のパッケージ（uucode 0.2.0、Highway 1.2.0 など）も 1.0.0 と同じ。macOS で Zig でビルドしたものも、アーカイブの外に求めるシンボルは OS の libc のものだけだった（libc++ はリンクしない）
 
     | 部品 | ライセンス |
     |---|---|
@@ -895,7 +896,7 @@
   - 単体テスト: Anchor の変換規則と並べ直し（`spikes/anchor-proto/` のテスト）、文字コードの往復変換（§5-11）、幅テスト用のファイル（§5-11）、プロジェクトの検出規則（§5-10）、外部変更の反映（差分の適用、3-way マージ、衝突。§5-14）
   - 計測: `tools/bench/` の道具（`spikes/editor-baseline/` から移した。手順 11）で §7-1 の目標を確かめる。CI で毎回ではなく、節目（Phase の終わり、依存の更新）で macOS と Windows の両方で手動で行う
   - ライセンス: `cargo-deny` を CI で毎回行う（§7-4）
-- **【案】** CI では macOS、Windows、Linux（2026-12-19 に加えた。§10-5 の 0）でビルドとテストを行う。BSD と、libghostty-vt の各 OS 向けのビルド（§8 の C1）は、comint を作るとき（§10-5 の 3）に加える。
+- **【案】** CI では macOS、Windows、Linux（2026-12-19 に加えた。§10-5 の 0）でビルドとテストを行う。libghostty-vt は、各 OS で Zig を入れてソースからビルドし（`cargo xtask ghostty-vt`）、版ごとにキャッシュする（2026-12-20 に加えた。§8 の C1）。BSD はまだ。
 
 ---
 
@@ -930,7 +931,7 @@
 
 | # | 項目 | 参照 | r3 |
 |---|---|---|---|
-| C1 | libghostty-vt の各 OS 向けのビルドと配布、CI（Phase 3 の前まで）。syake 本体の Linux の CI は 2026-12-19 に加えた。libghostty-vt のビルドは §10-5 の 3 で行う | §4-7、§9 の 3 | 5 |
+| C1 | ~~libghostty-vt の各 OS 向けのビルドと配布、CI~~ **ビルドと CI は済み**（2026-12-20）: macOS、Windows、Linux で、ソースから Zig 0.17 でビルドする（`cargo xtask ghostty-vt`。利用者が決めた）。CI は Zig を入れてビルドし、キャッシュする。syake 本体の Linux の CI は 2026-12-19。**残り**: BSD、配布物の作り方 | §4-7、§9 の 3 | 5 |
 | C2 | ホスト API の具体的な関数群 | §4-5 | 3 |
 | C3 | undo tree、マルチカーソル、プロジェクト全体の検索と置換 | §5-1 | 6 |
 | C4 | Claude Code の IDE 連携プロトコルに対応するか（localhost の WebSocket を使うので、§7-2 の例外になる） | §5-3 | 7 |
@@ -960,7 +961,7 @@
 |---|---|---|
 | 1 | Steel の組み込み | **完了**（`spikes/steel-embed/`）。Steel の採用を継続。C-g は 0.1 ms 以内、`sync` は不要。関数の再定義が既存の呼び出し元に効かない、という注意点が見つかった（§4-5、A-4） |
 | 2 | ConPTY ＋ libghostty-vt による comint | **完了**（`spikes/comint-pty/`）。macOS（zsh / bash）と Windows（pwsh / cmd / nyagos）で動いた。OSC 133 は取り出せた。確定した行を逐次写す仕組みが必要と分かった（§5-6） |
-| 3 | libghostty-vt のビルド: Mac / Linux / BSD / Windows と CI | **一部確認**。macOS と Windows のリンクは確認済み。**Linux / BSD と CI は、Linux / BSD 向けの作業が一通り落ち着いてから行う**（2026-12-14 に決定）。使うのは Phase 3 の comint からなので、Phase 1 と 2 を止めない（§8 の C1） |
+| 3 | libghostty-vt のビルド: Mac / Linux / BSD / Windows と CI | **BSD 以外は済み**（2026-12-20。§8 の C1）。以下は 2026-12-14 の記録: **一部確認**。macOS と Windows のリンクは確認済み。**Linux / BSD と CI は、Linux / BSD 向けの作業が一通り落ち着いてから行う**（2026-12-14 に決定）。使うのは Phase 3 の comint からなので、Phase 1 と 2 を止めない（§8 の C1） |
 | 4 | ターミナルアダプタ | **完了**（`spikes/term-adapter/`）。WezTerm、tmux、Rex を同じインターフェースで扱えた。貼り付けの中のマーカーは送る側で取り除く。WezTerm の `get-text` は折り返しを復元できない（§5-5、A-5） |
 | 5 | クライアントとバックエンドの骨格 | **完了**（`spikes/client-backend/`）。キー入力の往復は 0.1 ms 前後、C-g は 0.2 ms 以内。fd やハンドルを引き継がせないこと、Windows のパイプは所有者を確かめることが分かった（§4-2、§4-3、§7-2、A-1） |
 | 6 | 基準値の測定 | **完了**（`spikes/editor-baseline/`）。目標の案を決めた。tree-sitter の扱い方を決めた（§7-1、A-6） |
@@ -1130,7 +1131,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 0. **Linux の CI**（§8 の C1 の前半）。syake 本体を Linux の CI に載せる（いまは macOS と Windows だけ）。libghostty-vt の各 OS 向けのビルドは、使い始める手順 3 で行う。**済み**（2026-12-19。ubuntu-latest。直さずに通った）
 1. **shell-command と shell-command-on-region**（§5-6）。パイプでつなぐ。プロセスごとの文字コード（cmd.exe の CP932 など）と、ページャなどの環境変数をここで作る。**済み**（2026-12-19。M-& も作った。細部は §5-6 の「作った内容」）
 2. **MCP**（§5-4）。`syake mcp`（標準入出力の MCP サーバー）が、既存の接続口でバックエンドにつなぐ。エディタの状態（開いているファイル、選択範囲、カーソル、診断）を教えることを先に作る。保存の前に承認を求めるか（§8 の C5）は、ここで決める。**済み**（2026-12-19。状態を読む＋編集、保存は差分を見せて y / n。細部は §5-4 の「作った内容」）
-3. **comint 風のシェル**（§5-6）。PTY ＋ libghostty-vt。始める前に libghostty-vt を各 OS でビルドし、CI に載せる（§8 の C1 の後半）。シェル統合（C11、C12）、Windows の ConPTY（C13、C14、C17）は、ここで調べて決める
+3. **comint 風のシェル**（§5-6）。PTY ＋ libghostty-vt。始める前に libghostty-vt を各 OS でビルドし、CI に載せる（§8 の C1 の後半。**済み**: 2026-12-20。Zig 0.17 でソースからビルドする `cargo xtask ghostty-vt`。macOS で 2 分、Windows で 4 分。EmbTerm の et-vt と et-pty を `crates/syake-vt`、`crates/syake-pty` として取り込んだ）。シェル統合（C11、C12）、Windows の ConPTY（C13、C14、C17）は、ここで調べて決める
 4. **Steel による拡張とホスト API**（§4-5）。先にホスト API の関数群（C2）と非同期の形（C18）を決め、複数ファイルの拡張の読み直し（C15）と起動の短縮（C16）は試作しながら決める。載せた後に §7-1 の目標を測る
 
 - Phase 2 から持ち越したもの（§10-3 の「Phase 2 を締めた」）は、**Phase 3 の合間に**、日常の使用で困ったものから作る（正規表現の検索 C-M-s、段落の詰め直し M-q など。利用者が決めた）
@@ -1292,3 +1293,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 34） | 2026-12-19 | Phase 2 を締めた（§10-3 の「Phase 2 を締めた」。macOS の計測の 2 つは課題として残した）。持ち越したものを整理した。Phase 3 の作業の順序を決めた（§10-5。shell-command、MCP、comint、Steel の順。持ち越したものは合間に）。§10、§10-4 を更新 |
 | r4（追記 35） | 2026-12-19 | Phase 3 を始めた。CI に Linux を加えた（§10-5 の 0）。M-!、M-|、M-& を作った（§5-6 の「作った内容」。§10-5 の 1） |
 | r4（追記 36） | 2026-12-19 | MCP（`syake mcp`）を作った（§5-4 の「作った内容」。§10-5 の 2。プロトコル 17）。§8 の C5（保存の前に承認を求める）を決めた。設定 `mcp.exclude` を加えた |
+| r4（追記 37） | 2026-12-20 | libghostty-vt を 1.1.0 に上げ、macOS、Windows、Linux で Zig でソースからビルドするようにした（`cargo xtask ghostty-vt`。CI にも載せた）。§8 の C1 のうちビルドと CI を済みにした。et-vt と et-pty を `crates/syake-vt`、`crates/syake-pty` として取り込んだ。§4-7、§7-4、§7-5、§9、§10-5 を更新 |

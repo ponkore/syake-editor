@@ -1,6 +1,7 @@
 # CI（docs/concept-r4.md §7-5）
-# - macOS、Windows、Linux でビルドとテスト（Linux は 2026-12-19 に加えた。BSD と libghostty-vt のビルドは
-#   comint を作るときに加える。§8 の C1、§10-5）
+# - macOS、Windows、Linux でビルドとテスト（Linux は 2026-12-19 に加えた。§8 の C1、§10-5）
+# - libghostty-vt（crates/syake-vt がリンクする）は、各 OS で Zig を入れてソースからビルドする（cargo xtask ghostty-vt）。
+#   できたものは版（xtask/src/main.rs）ごとにキャッシュし、あればビルドしない（2026-12-20 に加えた。BSD はまだ）
 # - cargo deny check（依存の情報だけで全 OS 分を検査するので、1 つの OS で行う。§7-4）
 name: CI
 
@@ -37,6 +38,19 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      # libghostty-vt。キャッシュに無ければ Zig を入れてビルドする（2〜4 分）
+      - uses: actions/cache@v4
+        id: ghostty-vt
+        with:
+          path: .tools/ghostty-vt
+          key: ghostty-vt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/main.rs') }}
+      - uses: mlugg/setup-zig@v2
+        if: steps.ghostty-vt.outputs.cache-hit != 'true'
+        with:
+          version: 0.17.1
+      - name: libghostty-vt
+        if: steps.ghostty-vt.outputs.cache-hit != 'true'
+        run: cargo xtask ghostty-vt
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy

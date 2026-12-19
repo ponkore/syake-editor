@@ -44,6 +44,12 @@ syake kill           # このプロジェクトのバックエンドを止める
 
 ## ビルドとテスト
 
+初めに、comint（シェル）の VT の解釈に使う libghostty-vt をビルドする。Zig 0.17 が要る（macOS は `brew install zig`、Windows は `scoop install zig` など）。ソースと依存を取って SHA256 で確かめ、`.tools/ghostty-vt/<版>/<CPU>-<OS>/` に静的ライブラリを置く（macOS で 2 分、Windows で 4 分ほど。一度作れば、版を上げるまで作り直さない）。
+
+```sh
+cargo xtask ghostty-vt
+```
+
 ```sh
 cargo build
 cargo test
@@ -61,7 +67,7 @@ cargo install cargo-deny@0.22.3 --locked   # 初回だけ
 cargo deny check
 ```
 
-CI（`.github/workflows/ci.yml`）は、main への push と pull request で、上の検査を macOS、Windows、Linux で行う（テストは `--include-ignored` で。`cargo deny check` は Linux で 1 回）。
+CI（`.github/workflows/ci.yml`）は、main への push と pull request で、上の検査を macOS、Windows、Linux で行う（テストは `--include-ignored` で。`cargo deny check` は Linux で 1 回）。libghostty-vt は Zig を入れてビルドし、版ごとにキャッシュする。
 
 ## macOS と Windows でフォルダを共有する場合
 

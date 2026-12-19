@@ -2019,12 +2019,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "syake-pty"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows",
+]
+
+[[package]]
 name = "syake-term"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "syake-protocol",
 ]
+
+[[package]]
+name = "syake-vt"
+version = "0.1.0"
 
 [[package]]
 name = "syn"
@@ -2445,6 +2457,10 @@ dependencies = [
  "cfg-if",
  "windows-sys",
 ]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
 
 [[package]]
 name = "xxhash-rust"

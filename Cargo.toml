@@ -4,6 +4,8 @@
 #   syake（実行ファイル） → syake-client → syake-protocol
 #                         → syake-backend → syake-protocol、syake-buffer、syake-grammar、syake-term
 #   syake-term（ターミナルアダプタ） → syake-protocol
+#   syake-vt（libghostty-vt の FFI）、syake-pty（PTY）は comint で使う（§5-6。EmbTerm から取り込んだ）
+#   xtask は開発用のタスク（cargo xtask ghostty-vt で libghostty-vt をビルドする）
 # syake-client は syake-buffer と syake-backend に依存しない（クライアントを軽く保つため。§4-2）。
 # grammars/ の下は tree-sitter の文法（1 つずつ動的ライブラリにする）。バックエンドが実行時に読み込むので、
 # 依存にはしない（バックエンドのテストだけが Rust の文法を直接リンクする）。`cargo build` で実行ファイルと
@@ -11,7 +13,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "grammars/*"]
+members = ["crates/*", "grammars/*", "xtask"]
 # スパイクと計測の道具（tools/bench）はそれぞれ独立した Cargo プロジェクト。ワークスペースには入れない
 exclude = ["spikes", "tools"]
 

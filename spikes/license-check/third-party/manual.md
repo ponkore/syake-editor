@@ -7,6 +7,8 @@ MIT、Apache-2.0、BSD-3-Clause、Unicode-3.0 の本文は、Cargo の依存の�
 
 ## libghostty-vt 1.0.0（静的ライブラリ）
 
+**1.1.0**（2026-12-20。syake-editor の `cargo xtask ghostty-vt` で Zig でビルドしたもの）では、オブジェクトが 1 つ増えた（`utf8_count`。Ghostty 自身の `src/simd/utf8_count.cpp` で、simdutf を呼ぶだけ）。部品と依存のパッケージの版は 1.0.0 と同じなので、下の表は変わらない（Ghostty の行のオブジェクトに `utf8_count.o` が加わる）。
+
 `libghostty-vt.a`（macOS の xcframework）に入っているオブジェクトから部品を特定した。Windows でソースからビルドした `ghostty-vt-static.lib` にも、同じ部品（highway、simdutf、wuffs、compiler_rt）が入っている（EmbTerm の調査メモ）。
 
 | 部品 | オブジェクト | ライセンス | 著作権の表示 | 出どころ |

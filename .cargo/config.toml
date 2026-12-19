@@ -1,0 +1,3 @@
+# 開発用のタスク（xtask/。cargo xtask <task>）
+[alias]
+xtask = "run --quiet --package xtask --"

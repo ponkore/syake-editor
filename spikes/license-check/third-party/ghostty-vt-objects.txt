@@ -1,4 +1,5 @@
-# libghostty-vt 1.0.0 の静的ライブラリに入っているオブジェクト（拡張子を除いた名前）。
+# libghostty-vt 1.1.0 の静的ライブラリに入っているオブジェクト（拡張子を除いた名前）。
+# 1.1.0 で utf8_count が増えた（Ghostty 自身のコード。2026-12-20）。
 # third-party/manual.md の表と対応する。macOS は .o、Windows は .obj。
 abort
 base64
@@ -10,5 +11,6 @@ index_of
 per_target
 simdutf
 targets
+utf8_count
 vt
 wuffs-v0.4

@@ -1,0 +1,12 @@
+[package]
+name = "syake-vt"
+description = "libghostty-vt（VT の解釈）の FFI と安全なラッパ。EmbTerm の crates/vt（et-vt）を取り込んだもの"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+# libghostty-vt の静的ライブラリをリンクする（build.rs。作り方は cargo xtask ghostty-vt）
+links = "ghostty-vt"
+
+[dependencies]
