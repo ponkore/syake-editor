@@ -49,6 +49,9 @@ pub static LANGS: &[Lang] = &[
     lang("javascriptreact", "JSX", "javascript", "typescript", &["jsx"], &[]),
     lang("typescript", "TypeScript", "typescript", "typescript", &["ts", "mts", "cts"], &[]),
     lang("typescriptreact", "TSX", "tsx", "typescript", &["tsx"], &[]),
+    // Steel の init.scm と同梱の拡張（runtime/scheme/）も Scheme。R6RS と R7RS のライブラリ（.sls、.sld）も
+    lang("scheme", "Scheme", "scheme", "scheme", &["scm", "ss", "sls", "sld", "sps"], &[]),
+    lang("emacs-lisp", "Emacs-Lisp", "elisp", "elisp", &["el"], &[".emacs", "_emacs"]),
 ];
 
 const fn lang(
@@ -478,6 +481,10 @@ pub(crate) mod tests {
         // JSX は JavaScript の文法を使い、JavaScript と TypeScript は 1 つのサーバーを共有する
         let l = detect(Path::new("a.jsx")).unwrap();
         assert_eq!((l.grammar, l.server), ("javascript", "typescript"));
+        assert_eq!(name("init.scm"), Some("scheme"));
+        assert_eq!(name("lib.SLD"), Some("scheme"));
+        assert_eq!(name("init.el"), Some("emacs-lisp"));
+        assert_eq!(name(".emacs"), Some("emacs-lisp"));
         assert_eq!(name("README.md"), None);
         assert_eq!(name("Makefile"), None);
     }
@@ -591,6 +598,8 @@ pub(crate) mod tests {
             ("a.jsx", "const a = <Foo x={1} />;\n", "Foo", face::TYPE),
             ("a.ts", "let a: number = 1;\n", "number", face::TYPE),
             ("a.tsx", "interface I {}\nconst a = <div />;\n", "interface", face::KEYWORD),
+            ("a.scm", "(define (sq x) \"s\") ; c\n", "sq", face::FUNCTION),
+            ("a.el", "(defun f (x) (when x 1))\n", "when", face::KEYWORD),
         ];
         assert_eq!(samples.len(), LANGS.len(), "同梱するすべての言語を確かめる");
         for (file, text, word, want) in samples {
