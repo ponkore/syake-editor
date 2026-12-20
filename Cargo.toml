@@ -90,7 +90,10 @@ tree-sitter-css = "0.25"
 tree-sitter-c-sharp = "0.25"
 # SCSS（CSS の文法では入れ子の規則や変数を読めないので）、YAML、SQL（DerekStride の tree-sitter-sql。crates.io では
 # tree-sitter-sequel）。どれも MIT
-tree-sitter-scss = "1.0"
+# SCSS は、crates.io の 1.0.0 の build.rs が MSVC で使えないフラグ（-Wno-unused-parameter）を渡し、Windows で
+# ビルドできない。直したコミット（9ab738d）は上流に入っているが出版されていないので、上流のリポジトリの、
+# 1.0.0 に build.rs の修正が加わった後で 0.27 で作り直す前のコミットを使う（文法のソースは 1.0.0 と同じ）
+tree-sitter-scss = { git = "https://github.com/tree-sitter-grammars/tree-sitter-scss", rev = "d7154f38270e84ed90ab269a14168a1386af525b" }
 tree-sitter-yaml = "0.7"
 tree-sitter-sequel = "0.3"
 # OS

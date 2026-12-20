@@ -3305,8 +3305,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-scss"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33909a9ca86390ebbf3461e9949c4bbe2767d2d024b486306d27616641d4ba24"
+source = "git+https://github.com/tree-sitter-grammars/tree-sitter-scss?rev=d7154f38270e84ed90ab269a14168a1386af525b#d7154f38270e84ed90ab269a14168a1386af525b"
 dependencies = [
  "cc",
  "tree-sitter",
