@@ -64,6 +64,13 @@ toml_edit = "0.25"
 steel-core = { version = "=0.8.3", features = ["sync"] }
 # 拡張の search-forward などの正規表現
 regex = "1"
+# 拡張の HTTPS（http-request）。TLS は rustls と ring。証明書は OS の信頼ストアで確かめる（platform-verifier）。
+# ureq の既定の rustls feature は aws-lc-rs（Windows で NASM などが要る）と webpki-roots（CDLA-Permissive-2.0）を
+# 引くので使わない
+ureq = { version = "3.1", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# 拡張の xml-parse（Atom の応答を読む）。依存の無い、読むだけの XML のパーサー
+roxmltree = "0.21"
 # 構文解析（§7-1）。文法は grammars/ の下で 1 つずつ動的ライブラリにし、実行時に読み込む
 tree-sitter = "0.27"
 tree-sitter-language = "0.1"

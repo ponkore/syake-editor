@@ -57,6 +57,25 @@ fn first_size(total: usize, half: usize, delta: i32, min: usize, sep: usize) -> 
     (half as i64 + delta as i64).clamp(min as i64, (total - sep - min) as i64) as usize
 }
 
+/// 分割の前（上か左）と後ろの四角
+fn split_rects(r: Rect, side: bool, delta: i32) -> (Rect, Rect) {
+    if side {
+        // 左の幅（区切りの線の 1 桁は含めない）。右に余りを渡す
+        let lw = first_size(r.w, r.w.saturating_sub(1) / 2, delta, MIN_COLS, 1);
+        (Rect { w: lw, ..r }, Rect { x: r.x + lw + 1, w: r.w.saturating_sub(lw + 1), ..r })
+    } else {
+        // 上に余りを渡す（emacs と同じ）。どちらも本文の 1 行とモードラインを残す
+        let th = first_size(r.h, r.h.div_ceil(2), delta, MIN_ROWS + 1, 0);
+        (Rect { h: th, ..r }, Rect { y: r.y + th, h: r.h - th, ..r })
+    }
+}
+
+impl Rect {
+    pub fn contains(&self, x: usize, y: usize) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+}
+
 impl Layout {
     /// ウィンドウと、その四角（左上から順に）
     pub fn rects(&self, r: Rect) -> Vec<(usize, Rect)> {
@@ -68,19 +87,51 @@ impl Layout {
     fn collect(&self, r: Rect, out: &mut Vec<(usize, Rect)>) {
         match self {
             Layout::Leaf(w) => out.push((*w, r)),
-            Layout::Split { side: true, delta, a, b } => {
-                // 左の幅（区切りの線の 1 桁は含めない）。右に余りを渡す
-                let lw = first_size(r.w, r.w.saturating_sub(1) / 2, *delta, MIN_COLS, 1);
-                a.collect(Rect { w: lw, ..r }, out);
-                b.collect(Rect { x: r.x + lw + 1, w: r.w.saturating_sub(lw + 1), ..r }, out);
-            }
-            Layout::Split { side: false, delta, a, b } => {
-                // 上に余りを渡す（emacs と同じ）。どちらも本文の 1 行とモードラインを残す
-                let th = first_size(r.h, r.h.div_ceil(2), *delta, MIN_ROWS + 1, 0);
-                a.collect(Rect { h: th, ..r }, out);
-                b.collect(Rect { y: r.y + th, h: r.h - th, ..r }, out);
+            Layout::Split { side, delta, a, b } => {
+                let (ra, rb) = split_rects(r, *side, *delta);
+                a.collect(ra, out);
+                b.collect(rb, out);
             }
         }
+    }
+
+    /// 画面の (x, y) が分割の境目（上下に分けたときの、上のウィンドウのモードラインの行。左右に分けたときの、
+    /// 区切りの線の桁）なら、その分割への道（false は前、true は後ろの子へ進む）
+    pub fn border_at(&self, r: Rect, x: usize, y: usize) -> Option<Vec<bool>> {
+        let Layout::Split { side, delta, a, b } = self else { return None };
+        if !r.contains(x, y) {
+            return None;
+        }
+        let (ra, rb) = split_rects(r, *side, *delta);
+        let on_border = if *side { x == ra.x + ra.w } else { y + 1 == ra.y + ra.h };
+        if on_border {
+            return Some(Vec::new());
+        }
+        let (child, rc, step) = if ra.contains(x, y) { (a, ra, false) } else { (b, rb, true) };
+        let mut path = child.border_at(rc, x, y)?;
+        path.insert(0, step);
+        Some(path)
+    }
+
+    /// 道 `path` の分割の境目を、画面の (x, y) へ動かす（収まらない分は [`Layout::settle`] で縮める）
+    fn drag_border(&mut self, r: Rect, path: &[bool], x: usize, y: usize) {
+        let Layout::Split { side, delta, a, b } = self else { return };
+        if let Some((first, rest)) = path.split_first() {
+            let (ra, rb) = split_rects(r, *side, *delta);
+            if *first {
+                b.drag_border(rb, rest, x, y)
+            } else {
+                a.drag_border(ra, rest, x, y)
+            }
+            return;
+        }
+        // 上下なら上のウィンドウのモードラインを y に、左右なら区切りの線を x に
+        let (half, want) = if *side {
+            (r.w.saturating_sub(1) / 2, x as i64 - r.x as i64)
+        } else {
+            (r.h.div_ceil(2), y as i64 - r.y as i64 + 1)
+        };
+        *delta = (want - half as i64).clamp(-10_000, 10_000) as i32;
     }
 
     /// ウィンドウ `w` の四角
@@ -159,11 +210,7 @@ impl Layout {
             if *side { (r.w, r.w.saturating_sub(1) / 2, MIN_COLS, 1) } else { (r.h, r.h.div_ceil(2), MIN_ROWS + 1, 0) };
         let first = first_size(total, half, *delta, min, sep);
         *delta = first as i32 - half as i32;
-        let (ra, rb) = if *side {
-            (Rect { w: first, ..r }, Rect { x: r.x + first + 1, w: r.w.saturating_sub(first + 1), ..r })
-        } else {
-            (Rect { h: first, ..r }, Rect { y: r.y + first, h: r.h - first, ..r })
-        };
+        let (ra, rb) = split_rects(r, *side, *delta);
         a.settle(ra);
         b.settle(rb);
     }
@@ -514,6 +561,20 @@ impl Editor {
             return Err("これ以上は変えられない".into());
         }
         Ok(())
+    }
+
+    /// マウスで、道 `path` の分割の境目を画面の (x, y) へ動かす。変わったら true
+    pub(super) fn drag_window_border(&mut self, id: u32, path: &[bool], x: usize, y: usize) -> bool {
+        let v = self.views.get_mut(&id).expect("ある");
+        let area = v.win_area();
+        let before = v.wins.layout.rects(area);
+        v.wins.layout.drag_border(area, path, x, y);
+        v.wins.layout.settle(area);
+        let changed = v.wins.layout.rects(area) != before;
+        if changed {
+            v.last = None;
+        }
+        changed
     }
 
     /// C-x +: ウィンドウの大きさをそろえる

@@ -121,6 +121,19 @@ impl Editor {
             .unwrap_or_else(|| self.default_dir.clone())
     }
 
+    /// ビュー `id` が表示しているバッファのプロジェクトの名前（ルートのフォルダの名前。emacs の project-mode-line）。
+    /// 既定のディレクトリ（ファイルのフォルダ、シェルのカレントディレクトリ）から探す。プロジェクトの外なら None
+    pub(super) fn project_name(&mut self, id: u32) -> Option<String> {
+        let dir = self.default_directory(id);
+        if let Some(n) = self.project_names.get(&dir) {
+            return n.clone();
+        }
+        let p = syake_protocol::project::Project::detect(&dir);
+        let name = p.root().and_then(|r| r.file_name()).map(|n| n.to_string_lossy().into_owned());
+        self.project_names.insert(dir, name.clone());
+        name
+    }
+
     /// ミニバッファで入力したパスを、絶対パスにする（`~` を展開する）
     pub(super) fn expand_path(&self, id: u32, input: &str) -> PathBuf {
         let p = match input.strip_prefix('~') {

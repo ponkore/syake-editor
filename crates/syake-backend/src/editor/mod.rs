@@ -49,6 +49,7 @@ mod lsp;
 mod marks;
 mod mcp;
 mod minibuf;
+mod mouse;
 mod overlay;
 mod paren;
 mod rename;
@@ -202,6 +203,12 @@ pub struct View {
     top: Top,
     /// 前に送った画面。None なら次は全体を送る
     last: Option<Vec<Row>>,
+    /// マウスでドラッグしているもの
+    drag: Option<mouse::Drag>,
+    /// マウスで指した所（ウィンドウ、ウィンドウの中の行と桁）。mouse-set-point などのコマンドが読む
+    mouse_at: Option<(usize, usize, usize)>,
+    /// クライアントに送った「マウスを使うか」（送る前は None）
+    mouse_sent: Option<bool>,
     pub ack: u64,
     sent_ack: u64,
     last_cursor: Option<(u16, u16)>,
@@ -337,6 +344,8 @@ pub struct Editor {
     pub global: Settings,
     /// このバックエンドのプロジェクトのルート（残っている自動保存を知らせるときに使う）
     pub project: Option<PathBuf>,
+    /// フォルダごとの、プロジェクトの名前（ルートのフォルダの名前。モードラインに出す。探すのは 1 度だけ）
+    project_names: HashMap<PathBuf, Option<String>>,
     /// 構文のハイライト（文法を探す場所は、編集スレッドが決める。テストでは探さない）
     pub(crate) highlighter: Highlighter,
     /// `--wait` の編集が終わったビューと、取りやめたか（編集スレッドがクライアントに知らせる）
@@ -406,6 +415,7 @@ impl Editor {
             config_error: None,
             global: Settings::default(),
             project: None,
+            project_names: HashMap::new(),
             highlighter: Highlighter::new(Vec::new()),
             finished: Vec::new(),
             filer_requests: Vec::new(),
@@ -598,6 +608,9 @@ impl Editor {
             goal: None,
             top: Top::default(),
             last: None,
+            drag: None,
+            mouse_at: None,
+            mouse_sent: None,
             ack: 0,
             sent_ack: 0,
             palette: Palette::default(),
@@ -693,6 +706,16 @@ impl Editor {
             let rest: PathBuf = p.components().rev().take(2).collect::<Vec<_>>().into_iter().rev().collect();
             format!("プロジェクトの設定（{}）", self.show_path(&rest))
         }
+    }
+
+    /// マウスを使うかが、クライアントに送ったものから変わっていれば返す（描画の前に送る。設定の `editor.mouse`）
+    pub fn mouse_update(&mut self, id: u32) -> Option<bool> {
+        let v = self.views.get_mut(&id)?;
+        let on = v.settings.mouse;
+        (v.mouse_sent != Some(on)).then(|| {
+            v.mouse_sent = Some(on);
+            on
+        })
     }
 
     /// 描くときの色が、クライアントに送ったものから変わっていれば返す（描画の前に送る。設定の `colors.*`）

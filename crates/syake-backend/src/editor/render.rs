@@ -543,6 +543,22 @@ impl Editor {
         Ok(())
     }
 
+    /// 選んでいるウィンドウの中の (行, 桁)（ガターを含む。マウスで指した所）にある文字の位置。本文より下なら
+    /// バッファの末尾、行の末尾より右なら行の末尾
+    pub(super) fn pos_at(&self, id: u32, row: usize, col: usize) -> usize {
+        let v = &self.views[&id];
+        let row = row.min(v.text_rows().saturating_sub(1));
+        let col = col.saturating_sub(self.gutter(id).width());
+        let top = v.top;
+        let t = self.advance(id, top, row);
+        let b = &self.cur(id).buf;
+        if self.rows_between(id, top, t, row) < row {
+            return b.len_bytes();
+        }
+        let len = b.line_end(t.line) - b.line_start(t.line);
+        b.line_start(t.line) + self.layout(id, t.line).byte_at(t.row, col, len)
+    }
+
     /// 画面のどの位置にいるか（モードラインの All / Top / Bot / NN%）
     fn position_label(&self, id: u32) -> String {
         let v = &self.views[&id];
@@ -928,6 +944,7 @@ impl Editor {
             }
         }
         // モードライン
+        let project = self.project_name(id);
         let e = self.cur(id);
         let modified = e.buf.is_modified() && (e.file.is_some() || e.name == super::SCRATCH);
         let state = match (e.read_only, modified) {
@@ -961,7 +978,9 @@ impl Editor {
             + self.overlay_label(e.id).unwrap_or("")
             + &self.comint_label(e.id).unwrap_or_default();
         let position = self.position_label(id);
-        let mode = format!("-:{state}-  {}{flags}   {position}  L{} C{col}{lang}{format} ", e.name, line + 1);
+        // プロジェクトの名前は、emacs の project-mode-line と同じく後ろに
+        let proj = project.as_deref().map(|p| format!("  {p}")).unwrap_or_default();
+        let mode = format!("-:{state}-  {}{flags}   {position}  L{} C{col}{lang}{format}{proj} ", e.name, line + 1);
         // 拡張のモードライン（set-mode-line!）。無ければ組み込みのもの
         let custom = if self.ext.has_mode_line() {
             let strip = |s: String| {
@@ -998,6 +1017,7 @@ impl Editor {
                 overlay: self.overlay_label(bid).map(str::to_string).and_then(strip),
                 shell: self.comint_label(bid).and_then(strip),
                 git: self.git_status(bid),
+                project: project.clone(),
                 active,
                 width: tcols,
                 default: mode.trim_end().to_string(),

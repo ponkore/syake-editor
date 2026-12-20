@@ -128,7 +128,7 @@
 (define (extras)
   (filter present? (list (ml 'lsp) (ml 'overlay) (ml 'shell))))
 
-;; starship 風（Nerd Font が要る）。左にバッファ、git、モード、右に位置と文字コード
+;; starship 風（Nerd Font が要る）。左にプロジェクト、バッファ、git、モード、右に位置と文字コード
 (define (mode-line-starship)
   (let* ([active (ml 'active?)]
          [dim "#3a3a3a"]
@@ -143,10 +143,12 @@
          [mode (ml 'mode)]
          [errors (ml-num 'errors)]
          [warnings (ml-num 'warnings)]
-         [flags (ml 'flags)])
+         [flags (ml 'flags)]
+         [project (ml 'project)])
     (list
      (powerline
-      (list (list (string-append " " state (ml 'buffer-name) " ") white (tint "#005f87") 'bold)
+      (list (list (and project (string-append "  " project " ")) white (tint "#5f5f87"))
+            (list (string-append " " state (ml 'buffer-name) " ") white (tint "#005f87") 'bold)
             (list (and flags (string-append " " flags " ")) white (tint "#af0000"))
             (list (and branch
                        (string-append "  " branch (if changes (string-append " " changes) "") " "))
@@ -183,9 +185,11 @@
          [errors (ml-num 'errors)]
          [warnings (ml-num 'warnings)]
          [flags (ml 'flags)]
+         [project (ml 'project)]
          [xs (extras)]
          [bold (if active '(face #f #f bold) '(face #f #f))])
     (list " "
+          (and project (list "📁 " project "  "))
           state
           " "
           (list (ml 'buffer-name) bold)

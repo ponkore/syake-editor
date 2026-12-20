@@ -218,6 +218,25 @@ impl Editor {
         self.clipboard_out(id, t);
     }
 
+    /// kill ring の先頭に入れる（前の kill に足さない。拡張の kill-new）。ビューが無ければ端末には書かない
+    pub(super) fn kill_new(&mut self, id: Option<u32>, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.kill_ring.insert(0, text.clone());
+        self.kill_ring.truncate(self.global.kill_ring_max);
+        match id {
+            Some(id) => self.clipboard_out(id, text),
+            None => {
+                if self.global.clipboard_os
+                    && let Some(msg) = self.clipboard.write(&text)
+                {
+                    self.log_message(&msg);
+                }
+            }
+        }
+    }
+
     /// kill した内容を、OS のクリップボードと端末のクリップボード（OSC 52）に書く（設定で切れる）
     fn clipboard_out(&mut self, id: u32, text: String) {
         if self.global.clipboard_os
@@ -331,6 +350,8 @@ impl Editor {
                 self.set_point(id, off);
                 self.echo(id, "マークを置いた");
             }
+            MouseSetPoint => self.mouse_set_point(id)?,
+            MouseDragRegion => self.mouse_drag_region(id)?,
             ScrollUp | ScrollDown => {
                 let page = self.views[&id].text_rows().saturating_sub(2).max(1) as isize;
                 let rows = if raw { n as isize } else { page * n.signum() as isize };
@@ -613,7 +634,6 @@ impl Editor {
                 let name = self.cur(id).name.clone();
                 self.read(id, format!("Kill buffer（{name}）: "), "", Some(name), Read::KillBuffer);
             }
-            ListBuffers => self.list_buffers(id),
             // 差分のバッファでは、差分を作り直す（diff-mode の g と同じ）
             RevertBuffer if self.cur(id).diff.is_some() => self.refresh_diff(id)?,
             RevertBuffer if self.cur(id).locs.is_some() => self.loc_refresh(id)?,
@@ -780,22 +800,6 @@ impl Editor {
     pub(super) fn start_write_file(&mut self, id: u32) {
         let initial = self.dir_input(&self.default_directory(id));
         self.read(id, "Write file: ", &initial, None, Read::WriteFile);
-    }
-
-    /// バッファの一覧（*Buffer List*）を作って表示する
-    fn list_buffers(&mut self, id: u32) {
-        const NAME: &str = "*Buffer List*";
-        let mut text = String::from(
-            " MR 名前                      大きさ  ファイル\n -- ----                      ------  --------\n",
-        );
-        for e in self.bufs.values().filter(|e| e.name != NAME) {
-            let m = if e.buf.is_modified() && e.file.is_some() { '*' } else { ' ' };
-            let r = if e.read_only { '%' } else { ' ' };
-            let file = e.file.as_ref().map(|f| self.show_path(&f.path)).unwrap_or_default();
-            let pad = 26usize.saturating_sub(unicode_width::UnicodeWidthStr::width(e.name.as_str()));
-            text.push_str(&format!(" {m}{r} {}{} {:>6}  {file}\n", e.name, " ".repeat(pad), e.buf.len_bytes()));
-        }
-        self.show_text(id, NAME, &text);
     }
 
     /// 読み取り専用のバッファ `name` に `text` を入れて表示する（あれば中身を入れ替える）

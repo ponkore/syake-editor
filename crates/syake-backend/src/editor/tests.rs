@@ -515,11 +515,9 @@ fn バッファを切り替え_閉じる() {
     assert_ne!(e.cur(1).name, "t");
     assert_ne!(e.cur(2).name, "t");
     assert!(e.buffer_by_name("t").is_none());
-    // C-x C-b で一覧
-    keys(&mut e, "C-x C-b");
-    assert_eq!(e.cur(1).name, "*Buffer List*");
-    assert!(text(&e).contains("new"), "{}", text(&e));
-    assert!(e.cur(1).read_only);
+    // C-x C-b は同梱の拡張の一覧（下の「バッファの一覧」のテスト）
+    keys(&mut e, "C-h k C-x C-b");
+    assert!(echo(&e).starts_with("C-x C-b は list-buffers"), "{}", echo(&e));
 }
 
 #[test]
@@ -817,6 +815,85 @@ fn ウィンドウの大きさを変え_そろえる() {
     assert_eq!(s[0].find('|'), Some(24), "{s:?}");
     keys(&mut e, "C-u 6 C-x {");
     assert_eq!(screen(&mut e)[0].find('|'), Some(18));
+}
+
+fn click(e: &mut Editor, kind: syake_protocol::msg::MouseKind, x: u16, y: u16) {
+    e.mouse(1, 0, &syake_protocol::msg::MouseEv { kind, button: 0, x, y });
+}
+
+#[test]
+fn マウスでポイントを置き_リージョンを作り_ウィンドウを選ぶ() {
+    use syake_protocol::msg::MouseKind::*;
+    let mut e = ed("abc\ndef\nghi\n");
+    e.resize(1, 30, 12);
+    keys(&mut e, "C-x 2");
+    let top = e.views[&1].wins.sel;
+    assert!(e.mouse_update(1) == Some(true) && e.mouse_update(1).is_none(), "最初の 1 度だけ送る");
+    // 下のウィンドウ（6 行目から）の 2 行目の 2 桁目を押す: 下を選び、そこにポイント
+    click(&mut e, Down, 2, 7);
+    click(&mut e, Up, 2, 7);
+    assert_ne!(e.views[&1].wins.sel, top);
+    assert_eq!(lc(&e), (1, 2));
+    assert!(e.mark(1).is_none() || !e.cur(1).mark_active);
+    // 行の末尾より右なら行の末尾、本文より下ならバッファの末尾
+    click(&mut e, Down, 20, 6);
+    assert_eq!(lc(&e), (0, 3));
+    click(&mut e, Down, 0, 9);
+    assert_eq!(e.point(1), 12);
+    // ドラッグでリージョン
+    click(&mut e, Down, 1, 6);
+    click(&mut e, Drag, 2, 7);
+    click(&mut e, Up, 2, 7);
+    assert!(e.cur(1).mark_active);
+    assert_eq!((e.mark(1), e.point(1)), (Some(1), 6));
+    // 押すだけでリージョンを解く
+    click(&mut e, Down, 0, 6);
+    assert!(!e.cur(1).mark_active);
+    // 上のモードライン（5 行目）を押して離すと、上を選ぶ
+    click(&mut e, Down, 3, 5);
+    click(&mut e, Up, 3, 5);
+    assert_eq!(e.views[&1].wins.sel, top);
+    // 上のモードラインをドラッグして、上を低くする
+    let modelines = |e: &mut Editor| -> Vec<usize> {
+        screen(e).iter().enumerate().filter(|(_, l)| l.starts_with("-:")).map(|(i, _)| i).collect()
+    };
+    assert_eq!(modelines(&mut e), [5, 10]);
+    click(&mut e, Down, 3, 5);
+    click(&mut e, Drag, 3, 3);
+    click(&mut e, Up, 3, 3);
+    assert_eq!(modelines(&mut e), [3, 10]);
+    assert_eq!(e.views[&1].wins.sel, top, "動かしたら選ぶウィンドウは変えない");
+    // 本文とモードラインの 1 行ずつは残す
+    click(&mut e, Down, 3, 3);
+    click(&mut e, Drag, 3, 0);
+    assert_eq!(modelines(&mut e), [1, 10]);
+    click(&mut e, Drag, 3, 20);
+    assert_eq!(modelines(&mut e), [8, 10]);
+    click(&mut e, Up, 3, 20);
+    // ホイール: マウスの下のウィンドウをスクロールする（選ぶウィンドウは変えない）
+    let b = e.views[&1].buf;
+    let t = e.bufs.get_mut(&b).unwrap();
+    let n = t.buf.len_bytes();
+    t.buf.edit(n..n, &"x\n".repeat(30));
+    click(&mut e, WheelDown, 3, 2);
+    assert_eq!(e.views[&1].top.line, 3);
+    click(&mut e, WheelUp, 3, 2);
+    assert_eq!(e.views[&1].top.line, 0);
+    // 左右の区切りの線をドラッグする
+    let mut e = ed("x\n");
+    e.resize(1, 41, 6);
+    keys(&mut e, "C-x 3");
+    assert_eq!(screen(&mut e)[0].find('|'), Some(20));
+    click(&mut e, Down, 20, 1);
+    click(&mut e, Drag, 26, 1);
+    click(&mut e, Up, 26, 1);
+    assert_eq!(screen(&mut e)[0].find('|'), Some(26));
+    // 設定で使わなければ、何もしない
+    e.views.get_mut(&1).unwrap().settings.mouse = false;
+    click(&mut e, Down, 20, 1);
+    click(&mut e, Drag, 10, 1);
+    assert_eq!(screen(&mut e)[0].find('|'), Some(26));
+    assert_eq!(e.mouse_update(1), Some(false));
 }
 
 #[test]
@@ -5369,6 +5446,251 @@ fn 拡張を読み直したら古いコールバックは動かさない() {
 // ---------------------------------------------------------------------------
 
 /// カレンダーを 2026 年 12 月 20 日で出した状態（今日によらないように、日を決めて出す）
+#[test]
+fn バッファの一覧を出し_印を付けて消す() {
+    let (mut e, t) = ext_ed("", "");
+    e.resize(1, 100, 20);
+    let f = t.path("a.txt");
+    std::fs::write(&f, "hello\n").unwrap();
+    e.find_file(1, &f, false);
+    let a = e.views[&1].buf;
+    let n = e.create_buffer("日本語の名前", Buffer::from_text("xyz"));
+    e.switch_to(1, n);
+    e.switch_to(1, a);
+    keys(&mut e, "C-x C-b");
+    assert_eq!(e.cur(1).name, "*Buffer List*", "{}", echo(&e));
+    assert!(e.cur(1).read_only);
+    let lines: Vec<String> = text(&e).lines().map(|l| l.trim_end().to_string()).collect();
+    assert_eq!(lines[0], " CRM Buffer                 Size Mode             File");
+    // 最近表示した順。いまのバッファに . 、日本語の名前の幅をそろえる
+    assert!(lines[1].starts_with(" .   a.txt                     6 Fundamental      "), "{lines:?}");
+    assert!(lines[1].ends_with("a.txt"), "{lines:?}");
+    assert_eq!(lines[2], "     日本語の名前              3 Fundamental");
+    assert!(lines.iter().any(|l| l.contains("*Messages*") && l.contains("  %  ")), "{lines:?}");
+    assert_eq!(lc(&e), (1, 0), "いまのバッファの行");
+    assert!(mode_line(&mut e).contains("(Buffer Menu)"), "{}", mode_line(&mut e));
+    // d で消す印を付けて次の行へ、x で消す
+    keys(&mut e, "n d");
+    assert!(text(&e).lines().nth(2).unwrap().starts_with(" D"), "{}", text(&e));
+    assert_eq!(lc(&e), (3, 0));
+    keys(&mut e, "x");
+    assert!(e.buffer_by_name("日本語の名前").is_none());
+    assert!(!text(&e).contains("日本語の名前"));
+    assert!(echo(&e).contains("消した 1"), "{}", echo(&e));
+    // 未保存のファイルは消さない
+    e.bufs.get_mut(&a).unwrap().buf.edit(0..0, "x");
+    keys(&mut e, "g");
+    assert!(text(&e).lines().nth(1).unwrap().starts_with(" . *"), "{}", text(&e));
+    keys(&mut e, "M-< n d x");
+    assert!(e.bufs.contains_key(&a));
+    assert!(echo(&e).contains("未保存なので消さない"), "{}", echo(&e));
+    // ~ で未保存の印を外す、% で読み取り専用
+    keys(&mut e, "M-< n ~");
+    assert!(!e.bufs[&a].buf.is_modified());
+    keys(&mut e, "%");
+    assert!(e.bufs[&a].read_only);
+    keys(&mut e, "%");
+    // RET でそのバッファへ。q で一覧を開く前のバッファへ
+    keys(&mut e, "RET");
+    assert_eq!(e.views[&1].buf, a);
+    keys(&mut e, "C-x C-b q");
+    assert_eq!(e.views[&1].buf, a);
+    // C-u C-x C-b はファイルのバッファだけ
+    keys(&mut e, "C-u C-x C-b");
+    assert_eq!(text(&e).lines().count(), 2, "{}", text(&e));
+    // o はほかのウィンドウに出して選ぶ
+    keys(&mut e, "M-< n o");
+    assert_eq!(e.views[&1].buf, a);
+    assert_eq!(e.window_ids(1).len(), 2);
+}
+
+/// 偽のはてなブログ（AtomPub）。要求を 1 つずつ受け、メソッドで答えを選ぶ。受け取った要求（行、ヘッダー、本文）を返す
+fn fake_blog(n: usize, feed: &'static str) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/atom/", l.local_addr().unwrap());
+    let h = std::thread::spawn(move || {
+        let mut got = Vec::new();
+        for _ in 0..n {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut head, mut len) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let (status, reply) = if head.starts_with("GET ") {
+                ("200 OK", feed.to_string())
+            } else {
+                ("201 Created", r#"<entry xmlns="http://www.w3.org/2005/Atom"><link rel="edit" href="https://x/edit"/><link rel="alternate" type="text/html" href="https://blog.example/entry/1"/></entry>"#.to_string())
+            };
+            let mut s = s;
+            write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())
+                .unwrap();
+            got.push(head + &String::from_utf8(body).unwrap());
+        }
+        got
+    });
+    (url, h)
+}
+
+const FEED: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:app="http://www.w3.org/2007/app">
+  <entry><title>下書き</title><published>2026-12-20T09:00:00+09:00</published>
+    <content type="text/x-markdown">まだ</content><app:control><app:draft>yes</app:draft></app:control></entry>
+  <entry><title>12月19日(土)の記録</title><published>2026-12-19T22:34:35+09:00</published>
+    <content type="text/x-markdown">* 12月19日(土)
+前の日の &lt;本文&gt;</content><app:control><app:draft>no</app:draft></app:control></entry>
+</feed>"#;
+
+#[test]
+fn はてなブログへ投稿する() {
+    let (url, server) = fake_blog(2, FEED);
+    let t0 = Tmp::new("htnblog-conf");
+    let conf = t0.path(".htnblog");
+    std::fs::write(&conf, format!(r#"{{"userid":"u","endpointurl":"{url}","apikey":"k"}}"#)).unwrap();
+    let scm = format!(
+        "(require \"syake/htnblog\")\n(htnblog-set! 'config-file \"{}\")\n",
+        conf.display().to_string().replace('\\', "/")
+    );
+    let (mut e, _t) = ext_ed("", &scm);
+    e.resize(1, 80, 30);
+    mx(&mut e, "htnblog");
+    assert_eq!(e.cur(1).name, "*htnblog*", "{}", echo(&e));
+    let t = text(&e);
+    assert!(t.starts_with("```header\nCategory: 日記\nTitle: "), "{t}");
+    assert!(t.contains("の記録\n```\n\n* ") && t.ends_with(")\n\n"), "{t}");
+    // ほかのウィンドウに出して選ぶ（emacs の pop-to-buffer）
+    let has_mode = |e: &mut Editor, s: &str| screen(e).iter().any(|l| l.contains("*htnblog*") && l.contains(s));
+    assert!(has_mode(&mut e, "(Htnblog)"), "{:?}", screen(&mut e));
+    assert!(!e.cur(1).buf.is_modified());
+    // 最新の公開記事（下書きは飛ばす）が、少し遅れて後ろに付く
+    ext_wait_for(&mut e, "前日分", |e| text(e).contains("--- 前日分 ---"));
+    let t = text(&e);
+    assert!(t.contains("--- 前日分 --- 2026-12-19 12月19日(土)の記録\n\n* 12月19日(土)\n前の日の <本文>\n"), "{t}");
+    assert!(!t.contains("まだ"));
+    assert!(!e.cur(1).buf.is_modified(), "貼っても変更の印は付けない");
+    // 本文を書いて C-c C-c、y で公開する
+    let p = t.find("\n\n--- 前日分").unwrap();
+    e.set_point(1, p);
+    typing(&mut e, 1, "今日の本文 ]]> も");
+    keys(&mut e, "C-c C-c");
+    assert!(
+        screen(&mut e).iter().any(|l| l.contains("[日記] 「") && l.contains("を公開します。")),
+        "{:?}",
+        screen(&mut e)
+    );
+    keys(&mut e, "y");
+    assert!(has_mode(&mut e, "(Htnblog 投稿中)"), "{:?}", screen(&mut e));
+    assert!(e.cur(1).read_only);
+    ext_wait_for(&mut e, "投稿", |e| e.buffer_by_name("*htnblog*").is_none());
+    assert!(echo(&e).contains("htnblog: 公開しました: https://blog.example/entry/1"), "{}", echo(&e));
+    assert_eq!(e.kill_ring[0], "https://blog.example/entry/1");
+    let got = server.join().unwrap();
+    assert!(got[0].starts_with("GET /atom/entry HTTP/1.1\r\n"), "{}", got[0]);
+    let post = &got[1];
+    assert!(post.starts_with("POST /atom/entry HTTP/1.1\r\n"), "{post}");
+    // userid:apikey の base64（u:k）
+    assert!(post.to_ascii_lowercase().contains("authorization: basic dtpr\r\n"), "{post}");
+    assert!(post.contains("<category term=\"日記\" />"), "{post}");
+    assert!(post.contains("<app:draft>no</app:draft>"), "{post}");
+    assert!(post.contains("今日の本文 ]]]]><![CDATA[> も]]></content>"), "{post}");
+    assert!(!post.contains("前日分") && !post.contains("前の日の"), "参考の記事は送らない: {post}");
+}
+
+#[test]
+fn はてなブログの記事を読み分ける() {
+    let (mut e, _t) = ext_ed("", "(require \"syake/htnblog\")");
+    let v = eval(
+        &mut e,
+        r#"(htnblog-parse "```header\nCategory: a\nCategory:  b \nTitle: T & <x>\nDraft: Yes\nRem: x: y\n```\n\n  本文\n\n--- 前日分 --- 1\n古い\n")"#,
+    );
+    assert_eq!(v, r#"("T & <x>" ("a" "b") "本文" #true)"#);
+    // ヘッダが無ければ全体が本文。下書きかどうかは設定（既定は公開）
+    assert_eq!(eval(&mut e, r#"(htnblog-parse "ただの本文\n")"#), r#"("" () "ただの本文" #false)"#);
+    let v = eval(&mut e, r#"(htnblog-parse "```header\nTitle: x\n")"#);
+    assert!(v.contains("閉じていない"), "{v}");
+    let x = eval(&mut e, r#"(htnblog-entry-xml "T & <x>" "b" (list "c\"d") #t)"#);
+    assert!(x.contains("<title>T &amp; &lt;x&gt;</title>") && x.contains("term=\"c&quot;d\""), "{x}");
+    assert!(x.contains("<app:draft>yes</app:draft>"), "{x}");
+    // 設定の名前を確かめる
+    assert!(eval(&mut e, "(htnblog-set! 'no-such 1)").contains("そういう設定は無い"));
+}
+
+#[test]
+fn 拡張から文字の幅_base64_xml_ファイル_http_を使う() {
+    let (mut e, t) = ext_ed("", "");
+    assert_eq!(eval(&mut e, r#"(string-width "日本語ab")"#), "8");
+    assert_eq!(eval(&mut e, r#"(base64-encode "u:k")"#), "dTpr");
+    assert_eq!(eval(&mut e, r#"(base64-encode "日本")"#), "5pel5pys");
+    let v = eval(&mut e, r#"(xml-parse "<a xmlns='urn:x' xmlns:p='urn:p' k='v'><p:b>t&amp;u</p:b><c/></a>")"#);
+    assert_eq!(v, r#"("a" (("k" "v")) ("b" () "t&u") ("c" ()))"#);
+    assert_eq!(eval(&mut e, r#"(xml-parse "<a>")"#), "#false");
+    // ファイルを読む（~ と、相対のパス）
+    std::fs::write(t.path("r.json"), r#"{"a":"日本"}"#).unwrap();
+    let p = t.path("r.json").display().to_string().replace('\\', "/");
+    assert_eq!(eval(&mut e, &format!(r#"(read-file "{p}")"#)), r#"{"a":"日本"}"#);
+    assert!(eval(&mut e, r#"(read-file "/no/such/file")"#).contains("/no/such/file"));
+    let home = eval(&mut e, r#"(expand-file-name "~")"#);
+    assert!(!home.ends_with('/') && home.len() > 1, "{home}");
+    let x = std::path::Path::new(&home).join("x");
+    assert_eq!(eval(&mut e, r#"(expand-file-name "~/x")"#), x.display().to_string());
+    // キルリングへ
+    eval(&mut e, r#"(kill-new "abc")"#);
+    assert_eq!(e.kill_ring[0], "abc");
+    keys(&mut e, "C-y");
+    assert_eq!(text(&e), "abc");
+    // 消えたバッファ
+    assert_eq!(eval(&mut e, r#"(let ([b (get-buffer-create "z")]) (kill-buffer! b) (buffer-live? b))"#), "#false");
+    assert_eq!(eval(&mut e, r#"(buffer-live? (current-buffer))"#), "#true");
+    assert_eq!(eval(&mut e, r#"(equal? (current-buffer) (current-buffer))"#), "#true");
+    // http でも https でもない URL は断る。つながらない先は (#f 理由) で知らせる
+    assert!(eval(&mut e, r#"(http-request "GET" "ftp://x/" #f #f #f (lambda (s b) #t))"#).contains("http"));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    drop(l);
+    eval(
+        &mut e,
+        &format!(
+            r#"(http-request "GET" "http://127.0.0.1:{port}/" #f #f 5 (lambda (s b) (message (if s "ok" (string-append "ng " b)))))"#
+        ),
+    );
+    ext_wait_for(&mut e, "つながらない", |e| echo(e).starts_with("ng "));
+}
+
+#[test]
+fn モードラインにプロジェクトの名前を出す() {
+    let t = Tmp::new("project-name");
+    let root = t.path("my-proj");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.txt"), "a\n").unwrap();
+    let scm = t.path("init.scm");
+    std::fs::write(&scm, "(set-mode-line! (lambda () (list \"[\" (mode-line-element 'project) \"]\")))").unwrap();
+    let mut e = ed("");
+    e.find_file(1, &root.join("src/a.txt"), false);
+    let m = mode_line(&mut e);
+    assert!(m.contains("  my-proj "), "{m}");
+    // プロジェクトの外では出さない
+    let lone = t.path("lone.txt");
+    std::fs::write(&lone, "").unwrap();
+    e.find_file(1, &lone, false);
+    assert!(!mode_line(&mut e).contains("my-proj"));
+    // 拡張のモードラインの要素
+    e.ext_start_now(vec![scm]);
+    e.find_file(1, &root.join("src/a.txt"), false);
+    assert!(mode_line(&mut e).starts_with("[my-proj]"), "{}", mode_line(&mut e));
+}
+
 fn calendar_ed() -> (Editor, Tmp) {
     let (mut e, t) = ext_ed("", "");
     e.resize(1, 80, 20);

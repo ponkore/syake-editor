@@ -363,7 +363,7 @@ impl Editor {
     }
 
     /// RET（とほかのキー）: 検索を終える。動いたなら、始めた位置にマークを置く
-    fn isearch_exit(&mut self, id: u32) {
+    pub(super) fn isearch_exit(&mut self, id: u32) {
         let Some(is) = self.views.get_mut(&id).and_then(|v| v.isearch.take()) else { return };
         let pat = is.cur().pat.clone();
         if !pat.is_empty() {

@@ -48,6 +48,25 @@ impl KeyEv {
     }
 }
 
+/// マウスの操作の種類（ボタンを押した、押したまま動かした、離した、ホイール）
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseKind {
+    Down,
+    Drag,
+    Up,
+    WheelUp,
+    WheelDown,
+}
+
+/// マウスの操作。`x`、`y` は端末の桁と行（0 から）。`button` は 0 が左、1 が中、2 が右（ホイールは 0）
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MouseEv {
+    pub kind: MouseKind,
+    pub button: u8,
+    pub x: u16,
+    pub y: u16,
+}
+
 /// クライアントが検出した端末の情報（§4-3-1）。描画はバックエンドで行うので、ビューごとに持つ。
 ///
 /// 色数、曖昧幅の文字の幅、背景色（OSC 11）、kitty keyboard protocol の有無は、
@@ -109,6 +128,11 @@ pub enum C2S {
     /// C-g。バックエンドは受け取ったタスクの中ですぐに中断フラグを立てる（編集スレッドを待たない。§4-3）
     Interrupt {
         seq: u64,
+    },
+    /// マウスの操作（バックエンドが [`S2C::Mouse`] でマウスを使うと言ったときだけ送る）
+    Mouse {
+        seq: u64,
+        ev: MouseEv,
     },
     Resize {
         cols: u16,
@@ -347,6 +371,11 @@ pub enum S2C {
     },
     /// 描くときに使う色（設定で変えられるもの）。最初の描画の前と、設定で変わったときに送る
     Palette(Palette),
+    /// マウスを使うか（設定の `editor.mouse`）。使うなら、クライアントは端末のマウスの報告を有効にして、
+    /// 操作を [`C2S::Mouse`] で送る。最初の描画の前と、設定で変わったときに送る（クライアントは使わないで始める）
+    Mouse {
+        enabled: bool,
+    },
     /// kill した内容を、端末のクリップボードに書く（OSC 52。SSH 越しでも手元の端末に届く）
     SetClipboard {
         text: String,

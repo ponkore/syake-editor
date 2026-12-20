@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::style::{
     Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor, SetUnderlineColor,
 };
@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
-use syake_protocol::msg::{C2S, Frame, Key, KeyEv, Palette, Rgb, S2C, TermInfo, attr, face, style};
+use syake_protocol::msg::{C2S, Frame, Key, KeyEv, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, attr, face, style};
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
@@ -32,11 +32,30 @@ struct Reader {
 
 enum Input {
     Key(KeyEv),
+    Mouse(MouseEv),
     Interrupt,
     Resize(u16, u16),
     /// 端末がフォーカスを得た（バックエンドが外部変更を確かめるきっかけ）
     Focus,
     Quit,
+}
+
+/// マウスの操作（ボタンを押さずに動かしたのと、横のホイールは送らない）
+fn map_mouse(m: event::MouseEvent) -> Option<MouseEv> {
+    let button = |b: MouseButton| match b {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+    };
+    let (kind, button) = match m.kind {
+        MouseEventKind::Down(b) => (MouseKind::Down, button(b)),
+        MouseEventKind::Drag(b) => (MouseKind::Drag, button(b)),
+        MouseEventKind::Up(b) => (MouseKind::Up, button(b)),
+        MouseEventKind::ScrollUp => (MouseKind::WheelUp, 0),
+        MouseEventKind::ScrollDown => (MouseKind::WheelDown, 0),
+        _ => return None,
+    };
+    Some(MouseEv { kind, button, x: m.column, y: m.row })
 }
 
 fn map_key(k: KeyEvent) -> Option<KeyEv> {
@@ -304,6 +323,10 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
                 }
                 Event::Resize(c, r) => Input::Resize(c, r),
                 Event::FocusGained => Input::Focus,
+                Event::Mouse(m) => match map_mouse(m) {
+                    Some(ev) => Input::Mouse(ev),
+                    None => continue,
+                },
                 _ => continue,
             };
             if tx.send(msg).is_err() {
@@ -318,7 +341,8 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     // フォーカスの通知は、対応していない端末では何も起きない
     execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange)?;
     let result = run_session(ep, exe, &mut conn, &mut rx, &reader, &mut out, files, wait).await;
-    execute!(out, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
+    // マウスの報告は、使っていなくても止める（止めるだけなら害は無い）
+    execute!(out, event::DisableMouseCapture, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
     terminal::disable_raw_mode()?;
     match result? {
         End::Stopped => eprintln!("バックエンドが止められたので終了した（未保存の変更は自動保存した）"),
@@ -334,13 +358,17 @@ fn run_filer(
     reader: &Reader,
     program: &str,
     start: &str,
+    mouse: bool,
 ) -> io::Result<Result<Vec<String>, String>> {
     reader.gate.pause(reader.alive.load(Ordering::SeqCst));
-    execute!(out, event::DisableFocusChange, terminal::LeaveAlternateScreen, cursor::Show)?;
+    execute!(out, event::DisableMouseCapture, event::DisableFocusChange, terminal::LeaveAlternateScreen, cursor::Show)?;
     terminal::disable_raw_mode()?;
     let result = filer::choose_files(program, start);
     terminal::enable_raw_mode()?;
     execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange, terminal::Clear(ClearType::All))?;
+    if mouse {
+        execute!(out, event::EnableMouseCapture)?;
+    }
     reader.gate.resume();
     Ok(result)
 }
@@ -405,11 +433,21 @@ async fn run_session(
     let mut seq = 0u64;
     // 描く色（設定で変えていれば、バックエンドが最初の描画の前に送ってくる）
     let mut palette = Palette::default();
+    // マウスの報告（バックエンドが使うと言ったら有効にする）
+    let mut mouse = false;
     loop {
         tokio::select! {
             m = read_msg::<_, S2C>(&mut conn.rd) => match m {
                 Ok((S2C::Frame(f), _)) => paint(out, &f, &palette)?,
                 Ok((S2C::Palette(p), _)) => palette = p,
+                Ok((S2C::Mouse { enabled }, _)) => {
+                    if enabled {
+                        execute!(out, event::EnableMouseCapture)?;
+                    } else if mouse {
+                        execute!(out, event::DisableMouseCapture)?;
+                    }
+                    mouse = enabled;
+                }
                 Ok((S2C::SetClipboard { text }, _)) => {
                     out.write_all(osc52(&text).as_bytes())?;
                     out.flush()?;
@@ -420,7 +458,7 @@ async fn run_session(
                     return Ok(End::WaitDone { aborted });
                 }
                 Ok((S2C::RunFiler { program, start }, _)) => {
-                    let (paths, error) = match run_filer(out, reader, &program, &start)? {
+                    let (paths, error) = match run_filer(out, reader, &program, &start, mouse)? {
                         Ok(p) => (p, None),
                         Err(e) => (Vec::new(), Some(e)),
                     };
@@ -441,6 +479,8 @@ async fn run_session(
             },
             i = rx.recv() => match i {
                 Some(Input::Key(ev)) => { seq += 1; write_msg(&mut conn.wr, &C2S::Key { seq, ev }).await?; }
+                Some(Input::Mouse(ev)) if mouse => { seq += 1; write_msg(&mut conn.wr, &C2S::Mouse { seq, ev }).await?; }
+                Some(Input::Mouse(_)) => {}
                 Some(Input::Interrupt) => { seq += 1; write_msg(&mut conn.wr, &C2S::Interrupt { seq }).await?; }
                 Some(Input::Resize(cols, rows)) => { write_msg(&mut conn.wr, &C2S::Resize { cols, rows }).await?; }
                 Some(Input::Focus) => { write_msg(&mut conn.wr, &C2S::Focus).await?; }

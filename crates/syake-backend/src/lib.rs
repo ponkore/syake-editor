@@ -27,6 +27,7 @@ mod editor;
 mod ext;
 mod file;
 mod git;
+mod http;
 mod log;
 mod lsp;
 mod merge;
@@ -465,6 +466,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     C2S::Open { path, wait } => ed.open_file(id, std::path::Path::new(&path), wait),
                     C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
                     C2S::Key { seq, ev } => ed.key(id, seq, &ev),
+                    C2S::Mouse { seq, ev } => ed.mouse(id, seq, &ev),
                     C2S::Command { seq, name, arg } => {
                         ed.ack(id, seq);
                         match name.as_str() {
@@ -546,10 +548,13 @@ fn send_frames(ed: &mut Editor, txs: &BTreeMap<u32, UnboundedSender<S2C>>) {
     let ids: Vec<u32> = ed.views.keys().copied().collect();
     for id in ids {
         // 色が変わっていれば、描画の前に送る
-        let (p, f) = (ed.palette_update(id), ed.frame(id));
+        let (p, m, f) = (ed.palette_update(id), ed.mouse_update(id), ed.frame(id));
         let Some(tx) = txs.get(&id) else { continue };
         if let Some(p) = p {
             let _ = tx.send(S2C::Palette(p));
+        }
+        if let Some(enabled) = m {
+            let _ = tx.send(S2C::Mouse { enabled });
         }
         if let Some(f) = f {
             let _ = tx.send(S2C::Frame(f));
@@ -609,8 +614,18 @@ mod tests {
         c
     }
 
+    /// 次のメッセージ（マウスを使うかの知らせは、最初の描画の前に来るので読み飛ばす）
     async fn recv(c: &mut DuplexStream) -> S2C {
-        tokio::time::timeout(Duration::from_secs(5), read_msg::<_, S2C>(c)).await.expect("応答が無い").unwrap().0
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(5), read_msg::<_, S2C>(c))
+                .await
+                .expect("応答が無い")
+                .unwrap()
+                .0;
+            if !matches!(m, S2C::Mouse { .. }) {
+                return m;
+            }
+        }
     }
 
     #[tokio::test]

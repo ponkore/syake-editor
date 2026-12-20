@@ -96,6 +96,9 @@ impl Custom for WinRef {
     fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
         Some(Ok(format!("#<window {}>", self.win)))
     }
+    fn equality_hint(&self, other: &dyn steel::rvals::CustomType) -> bool {
+        steel::rvals::as_underlying_type::<Self>(other) == Some(self)
+    }
 }
 
 /// バッファ（Steel の値）
@@ -105,6 +108,10 @@ impl Custom for BufRef {
     fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
         Some(Ok(format!("#<buffer {}>", self.0)))
     }
+    // equal? で比べられるように（同じものを指していれば等しい）
+    fn equality_hint(&self, other: &dyn steel::rvals::CustomType) -> bool {
+        steel::rvals::as_underlying_type::<Self>(other) == Some(self)
+    }
 }
 
 /// 編集してもずれない位置（Steel の値。§4-5 のハンドル）。番号で表に引く（消した Anchor の番号は使い回されるため）
@@ -113,6 +120,10 @@ pub struct AnchorRef(u64);
 impl Custom for AnchorRef {
     fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
         Some(Ok(format!("#<anchor {}>", self.0)))
+    }
+    // equal? で比べられるように（同じものを指していれば等しい）
+    fn equality_hint(&self, other: &dyn steel::rvals::CustomType) -> bool {
+        steel::rvals::as_underlying_type::<Self>(other) == Some(self)
     }
 }
 
@@ -250,6 +261,9 @@ pub struct Ext {
     /// プロセス（番号 → 状態）と、それを動かすもの（初めて使うときに作る）
     procs: HashMap<u64, ExtProc>,
     jobs: Option<crate::shell::ShellJobs>,
+    /// HTTP の要求（番号 → 世代、ビュー、終わったら呼ぶ関数）と、それを動かすもの（初めて使うときに作る）
+    http_cbs: HashMap<u64, (u64, Option<u32>, SteelVal)>,
+    http: Option<crate::http::HttpJobs>,
     /// 言語の名前（`rust` など） → その言語のバッファに付けるモード（`set-language-mode!`。いまの Engine のもの）
     lang_modes: HashMap<String, String>,
     /// モードのフック（モードの名前 → 関数。`add-mode-hook!`。いまの Engine のもの）
@@ -616,11 +630,22 @@ impl Editor {
                 j.cancel(k);
             }
         }
+        let old: Vec<u64> = x.http_cbs.iter().filter(|(_, (g, ..))| *g == era).map(|(k, _)| *k).collect();
+        for k in old {
+            x.http_cbs.remove(&k);
+            if let Some(h) = &mut x.http {
+                h.cancel(k);
+            }
+        }
     }
 
     /// バックエンドを止めるとき: 拡張のプロセスを止める
     pub fn ext_shutdown(&mut self) {
         self.ext.procs.clear();
+        self.ext.http_cbs.clear();
+        if let Some(h) = &mut self.ext.http {
+            h.cancel_all();
+        }
         let Some(j) = &mut self.ext.jobs else { return };
         j.cancel_all();
         // 止まるのを少し待つ（プロセスグループを分けているので、放っておくと残る）
@@ -1063,7 +1088,14 @@ fn install(e: &mut Engine) -> Result<(), String> {
         with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].file.as_ref().map(|f| f.path.display().to_string())))
     });
     e.register_fn("buffer-modified?", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].buf.is_modified())));
-    e.register_fn("buffer-list", || with_ed(|ed, _| Ok(ed.bufs.keys().map(|b| BufRef(*b)).collect::<Vec<_>>())));
+    // 最近表示した順（emacs と同じ。C-x b の候補の順）
+    e.register_fn("buffer-list", || {
+        with_ed(|ed, _| {
+            let mut ids: Vec<u32> = ed.bufs.keys().copied().collect();
+            ids.sort_by_key(|b| std::cmp::Reverse(ed.bufs[b].shown_at));
+            Ok(ids.into_iter().map(BufRef).collect::<Vec<_>>())
+        })
+    });
     e.register_fn("get-buffer", |name: String| with_ed(|ed, _| Ok(ed.buffer_by_name(&name).map(BufRef))));
 
     // --- 位置
@@ -1267,6 +1299,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     install_modes(e);
     install_windows(e);
     install_mode_line(e);
+    install_more(e);
     e.compile_and_run_raw_program(PRELUDE).map_err(|e| format!("拡張の準備（prelude）に失敗した: {e}"))?;
     Ok(())
 }
@@ -1389,6 +1422,7 @@ impl Editor {
 
     /// プロセス（run-process、start-process）の出力と終わりを、コールバックに渡す（poll_ext から）
     fn ext_poll_done(&mut self) {
+        self.ext_poll_http();
         let Some(jobs) = &mut self.ext.jobs else { return };
         for (job, ev) in jobs.take() {
             let Some(p) = self.ext.procs.get_mut(&job) else { continue };
@@ -1430,6 +1464,40 @@ impl Editor {
                 }
             }
         }
+    }
+
+    /// 終わった HTTP の要求の関数を呼ぶ（状態の番号と本文。届かなければ #f と理由）
+    fn ext_poll_http(&mut self) {
+        let Some(h) = &mut self.ext.http else { return };
+        for (job, r) in h.take() {
+            let Some((era, view, f)) = self.ext.http_cbs.remove(&job) else { continue };
+            if era != self.ext.era {
+                continue;
+            }
+            let args = match r {
+                crate::http::HttpResult::Ok { status, body } => vec![
+                    SteelVal::IntV(status as isize),
+                    SteelVal::StringV(String::from_utf8_lossy(&body).into_owned().into()),
+                ],
+                crate::http::HttpResult::Err(e) => vec![SteelVal::BoolV(false), SteelVal::StringV(e.into())],
+            };
+            self.ext_call(view, None, f, args, "http-request");
+        }
+    }
+
+    /// HTTP の要求を始める（番号を返す）
+    fn ext_http(&mut self, view: Option<u32>, req: crate::http::HttpReq, f: SteelVal) -> isize {
+        let wake = self.ext.wake.clone();
+        let h = self.ext.http.get_or_insert_with(|| {
+            let mut h = crate::http::HttpJobs::default();
+            if let Some(w) = wake {
+                h.set_wake(w);
+            }
+            h
+        });
+        let job = h.start(req);
+        self.ext.http_cbs.insert(job, (self.ext.era, view, f));
+        job as isize
     }
 
     /// プロセスを動かし始める（番号を返す）
@@ -2036,6 +2104,8 @@ pub(super) struct ModeLineInfo {
     pub shell: Option<String>,
     /// git のブランチと、HEAD から加えた、変えた、消した行の数（git の外なら None）
     pub git: Option<(String, usize, usize, usize)>,
+    /// プロジェクトの名前（ルートのフォルダの名前。プロジェクトの外なら None）
+    pub project: Option<String>,
     /// 選んでいるウィンドウか
     pub active: bool,
     /// モードラインの幅（桁）
@@ -2044,7 +2114,7 @@ pub(super) struct ModeLineInfo {
     pub default: String,
 }
 
-const ML_ELEMENTS: &str = "state、modified?、read-only?、buffer-name、flags、position、line、column、coding、mode、lsp、lsp-name、errors、warnings、overlay、shell、git-branch、git-added、git-changed、git-removed、active?、width、default";
+const ML_ELEMENTS: &str = "state、modified?、read-only?、buffer-name、flags、position、line、column、coding、mode、lsp、lsp-name、errors、warnings、overlay、shell、git-branch、git-added、git-changed、git-removed、project、active?、width、default";
 
 impl ModeLineInfo {
     fn get(&self, name: &str) -> Result<SteelVal, String> {
@@ -2071,6 +2141,7 @@ impl ModeLineInfo {
             "git-added" => n(self.git.as_ref().map(|g| g.1)),
             "git-changed" => n(self.git.as_ref().map(|g| g.2)),
             "git-removed" => n(self.git.as_ref().map(|g| g.3)),
+            "project" => s(&self.project),
             "active?" | "active" => SteelVal::BoolV(self.active),
             "width" => SteelVal::IntV(self.width as isize),
             "default" => SteelVal::StringV(self.default.clone().into()),
@@ -2336,6 +2407,219 @@ fn install_mode_line(e: &mut Engine) {
         with_ed(|ed, _| {
             let n = name_of(&name).ok_or("要素の名前は記号か文字列")?;
             ed.ext.ml.as_ref().ok_or("mode-line-element は、モードラインの関数の中で使う")?.get(&n)
+        })
+    });
+}
+
+/// 文字列の base64（標準の表、`=` で埋める）
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// XML の要素を `(名前 ((属性 値) ...) 子 ...)` にする（名前は名前空間の接頭辞を除いたもの。文字は文字列、
+/// CDATA も文字列。コメントと処理命令は除く）
+fn xml_value(n: roxmltree::Node) -> SteelVal {
+    let attrs: Vec<SteelVal> = n
+        .attributes()
+        .map(|a| SteelVal::ListV(vec![SteelVal::StringV(a.name().into()), SteelVal::StringV(a.value().into())].into()))
+        .collect();
+    let mut items = vec![SteelVal::StringV(n.tag_name().name().into()), SteelVal::ListV(attrs.into())];
+    for c in n.children() {
+        if c.is_element() {
+            items.push(xml_value(c));
+        } else if c.is_text()
+            && let Some(t) = c.text()
+        {
+            items.push(SteelVal::StringV(t.into()));
+        }
+    }
+    SteelVal::ListV(items.into())
+}
+
+/// ヘッダーの並び（`(("名前" . "値") ...)` か `(("名前" "値") ...)`）
+fn headers_of(v: &SteelVal) -> Result<Vec<(String, String)>, String> {
+    let bad = || "ヘッダーは ((\"名前\" . \"値\") ...) の形".to_string();
+    let SteelVal::ListV(l) = v else {
+        return if matches!(v, SteelVal::BoolV(false)) { Ok(Vec::new()) } else { Err(bad()) };
+    };
+    let s = |v: &SteelVal| match v {
+        SteelVal::StringV(s) => Ok(s.to_string()),
+        _ => Err(bad()),
+    };
+    l.iter()
+        .map(|h| match h {
+            SteelVal::Pair(p) => Ok((s(p.car_ref())?, s(p.cdr_ref())?)),
+            SteelVal::ListV(x) if x.len() == 2 => {
+                let mut it = x.iter();
+                Ok((s(it.next().expect("2 つ"))?, s(it.next().expect("2 つ"))?))
+            }
+            _ => Err(bad()),
+        })
+        .collect()
+}
+
+impl Editor {
+    /// 拡張から見たパス（`~` を展開し、相対パスはビューの既定のディレクトリから）
+    fn ext_path(&self, ctx: &Ctx, path: &str) -> PathBuf {
+        match ctx.view.filter(|v| self.views.contains_key(v)) {
+            Some(v) => self.expand_path(v, path),
+            None => {
+                let p = match path.strip_prefix('~') {
+                    Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+                        std::env::home_dir().unwrap_or_default().join(rest.trim_start_matches(['/', '\\']))
+                    }
+                    _ => PathBuf::from(path),
+                };
+                if p.is_absolute() { p } else { self.default_dir.join(p) }
+            }
+        }
+    }
+
+    /// バッファのモードの名前（バッファの一覧に出すもの。Rust、Shell、Calendar、Fundamental など）
+    fn ext_mode_name(&self, b: u32) -> String {
+        let e = &self.bufs[&b];
+        if let Some(l) = e.lang {
+            return l.label.to_string();
+        }
+        if let Some(l) = e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)) {
+            return l.to_string();
+        }
+        let name = if e.comint.is_some() {
+            "Shell"
+        } else if e.diff.is_some() {
+            "Diff"
+        } else if e.log.is_some() {
+            "Log"
+        } else if e.locs.is_some() {
+            "Xref"
+        } else {
+            "Fundamental"
+        };
+        name.to_string()
+    }
+}
+
+/// バッファの一覧（同梱の syake/buffer-list）と、はてなブログの投稿（syake/htnblog）のために足したもの:
+/// バッファのモードの名前、保存、変更の印、kill ring、ファイル、base64、HTTP、XML
+fn install_more(e: &mut Engine) {
+    e.register_fn("buffer-mode-name", |b: BufRef| with_ed(|ed, _| Ok(ed.ext_mode_name(ed.ext_buffer(b)?))));
+    e.register_fn("buffer-live?", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs.contains_key(&b.0))));
+    // 端末での表示の幅（全角は 2 桁）
+    e.register_fn("string-width", |s: String| unicode_width::UnicodeWidthStr::width(s.as_str()) as isize);
+    e.register_fn("save-buffer!", |b: BufRef| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            let id = ctx.view.filter(|v| ed.views.contains_key(v)).ok_or("コマンドの中でだけ使える")?;
+            if ed.bufs[&b].file.is_none() {
+                return Err(format!("{} はファイルのバッファではない", ed.bufs[&b].name));
+            }
+            ed.save_buffer(id, b, false);
+            Ok(())
+        })
+    });
+    // 変更の印を外す（emacs の (set-buffer-modified-p nil)。付けることはできない）
+    e.register_fn("set-buffer-modified!", |b: BufRef, modified: bool| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            if modified {
+                return Err("set-buffer-modified! は、変更の印を外す（#f）ときだけ使える".into());
+            }
+            ed.bufs.get_mut(&b).expect("確かめた").buf.set_base();
+            Ok(())
+        })
+    });
+    // kill ring の先頭に入れる（OS と端末のクリップボードにも書く。emacs の kill-new）
+    e.register_fn("kill-new", |text: String| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.kill_new(ctx.view.filter(|v| ed.views.contains_key(v)), text);
+            Ok(())
+        })
+    });
+    // 末尾の区切りは、渡したものに付いていたときだけ残す（"~" → "/home/me"。emacs と同じ）
+    e.register_fn("expand-file-name", |path: String| {
+        with_ed(|ed, ctx| {
+            let s = ed.ext_path(ctx, &path).display().to_string();
+            let trimmed = s.trim_end_matches(['/', '\\']);
+            Ok(if path.ends_with(['/', '\\']) || trimmed.is_empty() || trimmed.ends_with(':') {
+                s
+            } else {
+                trimmed.to_string()
+            })
+        })
+    });
+    // ファイルの中身（UTF-8。読めなければエラー）
+    e.register_fn("read-file", |path: String| {
+        with_ed(|ed, ctx| {
+            let p = ed.ext_path(ctx, &path);
+            let bytes = std::fs::read(&p).map_err(|e| format!("{} を読めない: {e}", p.display()))?;
+            String::from_utf8(bytes).map_err(|_| format!("{} は UTF-8 ではない", p.display()))
+        })
+    });
+    e.register_fn("base64-encode", |s: String| base64(s.as_bytes()));
+    // XML を読む（読めなければ #f）
+    e.register_fn("xml-parse", |s: String| match roxmltree::Document::parse(&s) {
+        Ok(d) => xml_value(d.root_element()),
+        Err(_) => SteelVal::BoolV(false),
+    });
+    // HTTP（HTTPS）の要求を裏で送る。終わったら f に状態の番号と本文（届かなければ #f と理由）を渡す。番号を返す
+    e.register_fn(
+        "http-request",
+        |method: String, url: String, headers: SteelVal, body: SteelVal, timeout: SteelVal, f: SteelVal| {
+            with_ed(|ed, ctx| {
+                writable(ctx)?;
+                if !url.starts_with("https://") && !url.starts_with("http://") {
+                    return Err(format!("{url} は http:// か https:// の URL ではない"));
+                }
+                if !is_function(&f) {
+                    return Err("http-request の 6 つ目の引数は関数".into());
+                }
+                let headers = headers_of(&headers)?;
+                let body = match body {
+                    SteelVal::StringV(s) => Some(s.as_bytes().to_vec()),
+                    SteelVal::BoolV(false) => None,
+                    _ => return Err("本文は文字列か #f".into()),
+                };
+                let secs = match timeout {
+                    SteelVal::IntV(n) if n > 0 => n as f64,
+                    SteelVal::NumV(x) if x > 0.0 => x,
+                    SteelVal::BoolV(false) => 30.0,
+                    _ => return Err("時間切れは秒（正の数）か #f（30 秒）".into()),
+                };
+                let req = crate::http::HttpReq {
+                    method: method.to_ascii_uppercase(),
+                    url,
+                    headers,
+                    body,
+                    timeout: Duration::from_secs_f64(secs.min(3600.0)),
+                };
+                Ok(ed.ext_http(ctx.view, req, f))
+            })
+        },
+    );
+    e.register_fn("http-live?", |n: isize| {
+        with_ed(|ed, _| Ok(ed.ext.http.as_ref().is_some_and(|h| h.is_running(n.max(0) as u64))))
+    });
+    e.register_fn("http-cancel!", |n: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let n = n.max(0) as u64;
+            ed.ext.http_cbs.remove(&n);
+            Ok(ed.ext.http.as_mut().is_some_and(|h| h.cancel(n)))
         })
     });
 }

@@ -127,6 +127,8 @@ commands! {
     SetMark = "set-mark-command", "マークを置く";
     ExchangePointAndMark = "exchange-point-and-mark", "ポイントとマークを入れ替える";
     MarkWholeBuffer = "mark-whole-buffer", "バッファ全体をリージョンにする";
+    MouseSetPoint = "mouse-set-point", "マウスで押した所にポイントを置く（そのウィンドウを選ぶ）";
+    MouseDragRegion = "mouse-drag-region", "マウスで押した所から、ドラッグした所までをリージョンにする";
     // undo
     Undo = "undo", "1 まとまり戻す";
     UndoRedo = "undo-redo", "undo したものをやり直す";
@@ -137,7 +139,6 @@ commands! {
     SaveSomeBuffers = "save-some-buffers", "未保存のバッファを、尋ねながら保存する";
     SwitchToBuffer = "switch-to-buffer", "バッファを切り替える";
     KillBuffer = "kill-buffer", "バッファを閉じる";
-    ListBuffers = "list-buffers", "バッファの一覧を見せる";
     RevertBuffer = "revert-buffer", "ファイルから読み直す";
     RevertBufferWithCodingSystem = "revert-buffer-with-coding-system", "文字コードを指定してファイルから読み直す";
     QuitWindow = "quit-window", "このバッファの表示をやめて、前のバッファに戻る";
@@ -314,7 +315,6 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x b", Cmd::SwitchToBuffer),
     ("C-x d", Cmd::Filer),
     ("C-x k", Cmd::KillBuffer),
-    ("C-x C-b", Cmd::ListBuffers),
     ("C-x x g", Cmd::RevertBuffer),
     ("C-x RET r", Cmd::RevertBufferWithCodingSystem),
     // emacs の C-x C-d（list-directory）は作らないので、差分に使う
@@ -523,9 +523,20 @@ pub struct Keymap {
     prefixes: HashMap<Vec<KeyEv>, ()>,
 }
 
+/// 既定で拡張のコマンドに割り当てるキー（同梱の拡張の autoload のコマンド）
+const DEFAULT_EXT: &[(&str, &str)] = &[
+    // バッファの一覧（syake/buffer-list）
+    ("C-x C-b", "list-buffers"),
+];
+
 impl Default for Keymap {
     fn default() -> Self {
-        Self::from_table(DEFAULT)
+        let mut m = Self::from_table(DEFAULT);
+        for (spec, name) in DEFAULT_EXT {
+            let keys: Vec<KeyEv> = spec.split(' ').map(parse_key).collect();
+            m.set(&keys, Some(Bound::Ext((*name).into()))).expect("既定の割り当ては重ならない");
+        }
+        m
     }
 }
 
