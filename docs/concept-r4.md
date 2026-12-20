@@ -929,7 +929,7 @@
     - Markdown の ```` ```php ```` のコードブロックには `php_only` を使う（手元の Markdown では 54 のうち 53 が `<?php` を書いていなかった。`php` の文法は、`<?php` が無いと全体を HTML として読むので色が付かない。`php_only` は `<?php` があっても読める）
   - HTML: 文法は tree-sitter-html（`grammars/html`。.html .htm .xhtml）。問い合わせは文法のクレートのもの（タグの名前を型の色、属性の名前を属性の色、値を文字列の色、`<!DOCTYPE>` を定数の色）の前に、引用符も含めて値を文字列の色にする分を足した。埋め込みは文法のクレートのもの（`<script>` の中を JavaScript、`<style>` の中を CSS）
   - CSS: 文法は tree-sitter-css（`grammars/css`。.css）。問い合わせは文法のクレートのもの（タグのセレクタを型の色、`@media` などをキーワード、色の値を定数の色、数、単位を型の色）の前に、emacs の css-mode に合わせて、クラスと ID のセレクタを関数の色（css-selector）、プロパティの名前と疑似クラス、疑似要素、`@media` の条件の名前を属性の色（css-property。syake には変数の色が無いので）にする分を足した（クレートの問い合わせでは、どれも syake で色を付けない `@property` になる）。SCSS と Less は、CSS の文法では入れ子の規則や変数を読めないので、まだ対象にしない
-  - Markdown の HTML のブロックと、段落の中の HTML のタグ（`<kbd>` など）にも HTML の文法を埋め込むようにした（段落の中の文法に、埋め込みの問い合わせを足した）。HTML のコメントは、HTML の文法を読み込む前からコメントの色
+  - Markdown の HTML のブロックと、段落の中の HTML のタグ（`<kbd>` など）にも HTML の文法を埋め込むようにした（段落の中の文法に、埋め込みの問い合わせを足した）。どちらも、見えている分をまとめて 1 つの HTML として解析する（`injection.combined`。開くタグと閉じるタグは別々のノードで、`</kbd>` だけでは HTML として読めず、色が付かなかった。Windows の PC で確かめていて見つけた）。HTML のコメントは、HTML の文法を読み込む前からコメントの色
   - モードラインの見本（starship 風）の言語の記号に、PHP、HTML、CSS を足した
   - 問い合わせの細かい確かめは、文法のクレートのテスト（`cargo test -p syake-grammar-bash -p syake-grammar-php -p syake-grammar-php-only -p syake-grammar-html -p syake-grammar-css`）。言語をまたぐ埋め込み（Markdown の中のシェル、PHP、HTML、CSS、PHP の中の HTML、HTML の中の JavaScript と CSS）は、動的ライブラリを読むテストで確かめる
   - まだ作っていないもの: `#!` での言語の判定、SCSS と Less、PHPDoc、Blade などのテンプレート、シェルの変数（`$VAR`）の色（syake には変数の色が無い）

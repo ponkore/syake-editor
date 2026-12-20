@@ -39,7 +39,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       # libghostty-vt。キャッシュに無ければ Zig を入れてビルドする（2〜4 分）
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: ghostty-vt
         with:
           path: .tools/ghostty-vt

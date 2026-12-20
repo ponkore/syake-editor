@@ -1236,7 +1236,7 @@ fn f() {}
             // Markdown の中のシェル、PHP（`<?php` が無くても）、HTML（ブロックと段落の中）
             (
                 "a.md",
-                "```sh\nif true; then echo 1; fi\n```\n\n```php\nforeach ($a as $b) {}\n```\n\n<div class=\"x\">\n\n段落の <kbd id=\"k\">C-x</kbd>\n",
+                "```sh\nif true; then echo 1; fi\n```\n\n```php\nforeach ($a as $b) {}\n```\n\n<details class=\"x\">\n\n段落の <kbd id=\"k\">C-x</kbd>\n\n</details>\n",
                 &[
                     ("if", face::KEYWORD),
                     ("echo", face::FUNCTION),
@@ -1244,6 +1244,9 @@ fn f() {}
                     ("class", face::ATTRIBUTE),
                     ("id", face::ATTRIBUTE),
                     ("\"k\"", face::STRING),
+                    // 閉じるタグも（開くタグとまとめて 1 つの HTML として解析するので）。`|` の間を確かめる
+                    ("</|kbd|>", face::TYPE),
+                    ("</|details|>", face::TYPE),
                 ],
             ),
             // PHP の中の HTML（`<?php` の外を、まとめて 1 つの HTML として）
@@ -1278,11 +1281,16 @@ fn f() {}
         for (file, text, words) in samples {
             let faces = highlight_loaded(&mut h, file, text);
             for (word, want) in *words {
-                let at = text.find(word).unwrap();
+                // `</|kbd|>` は `</kbd>` の中の `kbd` を確かめる
+                let (pre, mid) = match word.split('|').collect::<Vec<_>>()[..] {
+                    [pre, mid, _] => (pre, mid),
+                    _ => ("", *word),
+                };
+                let at = text.find(&word.replace('|', "")).unwrap() + pre.len();
                 assert!(
-                    faces[at..at + word.len()].iter().all(|f| f == want),
+                    faces[at..at + mid.len()].iter().all(|f| f == want),
                     "{file}: {word} の色が {want} でない: {:?}",
-                    &faces[at..at + word.len()]
+                    &faces[at..at + mid.len()]
                 );
             }
         }

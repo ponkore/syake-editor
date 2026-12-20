@@ -15,6 +15,8 @@
 ((pipe_table_cell) @injection.content
   (#set! injection.language "markdown_inline"))
 
-;; HTML のブロック（コメントは highlights.scm でもコメントの色にする）
+;; HTML のブロック（コメントは highlights.scm でもコメントの色にする）。`<details>` と `</details>` の間に Markdown を
+;; 書くことがあるので、見えている HTML のブロックをまとめて 1 つの HTML として解析する
 ((html_block) @injection.content
-  (#set! injection.language "html"))
+  (#set! injection.language "html")
+  (#set! injection.combined))
