@@ -96,6 +96,9 @@
         "YAML" ""
         "Shell" ""
         "Bash" ""
+        "PHP" ""
+        "HTML" ""
+        "CSS" ""
         "Scheme" ""
         "Calendar" ""))
 

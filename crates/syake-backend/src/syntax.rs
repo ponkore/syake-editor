@@ -11,14 +11,19 @@
 //! - ハイライトの名前（`@keyword` など）は、いくつかの色の番号（[`face`]）にまとめる。同じノードに
 //!   いくつも名前が付いたら、問い合わせの中で先に書いた方を採る（色を付けない名前は数えない）。
 //!   入れ子になったら内側の色が勝つ
+//! - 埋め込み（injection。Markdown の段落の中と、```rust のコードブロックなど）: 文法の埋め込みの問い合わせで
+//!   見つけた所のうち、画面に見えている所だけを、その言語の文法で解析して色を重ねる。解析した構文木は、中身
+//!   （文法、文字列、解析する範囲）ごとにバッファに覚えておき、中身が変わらなければ使い回す（[`InjCache`]）。
+//!   埋め込む言語の文法は、要るようになったときに裏で読み込む（済むまでは元の色のまま）
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, mpsc};
 
 use syake_buffer::{Buffer, PointEdit, Snapshot};
-use syake_grammar::{AbiFn, HighlightsFn, LanguageFn};
+use syake_grammar::{AbiFn, HighlightsFn, InjectionsFn, LanguageFn};
 use syake_protocol::msg::face;
 use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -52,7 +57,54 @@ pub static LANGS: &[Lang] = &[
     // Steel の init.scm と同梱の拡張（runtime/scheme/）も Scheme。R6RS と R7RS のライブラリ（.sls、.sld）も
     lang("scheme", "Scheme", "scheme", "scheme", &["scm", "ss", "sls", "sld", "sps"], &[]),
     lang("emacs-lisp", "Emacs-Lisp", "elisp", "elisp", &["el"], &[".emacs", "_emacs"]),
+    // 段落の中（強調、コード、リンク）は markdown_inline の文法を、コードブロックはその言語の文法を埋め込む
+    lang("markdown", "Markdown", "markdown", "markdown", &["md", "markdown", "mkd", "mdown"], &[]),
+    // シェル。LSP の languageId は shellscript。sh と zsh も bash の文法で（ほとんど同じ書き方なので）
+    lang(
+        "shellscript",
+        "Shell",
+        "bash",
+        "bash",
+        &["sh", "bash", "zsh"],
+        &[
+            ".bashrc",
+            ".bash_profile",
+            ".bash_aliases",
+            ".bash_logout",
+            ".profile",
+            ".zshrc",
+            ".zshenv",
+            ".zprofile",
+            ".zlogin",
+        ],
+    ),
+    // `<?php` の外は HTML（埋め込む）。Markdown のコードブロックには PHP だけの文法（php_only）を使う
+    lang("php", "PHP", "php", "php", &["php", "phtml"], &[]),
+    // `<script>` の中は JavaScript（埋め込む）
+    lang("html", "HTML", "html", "html", &["html", "htm", "xhtml"], &[]),
+    // HTML の `<style>` の中にも埋め込む
+    lang("css", "CSS", "css", "css", &["css"], &[]),
 ];
+
+/// 埋め込む言語の名前（```rust の `rust`、問い合わせの `markdown_inline` など）から、文法の名前を決める。
+/// 言語の名前、文法の名前、モードラインの名前、拡張子のどれでもよい（大文字と小文字は区別しない）
+pub fn injection_grammar(name: &str) -> Option<&'static str> {
+    let name = name.trim().to_ascii_lowercase();
+    let name = match name.as_str() {
+        "markdown_inline" => return Some("markdown_inline"),
+        // コードブロックの PHP は `<?php` を書かないことが多いので、PHP だけの文法（`<?php` があっても読める）
+        "php" | "php_only" => return Some("php_only"),
+        "shell" => "bash",
+        "jsonc" | "json5" => "json",
+        "python3" | "py3" => "python",
+        "node" => "javascript",
+        n => n,
+    };
+    LANGS
+        .iter()
+        .find(|l| l.name == name || l.grammar == name || l.label.eq_ignore_ascii_case(name) || l.exts.contains(&name))
+        .map(|l| l.grammar)
+}
 
 const fn lang(
     name: &'static str,
@@ -91,6 +143,18 @@ pub fn face_of(name: &str) -> u8 {
         ("attribute" | "label", _) => face::ATTRIBUTE,
         // JSX のタグの名前（コンポーネントは型のようなもの）
         ("tag", _) => face::TYPE,
+        // 文書（Markdown。emacs の markdown-mode に合わせる）
+        ("markup", ["heading", ..]) => face::HEADING,
+        ("markup", ["strong", ..]) => face::STRONG,
+        ("markup", ["italic", ..]) => face::EMPHASIS,
+        ("markup", ["strikethrough", ..]) => face::STRIKE,
+        ("markup", ["link", "url", ..]) => face::STRING,
+        ("markup", ["link", "label", ..]) => face::MARKUP,
+        ("markup", ["link", ..]) => face::LINK,
+        ("markup", ["raw", ..]) => face::CONSTANT,
+        ("markup", ["quote", ..]) => face::STRING,
+        ("markup", ["list", "checked" | "unchecked", ..]) => face::KEYWORD,
+        ("markup", ["list" | "delimiter", ..]) => face::MARKUP,
         _ => face::NONE,
     }
 }
@@ -101,6 +165,19 @@ pub struct Grammar {
     query: Query,
     /// 問い合わせの capture の番号 → 色の番号
     faces: Vec<u8>,
+    /// 埋め込みの問い合わせ（無ければ埋め込まない）
+    injections: Option<Injections>,
+}
+
+/// 文法のライブラリの返す文字列（問い合わせ）を読む
+///
+/// # Safety
+/// 関数は syake-grammar の取り決めのとおりのものであること
+unsafe fn query_text(f: HighlightsFn, what: &str) -> Result<&'static str, String> {
+    let mut len = 0usize;
+    // SAFETY: 書き込める len を渡す。返る文字列はライブラリの中にあり、ライブラリは閉じない
+    let src = unsafe { std::slice::from_raw_parts(f(&mut len), len) };
+    std::str::from_utf8(src).map_err(|e| format!("{what}の問い合わせが UTF-8 ではない: {e}"))
 }
 
 impl Grammar {
@@ -108,7 +185,12 @@ impl Grammar {
     ///
     /// # Safety
     /// 関数は syake-grammar の取り決めのとおりのものであること
-    pub unsafe fn from_exports(abi: AbiFn, lang: LanguageFn, highlights: HighlightsFn) -> Result<Self, String> {
+    pub unsafe fn from_exports(
+        abi: AbiFn,
+        lang: LanguageFn,
+        highlights: HighlightsFn,
+        injections: Option<InjectionsFn>,
+    ) -> Result<Self, String> {
         // SAFETY: 取り決めのとおりの関数（引数は無い）
         let v = unsafe { abi() };
         if v != syake_grammar::ABI {
@@ -125,13 +207,22 @@ impl Grammar {
                 abi_range.end()
             ));
         }
-        let mut len = 0usize;
-        // SAFETY: 書き込める len を渡す。返る文字列はライブラリの中にあり、ライブラリは閉じない
-        let src = unsafe { std::slice::from_raw_parts(highlights(&mut len), len) };
-        let src = std::str::from_utf8(src).map_err(|e| format!("ハイライトの問い合わせが UTF-8 ではない: {e}"))?;
-        let query = Query::new(&language, src).map_err(|e| format!("ハイライトの問い合わせのエラー: {e}"))?;
+        // SAFETY: 取り決めのとおりの関数
+        let src = unsafe { query_text(highlights, "ハイライト") }?;
+        let inj = match injections {
+            // SAFETY: 取り決めのとおりの関数
+            Some(f) => Some(unsafe { query_text(f, "埋め込み") }?),
+            None => None,
+        };
+        Self::from_parts(language, src, inj)
+    }
+
+    /// 言語と問い合わせの文字列から作る
+    pub fn from_parts(language: Language, highlights: &str, injections: Option<&str>) -> Result<Self, String> {
+        let query = Query::new(&language, highlights).map_err(|e| format!("ハイライトの問い合わせのエラー: {e}"))?;
         let faces = query.capture_names().iter().map(|n| face_of(n)).collect();
-        Ok(Self { language, query, faces })
+        let injections = injections.map(|src| Injections::new(&language, src)).transpose()?;
+        Ok(Self { language, query, faces, injections })
     }
 
     /// 文法のライブラリを `dirs` から探して読み込む
@@ -149,7 +240,10 @@ impl Grammar {
             let abi = *lib.get::<AbiFn>(syake_grammar::SYM_ABI).map_err(err)?;
             let lang = *lib.get::<LanguageFn>(syake_grammar::SYM_LANGUAGE).map_err(err)?;
             let highlights = *lib.get::<HighlightsFn>(syake_grammar::SYM_HIGHLIGHTS).map_err(err)?;
-            let g = Self::from_exports(abi, lang, highlights).map_err(|e| format!("{}: {e}", path.display()))?;
+            // 埋め込みの問い合わせは無くてもよい
+            let injections = lib.get::<InjectionsFn>(syake_grammar::SYM_INJECTIONS).ok().map(|f| *f);
+            let g = Self::from_exports(abi, lang, highlights, injections)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             // 言語の表と問い合わせの文字列はライブラリの中にあり、構文木が使い続けるので、ライブラリは閉じない
             std::mem::forget(lib);
             Ok(g)
@@ -162,12 +256,12 @@ impl Grammar {
         parser.parse_with_options(&mut |b, _| snap.chunk_at(b), None, None).ok_or_else(|| "解析できない".into())
     }
 
-    /// 範囲 `range` の、バイトごとの色の番号
-    fn highlight(&self, tree: &Tree, buf: &Buffer, range: Range<usize>) -> Vec<u8> {
+    /// 範囲 `range` の、バイトごとの色の番号（埋め込みは含まない）
+    fn highlight(&self, tree: &Tree, src: Src, range: Range<usize>) -> Vec<u8> {
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(range.clone());
         // #match? などの述語が、ノードの文字列を求める
-        let text = |n: Node| std::iter::once(buf.slice(n.byte_range()).into_bytes());
+        let text = |n: Node| std::iter::once(src.bytes(n.byte_range()));
         let mut caps = cursor.captures(&self.query, tree.root_node(), text);
         // (先頭, 末尾, パターンの番号, 色)
         let mut items: Vec<(usize, usize, usize, u8)> = Vec::new();
@@ -194,6 +288,210 @@ impl Grammar {
     }
 }
 
+/// 解析した文字列（バッファか、埋め込んだ所の中身）
+#[derive(Clone, Copy)]
+enum Src<'a> {
+    Buf(&'a Buffer),
+    Bytes(&'a [u8]),
+}
+
+impl<'a> Src<'a> {
+    fn bytes(self, r: Range<usize>) -> Cow<'a, [u8]> {
+        match self {
+            Src::Buf(b) => Cow::Owned(b.slice(r).into_bytes()),
+            Src::Bytes(s) => Cow::Borrowed(&s[r.start.min(s.len())..r.end.min(s.len())]),
+        }
+    }
+}
+
+/// 埋め込みの問い合わせ（tree-sitter の injections.scm の流儀。grammars/abi の説明）
+struct Injections {
+    query: Query,
+    /// `@injection.content` と `@injection.language` の capture の番号
+    content: Option<u32>,
+    language: Option<u32>,
+    /// パターンごとの設定（`#set!`）
+    patterns: Vec<InjSettings>,
+}
+
+#[derive(Default)]
+struct InjSettings {
+    /// 決まった言語（`#set! injection.language "名前"`）
+    language: Option<String>,
+    /// 子のノードも含めて解析する（`#set! injection.include-children`。無ければ、名前のある子を除く）
+    include_children: bool,
+    /// 埋め込んだ所の、元の言語の色を消す（`#set! injection.replace`。syake の取り決め）
+    replace: bool,
+    /// 見つけた所をまとめて 1 つとして解析する（`#set! injection.combined`。PHP の `<?php` の外の HTML など）。
+    /// syake では、画面に見えている範囲の分をまとめる
+    combined: bool,
+}
+
+/// 埋め込む所
+struct Site {
+    language: String,
+    /// 中身のノードの範囲
+    range: Range<usize>,
+    /// 解析する範囲（子を除いたもの。`range` の中）
+    ranges: Vec<Range<usize>>,
+    replace: bool,
+}
+
+impl Injections {
+    fn new(language: &Language, src: &str) -> Result<Self, String> {
+        let query = Query::new(language, src).map_err(|e| format!("埋め込みの問い合わせのエラー: {e}"))?;
+        let patterns = (0..query.pattern_count())
+            .map(|i| {
+                let mut s = InjSettings::default();
+                for p in query.property_settings(i) {
+                    match &*p.key {
+                        "injection.language" => s.language = p.value.as_deref().map(str::to_string),
+                        "injection.include-children" => s.include_children = true,
+                        "injection.replace" => s.replace = true,
+                        "injection.combined" => s.combined = true,
+                        _ => {}
+                    }
+                }
+                s
+            })
+            .collect();
+        Ok(Self {
+            content: query.capture_index_for_name("injection.content"),
+            language: query.capture_index_for_name("injection.language"),
+            query,
+            patterns,
+        })
+    }
+
+    /// 範囲 `range` に重なる、埋め込む所
+    fn sites(&self, tree: &Tree, src: Src, range: Range<usize>) -> Vec<Site> {
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(range);
+        let text = |n: Node| std::iter::once(src.bytes(n.byte_range()));
+        let mut ms = cursor.matches(&self.query, tree.root_node(), text);
+        let mut out: Vec<Site> = Vec::new();
+        // まとめる所（パターンの番号と言語 → out の中の位置）
+        let mut combined: HashMap<(usize, String), usize> = HashMap::new();
+        while let Some(m) = ms.next() {
+            let set = &self.patterns[m.pattern_index];
+            let mut language = set.language.clone();
+            let mut nodes = Vec::new();
+            for c in m.captures() {
+                if Some(c.index) == self.language {
+                    language = Some(String::from_utf8_lossy(&src.bytes(c.node.byte_range())).into_owned());
+                } else if Some(c.index) == self.content {
+                    nodes.push(c.node);
+                }
+            }
+            let Some(language) = language else { continue };
+            for n in nodes {
+                let ranges = if set.include_children { vec![n.byte_range()] } else { without_children(n) };
+                if ranges.is_empty() {
+                    continue;
+                }
+                if set.combined
+                    && let Some(&i) = combined.get(&(m.pattern_index, language.clone()))
+                {
+                    let site = &mut out[i];
+                    site.range = site.range.start.min(n.start_byte())..site.range.end.max(n.end_byte());
+                    site.ranges.extend(ranges);
+                    continue;
+                }
+                if set.combined {
+                    combined.insert((m.pattern_index, language.clone()), out.len());
+                }
+                out.push(Site { language: language.clone(), range: n.byte_range(), ranges, replace: set.replace });
+            }
+        }
+        // まとめた所の範囲は、前から順に（解析する範囲は重ならず、並んでいること）
+        for i in combined.into_values() {
+            let r = &mut out[i].ranges;
+            r.sort_by_key(|r| r.start);
+            r.dedup();
+        }
+        out
+    }
+}
+
+/// ノードの範囲から、名前のある子（Markdown の段落の中の、引用の `> ` など）を除いた範囲
+fn without_children(n: Node) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = n.start_byte();
+    let mut c = n.walk();
+    for ch in n.named_children(&mut c) {
+        if ch.start_byte() > at {
+            out.push(at..ch.start_byte());
+        }
+        at = at.max(ch.end_byte());
+    }
+    if n.end_byte() > at {
+        out.push(at..n.end_byte());
+    }
+    out
+}
+
+/// 埋め込みの入れ子の深さの上限（Markdown の中の ```markdown の中の段落、まで）
+const MAX_DEPTH: usize = 3;
+
+/// 埋め込んだ所の構文木を、使わなくなってから覚えておく回数（問い合わせの回数。ウィンドウごとに数える）
+const INJ_KEEP: u64 = 32;
+
+/// 埋め込んだ所の中身（文法、文字列、解析する範囲。範囲は中身の先頭から）
+#[derive(PartialEq, Eq, Hash)]
+struct InjKey {
+    grammar: &'static str,
+    text: Arc<[u8]>,
+    ranges: Vec<Range<usize>>,
+}
+
+/// 埋め込んだ所の構文木（バッファごと）。中身が同じなら使い回し、しばらく使わなければ捨てる。
+/// 中身が変われば、その所だけを解析し直す（差分の再解析はしない。段落やコードブロックは小さいので）
+#[derive(Default)]
+struct InjCache {
+    /// 構文木と、最後に使った回
+    map: HashMap<InjKey, (Tree, u64)>,
+    tick: u64,
+}
+
+impl InjCache {
+    fn tree(&mut self, parser: &mut Parser, g: &Grammar, key: InjKey) -> Option<Tree> {
+        if let Some((t, used)) = self.map.get_mut(&key) {
+            *used = self.tick;
+            return Some(t.clone());
+        }
+        parser.set_language(&g.language).ok()?;
+        let whole = key.ranges.len() == 1 && key.ranges[0] == (0..key.text.len());
+        let ranges: Vec<tree_sitter::Range> =
+            if whole { Vec::new() } else { key.ranges.iter().map(|r| ts_range(&key.text, r)).collect() };
+        parser.set_included_ranges(&ranges).ok()?;
+        let t = parser.parse(&*key.text, None)?;
+        self.map.insert(key, (t.clone(), self.tick));
+        Some(t)
+    }
+
+    fn sweep(&mut self) {
+        let tick = self.tick;
+        self.map.retain(|_, (_, used)| *used + INJ_KEEP >= tick);
+    }
+}
+
+fn ts_range(text: &[u8], r: &Range<usize>) -> tree_sitter::Range {
+    tree_sitter::Range {
+        start_byte: r.start,
+        end_byte: r.end,
+        start_point: point_in(text, r.start),
+        end_point: point_in(text, r.end),
+    }
+}
+
+/// 文字列の中のバイトの位置の、行と桁（バイト）
+fn point_in(text: &[u8], at: usize) -> Point {
+    let before = &text[..at];
+    let row = before.iter().filter(|&&b| b == b'\n').count();
+    let column = at - before.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    Point { row, column }
+}
+
 /// 読み込んだ文法（言語ごとに 1 度だけ読み込む。読めなかったことも覚えておく）
 type Cell = Arc<OnceLock<Result<Arc<Grammar>, String>>>;
 
@@ -210,6 +508,8 @@ pub struct Syntax {
     /// 解析を始めるたびに変える（古い解析の結果を捨てるため）
     round: u64,
     state: State,
+    /// 埋め込んだ所の構文木
+    inj: InjCache,
 }
 
 enum State {
@@ -231,6 +531,11 @@ pub struct Highlighter {
     grammars: HashMap<&'static str, Cell>,
     /// 差分の再解析に使う（編集スレッドで）
     parser: Parser,
+    /// 埋め込んだ所の解析に使う（解析する範囲を変えるので、`parser` とは分ける）
+    inj_parser: Parser,
+    /// 埋め込むために、裏で読み込み始めた文法
+    loading: HashSet<&'static str>,
+    loads: Vec<std::thread::JoinHandle<()>>,
     round: u64,
     tx: mpsc::Sender<Parsed>,
     rx: mpsc::Receiver<Parsed>,
@@ -250,6 +555,9 @@ impl Highlighter {
             dirs,
             grammars: HashMap::new(),
             parser: Parser::new(),
+            inj_parser: Parser::new(),
+            loading: HashSet::new(),
+            loads: Vec::new(),
             round: 0,
             tx,
             rx,
@@ -312,7 +620,7 @@ impl Highlighter {
         if let Err(e) = std::thread::Builder::new().name("syntax".into()).spawn(job) {
             log!("構文の解析のスレッドを作れない: {e}");
         }
-        Syntax { lang, round, state: State::Loading }
+        Syntax { lang, round, state: State::Loading, inj: InjCache::default() }
     }
 
     /// 済んだ解析の結果（無ければ空）
@@ -322,9 +630,12 @@ impl Highlighter {
         out
     }
 
-    /// テスト用: 裏の解析がすべて済むまで待つ
+    /// テスト用: 裏の解析と、埋め込むための文法の読み込みが、すべて済むまで待つ
     #[cfg(test)]
     pub fn wait(&mut self) -> Vec<Parsed> {
+        for h in self.loads.drain(..) {
+            h.join().expect("文法の読み込みのスレッド");
+        }
         let mut out = Vec::new();
         while self.jobs > 0 {
             let p = self.rx.recv_timeout(std::time::Duration::from_secs(10)).expect("解析が終わらない");
@@ -380,12 +691,85 @@ impl Highlighter {
         true
     }
 
-    /// 範囲 `range` の、バイトごとの色の番号（構文木がまだ無ければ None）
-    pub fn highlight(&self, syn: &Syntax, buf: &Buffer, range: Range<usize>) -> Option<Vec<u8>> {
-        match &syn.state {
-            State::Ready { grammar, tree, .. } => Some(grammar.highlight(tree, buf, range)),
-            _ => None,
+    /// 範囲 `range` の、バイトごとの色の番号（構文木がまだ無ければ None）。埋め込んだ所の色も重ねる
+    pub fn highlight(&mut self, syn: &mut Syntax, buf: &Buffer, range: Range<usize>) -> Option<Vec<u8>> {
+        let State::Ready { grammar, tree, .. } = &syn.state else { return None };
+        // 構文木の複製は参照を数えるだけ
+        let (g, t) = (grammar.clone(), tree.clone());
+        syn.inj.tick += 1;
+        let faces = self.layer(&mut syn.inj, &g, &t, Src::Buf(buf), range, 0);
+        syn.inj.sweep();
+        Some(faces)
+    }
+
+    /// 1 つの言語の分の色に、範囲に重なる埋め込みの色を重ねる（入れ子にも）
+    fn layer(
+        &mut self,
+        cache: &mut InjCache,
+        g: &Grammar,
+        tree: &Tree,
+        src: Src,
+        range: Range<usize>,
+        depth: usize,
+    ) -> Vec<u8> {
+        let mut faces = g.highlight(tree, src, range.clone());
+        let Some(inj) = &g.injections else { return faces };
+        if depth >= MAX_DEPTH {
+            return faces;
         }
+        for site in inj.sites(tree, src, range.clone()) {
+            let (lo, hi) = (site.range.start.max(range.start), site.range.end.min(range.end));
+            if lo >= hi {
+                continue;
+            }
+            let Some(name) = injection_grammar(&site.language) else { continue };
+            let Some(sub) = self.injected(name) else { continue };
+            // 中身を取り出して、その中の位置で解析する（中身が同じなら、前の構文木を使い回す）
+            let base = site.range.start;
+            let text: Arc<[u8]> = src.bytes(site.range.clone()).into();
+            let ranges = site.ranges.iter().map(|r| r.start - base..r.end - base).collect();
+            let key = InjKey { grammar: name, text: text.clone(), ranges };
+            let Some(sub_tree) = cache.tree(&mut self.inj_parser, &sub, key) else { continue };
+            let sub_faces = self.layer(cache, &sub, &sub_tree, Src::Bytes(&text), lo - base..hi - base, depth + 1);
+            // 解析した範囲（子を除いた所）にだけ重ねる。replace なら、色の無い所も元の色を消す
+            for r in &site.ranges {
+                for i in r.start.max(lo)..r.end.min(hi) {
+                    let f = sub_faces[i - lo];
+                    if site.replace || f != face::NONE {
+                        faces[i - range.start] = f;
+                    }
+                }
+            }
+        }
+        faces
+    }
+
+    /// 埋め込む言語の文法（読み込んであれば）。まだなら裏で読み込み始め、済んだら編集スレッドを起こす
+    /// （描き直すと色が付く）
+    fn injected(&mut self, name: &'static str) -> Option<Arc<Grammar>> {
+        if let Some(r) = self.grammars.get(name).and_then(|c| c.get()) {
+            return r.as_ref().ok().cloned();
+        }
+        // テストのエディタは探す場所を持たない。読み込み始めていれば待つ
+        if self.dirs.is_empty() || !self.loading.insert(name) {
+            return None;
+        }
+        let cell = self.grammars.entry(name).or_default().clone();
+        let dirs = self.dirs.clone();
+        let wake = self.wake.clone();
+        let job = move || {
+            if let Err(e) = cell.get_or_init(|| Grammar::load(name, &dirs).map(Arc::new)) {
+                log!("埋め込む言語の文法 {name} を読み込めない: {e}");
+            }
+            if let Some(w) = wake {
+                w();
+            }
+        };
+        match std::thread::Builder::new().name("syntax".into()).spawn(job) {
+            Ok(h) => self.loads.push(h),
+            Err(e) => log!("文法を読み込むスレッドを作れない: {e}"),
+        }
+        None
     }
 }
 
@@ -433,6 +817,7 @@ pub(crate) mod tests {
                 syake_grammar_rust::syake_grammar_abi,
                 syake_grammar_rust::syake_grammar_language,
                 syake_grammar_rust::syake_grammar_highlights,
+                None,
             )
         }
         .unwrap()
@@ -485,7 +870,16 @@ pub(crate) mod tests {
         assert_eq!(name("lib.SLD"), Some("scheme"));
         assert_eq!(name("init.el"), Some("emacs-lisp"));
         assert_eq!(name(".emacs"), Some("emacs-lisp"));
-        assert_eq!(name("README.md"), None);
+        assert_eq!(name("README.md"), Some("markdown"));
+        assert_eq!(name("install.sh"), Some("shellscript"));
+        assert_eq!(name("a.zsh"), Some("shellscript"));
+        assert_eq!(name(".zshrc"), Some("shellscript"));
+        assert_eq!(name("x/.bashrc"), Some("shellscript"));
+        assert_eq!(name("index.php"), Some("php"));
+        assert_eq!(name("index.html"), Some("html"));
+        assert_eq!(name("a.HTM"), Some("html"));
+        assert_eq!(name("style.css"), Some("css"));
+        assert_eq!(name("a.markdown"), Some("markdown"));
         assert_eq!(name("Makefile"), None);
     }
 
@@ -502,6 +896,209 @@ pub(crate) mod tests {
         assert_eq!(face_of("string.special"), face::CONSTANT);
         assert_eq!(face_of("comment.documentation"), face::COMMENT);
         assert_eq!(face_of("punctuation.bracket"), face::NONE);
+        assert_eq!(face_of("markup.heading"), face::HEADING);
+        assert_eq!(face_of("markup.strong"), face::STRONG);
+        assert_eq!(face_of("markup.italic"), face::EMPHASIS);
+        assert_eq!(face_of("markup.strikethrough"), face::STRIKE);
+        assert_eq!(face_of("markup.link"), face::LINK);
+        assert_eq!(face_of("markup.link.url"), face::STRING);
+        assert_eq!(face_of("markup.link.label"), face::MARKUP);
+        assert_eq!(face_of("markup.raw.block"), face::CONSTANT);
+        assert_eq!(face_of("markup.quote"), face::STRING);
+        assert_eq!(face_of("markup.list"), face::MARKUP);
+        assert_eq!(face_of("markup.list.checked"), face::KEYWORD);
+        assert_eq!(face_of("markup.delimiter"), face::MARKUP);
+    }
+
+    #[test]
+    fn 埋め込む言語の名前から文法を決める() {
+        for (name, want) in [
+            ("rust", Some("rust")),
+            ("rs", Some("rust")),
+            ("Rust", Some("rust")),
+            ("py", Some("python")),
+            ("python3", Some("python")),
+            ("js", Some("javascript")),
+            ("jsx", Some("javascript")),
+            ("ts", Some("typescript")),
+            ("tsx", Some("tsx")),
+            ("jsonc", Some("json")),
+            ("toml", Some("toml")),
+            ("scheme", Some("scheme")),
+            ("elisp", Some("elisp")),
+            ("emacs-lisp", Some("elisp")),
+            ("md", Some("markdown")),
+            ("markdown_inline", Some("markdown_inline")),
+            ("bash", Some("bash")),
+            ("sh", Some("bash")),
+            ("shell", Some("bash")),
+            ("zsh", Some("bash")),
+            ("shellscript", Some("bash")),
+            ("php", Some("php_only")),
+            ("PHP", Some("php_only")),
+            ("phtml", Some("php")),
+            ("html", Some("html")),
+            ("HTML", Some("html")),
+            ("css", Some("css")),
+            ("scss", None),
+            ("sql", None),
+        ] {
+            assert_eq!(injection_grammar(name), want, "{name}");
+        }
+    }
+
+    /// テスト用: Markdown の文法（ブロックと段落の中）。問い合わせは grammars/markdown* のもの
+    fn markdown_highlighter() -> Highlighter {
+        let mut h = rust_highlighter();
+        let md = Grammar::from_parts(
+            tree_sitter_md::LANGUAGE.into(),
+            include_str!("../../../grammars/markdown/queries/highlights.scm"),
+            Some(include_str!("../../../grammars/markdown/queries/injections.scm")),
+        );
+        let inline = Grammar::from_parts(
+            tree_sitter_md::INLINE_LANGUAGE.into(),
+            include_str!("../../../grammars/markdown-inline/queries/highlights.scm"),
+            Some(include_str!("../../../grammars/markdown-inline/queries/injections.scm")),
+        );
+        h.insert("markdown", md.unwrap());
+        h.insert("markdown_inline", inline.unwrap());
+        h
+    }
+
+    /// `text` の中の `word`（`nth` 番目）の色がすべて `want` か
+    fn face_of_word(text: &str, faces: &[u8], word: &str, nth: usize) -> Vec<u8> {
+        let at = text.match_indices(word).nth(nth).unwrap_or_else(|| panic!("{word} が無い")).0;
+        faces[at..at + word.len()].to_vec()
+    }
+
+    #[test]
+    fn markdown_の段落の中とコードブロックに_埋め込んだ言語の色を付ける() {
+        let mut h = markdown_highlighter();
+        let text = "# 見出し *強調*
+
+本文の `code` と **太字**
+
+> 引用の **太
+> 字**
+
+| 列 | `x` |
+|---|---|
+
+```rust
+fn main() {}
+```
+
+```php
+echo 1;
+```
+";
+        let mut buf = Buffer::from_text(text);
+        let md = detect(Path::new("a.md")).unwrap();
+        let mut syn = h.start(md, 1, &mut buf);
+        for p in h.wait() {
+            assert_eq!(h.finish(&mut syn, p, &mut buf), Ok(true));
+        }
+        let all = h.highlight(&mut syn, &buf, 0..buf.len_bytes()).unwrap();
+        let is = |word: &str, nth: usize, want: u8| {
+            let got = face_of_word(text, &all, word, nth);
+            assert!(got.iter().all(|f| *f == want), "{word} の色が {want} でない: {got:?}");
+        };
+        is("#", 0, face::MARKUP);
+        // 見出しの中の強調は斜体、ほかは見出しの色のまま（ブロックの色に、段落の中の色を重ねる）
+        is("見出し", 0, face::HEADING);
+        is("強調", 0, face::EMPHASIS);
+        is("本文の", 0, face::NONE);
+        is("code", 0, face::CONSTANT);
+        is("`", 0, face::MARKUP);
+        is("太字", 0, face::STRONG);
+        // 行をまたぐ太字。引用の `> ` は段落の中の文法では解析しない（印の色のまま）
+        is("太", 1, face::STRONG);
+        is("字", 1, face::STRONG);
+        is("> ", 1, face::MARKUP);
+        is("引用の", 0, face::STRING);
+        // 表のセルの中も
+        is("列", 0, face::STRONG);
+        is("x", 0, face::CONSTANT);
+        // 言語の分かるコードブロックは、その言語の色だけになる（コードブロックの定数の色を消す）
+        is("rust", 0, face::TYPE);
+        is("fn", 0, face::KEYWORD);
+        is("main", 0, face::FUNCTION);
+        is("()", 0, face::NONE);
+        // 文法の無い言語（テストでは PHP の文法を読み込んでいない）は、コードブロックの定数の色
+        is("echo 1;", 0, face::CONSTANT);
+        // 範囲を限っても、その範囲の分は同じ
+        let at = text.find("fn main").unwrap();
+        let r = at + 3..at + 9;
+        assert_eq!(h.highlight(&mut syn, &buf, r.clone()).unwrap(), all[r]);
+    }
+
+    #[test]
+    fn combined_の埋め込みは_見えている所をまとめて1つとして解析する() {
+        // 段落の中の文法を、段落をまとめて埋め込むようにした Markdown（PHP の `<?php` の外の HTML と同じ形）
+        let mut h = markdown_highlighter();
+        let md = Grammar::from_parts(
+            tree_sitter_md::LANGUAGE.into(),
+            include_str!("../../../grammars/markdown/queries/highlights.scm"),
+            Some(
+                "((inline) @injection.content (#set! injection.language \"markdown_inline\") (#set! injection.combined))",
+            ),
+        );
+        h.insert("markdown", md.unwrap());
+        let text = "a *b\n\nc* d\n\n> e\n> f *g*\n";
+        let mut buf = Buffer::from_text(text);
+        let mut syn = h.start(detect(Path::new("a.md")).unwrap(), 1, &mut buf);
+        for p in h.wait() {
+            h.finish(&mut syn, p, &mut buf).unwrap();
+        }
+        let faces = h.highlight(&mut syn, &buf, 0..buf.len_bytes()).unwrap();
+        assert_eq!(syn.inj.map.len(), 1, "3 つの段落を 1 つとして解析する");
+        let key = syn.inj.map.keys().next().unwrap();
+        assert_eq!(key.ranges.len(), 4, "段落 3 つ（引用の 2 行目の `> ` を除く）: {:?}", key.ranges);
+        // 段落をまたいだ強調（まとめて解析したので）。引用の `> ` は除いたまま
+        assert_eq!(face_of_word(text, &faces, "b", 0), vec![face::EMPHASIS]);
+        assert_eq!(face_of_word(text, &faces, "c", 0), vec![face::EMPHASIS]);
+        assert_eq!(face_of_word(text, &faces, "> ", 1), vec![face::MARKUP; 2]);
+        assert_eq!(face_of_word(text, &faces, "g", 0), vec![face::EMPHASIS]);
+    }
+
+    #[test]
+    fn 埋め込んだ所の構文木は_中身が同じなら使い回し_使わなくなれば捨てる() {
+        let mut h = markdown_highlighter();
+        let text = "a *b*
+
+```rust
+fn f() {}
+```
+";
+        let mut buf = Buffer::from_text(text);
+        let mut syn = h.start(detect(Path::new("a.md")).unwrap(), 1, &mut buf);
+        for p in h.wait() {
+            h.finish(&mut syn, p, &mut buf).unwrap();
+        }
+        let all = 0..buf.len_bytes();
+        h.highlight(&mut syn, &buf, all.clone()).unwrap();
+        assert_eq!(syn.inj.map.len(), 2, "段落とコードブロック");
+        h.highlight(&mut syn, &buf, all).unwrap();
+        assert_eq!(syn.inj.map.len(), 2, "中身が同じなら使い回す");
+        // コードブロックの中を変えると、その所だけ解析し直す（古いものはしばらく残る）
+        let at = text.find("{}").unwrap();
+        buf.edit(at..at, " 1 ");
+        h.sync(&mut syn, &mut buf);
+        let faces = h.highlight(&mut syn, &buf, 0..buf.len_bytes()).unwrap();
+        assert_eq!(syn.inj.map.len(), 3);
+        let t = buf.text();
+        assert_eq!(face_of_word(&t, &faces, "1", 0), vec![face::CONSTANT]);
+        for _ in 0..=INJ_KEEP {
+            h.highlight(&mut syn, &buf, 0..buf.len_bytes()).unwrap();
+        }
+        assert_eq!(syn.inj.map.len(), 2, "使わなくなったものは捨てる");
+        // 画面に見えていない所は解析しない
+        let mut syn2 = h.start(detect(Path::new("a.md")).unwrap(), 2, &mut buf);
+        for p in h.wait() {
+            h.finish(&mut syn2, p, &mut buf).unwrap();
+        }
+        h.highlight(&mut syn2, &buf, 0..3).unwrap();
+        assert_eq!(syn2.inj.map.len(), 1, "見えている段落だけ");
     }
 
     #[test]
@@ -510,11 +1107,11 @@ pub(crate) mod tests {
         let text = "// c\nfn main() {\n    let s = \"x\";\n    println!(\"{s}\");\n}\n";
         let mut buf = Buffer::from_text(text);
         let mut syn = h.start(rust(), 1, &mut buf);
-        assert!(h.highlight(&syn, &buf, 0..buf.len_bytes()).is_none(), "解析が済むまでは色が無い");
+        assert!(h.highlight(&mut syn, &buf, 0..buf.len_bytes()).is_none(), "解析が済むまでは色が無い");
         for p in h.wait() {
             assert_eq!(h.finish(&mut syn, p, &mut buf), Ok(true));
         }
-        let all = h.highlight(&syn, &buf, 0..buf.len_bytes()).unwrap();
+        let all = h.highlight(&mut syn, &buf, 0..buf.len_bytes()).unwrap();
         let got = spans(text, &all);
         for want in [
             ("// c".to_string(), face::COMMENT),
@@ -528,7 +1125,7 @@ pub(crate) mod tests {
         }
         // 範囲を限ると、その範囲の分だけ（2 行目）
         let r = buf.line_start(1)..buf.line_end(1);
-        let part = h.highlight(&syn, &buf, r.clone()).unwrap();
+        let part = h.highlight(&mut syn, &buf, r.clone()).unwrap();
         assert_eq!(part.len(), r.len());
         assert_eq!(part, all[r]);
     }
@@ -585,6 +1182,20 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("{} が無い。先に cargo build で文法のライブラリを作る", file.to_string_lossy()))
     }
 
+    /// 全体の色。埋め込む言語の文法は裏で読み込むので、入れ子の分だけ、読み込みを待っては色を付け直す
+    fn highlight_loaded(h: &mut Highlighter, file: &str, text: &str) -> Vec<u8> {
+        let mut buf = Buffer::from_text(text);
+        let mut syn = h.start(detect(Path::new(file)).unwrap(), 1, &mut buf);
+        for p in h.wait() {
+            h.finish(&mut syn, p, &mut buf).unwrap_or_else(|e| panic!("{file}: {e}"));
+        }
+        for _ in 0..MAX_DEPTH {
+            h.highlight(&mut syn, &buf, 0..buf.len_bytes()).unwrap();
+            h.wait();
+        }
+        h.highlight(&mut syn, &buf, 0..buf.len_bytes()).unwrap()
+    }
+
     #[test]
     #[ignore = "先に cargo build で文法のライブラリを作る（CI では作ってから --include-ignored で実行する）"]
     fn 動的ライブラリの文法を読み込んで色を付ける() {
@@ -600,17 +1211,80 @@ pub(crate) mod tests {
             ("a.tsx", "interface I {}\nconst a = <div />;\n", "interface", face::KEYWORD),
             ("a.scm", "(define (sq x) \"s\") ; c\n", "sq", face::FUNCTION),
             ("a.el", "(defun f (x) (when x 1))\n", "when", face::KEYWORD),
+            // 埋め込んだ Rust の色（埋め込む言語の文法は、裏で読み込む）
+            ("a.md", "# 見出し\n\n```rust\nfn main() {}\n```\n", "fn", face::KEYWORD),
+            ("a.sh", "local a=1\n", "local", face::KEYWORD),
+            ("a.php", "<?php function f() {}\n", "function", face::KEYWORD),
+            ("a.html", "<p class=\"a\">x</p>\n", "class", face::ATTRIBUTE),
+            ("a.css", ".box { color: red; }\n", "box", face::FUNCTION),
         ];
         assert_eq!(samples.len(), LANGS.len(), "同梱するすべての言語を確かめる");
         for (file, text, word, want) in samples {
-            let mut buf = Buffer::from_text(text);
-            let mut syn = h.start(detect(Path::new(file)).unwrap(), 1, &mut buf);
-            for p in h.wait() {
-                h.finish(&mut syn, p, &mut buf).unwrap_or_else(|e| panic!("{file}: {e}"));
-            }
-            let faces = h.highlight(&syn, &buf, 0..buf.len_bytes()).unwrap();
+            let faces = highlight_loaded(&mut h, file, text);
             let at = text.find(word).unwrap();
             assert!(faces[at..at + word.len()].iter().all(|f| *f == want), "{file}: {word} の色 {faces:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "先に cargo build で文法のライブラリを作る（CI では作ってから --include-ignored で実行する）"]
+    fn 動的ライブラリの文法で_ほかの言語を埋め込む() {
+        let mut h = Highlighter::new(vec![built_grammar_dir()]);
+        // （ファイル名、中身、確かめる言葉と色）
+        type Sample<'a> = (&'a str, &'a str, &'a [(&'a str, u8)]);
+        let samples: &[Sample] = &[
+            // Markdown の中のシェル、PHP（`<?php` が無くても）、HTML（ブロックと段落の中）
+            (
+                "a.md",
+                "```sh\nif true; then echo 1; fi\n```\n\n```php\nforeach ($a as $b) {}\n```\n\n<div class=\"x\">\n\n段落の <kbd id=\"k\">C-x</kbd>\n",
+                &[
+                    ("if", face::KEYWORD),
+                    ("echo", face::FUNCTION),
+                    ("foreach", face::KEYWORD),
+                    ("class", face::ATTRIBUTE),
+                    ("id", face::ATTRIBUTE),
+                    ("\"k\"", face::STRING),
+                ],
+            ),
+            // PHP の中の HTML（`<?php` の外を、まとめて 1 つの HTML として）
+            (
+                "a.php",
+                "<ul>\n<?php foreach ($xs as $x): ?>\n<li class=\"i\"><?= $x ?></li>\n<?php endforeach; ?>\n</ul>\n",
+                &[
+                    ("ul", face::TYPE),
+                    ("foreach", face::KEYWORD),
+                    ("class", face::ATTRIBUTE),
+                    ("\"i\"", face::STRING),
+                    ("li", face::TYPE),
+                ],
+            ),
+            // HTML の中の JavaScript と CSS。Markdown の中の CSS
+            (
+                "a.html",
+                "<script>\nconst a = 1;\n</script>\n<style>\n#main { margin: 0; }\n</style>\n",
+                &[
+                    ("script", face::TYPE),
+                    ("const", face::KEYWORD),
+                    ("main", face::FUNCTION),
+                    ("margin", face::ATTRIBUTE),
+                ],
+            ),
+            (
+                "a.md",
+                "```css\n.box:hover { color: red; }\n```\n",
+                &[("box", face::FUNCTION), ("hover", face::ATTRIBUTE)],
+            ),
+        ];
+        for (file, text, words) in samples {
+            let faces = highlight_loaded(&mut h, file, text);
+            for (word, want) in *words {
+                let at = text.find(word).unwrap();
+                assert!(
+                    faces[at..at + word.len()].iter().all(|f| f == want),
+                    "{file}: {word} の色が {want} でない: {:?}",
+                    &faces[at..at + word.len()]
+                );
+            }
         }
     }
 

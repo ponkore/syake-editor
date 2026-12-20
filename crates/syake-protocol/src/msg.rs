@@ -224,6 +224,18 @@ pub mod face {
     pub const DIAG_WARNING: u8 = 13;
     /// LSP の診断の、情報とヒント
     pub const DIAG_INFO: u8 = 14;
+    /// 文書の見出し（markup.heading。Markdown の `#`。関数の色の太字）
+    pub const HEADING: u8 = 15;
+    /// 太字（markup.strong。`**x**`）
+    pub const STRONG: u8 = 16;
+    /// 斜体（markup.italic。`*x*`）
+    pub const EMPHASIS: u8 = 17;
+    /// リンクの文字（markup.link。下線）
+    pub const LINK: u8 = 18;
+    /// 打ち消し（markup.strikethrough。`~~x~~`）
+    pub const STRIKE: u8 = 19;
+    /// 文書の印（markup.delimiter など。見出しの `#`、リストの `-`、強調の `*`。目立たない灰色）
+    pub const MARKUP: u8 = 20;
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

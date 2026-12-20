@@ -78,6 +78,14 @@ tree-sitter-typescript = "0.23"
 # Scheme（Steel の init.scm と同梱の拡張）と Emacs Lisp。Scheme の問い合わせは grammars/scheme に自分で書いた
 tree-sitter-scheme = "0.25"
 tree-sitter-elisp = "1.7"
+# Markdown。ブロックの文法と、段落の中（強調、コード、リンク）の文法の 2 つ。問い合わせは grammars/markdown* に自分で書いた
+tree-sitter-md = "0.5"
+# シェル（bash）、PHP（HTML の中に書くものと、PHP だけのもの）、HTML。bash と HTML の問い合わせは少し足した
+tree-sitter-bash = "0.25"
+tree-sitter-php = "0.25"
+tree-sitter-html = "0.23"
+# CSS（HTML の <style> の中も）。問い合わせは少し足した
+tree-sitter-css = "0.25"
 # OS
 libc = "0.2"
 windows = "0.62"

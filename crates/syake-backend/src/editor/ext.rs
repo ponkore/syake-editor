@@ -134,6 +134,12 @@ fn face_named(name: &str) -> Option<(u8, u8)> {
         "info" => (face::DIAG_INFO, 0),
         "added" => (face::DIFF_ADDED, 0),
         "removed" => (face::DIFF_REMOVED, 0),
+        "heading" => (face::HEADING, 0),
+        "bold" => (face::STRONG, 0),
+        "italic" => (face::EMPHASIS, 0),
+        "link" => (face::LINK, 0),
+        "strike" => (face::STRIKE, 0),
+        "markup" => (face::MARKUP, 0),
         "underline" => (0, style::UNDERLINE_INFO),
         "highlight" => (0, style::LAZY),
         "region" => (0, style::REGION),
@@ -142,7 +148,7 @@ fn face_named(name: &str) -> Option<(u8, u8)> {
     })
 }
 
-const FACE_NAMES: &str = "comment、string、keyword、function、type、constant、attribute、error、warning、info、added、removed、underline、highlight、region、dim";
+const FACE_NAMES: &str = "comment、string、keyword、function、type、constant、attribute、error、warning、info、added、removed、heading、bold、italic、link、strike、markup、underline、highlight、region、dim";
 
 /// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明）。emacs の autoload の印と同じ書き方
 fn autoloads(src: &str) -> Vec<(String, String)> {

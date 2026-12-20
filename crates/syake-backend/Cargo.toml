@@ -41,3 +41,6 @@ clipboard-win.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
 # 構文のハイライトのテストは、動的ライブラリではなく、テストに直接リンクした Rust の文法を使う
 syake-grammar-rust.workspace = true
+# 埋め込み（Markdown）のテスト。文法のクレートは 1 つしかリンクできない（書き出す関数の名前が同じ）ので、
+# tree-sitter-md を直接使い、問い合わせは grammars/markdown* のファイルを読む
+tree-sitter-md.workspace = true

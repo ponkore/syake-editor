@@ -80,6 +80,21 @@ fn face_color(f: u8) -> Option<Color> {
         face::DIAG_ERROR => Color::Red,
         face::DIAG_WARNING => Color::Yellow,
         face::DIAG_INFO => Color::Cyan,
+        // 文書（Markdown）。見出しは関数の色の太字、リンクは青の下線、印は目立たない灰色（emacs の markdown-mode）
+        face::HEADING => Color::DarkCyan,
+        face::LINK => Color::Blue,
+        face::MARKUP => Color::DarkGrey,
+        _ => return None,
+    })
+}
+
+/// 構文の色の飾り（太字、斜体など）
+fn face_attribute(f: u8) -> Option<Attribute> {
+    Some(match f {
+        face::DIFF_HEADER | face::HEADING | face::STRONG => Attribute::Bold,
+        face::EMPHASIS => Attribute::Italic,
+        face::LINK => Attribute::Underlined,
+        face::STRIKE => Attribute::CrossedOut,
         _ => return None,
     })
 }
@@ -151,8 +166,8 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
             if let Some(c) = face_color(sp.face) {
                 queue!(out, SetForegroundColor(c))?;
             }
-            if sp.face == face::DIFF_HEADER {
-                queue!(out, SetAttribute(Attribute::Bold))?;
+            if let Some(a) = face_attribute(sp.face) {
+                queue!(out, SetAttribute(a))?;
             }
             match sp.style {
                 style::MODE_LINE => queue!(out, SetAttribute(Attribute::Reverse))?,
