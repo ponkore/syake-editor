@@ -233,13 +233,42 @@ pub struct Span {
     pub style: u8,
     /// [`face`] の番号
     pub face: u8,
+    /// 色と飾りを直に決める（拡張のモードラインなど）。構文の色とスタイルの後に重ねる
+    pub attr: Option<Attr>,
 }
 
 impl Span {
     /// 構文の色の無い Span
     pub fn new(text: impl Into<String>, style: u8) -> Self {
-        Self { text: text.into(), style, face: face::NONE }
+        Self { text: text.into(), style, face: face::NONE, attr: None }
     }
+
+    /// 色と飾りはそのままで、文字の無い Span
+    pub fn clone_empty(&self) -> Self {
+        Self { text: String::new(), style: self.style, face: self.face, attr: self.attr }
+    }
+
+    /// 構文の色の付いた Span
+    pub fn with_face(text: impl Into<String>, style: u8, face: u8) -> Self {
+        Self { text: text.into(), style, face, attr: None }
+    }
+}
+
+/// 色と文字の飾り（拡張の `define-face!`。§4-5）。決めていないものは、下の色（構文の色とスタイル）のまま
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Attr {
+    pub fg: Option<Rgb>,
+    pub bg: Option<Rgb>,
+    /// [`attr`] の組み合わせ
+    pub flags: u8,
+}
+
+/// [`Attr`] の飾り
+pub mod attr {
+    pub const BOLD: u8 = 1;
+    pub const ITALIC: u8 = 2;
+    pub const UNDERLINE: u8 = 4;
+    pub const REVERSE: u8 = 8;
 }
 
 pub type Row = Vec<Span>;

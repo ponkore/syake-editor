@@ -28,6 +28,8 @@ pub(super) struct GitInfo {
     pub loc: Option<git::Loc>,
     /// HEAD のコミット（まだコミットが無ければ None）
     pub head: Option<ObjectId>,
+    /// いまのブランチ（HEAD が直にコミットを指していれば None）
+    pub branch: Option<String>,
     /// HEAD の内容を変えた回数（差分のバッファが古いかの判断に使う）
     pub base_gen: u64,
     /// HEAD の内容を読んでいる
@@ -45,6 +47,7 @@ impl GitInfo {
         Self {
             loc: None,
             head: None,
+            branch: None,
             base_gen: 0,
             base_pending: false,
             marks: MarkSet::new(version, now),
@@ -257,6 +260,7 @@ impl Editor {
                 let watch = g.loc.as_ref().map(|l| &l.git_dir) != Some(&base.loc.git_dir);
                 g.loc = Some(base.loc);
                 g.head = base.head;
+                g.branch = base.branch;
                 if text_changed || first {
                     g.marks.set_base(base.text);
                     g.base_gen += 1;
@@ -336,6 +340,23 @@ impl Editor {
     }
 
     /// 差分マーカーの行（前から順に）
+    /// ブランチ（HEAD が直にコミットを指していれば、その短い id）と、HEAD から加えた、変えた、消した行の数
+    /// （拡張のモードライン）
+    pub(super) fn git_status(&self, b: u32) -> Option<(String, usize, usize, usize)> {
+        let g = self.bufs[&b].git.as_ref()?;
+        g.loc.as_ref()?;
+        let branch = g.branch.clone().or_else(|| g.head.map(|h| h.to_hex_with_len(7).to_string()))?;
+        let (mut add, mut change, mut del) = (0, 0, 0);
+        for m in self.mark_lines(b) {
+            match m.kind {
+                MarkKind::Added => add += m.new.len(),
+                MarkKind::Changed => change += m.new.len(),
+                MarkKind::Removed => del += m.old.len(),
+            }
+        }
+        Some((branch, add, change, del))
+    }
+
     pub(super) fn mark_lines(&self, b: u32) -> Vec<MarkLines> {
         let e = &self.bufs[&b];
         e.git.as_ref().map_or_else(Vec::new, |g| g.marks.lines(&e.buf))

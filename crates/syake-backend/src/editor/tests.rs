@@ -4653,3 +4653,127 @@ fn 同梱の拡張は設定のフォルダのファイルで差し替えられ_�
     assert!(echo(&e).ends_with('）'), "{}", echo(&e));
     assert!(mode_line(&mut e).contains("(Calendar)"));
 }
+
+// ---------------------------------------------------------------------------
+// モードライン（set-mode-line!、define-face!、syake/mode-line）
+// ---------------------------------------------------------------------------
+
+/// モードラインの行（100 桁の端末で）のスパン
+fn mode_line_spans(e: &mut Editor) -> Vec<syake_protocol::msg::Span> {
+    e.resize(1, 100, 6);
+    let (rows, _) = e.render(1).unwrap();
+    rows[rows.len() - 2].clone()
+}
+
+fn spans_text(r: &[syake_protocol::msg::Span]) -> String {
+    r.iter().map(|s| s.text.as_str()).collect()
+}
+
+const ML: &str = r##"
+(define-face! 'ml-name "#ffffff" "#005f87" '(bold))
+(set-mode-line!
+  (lambda ()
+    (list " " (list (mode-line-element 'buffer-name) 'ml-name)
+          (if (mode-line-element 'read-only?) " %" #f)
+          'fill
+          (list "L" (mode-line-element 'line) " C" (mode-line-element 'column))
+          (list " " '(face 9 #f underline)) "|")))
+"##;
+
+#[test]
+fn モードラインは設定が無ければ組み込みのまま() {
+    let (mut e, _t) = ext_ed("ab\ncd", "");
+    let r = mode_line_spans(&mut e);
+    assert_eq!(r.len(), 1);
+    assert!(r[0].text.starts_with("-:---  t   All  L1 C0"), "{}", r[0].text);
+    assert_eq!(r[0].attr, None);
+}
+
+#[test]
+fn モードラインを関数で作る() {
+    use super::render::{Metrics, width_of};
+    use syake_protocol::msg::{Attr, Rgb, attr};
+    let (mut e, _t) = ext_ed("ab\ncd", ML);
+    let r = mode_line_spans(&mut e);
+    let t = spans_text(&r);
+    assert_eq!(width_of(&t, Metrics { tab: 8, cjk: false }), 100, "幅いっぱいに埋める: {t:?}");
+    assert!(t.starts_with(" t "), "{t:?}");
+    assert!(t.ends_with("L1 C0 |"), "{t:?}");
+    let name = r.iter().find(|s| s.text == "t").unwrap_or_else(|| panic!("{r:?}"));
+    assert_eq!(
+        name.attr,
+        Some(Attr { fg: Some(Rgb::Rgb(255, 255, 255)), bg: Some(Rgb::Rgb(0, 0x5f, 0x87)), flags: attr::BOLD })
+    );
+    assert_eq!(name.style, style::MODE_LINE, "下は組み込みのモードラインの色");
+    let inline = r.iter().find(|s| s.attr.is_some_and(|a| a.flags == attr::UNDERLINE)).unwrap();
+    assert_eq!(inline.attr.unwrap().fg, Some(Rgb::Index(9)));
+    // 要素は、そのときの状態
+    keys(&mut e, "C-n C-e");
+    eval(&mut e, "(set-buffer-read-only! (current-buffer) #t)");
+    let t = spans_text(&mode_line_spans(&mut e));
+    assert!(t.starts_with(" t %"), "{t:?}");
+    assert!(t.ends_with("L2 C2 |"), "{t:?}");
+    // 選んでいないウィンドウは、暗いモードラインの上に作る
+    keys(&mut e, "C-x 2");
+    e.resize(1, 100, 12);
+    let (rows, _) = e.render(1).unwrap();
+    let other = rows.iter().find(|r| r.iter().any(|s| s.style == style::MODE_LINE_INACTIVE)).expect("暗いモードライン");
+    assert!(spans_text(other).starts_with(" t %"));
+}
+
+#[test]
+fn モードラインの関数のエラーは組み込みに戻す() {
+    let (mut e, _t) = ext_ed("ab", "(set-mode-line! (lambda () (insert! \"x\") (list \"ok\")))");
+    let t = spans_text(&mode_line_spans(&mut e));
+    assert!(t.starts_with("-:---  t"), "組み込みのモードライン: {t:?}");
+    assert_eq!(text(&e), "ab", "モードラインの関数の中では編集できない");
+    assert!(echo(&e).starts_with("モードラインの関数のエラー"), "{}", echo(&e));
+    assert!(echo(&e).contains("変えられない"), "{}", echo(&e));
+    // 知らない色、知らない要素
+    for (src, want) in [
+        ("(set-mode-line! (lambda () (list (list \"a\" 'nope))))", "nope という色は無い"),
+        ("(set-mode-line! (lambda () (list (mode-line-element 'nope))))", "nope という要素は無い"),
+        ("(set-mode-line! (lambda () (list (list \"a\" '(face \"red\" #f)))))", "red は色ではない"),
+        ("(set-mode-line! (lambda () (list (vector 1))))", "使えない"),
+    ] {
+        eval(&mut e, src);
+        let t = spans_text(&mode_line_spans(&mut e));
+        assert!(t.starts_with("-:---  t"), "{src}: {t:?}");
+        assert!(echo(&e).contains(want), "{src}: {}", echo(&e));
+    }
+    // 関数の外では、要素は読めない。#f で組み込みに戻す
+    assert!(eval(&mut e, "(mode-line-element 'line)").contains("モードラインの関数の中で使う"), "{}", echo(&e));
+    eval(&mut e, "(set-mode-line! (lambda () (list \"mine\")))");
+    assert!(spans_text(&mode_line_spans(&mut e)).starts_with("mine"));
+    eval(&mut e, "(set-mode-line! #f)");
+    assert!(spans_text(&mode_line_spans(&mut e)).starts_with("-:---  t"));
+}
+
+#[test]
+fn モードラインは読み直しで設定に従う() {
+    let (mut e, t) = ext_ed("ab", ML);
+    assert!(spans_text(&mode_line_spans(&mut e)).starts_with(" t "));
+    std::fs::write(t.path("init.scm"), "(define x 1)").unwrap();
+    ext_wait(&mut e);
+    assert!(spans_text(&mode_line_spans(&mut e)).starts_with("-:---  t"), "設定から消せば組み込みに戻る");
+    std::fs::write(t.path("init.scm"), ML).unwrap();
+    ext_wait(&mut e);
+    assert!(spans_text(&mode_line_spans(&mut e)).starts_with(" t "));
+}
+
+#[test]
+fn モードラインの見本の形() {
+    use super::render::{Metrics, width_of};
+    for (preset, want) in [("starship", "\u{E0B0}"), ("emoji", "📄")] {
+        let (mut e, _t) = ext_ed("ab\ncd", &format!("(require \"syake/mode-line\") (mode-line-preset! '{preset})"));
+        let t = spans_text(&mode_line_spans(&mut e));
+        assert_eq!(echo(&e), "", "{preset}: {}", echo(&e));
+        assert_eq!(width_of(&t, Metrics { tab: 8, cjk: false }), 100, "{preset}: {t:?}");
+        assert!(t.contains(" t ") && t.contains(want) && t.contains("L1 C0 All"), "{preset}: {t:?}");
+        eval(&mut e, "(set-buffer-read-only! (current-buffer) #t)");
+        let t = spans_text(&mode_line_spans(&mut e));
+        assert!(t.contains(if preset == "emoji" { "🔒" } else { "\u{F023}" }), "{preset}: {t:?}");
+        eval(&mut e, "(mode-line-preset! 'default)");
+        assert!(spans_text(&mode_line_spans(&mut e)).starts_with("-:%%-  t"));
+    }
+}

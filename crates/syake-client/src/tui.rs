@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
-use syake_protocol::msg::{C2S, Frame, Key, KeyEv, Palette, Rgb, S2C, TermInfo, face, style};
+use syake_protocol::msg::{C2S, Frame, Key, KeyEv, Palette, Rgb, S2C, TermInfo, attr, face, style};
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
@@ -217,6 +217,28 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
                     queue!(out, SetBackgroundColor(gutter_bg()), SetForegroundColor(gutter_number_fg()))?
                 }
                 _ => {}
+            }
+            // 拡張が直に決めた色と飾り（モードラインなど）。反転しているとき（組み込みのモードライン）は、
+            // 見える文字の色が fg になるように、端末に送る前景と背景を入れ替える
+            if let Some(a) = &sp.attr {
+                let reversed = sp.style == style::MODE_LINE || a.flags & attr::REVERSE != 0;
+                let (fg, bg) = if reversed { (a.bg, a.fg) } else { (a.fg, a.bg) };
+                if let Some(c) = fg {
+                    queue!(out, SetForegroundColor(color(c)))?;
+                }
+                if let Some(c) = bg {
+                    queue!(out, SetBackgroundColor(color(c)))?;
+                }
+                for (flag, at) in [
+                    (attr::BOLD, Attribute::Bold),
+                    (attr::ITALIC, Attribute::Italic),
+                    (attr::UNDERLINE, Attribute::Underlined),
+                    (attr::REVERSE, Attribute::Reverse),
+                ] {
+                    if a.flags & flag != 0 {
+                        queue!(out, SetAttribute(at))?;
+                    }
+                }
             }
             queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;
         }

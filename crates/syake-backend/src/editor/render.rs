@@ -253,40 +253,40 @@ pub(super) fn clip(s: &str, w: usize, m: Metrics) -> String {
 /// 行の `x` 桁目から `w` 桁を、`ins` で置き換える（小窓を重ねる。幅の広い文字が境目にかかれば空白にする）
 pub(super) fn splice(row: &mut Row, x: usize, ins: Row, w: usize, m: Metrics) {
     let mut out: Row = Vec::with_capacity(row.len() + ins.len() + 2);
-    let push = |out: &mut Row, text: &str, st: u8, f: u8| match out.last_mut() {
-        Some(s) if s.style == st && s.face == f => s.text.push_str(text),
-        _ => out.push(Span { text: text.to_string(), style: st, face: f }),
+    let push = |out: &mut Row, text: &str, sp: &Span| match out.last_mut() {
+        Some(s) if s.style == sp.style && s.face == sp.face && s.attr == sp.attr => s.text.push_str(text),
+        _ => out.push(Span { text: text.to_string(), ..sp.clone_empty() }),
     };
     let mut col = 0;
-    let mut rest: Vec<(String, usize, u8, u8)> = Vec::new();
+    let mut rest: Vec<(String, &Span)> = Vec::new();
     for sp in row.iter() {
         for c in cells(&sp.text, m) {
             let (a, z) = (col, col + c.width);
             col = z;
             if z <= x {
-                push(&mut out, &c.text, sp.style, sp.face);
+                push(&mut out, &c.text, sp);
             } else if a < x {
                 // 境目の左にかかる
-                push(&mut out, &" ".repeat(x - a), sp.style, sp.face);
+                push(&mut out, &" ".repeat(x - a), sp);
                 if z > x + w {
-                    rest.push((" ".repeat(z - x - w), z - x - w, sp.style, sp.face));
+                    rest.push((" ".repeat(z - x - w), sp));
                 }
             } else if a >= x + w {
-                rest.push((c.text, c.width, sp.style, sp.face));
+                rest.push((c.text, sp));
             } else if z > x + w {
                 // 境目の右にかかる
-                rest.push((" ".repeat(z - x - w), z - x - w, sp.style, sp.face));
+                rest.push((" ".repeat(z - x - w), sp));
             }
         }
     }
     if col < x {
-        push(&mut out, &" ".repeat(x - col), style::TEXT, face::NONE);
+        push(&mut out, &" ".repeat(x - col), &Span::new("", style::TEXT));
     }
-    for s in ins {
-        push(&mut out, &s.text, s.style, s.face);
+    for s in &ins {
+        push(&mut out, &s.text, s);
     }
-    for (t, _, st, f) in rest {
-        push(&mut out, &t, st, f);
+    for (t, sp) in rest {
+        push(&mut out, &t, sp);
     }
     *row = out;
 }
@@ -806,7 +806,7 @@ impl Editor {
                     let first = r == 0;
                     if let Some((text, f)) = &blame_cell {
                         let text = if first { text.clone() } else { " ".repeat(BLAME_WIDTH) };
-                        spans.push(Span { text, style: style::GUTTER, face: *f });
+                        spans.push(Span::with_face(text, style::GUTTER, *f));
                     }
                     if let Some(d) = gut.numbers {
                         let text = if first { format!("{:>d$} ", line + 1) } else { " ".repeat(d + 1) };
@@ -818,19 +818,19 @@ impl Editor {
                             Some(sev) => super::lsp::severity_glyph(sev),
                             None => (" ", face::NONE),
                         };
-                        spans.push(Span { text: format!("{g} "), style: style::GUTTER, face: f });
+                        spans.push(Span::with_face(format!("{g} "), style::GUTTER, f));
                     }
                     if gut.mark {
                         let (g, f) = match mark.filter(|_| first) {
                             Some(k) => vc::mark_glyph(k),
                             None => (" ", face::NONE),
                         };
-                        spans.push(Span { text: format!("{g} "), style: style::GUTTER, face: f });
+                        spans.push(Span::with_face(format!("{g} "), style::GUTTER, f));
                     }
                 }
                 let mut push = |text: &str, st: u8, f: u8| match spans.last_mut() {
                     Some(s) if s.style == st && s.face == f => s.text.push_str(text),
-                    _ => spans.push(Span { text: text.to_string(), style: st, face: f }),
+                    _ => spans.push(Span::with_face(text, st, f)),
                 };
                 for c in &lay.cells[range.clone()] {
                     let off = start + c.byte;
@@ -929,16 +929,60 @@ impl Editor {
             + &self.lsp_label(e.id).unwrap_or_default()
             + self.overlay_label(e.id).unwrap_or("")
             + &self.comint_label(e.id).unwrap_or_default();
-        let mode = format!(
-            "-:{state}-  {}{flags}   {}  L{} C{}{lang}{format} ",
-            e.name,
-            self.position_label(id),
-            line + 1,
-            col
-        );
-        let (mut mode, w) = fit(&mode, tcols, mt);
-        mode.push_str(&"-".repeat(tcols.saturating_sub(w)));
-        out.push(vec![Span::new(mode, if active { style::MODE_LINE } else { style::MODE_LINE_INACTIVE })]);
+        let position = self.position_label(id);
+        let mode = format!("-:{state}-  {}{flags}   {position}  L{} C{col}{lang}{format} ", e.name, line + 1);
+        // 拡張のモードライン（set-mode-line!）。無ければ組み込みのもの
+        let custom = if self.ext.has_mode_line() {
+            let strip = |s: String| {
+                let t = s.trim_start().trim_start_matches(['[', '(']).trim_end_matches([']', ')']).to_string();
+                (!t.is_empty()).then_some(t)
+            };
+            let bid = e.id;
+            let (errors, warnings) = match e.lsp {
+                Some(_) => {
+                    let ds = self.diagnostics(bid);
+                    let count = |sev: u8| ds.iter().filter(|d| d.severity == sev).count();
+                    (Some(count(1)), Some(count(2)))
+                }
+                None => (None, None),
+            };
+            let info = super::ext::ModeLineInfo {
+                state,
+                modified,
+                read_only: e.read_only,
+                buffer_name: e.name.clone(),
+                flags: strip(flags.to_string()),
+                position,
+                line: line + 1,
+                column: col,
+                coding: e.file.as_ref().map(|f| f.format.label().to_string()),
+                mode: e
+                    .lang
+                    .map(|l| l.label.to_string())
+                    .or_else(|| e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)).map(str::to_string)),
+                lsp: self.lsp_label(bid).and_then(strip),
+                lsp_name: self.lsp_server_name(bid),
+                errors,
+                warnings,
+                overlay: self.overlay_label(bid).map(str::to_string).and_then(strip),
+                shell: self.comint_label(bid).and_then(strip),
+                git: self.git_status(bid),
+                active,
+                width: tcols,
+                default: mode.trim_end().to_string(),
+            };
+            self.ext_mode_line(id, bid, info, mt)
+        } else {
+            None
+        };
+        match custom {
+            Some(row) => out.push(row),
+            None => {
+                let (mut mode, w) = fit(&mode, tcols, mt);
+                mode.push_str(&"-".repeat(tcols.saturating_sub(w)));
+                out.push(vec![Span::new(mode, if active { style::MODE_LINE } else { style::MODE_LINE_INACTIVE })]);
+            }
+        }
         (out, cursor)
     }
 
@@ -975,7 +1019,7 @@ fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, _mt: Metrics) -> R
     }
     if gut.mark {
         let g = if r == 0 { "- " } else { "  " };
-        spans.push(Span { text: g.into(), style: style::GUTTER, face: face::DIFF_REMOVED });
+        spans.push(Span::with_face(g, style::GUTTER, face::DIFF_REMOVED));
     }
     let range = &lay.rows[r];
     let mut text = String::new();
@@ -983,12 +1027,12 @@ fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, _mt: Metrics) -> R
         text.push_str(&c.text);
     }
     let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
-    spans.push(Span { text, style: style::REMOVED_LINE, face: face::DIFF_REMOVED });
+    spans.push(Span::with_face(text, style::REMOVED_LINE, face::DIFF_REMOVED));
     if r + 1 < lay.rows.len() {
-        spans.push(Span { text: " ".repeat(cols - 1 - w.min(cols - 1)), style: style::REMOVED_LINE, face: face::NONE });
+        spans.push(Span::new(" ".repeat(cols - 1 - w.min(cols - 1)), style::REMOVED_LINE));
         spans.push(Span::new("\\", style::DIM));
     } else {
-        spans.push(Span { text: " ".repeat(cols.saturating_sub(w)), style: style::REMOVED_LINE, face: face::NONE });
+        spans.push(Span::new(" ".repeat(cols.saturating_sub(w)), style::REMOVED_LINE));
     }
     spans
 }

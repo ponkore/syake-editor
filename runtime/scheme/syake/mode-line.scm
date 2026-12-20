@@ -1,0 +1,206 @@
+;;; syake/mode-line — モードラインを作るための道具と、見本の形（docs/concept-r4.md §4-5、§5-16）
+;;;
+;;; init.scm で次のように使う:
+;;;
+;;;   (require "syake/mode-line")
+;;;   (mode-line-preset! 'starship)   ; Nerd Font の記号を使う（starship 風）
+;;;   (mode-line-preset! 'emoji)      ; 絵文字を使う（フォントを選ばない）
+;;;   (mode-line-preset! 'default)    ; 組み込みのモードラインに戻す
+;;;
+;;; 自分で作るなら、set-mode-line! に「部品のリストを返す関数」を渡す。部品は:
+;;;   "文字列"                       そのまま
+;;;   (list "文字列" '名前)          define-face! で作った色で
+;;;   (list "文字列" '(face 文字の色 背景 飾り…))   その場で決めた色で（色は "#rrggbb"、0〜255、#f）
+;;;   'fill / (list 'fill "─" '色)   残りの幅を埋める（いくつも置けば等しく分ける）
+;;;   #f、'()                        何も出さない
+;;;   部品のリスト                   入れ子にできる
+;;; 要素は (ml 'buffer-name) のように読む（mode-line-element の短い名前）。
+
+(provide ml
+         ml-num
+         powerline
+         powerline-right
+         mode-line-preset!
+         mode-line-starship
+         mode-line-emoji
+         mode-line-icon-of)
+
+;; 要素を読む
+(define (ml name) (mode-line-element name))
+
+;; 数の要素を文字列にする（無いか 0 なら #f）
+(define (ml-num name)
+  (let ([n (ml name)])
+    (if (and n (> n 0)) (number->string n) #f)))
+
+;; 空の文字列と #f を除く
+(define (present? s) (and s (not (equal? s ""))))
+
+;; ------------------------------------------------------------------------
+;; powerline: (文字列 文字の色 背景 飾り…) の並びを、矢印でつないだ部品にする
+;; ------------------------------------------------------------------------
+
+;; 左寄せの並び。矢印の色は、左の背景を文字の色に、右の背景を背景にする（最後は `tail` の背景へ）
+(define (powerline segs sep tail-bg)
+  (let loop ([segs (filter-segs segs)] [acc '()])
+    (if (null? segs)
+        (reverse acc)
+        (let* ([s (car segs)]
+               [text (car s)]
+               [fg (cadr s)]
+               [bg (caddr s)]
+               [flags (cdddr s)]
+               [next-bg (if (null? (cdr segs)) tail-bg (caddr (cadr segs)))])
+          (loop (cdr segs)
+                (cons (list sep (list 'face bg next-bg))
+                      (cons (list text (append (list 'face fg bg) flags)) acc)))))))
+
+;; 右寄せの並び。矢印は左向きで、各部品の前に置く（最初の矢印は `head` の背景から）
+(define (powerline-right segs sep head-bg)
+  (let loop ([segs (filter-segs segs)] [prev head-bg] [acc '()])
+    (if (null? segs)
+        (reverse acc)
+        (let* ([s (car segs)]
+               [text (car s)]
+               [fg (cadr s)]
+               [bg (caddr s)]
+               [flags (cdddr s)])
+          (loop (cdr segs)
+                bg
+                (cons (list text (append (list 'face fg bg) flags))
+                      (cons (list sep (list 'face bg prev)) acc)))))))
+
+;; 文字列が #f か空の部品を除く
+(define (filter-segs segs)
+  (cond
+    [(null? segs) '()]
+    [(present? (car (car segs))) (cons (car segs) (filter-segs (cdr segs)))]
+    [else (filter-segs (cdr segs))]))
+
+;; ------------------------------------------------------------------------
+;; 見本の形
+;; ------------------------------------------------------------------------
+
+;; 言語とモードの記号（Nerd Font）。無ければファイルの記号
+(define icons
+  (hash "Rust" ""
+        "Python" ""
+        "JavaScript" ""
+        "TypeScript" ""
+        "Go" ""
+        "C" ""
+        "C++" ""
+        "Markdown" ""
+        "TOML" ""
+        "JSON" ""
+        "YAML" ""
+        "Shell" ""
+        "Bash" ""
+        "Scheme" ""
+        "Calendar" ""))
+
+(define (mode-line-icon-of mode)
+  (if (hash-contains? icons mode) (hash-ref icons mode) ""))
+
+;; 位置と行・桁（L12 C3 All）
+(define (position-text)
+  (string-append "L" (number->string (ml 'line)) " C" (number->string (ml 'column)) " " (ml 'position)))
+
+;; git の変更（+3 ~1 -2）。無ければ #f
+(define (git-changes)
+  (let ([parts (filter present?
+                       (list (let ([n (ml-num 'git-added)]) (and n (string-append "+" n)))
+                             (let ([n (ml-num 'git-changed)]) (and n (string-append "~" n)))
+                             (let ([n (ml-num 'git-removed)]) (and n (string-append "-" n)))))])
+    (if (null? parts) #f (join-with parts " "))))
+
+(define (join-with strs sep)
+  (if (null? strs)
+      ""
+      (let loop ([rest (cdr strs)] [acc (car strs)])
+        (if (null? rest) acc (loop (cdr rest) (string-append acc sep (car rest)))))))
+
+;; LSP とシェルなど、モードの後ろに付けるもの
+(define (extras)
+  (filter present? (list (ml 'lsp) (ml 'overlay) (ml 'shell))))
+
+;; starship 風（Nerd Font が要る）。左にバッファ、git、モード、右に位置と文字コード
+(define (mode-line-starship)
+  (let* ([active (ml 'active?)]
+         [dim "#3a3a3a"]
+         [tint (lambda (color) (if active color dim))]
+         [white "#ffffff"]
+         [state (cond
+                  [(ml 'read-only?) " "]
+                  [(ml 'modified?) " "]
+                  [else ""])]
+         [branch (ml 'git-branch)]
+         [changes (git-changes)]
+         [mode (ml 'mode)]
+         [errors (ml-num 'errors)]
+         [warnings (ml-num 'warnings)]
+         [flags (ml 'flags)])
+    (list
+     (powerline
+      (list (list (string-append " " state (ml 'buffer-name) " ") white (tint "#005f87") 'bold)
+            (list (and flags (string-append " " flags " ")) white (tint "#af0000"))
+            (list (and branch
+                       (string-append "  " branch (if changes (string-append " " changes) "") " "))
+                  white
+                  (tint "#5f8700"))
+            (list (and mode (string-append " " (mode-line-icon-of mode) " " mode " ")) white (tint "#875f87"))
+            (list (let ([xs (extras)]) (if (null? xs) #f (string-append " " (join-with xs " ") " ")))
+                  white
+                  (tint "#5f5f5f"))
+            (list (and (or errors warnings)
+                       (string-append " "
+                                      (if errors (string-append " " errors " ") "")
+                                      (if warnings (string-append " " warnings " ") "")))
+                  white
+                  (tint "#af5f00")))
+      ""
+      "#262626")
+     (list 'fill (list 'face #f "#262626"))
+     (powerline-right (list (list (and (ml 'coding) (string-append " " (ml 'coding) " ")) white (tint "#5f5f5f"))
+                            (list (string-append " " (position-text) " ") "#000000" (tint "#87afd7") 'bold))
+                      ""
+                      "#262626"))))
+
+;; 絵文字を使う（Nerd Font が無くてもよい）。色は背景を変えず、文字の色だけ
+(define (mode-line-emoji)
+  (let* ([active (ml 'active?)]
+         [state (cond
+                  [(ml 'read-only?) "🔒"]
+                  [(ml 'modified?) "📝"]
+                  [else "📄"])]
+         [branch (ml 'git-branch)]
+         [changes (git-changes)]
+         [mode (ml 'mode)]
+         [errors (ml-num 'errors)]
+         [warnings (ml-num 'warnings)]
+         [flags (ml 'flags)]
+         [xs (extras)]
+         [bold (if active '(face #f #f bold) '(face #f #f))])
+    (list " "
+          state
+          " "
+          (list (ml 'buffer-name) bold)
+          (and flags (list (string-append "  ⛔ " flags) '(face "#ff5f5f" #f bold)))
+          (and branch (list "  🌿 " branch (if changes (string-append " " changes) "")))
+          (and mode (list "  🧩 " mode))
+          (if (null? xs) #f (list "  " (join-with xs " ")))
+          (and errors (list (string-append "  🔴 " errors)))
+          (and warnings (list (string-append "  🟡 " warnings)))
+          'fill
+          (and (ml 'coding) (list (ml 'coding) "  "))
+          "📍 "
+          (position-text)
+          " ")))
+
+;; 見本の形を選ぶ（'starship、'emoji、'default）
+(define (mode-line-preset! name)
+  (cond
+    [(equal? name 'starship) (set-mode-line! mode-line-starship)]
+    [(equal? name 'emoji) (set-mode-line! mode-line-emoji)]
+    [(equal? name 'default) (set-mode-line! #f)]
+    [else (error "mode-line-preset!: starship、emoji、default のどれか" name)]))

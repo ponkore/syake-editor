@@ -250,6 +250,14 @@
   - バッファ: `get-buffer-create`、`kill-buffer!`（未保存のファイルとシェルのバッファは断る）、`other-buffer`（C-x b の既定と同じ）、`buffer-read-only?`、`set-buffer-read-only!`、`buffer-disable-undo!`
   - **モード**: `(define-mode! "calendar-mode" "Calendar" '(("C-f" "calendar-forward-day") ("g d" "calendar-goto-date") ...))` で、そのバッファだけのキー（組み込みのコマンドも、拡張のコマンドも書ける）と、モードラインに出す名前を決める。`(set-buffer-mode! b "calendar-mode")` で付ける（#f で外す）、`(buffer-mode b)`。キーは、そのバッファだけのキーを先に引き、無ければ全体のキーを引く（差分や comint のバッファと同じ）。そのバッファだけのキーの途中（`g`）も、全体より先に引く。設定の `[keys]` でモードのキーを変えることは、まだできない。major mode（§5-9）の簡単な形で、言語の major mode とは、まだつないでいない
   - **色**: `(put-face! 始め 終わり 'error)` で、いまのバッファの範囲に色を付ける（Anchor で編集に追従する）。`(clear-faces!)` で外す。名前は構文の色（`comment`、`string`、`keyword`、`function`、`type`、`constant`、`attribute`）、診断と差分の色（`error`、`warning`、`info`、`added`、`removed`）、スタイル（`underline`、`highlight`、`region`、`dim`）。後から付けたものが勝ち、構文の色にも勝つ（emacs のオーバーレイと同じ）。プロトコルは変えていない（今ある色の番号を使う）。テーマ（§5-13）ができたら、名前の色を決め直す
+- **モードライン**（2026-12-20。利用者の要望。§5-16。どれも【案】）
+  - `(set-mode-line! 関数)` で、モードラインを関数の返す部品のリストで作る。`#f` で組み込みのものに戻す。init.scm に書かなければ、組み込みのまま。関数はウィンドウごと、描くたびに、そのウィンドウのバッファで呼ぶ（100 桁で 1 回 20 µs ほど）
+  - 要素は `(mode-line-element 'buffer-name)` で読む（関数の中でだけ）: `state`（`--` / `**` / `%%` / `%*`）、`modified?`、`read-only?`、`buffer-name`、`flags`（`外部の変更と衝突` など）、`position`（All / Top / Bot / NN%）、`line`、`column`、`coding`（`UTF-8 LF`）、`mode`（`Rust`、`Calendar`）、`lsp`（`rust-analyzer E1`）、`lsp-name`、`errors`、`warnings`、`overlay`、`shell`、`git-branch`、`git-added`、`git-changed`、`git-removed`（HEAD から加えた、変えた、消した行の数）、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）。無いものは `#f`。`modified?` は組み込みの `**` と同じく、ファイルの無いバッファでは `*scratch*` のほかは `#f`
+  - 部品: 文字列（数も）、`(文字列 '色の名前)`、`(文字列 '(face 文字の色 背景 飾り…))`（その場で決めた色）、`'fill` / `('fill "─" '色)`（残りの幅を埋める。いくつも置けば等しく分ける）、`#f` と `'()`（何も出さない）、部品のリスト（入れ子にできる）。幅を超えた分は切る。足りなければ右を空白で埋める
+  - 色: `(define-face! '名前 文字の色 背景 '(bold italic underline reverse))`。色は `"#rrggbb"`、256 色の番号、`#f`（決めない）。`mode-line` と `mode-line-inactive` という名前で決めれば、モードライン全体の下の色になる。決めていない色は、組み込みのモードラインの色（反転、選んでいなければ暗い灰色）のまま。24 ビットの色を使えない端末では、256 色の近い色にする
+  - 関数の中では、バッファやポイント、ほかの状態を変えられない（`insert!`、`goto-char!`、`message`、`run-at-time` などはエラー）。関数がエラーになったら、知らせて組み込みのモードラインに戻す（`set-mode-line!` は外す。直した init.scm を保存すれば、また使う）
+  - プロトコル: `Span` に、色と飾りを直に決める `attr` を加えた（版 18）。拡張の色はこれで送る。ほかの所はまだ使わない
+  - 同梱の `syake/mode-line`（§5-16）に、道具（`ml`、`powerline`）と見本の形（`mode-line-preset!`）を置いた
 
 ### 4-6. 設定（TOML）
 - **【決定】** 形式は TOML。コメントを書けて、toml_edit などでコメントを保ったまま編集・保存できるため。
@@ -378,7 +386,7 @@
   - 数引数（C-u、M-数字、M--）。ESC は次のキーを M- にする（C-[ も ESC と同じ。2026-12-18 に利用者が決めた）
   - ミニバッファ: ファイル名（既定は表示しているファイルのディレクトリ、無ければプロジェクトのルート。`~` を展開する）、バッファ名、行番号、コマンド名（M-x）。入力の種類ごとに履歴（M-p / M-n）。y / n で答える問い（大きいファイル、上書き、未保存のバッファを閉じる、C-x s）もミニバッファで尋ねる。completion は手順 8 で作った（下の「作った内容（手順 8）」）
   - 描画: 長い行は折り返し、右端の桁に `\` を出す。タブは 8 桁ごと（emacs の既定）。制御文字は `^M` のように見せる。ポイントが画面の外に出たら少しだけスクロールし、遠くへ飛んだら中央にする（emacs と同じ）
-  - モードライン: `-:**-  名前   位置（All / Top / Bot / NN%）  L行 C列  [文字コード 改行コード]`。`%%` は読み取り専用
+  - モードライン: `-:**-  名前   位置（All / Top / Bot / NN%）  L行 C列  [文字コード 改行コード]`。`%%` は読み取り専用。2026-12-20 に、init.scm から作り直せるようにした（§5-16）
   - プロトコルに `Key::Delete` と表示の種類（`style`: モードライン、エコー、薄い文字、リージョン、プロンプト）を加え、版を 3 にした
   - まだ作っていないもの: キーボードマクロ、矩形編集（クリップボードとの連携とウィンドウの分割は 2026-12-19 に作った。§5-13 と下の「作った内容（ウィンドウの分割）」）
 - **作った内容（ウィンドウの分割）**（2026-12-19。§10-4 の 2 で締める前に入れると決めた）
@@ -632,7 +640,7 @@
   - **blame**（`C-x v g` で出す / 消す）: ガターの左に「短い id、日付、作者（10 桁）」の列（30 桁）を出す。gix の blame で HEAD の内容を調べ（改名もたどる）、差分マーカーの塊を使っていまの行に合わせる。まだコミットしていない行は「未コミット」（緑）。同じコミットの行が続けば 2 行目からは空ける。HEAD が変わったら作り直す。emacs の vc-annotate は別のバッファに出すが、編集しながら見られるようにガターの列にした
   - スレッド: gix の処理は 2 つのスレッドで行う。すぐ済むもの（HEAD の内容、差分マーカー、コミットの変更）と、時間のかかるもの（履歴、blame）を分け、履歴をたどっている間も印を待たせない。リポジトリはスレッドごとに開いたまま使う
   - 確かめたこと（macOS）: 専用の tmux の中で、印、`C-x v =`、改名を含む履歴、コミットの変更、blame、外でのコミットで印が消えること、行番号を確かめた。§7-1 の計測（`tools/bench`。データをコミットしたリポジトリの複製で）では、キー入力の中央値は 2.0〜2.4 ms で、差分マーカーの列を出さない設定と差は見えなかった（どちらも計測の環境のぶれの方が大きい）。1 万行のファイルを開いたバックエンドのメモリ（フットプリント）は 15.6 → 17.1 MiB（Steel の分を足して 41.1 MiB。目標は 50 MiB）。Windows ではまだ試していない
-  - まだ作っていないもの: インデックス（git add した内容）との差分、行の中の文字の差分の強調、印からその塊を戻す（diff-hl-revert-hunk）、ブランチ名をモードラインに出す、blame のコミットから直接その変更を開く
+  - まだ作っていないもの: インデックス（git add した内容）との差分、行の中の文字の差分の強調、印からその塊を戻す（diff-hl-revert-hunk）、ブランチ名を組み込みのモードラインに出す（拡張のモードラインには出せる。§5-16）、blame のコミットから直接その変更を開く
 
 ### 5-8. ファイラー
 - **【決定】** 凝ったものは作らない。当面は **yazi と連携**する（`--chooser-file` などで選んだファイルを受け取る）。行き来が不便なら考え直す。
@@ -802,6 +810,30 @@
   - init.scm から `(require "syake/calendar")` すると、`calendar-set-week-start!`（週を月曜から始めるなど）、`calendar-holidays`、`calendar-holiday-name`、`calendar-day-of-week`、`calendar-date->days`、`calendar-days->date`、`calendar-show` を使える
   - 今日はバックエンドの時刻と時間帯で決める（クライアントの機械とは違うことがある）
   - まだ作っていないもの: 日記（diary）、予定の印、旧暦、日の出と日の入り、別のウィンドウに出すこと（ウィンドウの API が無い）、ほかのバッファに日付を入れること
+
+### 5-16. モードラインの作り直し（init.scm）
+- **作った内容**（2026-12-20。利用者の要望。emacs の `mode-line-format` に当たるもの。starship のように、要素の並び、色、記号や絵文字を init.scm で決める。細部は【案】。API は §4-5 の「モードライン」）
+  - init.scm に何も書かなければ、組み込みのモードラインのまま（利用者が決めた）
+  - 自分で作る例:
+
+    ```scheme
+    (define-face! 'ml-name "#ffffff" "#005f87" '(bold))
+    (set-mode-line!
+     (lambda ()
+       (list " " (list (mode-line-element 'buffer-name) 'ml-name)
+             (if (mode-line-element 'modified?) " *" #f)
+             'fill
+             "L" (mode-line-element 'line) " C" (mode-line-element 'column) " ")))
+    ```
+  - 同梱の `syake/mode-line`（`runtime/scheme/syake/mode-line.scm`）: `(require "syake/mode-line")` で使う
+    - `(mode-line-preset! 'starship)`: starship 風。バッファ、git のブランチと変更の行数、言語、LSP、診断の数を、背景の色を変えた区切りで並べ、右に文字コードと位置。Nerd Font の記号（powerline の矢印、ブランチ、言語の印）を使うので、端末のフォントが Nerd Font であること
+    - `(mode-line-preset! 'emoji)`: 絵文字（📄 📝 🔒 🌿 🧩 🔴 🟡 📍）を使う。フォントを選ばない。色は文字だけ
+    - `(mode-line-preset! 'default)`: 組み込みに戻す
+    - 道具: `(ml '名前)`（`mode-line-element` の短い名前）、`(ml-num '名前)`（数を文字列に。0 と無いものは `#f`）、`(powerline 部品 区切り 後ろの背景)` と `(powerline-right …)`（`(文字列 文字の色 背景 飾り…)` の並びを、矢印でつないだ部品にする。空の部品は除く）、`(mode-line-icon-of "Rust")`
+    - 見本の形を直して使うなら、`mode-line.scm` を設定のフォルダの `scheme/syake/` に写して直すか（§4-5 の「同梱の拡張」）、init.scm で `mode-line-starship` を呼んだ結果に足す
+  - 絵文字と記号の幅は、本体の文字の幅（unicode-width。幅が曖昧な文字は `display.ambiguous_width` に従う。本文と同じ）による。端末が違う幅で描くと、右がずれる。異体字セレクタ（U+FE0F）の付いた絵文字は、端末によって幅が違うので、見本では使わない
+  - 選んでいないウィンドウでは `(ml 'active?)` が `#f`。見本の形は、そのとき灰色にする
+  - まだ作っていないもの: 組み込みの要素を増やすこと（プロジェクトの名前、時刻など。時刻は描き直す合図が要る）、ヘッダーライン、モードラインのマウス操作、要素が変わったときだけ呼ぶこと（いまは描くたびに呼ぶ）
 
 ## 6. マルチプラットフォーム
 
@@ -1391,3 +1423,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 40） | 2026-12-20 | Phase 3 の手順 4-2（フック `add-hook!`: before-save、after-save、after-open、after-mode-change。非同期: `read-string`、`completing-read`、`y-or-n-p`、`run-process`、`run-at-time`、`cancel-timer!`。Engine の世代で古いコールバックを止める）を作った（§4-5 の「作った内容」）。正規表現の `^` と `$` を行の単位にした |
 | r4（追記 41） | 2026-12-20 | Phase 3 の手順 4-3。Steel を載せた後に §7-1 の目標を測った（§7-1 の「Steel を載せた後の計測」）。macOS はすべて満たし、Windows はハイライトが付くまでの 1 つだけ満たさない。計測の道具は、Steel の 24 MiB を足すのをやめた。§8 の B1 は見直さない |
 | r4（追記 42） | 2026-12-20 | カレンダー（`M-x calendar`）を同梱の Steel の拡張として作った（§5-15）。同梱の拡張の置き場所（リポジトリの `runtime/scheme/`、実行ファイルに埋め込む、設定のフォルダの `scheme/` で差し替える）と autoload を決めた（§4-5、§4-8）。ホスト API に、バッファを作る関数、モード（`define-mode!`）、色（`put-face!`）を足した |
+| r4（追記 43） | 2026-12-20 | モードラインを init.scm から作り直せるようにした（§5-16。`set-mode-line!`、`mode-line-element`、`define-face!`。§4-5 の「モードライン」）。同梱の `syake/mode-line` に、starship 風と絵文字の見本の形を置いた。プロトコルの `Span` に色を直に決める `attr` を加えた（版 18） |

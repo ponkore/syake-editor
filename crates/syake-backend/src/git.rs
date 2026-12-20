@@ -41,6 +41,8 @@ pub struct Base {
     pub loc: Loc,
     /// HEAD のコミット。まだコミットが無ければ None
     pub head: Option<ObjectId>,
+    /// いまのブランチ（HEAD が直にコミットを指していれば None）
+    pub branch: Option<String>,
     /// HEAD でのファイルの内容（バッファと同じく、改行は `\n` にそろえる）。HEAD に無ければ None
     pub text: Option<Arc<str>>,
 }
@@ -346,16 +348,17 @@ fn base(repos: &mut Repos, path: &Path, coding: Coding) -> Result<Option<Base>, 
         return Ok(None);
     }
     let loc = Loc { workdir, git_dir: repo.git_dir().to_path_buf(), rel };
+    let branch = repo.head_name().ok().flatten().map(|n| n.shorten().to_string());
     let head = match repo.head_id() {
         Ok(id) => id.detach(),
         // まだコミットが無い
         Err(_) if repo.head().map(|h| h.is_unborn()).unwrap_or(false) => {
-            return Ok(Some(Base { loc, head: None, text: None }));
+            return Ok(Some(Base { loc, head: None, branch, text: None }));
         }
         Err(e) => return Err(err(e)),
     };
     let text = blob_at(repo, head, &loc.rel)?.and_then(|bytes| decode(&bytes, coding)).map(Arc::from);
-    Ok(Some(Base { loc, head: Some(head), text }))
+    Ok(Some(Base { loc, head: Some(head), branch, text }))
 }
 
 /// コミット `commit` での `rel` の中身（無ければ None）

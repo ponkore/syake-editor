@@ -905,6 +905,12 @@ impl Editor {
     }
 
     /// モードラインに出す LSP の状態（つないでいなければ None）
+    /// バッファの LSP サーバーの名前（拡張のモードライン）
+    pub(super) fn lsp_server_name(&self, b: u32) -> Option<String> {
+        let doc = self.bufs.get(&b)?.lsp.as_ref()?;
+        Some(self.servers.get(&doc.key)?.name.clone())
+    }
+
     pub(super) fn lsp_label(&self, b: u32) -> Option<String> {
         let doc = self.bufs.get(&b)?.lsp.as_ref()?;
         let s = self.servers.get(&doc.key)?;

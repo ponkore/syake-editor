@@ -29,7 +29,7 @@ use syake_buffer::{AnchorId, AnchorSetId, Bias};
 use super::keymap::{self, Bound, Cmd, Keymap};
 use super::{Arg, Buffer, Editor, SCRATCH};
 use crate::ext::Ctl;
-use syake_protocol::msg::{face, style};
+use syake_protocol::msg::{Attr, Rgb, Row, Span, attr, face, style};
 
 /// 拡張のファイルの名前
 pub const INIT: &str = "init.scm";
@@ -186,6 +186,14 @@ pub struct Ext {
     interrupted: Vec<(u32, u64, u64)>,
     /// 次の ext_run はコマンドの中（ext_command が立てる）
     in_command: bool,
+    /// 次の ext_run はモードラインの関数（ものを変えられない）
+    pure: bool,
+    /// 色（`define-face!`。名前 → 色と飾り。いまの Engine のもの）
+    ui_faces: HashMap<String, Attr>,
+    /// モードラインを作る関数（`set-mode-line!`。無ければ組み込みのモードライン）
+    mode_line: Option<SteelVal>,
+    /// モードラインの関数を呼んでいる間の、いまのウィンドウの要素
+    ml: Option<ModeLineInfo>,
     /// 次の ext_run のいまのバッファ（フック。無ければビューのバッファ）
     run_buf: Option<u32>,
     /// プロジェクトの init.scm を、信頼していないので読まなかった（パス、中身）
@@ -242,6 +250,17 @@ struct Ctx {
     touched: Vec<u32>,
     /// コマンドの中か（コマンドなら、表示しているバッファの undo はコマンドの前で区切ってある）
     in_command: bool,
+    /// モードラインの関数の中（編集やポイントの移動など、ものを変えることはできない）
+    pure: bool,
+}
+
+/// ものを変えるホスト関数の始めに確かめる
+fn writable(ctx: &Ctx) -> Result<(), String> {
+    if ctx.pure {
+        Err("モードラインの関数の中では、バッファやポイントを変えられない".into())
+    } else {
+        Ok(())
+    }
 }
 
 thread_local! {
@@ -397,6 +416,8 @@ impl Editor {
         let old_cmds = std::mem::take(&mut self.ext.cmds);
         let old_hooks = std::mem::take(&mut self.ext.hooks);
         let old_modes = std::mem::take(&mut self.ext.modes);
+        let old_faces = std::mem::take(&mut self.ext.ui_faces);
+        let old_mode_line = self.ext.mode_line.take();
         let old_era = self.ext.era;
         self.ext.era += 1;
         let first_anchor = self.ext.next_anchor;
@@ -434,6 +455,8 @@ impl Editor {
             self.ext_drop_era(old_era);
             drop(old_hooks);
             drop(old_modes);
+            drop(old_faces);
+            drop(old_mode_line);
             drop(old_cmds);
             drop(old_engine);
             if !loaded.is_empty() {
@@ -458,6 +481,8 @@ impl Editor {
             self.ext.cmds = old_cmds;
             self.ext.hooks = old_hooks;
             self.ext.modes = old_modes;
+            self.ext.ui_faces = old_faces;
+            self.ext.mode_line = old_mode_line;
         }
         if let Some(first) = errors.first() {
             let keep = if keep_old { "（前の拡張のまま）" } else { "" };
@@ -574,8 +599,16 @@ impl Editor {
         };
         let ctl = self.ext.ctl.clone();
         let in_command = std::mem::take(&mut self.ext.in_command);
-        let ctx =
-            Ctx { ed: self as *mut Editor, view, buf, arg: arg.map(|a| a.count()), touched: Vec::new(), in_command };
+        let pure = std::mem::take(&mut self.ext.pure);
+        let ctx = Ctx {
+            ed: self as *mut Editor,
+            view,
+            buf,
+            arg: arg.map(|a| a.count()),
+            touched: Vec::new(),
+            in_command,
+            pure,
+        };
         CTX.with(|c| *c.borrow_mut() = Some(ctx));
         ctl.begin(engine.get_thread_state_controller());
         let t = Instant::now();
@@ -768,6 +801,7 @@ impl Editor {
 
     /// 拡張からの編集（読み取り専用なら断る。この呼び出しで初めて編集するバッファは、undo を区切る）
     fn ext_edit(&mut self, ctx: &mut Ctx, range: std::ops::Range<usize>, text: &str) -> Result<(), String> {
+        writable(ctx)?;
         let b = ctx.buf;
         let e = self.bufs.get_mut(&b).ok_or("バッファは消された")?;
         if e.read_only {
@@ -802,6 +836,7 @@ impl Editor {
 
     /// 正規表現で探す（前へ / 後ろへ）。合えばポイントを動かし、合った所の端を返す
     fn ext_search(&mut self, ctx: &Ctx, re: &str, forward: bool) -> Result<Option<usize>, String> {
+        writable(ctx)?;
         let r = self.ext_regex(re)?;
         let b = ctx.buf;
         let p = self.ext_point(ctx, b);
@@ -890,7 +925,8 @@ fn install(e: &mut Engine) -> Result<(), String> {
 
     // --- コマンド
     e.register_fn("define-command!", |name: String, doc: String, func: SteelVal| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             if !is_function(&func) {
                 return Err(format!("{name}: 3 つ目の引数は関数（lambda）"));
             }
@@ -903,6 +939,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     });
     e.register_fn("run-command", |name: String| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let cmd = Cmd::by_name(&name).ok_or_else(|| format!("{name} という組み込みのコマンドは無い"))?;
             let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
             if ed.views.get(&id).map(|v| v.buf) != Some(ctx.buf) {
@@ -916,6 +953,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     e.register_fn("prefix-arg", || with_ed(|_, ctx| Ok(ctx.arg.map(|n| n as isize))));
     e.register_fn("message", |v: SteelVal| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let text = display(&v);
             match ctx.view {
                 Some(id) if ed.views.contains_key(&id) => ed.echo(id, text),
@@ -938,6 +976,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     });
     e.register_fn("switch-to-buffer!", |b: BufRef| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let b = ed.ext_buffer(b)?;
             let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
             ed.switch_to(id, b);
@@ -959,6 +998,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     e.register_fn("point-max", || with_ed(|ed, ctx| Ok(int(ed.bufs[&ctx.buf].buf.len_bytes()))));
     e.register_fn("goto-char!", |n: isize| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let p = pos(ed, ctx.buf, n)?;
             ed.ext_set_point(ctx, ctx.buf, p);
             Ok(n)
@@ -966,6 +1006,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     });
     e.register_fn("forward-chars", |n: isize, count: isize| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let mut p = pos(ed, ctx.buf, n)?;
             let buf = &ed.bufs[&ctx.buf].buf;
             for i in 0..count.unsigned_abs() {
@@ -994,6 +1035,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     });
     e.register_fn("set-mark!", |n: isize| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let p = pos(ed, ctx.buf, n)?;
             let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
             e.buf.move_anchor(syake_buffer::Buffer::MARKS, e.mark, p);
@@ -1120,6 +1162,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     for (name, bias) in [("make-anchor", Bias::Left), ("make-anchor-after", Bias::Right)] {
         e.register_fn(name, move |n: isize| {
             with_ed(move |ed, ctx| {
+                writable(ctx)?;
                 let p = pos(ed, ctx.buf, n)?;
                 Ok(ed.ext_make_anchor(ctx.buf, p, bias))
             })
@@ -1128,7 +1171,8 @@ fn install(e: &mut Engine) -> Result<(), String> {
     e.register_fn("anchor-pos", |a: AnchorRef| with_ed(|ed, _| Ok(int(ed.ext_anchor(a)?.1))));
     e.register_fn("anchor-buffer", |a: AnchorRef| with_ed(|ed, _| Ok(BufRef(ed.ext_anchor(a)?.0))));
     e.register_fn("move-anchor!", |a: AnchorRef, n: isize| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             let (b, _) = ed.ext_anchor(a)?;
             let p = pos(ed, b, n)?;
             let (_, id) = ed.ext.anchors[&a.0];
@@ -1138,7 +1182,8 @@ fn install(e: &mut Engine) -> Result<(), String> {
         })
     });
     e.register_fn("delete-anchor!", |a: AnchorRef| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             ed.ext_remove_anchors(&[a.0]);
             Ok(())
         })
@@ -1146,6 +1191,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
 
     install_async(e);
     install_modes(e);
+    install_mode_line(e);
     e.compile_and_run_raw_program(PRELUDE).map_err(|e| format!("拡張の準備（prelude）に失敗した: {e}"))?;
     Ok(())
 }
@@ -1335,7 +1381,8 @@ fn is_function(f: &SteelVal) -> bool {
 /// フックと非同期のホスト API
 fn install_async(e: &mut Engine) {
     e.register_fn("add-hook!", |name: SteelVal, f: SteelVal| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             let n = name_of(&name).ok_or("フックの名前は文字列か記号")?;
             let n = n.strip_suffix("-hook").unwrap_or(&n).to_string();
             if !HOOKS.contains(&n.as_str()) {
@@ -1350,6 +1397,7 @@ fn install_async(e: &mut Engine) {
     });
     e.register_fn("read-string", |prompt: String, f: SteelVal| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
             if !is_function(&f) {
                 return Err("read-string の 2 つ目の引数は関数".into());
@@ -1361,6 +1409,7 @@ fn install_async(e: &mut Engine) {
     });
     e.register_fn("completing-read", |prompt: String, cands: Vec<String>, f: SteelVal| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
             if !is_function(&f) {
                 return Err("completing-read の 3 つ目の引数は関数".into());
@@ -1372,6 +1421,7 @@ fn install_async(e: &mut Engine) {
     });
     e.register_fn("y-or-n-p", |prompt: String, f: SteelVal| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
             if !is_function(&f) {
                 return Err("y-or-n-p の 2 つ目の引数は関数".into());
@@ -1383,6 +1433,7 @@ fn install_async(e: &mut Engine) {
     });
     e.register_fn("run-process", |argv: Vec<String>, f: SteelVal| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             if argv.is_empty() {
                 return Err(
                     "run-process の 1 つ目の引数は、プログラムと引数のリスト（例: '(\"git\" \"status\")）".into()
@@ -1415,6 +1466,7 @@ fn install_async(e: &mut Engine) {
     });
     e.register_fn("run-at-time", |secs: SteelVal, f: SteelVal| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let secs = match secs {
                 SteelVal::IntV(n) => n as f64,
                 SteelVal::NumV(x) => x,
@@ -1434,7 +1486,10 @@ fn install_async(e: &mut Engine) {
         })
     });
     e.register_fn("cancel-timer!", |n: isize| {
-        with_ed(|ed, _| Ok(n >= 0 && ed.ext.timers.remove(&(n as u64)).is_some()))
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            Ok(n >= 0 && ed.ext.timers.remove(&(n as u64)).is_some())
+        })
     });
 }
 
@@ -1468,7 +1523,8 @@ fn run_process(
 
 fn install_modes(e: &mut Engine) {
     e.register_fn("get-buffer-create", |name: String| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             if name.is_empty() {
                 return Err("バッファの名前が空".into());
             }
@@ -1480,6 +1536,7 @@ fn install_modes(e: &mut Engine) {
     });
     e.register_fn("kill-buffer!", |b: BufRef| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let b = ed.ext_buffer(b)?;
             let e = &ed.bufs[&b];
             if e.file.is_some() && e.buf.is_modified() {
@@ -1507,14 +1564,16 @@ fn install_modes(e: &mut Engine) {
     });
     e.register_fn("buffer-read-only?", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].read_only)));
     e.register_fn("set-buffer-read-only!", |b: BufRef, ro: bool| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             let b = ed.ext_buffer(b)?;
             ed.bufs.get_mut(&b).expect("確かめた").read_only = ro;
             Ok(())
         })
     });
     e.register_fn("buffer-disable-undo!", |b: BufRef| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             let b = ed.ext_buffer(b)?;
             let buf = &mut ed.bufs.get_mut(&b).expect("確かめた").buf;
             buf.set_undo_limit(0);
@@ -1525,7 +1584,8 @@ fn install_modes(e: &mut Engine) {
 
     // --- モード
     e.register_fn("define-mode!", |name: String, label: String, keys: Vec<Vec<String>>| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             let mut keymap = Keymap::from_table(&[]);
             for k in &keys {
                 let [spec, cmd] = k.as_slice() else {
@@ -1539,7 +1599,8 @@ fn install_modes(e: &mut Engine) {
         })
     });
     e.register_fn("set-buffer-mode!", |b: BufRef, mode: SteelVal| {
-        with_ed(|ed, _| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
             let b = ed.ext_buffer(b)?;
             let m = match mode {
                 SteelVal::StringV(s) if ed.ext.modes.contains_key(s.as_str()) => Some(s.to_string()),
@@ -1556,6 +1617,7 @@ fn install_modes(e: &mut Engine) {
     // --- 色（いまのバッファ）
     e.register_fn("put-face!", |s: isize, t: isize, name: SteelVal| {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
             let n = name_of(&name).ok_or("色の名前は文字列か記号")?;
             let (f, st) = face_named(&n).ok_or_else(|| format!("{n} という色は無い（{FACE_NAMES}）"))?;
@@ -1571,11 +1633,350 @@ fn install_modes(e: &mut Engine) {
     });
     e.register_fn("clear-faces!", || {
         with_ed(|ed, ctx| {
+            writable(ctx)?;
             let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
             if let Some(fs) = e.ext_faces.take() {
                 e.buf.remove_anchor_set(fs.set);
             }
             Ok(())
+        })
+    });
+}
+
+// ---------------------------------------------------------------------------
+// モードライン（`set-mode-line!`）と色（`define-face!`）
+// ---------------------------------------------------------------------------
+
+/// モードラインに出す要素（いまの組み込みのモードラインが出しているもの）。`mode-line-element` で読む
+#[derive(Clone, Debug, Default)]
+pub(super) struct ModeLineInfo {
+    /// `--`、`**`（変更あり）、`%%`（読み取り専用）、`%*`
+    pub state: &'static str,
+    pub modified: bool,
+    pub read_only: bool,
+    pub buffer_name: String,
+    /// 外部の変更と衝突、など（括弧を除いたもの）
+    pub flags: Option<String>,
+    /// All / Top / Bot / NN%
+    pub position: String,
+    /// 1 から
+    pub line: usize,
+    pub column: usize,
+    /// 文字コードと改行コード（UTF-8 LF）
+    pub coding: Option<String>,
+    /// 言語かモードの名前（Rust、Calendar）
+    pub mode: Option<String>,
+    /// LSP の表示（rust-analyzer E1 W2 など。括弧を除いたもの）と、サーバーの名前、エラーと警告の数
+    pub lsp: Option<String>,
+    pub lsp_name: Option<String>,
+    pub errors: Option<usize>,
+    pub warnings: Option<usize>,
+    /// 差分を重ねる表示（差分: HEAD）
+    pub overlay: Option<String>,
+    /// シェル（Shell:run）
+    pub shell: Option<String>,
+    /// git のブランチと、HEAD から加えた、変えた、消した行の数（git の外なら None）
+    pub git: Option<(String, usize, usize, usize)>,
+    /// 選んでいるウィンドウか
+    pub active: bool,
+    /// モードラインの幅（桁）
+    pub width: usize,
+    /// 組み込みのモードライン（そのまま出すときの文字列。右の `-` の埋めは除く）
+    pub default: String,
+}
+
+const ML_ELEMENTS: &str = "state、modified?、read-only?、buffer-name、flags、position、line、column、coding、mode、lsp、lsp-name、errors、warnings、overlay、shell、git-branch、git-added、git-changed、git-removed、active?、width、default";
+
+impl ModeLineInfo {
+    fn get(&self, name: &str) -> Result<SteelVal, String> {
+        let s = |v: &Option<String>| v.clone().map_or(SteelVal::BoolV(false), |s| SteelVal::StringV(s.into()));
+        let n = |v: Option<usize>| v.map_or(SteelVal::BoolV(false), |n| SteelVal::IntV(n as isize));
+        Ok(match name {
+            "state" => SteelVal::StringV(self.state.into()),
+            "modified?" | "modified" => SteelVal::BoolV(self.modified),
+            "read-only?" | "read-only" => SteelVal::BoolV(self.read_only),
+            "buffer-name" => SteelVal::StringV(self.buffer_name.clone().into()),
+            "flags" => s(&self.flags),
+            "position" => SteelVal::StringV(self.position.clone().into()),
+            "line" => SteelVal::IntV(self.line as isize),
+            "column" => SteelVal::IntV(self.column as isize),
+            "coding" => s(&self.coding),
+            "mode" => s(&self.mode),
+            "lsp" => s(&self.lsp),
+            "lsp-name" => s(&self.lsp_name),
+            "errors" => n(self.errors),
+            "warnings" => n(self.warnings),
+            "overlay" => s(&self.overlay),
+            "shell" => s(&self.shell),
+            "git-branch" => s(&self.git.as_ref().map(|g| g.0.clone())),
+            "git-added" => n(self.git.as_ref().map(|g| g.1)),
+            "git-changed" => n(self.git.as_ref().map(|g| g.2)),
+            "git-removed" => n(self.git.as_ref().map(|g| g.3)),
+            "active?" | "active" => SteelVal::BoolV(self.active),
+            "width" => SteelVal::IntV(self.width as isize),
+            "default" => SteelVal::StringV(self.default.clone().into()),
+            _ => return Err(format!("モードラインに {name} という要素は無い（{ML_ELEMENTS}）")),
+        })
+    }
+}
+
+/// 色の表記（"#rrggbb"、"0"〜"255"、0〜255 の数、#f）
+fn color_of(v: &SteelVal) -> Result<Option<Rgb>, String> {
+    match v {
+        SteelVal::BoolV(false) => Ok(None),
+        SteelVal::IntV(n) if (0..=255).contains(n) => Ok(Some(Rgb::Index(*n as u8))),
+        SteelVal::StringV(s) => {
+            Rgb::parse(s).map(Some).ok_or_else(|| format!("{s} は色ではない（\"#rrggbb\" か 0〜255）"))
+        }
+        v => Err(format!("{v} は色ではない（\"#rrggbb\" か 0〜255、無ければ #f）")),
+    }
+}
+
+/// 部品の色（名前か、その場で決めた色）
+enum FaceRef {
+    Named(String),
+    Inline(Attr),
+}
+
+/// モードラインの部品
+enum Seg {
+    Text(String, Option<FaceRef>),
+    /// 残りの幅を埋める（埋める文字、色）
+    Fill(String, Option<FaceRef>),
+}
+
+/// 飾りの名前
+fn attr_flag(v: &SteelVal) -> Result<u8, String> {
+    Ok(match name_of(v).as_deref() {
+        Some("bold") => attr::BOLD,
+        Some("italic") => attr::ITALIC,
+        Some("underline") => attr::UNDERLINE,
+        Some("reverse") => attr::REVERSE,
+        _ => return Err(format!("{v} という飾りは無い（bold、italic、underline、reverse）")),
+    })
+}
+
+/// 部品の色。'名前 か (face 文字の色 背景 飾り…)（色は "#rrggbb"、0〜255、#f）
+fn face_ref(v: &SteelVal) -> Result<FaceRef, String> {
+    match v {
+        SteelVal::SymbolV(n) => Ok(FaceRef::Named(n.to_string())),
+        SteelVal::ListV(l) => {
+            let items: Vec<&SteelVal> = l.iter().collect();
+            match items.as_slice() {
+                [SteelVal::SymbolV(k), rest @ ..] if k.as_str() == "face" => {
+                    let mut a = Attr::default();
+                    for (i, x) in rest.iter().enumerate() {
+                        match i {
+                            0 => a.fg = color_of(x)?,
+                            1 => a.bg = color_of(x)?,
+                            _ => a.flags |= attr_flag(x)?,
+                        }
+                    }
+                    Ok(FaceRef::Inline(a))
+                }
+                _ => Err(format!("{v} は色ではない（'名前 か (face 文字の色 背景 飾り…)）")),
+            }
+        }
+        v => Err(format!("{v} は色ではない（'名前 か (face 文字の色 背景 飾り…)）")),
+    }
+}
+
+/// (face …) の形か
+fn is_inline_face(v: &SteelVal) -> bool {
+    matches!(v, SteelVal::ListV(l) if matches!(l.iter().next(), Some(SteelVal::SymbolV(k)) if k.as_str() == "face"))
+}
+
+/// 関数の返したリストを部品にする。文字列、(文字列 '色)、'fill、('fill "─" '色)、#f や '()（何も出さない）、
+/// 部品のリスト（入れ子にできる）
+fn segments(v: &SteelVal, out: &mut Vec<Seg>, depth: usize) -> Result<(), String> {
+    if depth > 16 {
+        return Err("モードラインの部品の入れ子が深すぎる".into());
+    }
+    match v {
+        SteelVal::StringV(s) => out.push(Seg::Text(s.to_string(), None)),
+        SteelVal::IntV(_) | SteelVal::NumV(_) | SteelVal::CharV(_) => out.push(Seg::Text(display(v), None)),
+        SteelVal::SymbolV(s) if s.as_str() == "fill" => out.push(Seg::Fill(" ".into(), None)),
+        SteelVal::BoolV(false) | SteelVal::Void => {}
+        SteelVal::ListV(l) => {
+            let items: Vec<&SteelVal> = l.iter().collect();
+            match items.as_slice() {
+                [SteelVal::StringV(t), f @ SteelVal::SymbolV(_)] => {
+                    out.push(Seg::Text(t.to_string(), Some(face_ref(f)?)))
+                }
+                [SteelVal::StringV(t), f] if is_inline_face(f) => {
+                    out.push(Seg::Text(t.to_string(), Some(face_ref(f)?)))
+                }
+                [SteelVal::SymbolV(k), rest @ ..] if k.as_str() == "fill" => {
+                    let mut ch = " ".to_string();
+                    let mut face = None;
+                    for r in rest {
+                        match r {
+                            SteelVal::StringV(c) if !c.is_empty() => ch = c.to_string(),
+                            f if matches!(f, SteelVal::SymbolV(_)) || is_inline_face(f) => face = Some(face_ref(f)?),
+                            v => return Err(format!("fill の {v} が分からない（('fill \"─\" '色) のように書く）")),
+                        }
+                    }
+                    out.push(Seg::Fill(ch, face));
+                }
+                _ => {
+                    for x in items {
+                        segments(x, out, depth + 1)?;
+                    }
+                }
+            }
+        }
+        v => return Err(format!("モードラインの部品に {v} は使えない（文字列、(文字列 '色)、'fill、リスト）")),
+    }
+    Ok(())
+}
+
+/// 色を重ねる（上の色で決めたものが勝ち、飾りは足す）
+fn merge(base: Option<Attr>, top: Option<Attr>) -> Option<Attr> {
+    match (base, top) {
+        (b, None) => b,
+        (None, t) => t,
+        (Some(b), Some(t)) => Some(Attr { fg: t.fg.or(b.fg), bg: t.bg.or(b.bg), flags: b.flags | t.flags }),
+    }
+}
+
+impl Ext {
+    pub(super) fn has_mode_line(&self) -> bool {
+        self.mode_line.is_some()
+    }
+}
+
+impl Editor {
+    /// 拡張のモードラインを作る（`set-mode-line!` が無いか、Engine が使えなければ None で、組み込みのもの）。
+    /// 関数がエラーになったら、知らせて組み込みのものに戻す
+    pub(super) fn ext_mode_line(
+        &mut self,
+        id: u32,
+        buf: u32,
+        info: ModeLineInfo,
+        m: super::render::Metrics,
+    ) -> Option<Row> {
+        let f = self.ext.mode_line.clone()?;
+        // コマンドの中から描くことは無いが、Engine を使っている間は組み込みのもの
+        self.ext.engine.as_ref()?;
+        let (width, active) = (info.width, info.active);
+        self.ext.ml = Some(info);
+        self.ext.pure = true;
+        let r = self.ext_run_in(Some(id), Some(buf), move |e| e.call_function_with_args(f, Vec::new()));
+        self.ext.ml = None;
+        self.ext.pure = false;
+        let built = match r {
+            Ok(v) => {
+                let mut segs = Vec::new();
+                segments(&v, &mut segs, 0).and_then(|()| self.ext_layout_mode_line(&segs, width, active, m))
+            }
+            Err(e) => {
+                if e.full != e.short {
+                    self.log_message(&e.full);
+                }
+                Err(e.short)
+            }
+        };
+        match built {
+            Ok(row) => Some(row),
+            Err(msg) => {
+                self.ext.mode_line = None;
+                let msg = format!("モードラインの関数のエラー（組み込みのモードラインに戻した）: {msg}");
+                log!("{msg}");
+                self.log_message(&msg);
+                self.echo_all(msg);
+                None
+            }
+        }
+    }
+
+    fn ext_layout_mode_line(
+        &self,
+        segs: &[Seg],
+        width: usize,
+        active: bool,
+        m: super::render::Metrics,
+    ) -> Result<Row, String> {
+        use super::render::{clip, width_of};
+        let base_name = if active { "mode-line" } else { "mode-line-inactive" };
+        let base = self.ext.ui_faces.get(base_name).copied();
+        let base_style = if active { style::MODE_LINE } else { style::MODE_LINE_INACTIVE };
+        let face_attr = |f: &Option<FaceRef>| -> Result<Option<Attr>, String> {
+            match f {
+                None => Ok(base),
+                Some(FaceRef::Inline(a)) => Ok(merge(base, Some(*a))),
+                Some(FaceRef::Named(n)) => match self.ext.ui_faces.get(n.as_str()) {
+                    Some(a) => Ok(merge(base, Some(*a))),
+                    None => Err(format!("{n} という色は無い（define-face! で作る）")),
+                },
+            }
+        };
+        // 埋める幅（fill が無ければ、右を空白で埋める）
+        let fixed: usize = segs.iter().map(|s| if let Seg::Text(t, _) = s { width_of(t, m) } else { 0 }).sum();
+        let fills = segs.iter().filter(|s| matches!(s, Seg::Fill(..))).count();
+        let free = width.saturating_sub(fixed);
+        let mut row: Row = Vec::new();
+        let mut used = 0;
+        let push = |text: String, a: Option<Attr>, row: &mut Row, used: &mut usize| {
+            let room = width.saturating_sub(*used);
+            if room == 0 || text.is_empty() {
+                return;
+            }
+            let text = if width_of(&text, m) > room { clip(&text, room, m) } else { text };
+            *used += width_of(&text, m);
+            match row.last_mut() {
+                Some(s) if s.attr == a => s.text.push_str(&text),
+                _ => row.push(Span { text, style: base_style, face: face::NONE, attr: a }),
+            }
+        };
+        let mut nth_fill = 0;
+        for s in segs {
+            match s {
+                Seg::Text(t, f) => push(t.clone(), face_attr(f)?, &mut row, &mut used),
+                Seg::Fill(ch, f) => {
+                    // 余りは前の fill に回す
+                    let n = free / fills + usize::from(nth_fill < free % fills);
+                    nth_fill += 1;
+                    let cw = width_of(ch, m).max(1);
+                    let text = ch.repeat(n / cw) + &" ".repeat(n % cw);
+                    push(text, face_attr(f)?, &mut row, &mut used);
+                }
+            }
+        }
+        if used < width {
+            push(" ".repeat(width - used), base, &mut row, &mut used);
+        }
+        Ok(row)
+    }
+}
+
+fn install_mode_line(e: &mut Engine) {
+    e.register_fn("define-face!", |name: SteelVal, fg: SteelVal, bg: SteelVal, flags: Vec<SteelVal>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let n = name_of(&name).ok_or("色の名前は記号か文字列")?;
+            let mut a = Attr { fg: color_of(&fg)?, bg: color_of(&bg)?, flags: 0 };
+            for f in &flags {
+                a.flags |= attr_flag(f)?;
+            }
+            ed.ext.ui_faces.insert(n, a);
+            Ok(())
+        })
+    });
+    e.register_fn("set-mode-line!", |f: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.ext.mode_line = match f {
+                SteelVal::BoolV(false) => None,
+                f if is_function(&f) => Some(f),
+                _ => return Err("set-mode-line! の引数は、引数の無い関数か #f（組み込みのモードラインに戻す）".into()),
+            };
+            Ok(())
+        })
+    });
+    e.register_fn("mode-line-element", |name: SteelVal| {
+        with_ed(|ed, _| {
+            let n = name_of(&name).ok_or("要素の名前は記号か文字列")?;
+            ed.ext.ml.as_ref().ok_or("mode-line-element は、モードラインの関数の中で使う")?.get(&n)
         })
     });
 }

@@ -7,6 +7,7 @@
 | ファイル | モジュール | 中身 |
 |---|---|---|
 | `scheme/syake/calendar.scm` | `syake/calendar` | カレンダー（`M-x calendar`。§5-15） |
+| `scheme/syake/mode-line.scm` | `syake/mode-line` | モードラインを作る道具と、見本の形（starship 風、絵文字。§5-16） |
 
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く
 - バックエンドのビルド（`crates/syake-backend/build.rs`）が、ここの `.scm` をすべて実行ファイルに埋め込む。配布するときに、このフォルダを一緒に置く必要は無い。足したら、ビルドし直せば入る
@@ -33,4 +34,4 @@ New-Item -ItemType Junction -Path "$env:APPDATA\syake\scheme\syake" -Target "$PW
 
 ### テスト
 
-`crates/syake-backend/src/editor/tests.rs` の「同梱の拡張」の節（`cargo test -p syake-backend カレンダー`）。
+`crates/syake-backend/src/editor/tests.rs` の「同梱の拡張」と「モードライン」の節（`cargo test -p syake-backend カレンダー`、`cargo test -p syake-backend モードライン`）。
