@@ -730,6 +730,16 @@ impl Editor {
         };
         // スニペットのいまの欄
         let field = self.snippet_field(id).filter(|r| active && !r.is_empty());
+        // 拡張が付けた色（見えている範囲の分）
+        let ext_faces = e
+            .ext_faces
+            .as_ref()
+            .map(|fs| fs.visible(b, b.line_start(shown.start)..b.line_start(shown.end)))
+            .unwrap_or_default();
+        let ext_face_at =
+            |off: usize| ext_faces.iter().rev().find(|(r, f, _)| *f != 0 && r.contains(&off)).map(|x| x.1);
+        let ext_style_at =
+            |off: usize| ext_faces.iter().rev().find(|(r, _, st)| *st != 0 && r.contains(&off)).map(|x| x.2);
         let mut out: Vec<Row> = Vec::with_capacity(v.term.rows as usize);
         let mut cursor = (0u16, 0u16);
         let (mut line, mut row) = (v.top.line, v.top.row);
@@ -840,11 +850,15 @@ impl Editor {
                             2 => style::UNDERLINE_WARNING,
                             _ => style::UNDERLINE_INFO,
                         }
+                    } else if let Some(st) = ext_style_at(off) {
+                        st
                     } else {
                         plain
                     };
                     let f = match face_at(off) {
                         _ if c.dim => face::NONE,
+                        // 拡張の色は構文の色に勝つ（emacs のオーバーレイと同じ）
+                        _ if ext_face_at(off).is_some() => ext_face_at(off).expect("上で確かめた"),
                         face::NONE => line_face,
                         f => f,
                     };
@@ -905,7 +919,12 @@ impl Editor {
         };
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
         let (line, col) = self.line_col(id, p);
-        let lang = e.lang.map(|l| format!("  ({})", l.label)).unwrap_or_default();
+        let lang = e
+            .lang
+            .map(|l| l.label)
+            .or_else(|| e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)))
+            .map(|l| format!("  ({l})"))
+            .unwrap_or_default();
         let lang = lang
             + &self.lsp_label(e.id).unwrap_or_default()
             + self.overlay_label(e.id).unwrap_or("")

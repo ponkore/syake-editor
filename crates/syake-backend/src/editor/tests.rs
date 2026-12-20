@@ -4471,3 +4471,185 @@ fn 拡張を読み直したら古いコールバックは動かさない() {
     assert_eq!(text(&e), "");
     assert_eq!(echo(&e), "拡張を読み直したので、取りやめた");
 }
+
+// ---------------------------------------------------------------------------
+// 同梱の拡張: カレンダー（runtime/scheme/syake/calendar.scm）
+// ---------------------------------------------------------------------------
+
+/// カレンダーを 2026 年 12 月 20 日で出した状態（今日によらないように、日を決めて出す）
+fn calendar_ed() -> (Editor, Tmp) {
+    let (mut e, t) = ext_ed("", "");
+    e.resize(1, 80, 20);
+    mx(&mut e, "calendar");
+    assert_eq!(e.cur(1).name, "*Calendar*", "{}", echo(&e));
+    eval(&mut e, r#"(require "syake/calendar") (calendar-show (list 2026 12 20))"#);
+    (e, t)
+}
+
+#[test]
+fn カレンダーを出す() {
+    let (mut e, _t) = calendar_ed();
+    let t = text(&e);
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "      2026年11月              2026年12月              2027年1月",
+            " 日 月 火 水 木 金 土    日 月 火 水 木 金 土    日 月 火 水 木 金 土",
+            "  1  2  3  4  5  6  7           1  2  3  4  5                    1  2",
+            "  8  9 10 11 12 13 14     6  7  8  9 10 11 12     3  4  5  6  7  8  9",
+            " 15 16 17 18 19 20 21    13 14 15 16 17 18 19    10 11 12 13 14 15 16",
+            " 22 23 24 25 26 27 28    20 21 22 23 24 25 26    17 18 19 20 21 22 23",
+            " 29 30                   27 28 29 30 31          24 25 26 27 28 29 30",
+            "                                                 31",
+            "",
+            " 2026年11月3日（火） 文化の日",
+            " 2026年11月23日（月） 勤労感謝の日",
+            " 2027年1月1日（金） 元日",
+            " 2027年1月11日（月） 成人の日",
+        ]
+    );
+    assert_eq!(echo(&e), "2026年12月20日（日）");
+    // ポイントは 12 月 20 日の下の桁
+    assert_eq!(lc(&e), (5, 26));
+    assert!(mode_line(&mut e).contains("(Calendar)"), "{}", mode_line(&mut e));
+    assert!(e.cur(1).read_only);
+    // 日曜と祝日は赤（error の色）、土曜は青（attribute の色）
+    let b = e.views[&1].buf;
+    let fs = e.bufs[&b].ext_faces.as_ref().unwrap().visible(&e.bufs[&b].buf, 0..t.len());
+    let face_of = |s: &str, nth: usize| {
+        let p = t.match_indices(s).nth(nth).unwrap().0;
+        fs.iter().rev().find(|(r, f, _)| *f != 0 && r.contains(&p)).map(|x| x.1)
+    };
+    assert_eq!(face_of(" 3", 0), None, "11 月 3 日の前の空白には付けない");
+    assert_eq!(face_of("23 24", 0), Some(face::DIAG_ERROR), "11 月 23 日は勤労感謝の日");
+    assert_eq!(face_of("20 21 22", 0), Some(face::DIAG_ERROR), "12 月 20 日は日曜");
+    assert_eq!(face_of("26    17", 0), Some(face::ATTRIBUTE), "12 月 26 日は土曜");
+}
+
+#[test]
+fn カレンダーを動く() {
+    let (mut e, _t) = calendar_ed();
+    keys(&mut e, "C-f");
+    assert_eq!(echo(&e), "2026年12月21日（月）");
+    keys(&mut e, "C-u 3 C-b");
+    assert_eq!(echo(&e), "2026年12月18日（金）");
+    keys(&mut e, "C-n");
+    assert_eq!(echo(&e), "2026年12月25日（金）");
+    keys(&mut e, "C-a");
+    assert_eq!(echo(&e), "2026年12月20日（日）");
+    keys(&mut e, "C-e");
+    assert_eq!(echo(&e), "2026年12月26日（土）");
+    keys(&mut e, "M-a");
+    assert_eq!(echo(&e), "2026年12月1日（火）");
+    keys(&mut e, "M-e");
+    assert_eq!(echo(&e), "2026年12月31日（木）");
+    // 次の月は見えているので描き直さない。その先は、その月を真ん中にして描き直す
+    keys(&mut e, "M-}");
+    assert_eq!(echo(&e), "2027年1月31日（日）");
+    assert!(text(&e).starts_with("      2026年11月"));
+    keys(&mut e, "M-}");
+    assert_eq!(echo(&e), "2027年2月28日（日）", "月の日数を超えれば月末");
+    assert!(text(&e).starts_with("      2027年1月"), "{}", text(&e));
+    keys(&mut e, "C-x ]");
+    assert_eq!(echo(&e), "2028年2月28日（月）");
+    keys(&mut e, "M-<");
+    assert_eq!(echo(&e), "2028年1月1日（土） 元日");
+    // 表示をずらす: 選んでいる日が見えなくなれば、真ん中の月の 1 日
+    keys(&mut e, ">");
+    assert_eq!(echo(&e), "2028年3月1日（水）");
+    assert!(text(&e).starts_with("      2028年2月"));
+    keys(&mut e, "<");
+    assert_eq!(echo(&e), "2028年3月1日（水）", "見えている日はそのまま");
+    keys(&mut e, "C-v");
+    assert_eq!(echo(&e), "2028年5月1日（月）");
+    assert!(text(&e).starts_with("      2028年4月"));
+    // 日付を入れて移る
+    keys(&mut e, "g d");
+    typing(&mut e, 1, "2019/5/2");
+    keys(&mut e, "RET");
+    assert_eq!(echo(&e), "2019年5月2日（木） 国民の休日");
+    keys(&mut e, "p d");
+    assert_eq!(echo(&e), "2019年5月2日（木）は 1 年の 122 日目（残り 243 日）");
+    keys(&mut e, "h");
+    assert_eq!(echo(&e), "2019年5月2日（木） は 国民の休日");
+    keys(&mut e, "g d");
+    typing(&mut e, 1, "2019-2-30");
+    keys(&mut e, "RET");
+    assert_eq!(echo(&e), "2019-2-30 は日付ではない（2027-1-5 のように入れる）");
+    // 書き込めない
+    typing(&mut e, 1, "x");
+    assert!(echo(&e).contains("読み取り専用"), "{}", echo(&e));
+    // 閉じると、前のバッファに戻る
+    keys(&mut e, "q");
+    assert_eq!(e.cur(1).name, "t");
+    assert!(e.buffer_by_name("*Calendar*").is_none());
+}
+
+#[test]
+fn カレンダーの祝日() {
+    let (mut e, _t) = ext_ed("", "");
+    e.resize(1, 200, 6);
+    let year = |e: &mut Editor, y: i32| {
+        eval(
+            e,
+            &format!(
+                r#"(require "syake/calendar") (apply string-append (map (lambda (h) (string-append (number->string (cadr (car h))) "/" (number->string (list-ref (car h) 2)) (cadr h) " ")) (calendar-holidays {y} #f)))"#
+            ),
+        )
+    };
+    assert_eq!(
+        year(&mut e, 2026),
+        "1/1元日 1/12成人の日 2/11建国記念の日 2/23天皇誕生日 3/20春分の日 4/29昭和の日 5/3憲法記念日 5/4みどりの日 5/5こどもの日 5/6振替休日 7/20海の日 8/11山の日 9/21敬老の日 9/22国民の休日 9/23秋分の日 10/12スポーツの日 11/3文化の日 11/23勤労感謝の日 "
+    );
+    // 東京オリンピックの年
+    assert_eq!(
+        year(&mut e, 2020),
+        "1/1元日 1/13成人の日 2/11建国記念の日 2/23天皇誕生日 2/24振替休日 3/20春分の日 4/29昭和の日 5/3憲法記念日 5/4みどりの日 5/5こどもの日 5/6振替休日 7/23海の日 7/24スポーツの日 8/10山の日 9/21敬老の日 9/22秋分の日 11/3文化の日 11/23勤労感謝の日 "
+    );
+    // 即位の年（前後が祝日に挟まれた日は国民の休日）
+    assert!(year(&mut e, 2019).contains("4/29昭和の日 4/30国民の休日 5/1天皇の即位の日 5/2国民の休日 5/3憲法記念日"));
+    assert_eq!(eval(&mut e, "(calendar-day-of-week 2000 1 1)"), "6");
+    assert_eq!(eval(&mut e, "(calendar-days->date (calendar-date->days 2024 2 29))"), "(2024 2 29)");
+    assert_eq!(eval(&mut e, "(calendar-holiday-name 2026 12 25)"), "#false");
+}
+
+#[test]
+fn 同梱の拡張は設定のフォルダのファイルで差し替えられ_読み直しても使える() {
+    let (mut e, t) = ext_ed("", "");
+    e.resize(1, 80, 20);
+    // 差し替えるファイル（設定のフォルダの scheme/ の下）
+    let dir = t.path("scheme/syake");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("calendar.scm"),
+        ";;;###autoload\n(define-command! \"calendar\" \"差し替えた\" (lambda () (message \"差し替えたカレンダー\")))\n(oops\n",
+    )
+    .unwrap();
+    ext_wait(&mut e);
+    mx(&mut e, "calendar");
+    let msg = echo(&e);
+    assert!(
+        msg.starts_with("syake/calendar:") && msg.contains("Unexpected EOF"),
+        "壊れていればモジュールの名前を出す: {msg}"
+    );
+    std::fs::write(
+        dir.join("calendar.scm"),
+        ";;;###autoload\n(define-command! \"calendar\" \"差し替えた\" (lambda () (message \"差し替えたカレンダー\")))\n",
+    )
+    .unwrap();
+    ext_wait(&mut e);
+    mx(&mut e, "calendar");
+    assert_eq!(echo(&e), "差し替えたカレンダー");
+    // 差し替えを消せば、同梱のものに戻る
+    std::fs::remove_file(dir.join("calendar.scm")).unwrap();
+    ext_wait(&mut e);
+    mx(&mut e, "calendar");
+    assert_eq!(e.cur(1).name, "*Calendar*");
+    // init.scm を読み直しても（Engine を作り直しても）、読んだ同梱の拡張はまた読むので、キーが効く
+    std::fs::write(t.path("init.scm"), "(define x 1)").unwrap();
+    ext_wait(&mut e);
+    keys(&mut e, "C-f");
+    assert!(echo(&e).ends_with('）'), "{}", echo(&e));
+    assert!(mode_line(&mut e).contains("(Calendar)"));
+}

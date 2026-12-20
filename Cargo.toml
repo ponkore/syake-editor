@@ -10,6 +10,7 @@
 # grammars/ の下は tree-sitter の文法（1 つずつ動的ライブラリにする）。バックエンドが実行時に読み込むので、
 # 依存にはしない（バックエンドのテストだけが Rust の文法を直接リンクする）。`cargo build` で実行ファイルと
 # 同じフォルダにできる（`cargo build -p syake` や `cargo test` では作られない）。
+# runtime/ の下は同梱のファイル（runtime/scheme/ は Steel の拡張。syake-backend の build.rs が実行ファイルに埋め込む）。
 
 [workspace]
 resolver = "3"

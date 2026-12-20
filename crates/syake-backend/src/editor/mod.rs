@@ -147,6 +147,10 @@ pub struct BufEntry {
     lsp_foreign: Option<lsp::ServerKey>,
     /// comint（M-x shell）のバッファなら、その状態
     comint: Option<comint::ShellBuf>,
+    /// 拡張のモード（`set-buffer-mode!`。そのバッファだけのキーと、モードラインの名前）
+    ext_mode: Option<String>,
+    /// 拡張が付けた色（`put-face!`）
+    ext_faces: Option<ext::Faces>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -436,6 +440,8 @@ impl Editor {
             lsp: None,
             lsp_foreign: None,
             comint: None,
+            ext_mode: None,
+            ext_faces: None,
         };
         self.bufs.insert(id, e);
         id
@@ -1085,11 +1091,14 @@ impl Editor {
         } else if e.comint.is_some() {
             Some(&self.shell_keymap)
         } else {
-            None
+            // 拡張のモード（calendar-mode など）
+            e.ext_mode.as_deref().and_then(|m| self.ext.mode_keymap(m))
         };
         let lookup = |keys: &[KeyEv]| match local.map(|m| m.lookup(keys)) {
             Some(Lookup::Command(c)) => Lookup::Command(c),
             Some(Lookup::Ext(n)) => Lookup::Ext(n),
+            // そのバッファだけのキーの途中（calendar-mode の `g d` など）
+            Some(Lookup::Prefix) => Lookup::Prefix,
             _ => self.keymap.lookup(keys),
         };
         match lookup(&v.keys) {

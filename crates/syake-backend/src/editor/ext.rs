@@ -13,7 +13,7 @@
 //!   （§8 の C18）。コールバック、フック、タイマーは、作った Engine の世代を持ち、差し替えた後の古いものは動かさない
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -26,12 +26,22 @@ use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use syake_buffer::{AnchorId, AnchorSetId, Bias};
 
-use super::keymap::Cmd;
-use super::{Arg, Editor, SCRATCH};
+use super::keymap::{self, Bound, Cmd, Keymap};
+use super::{Arg, Buffer, Editor, SCRATCH};
 use crate::ext::Ctl;
+use syake_protocol::msg::{face, style};
 
 /// 拡張のファイルの名前
 pub const INIT: &str = "init.scm";
+
+/// 同梱の拡張（リポジトリの `runtime/scheme/`。build.rs が実行ファイルに埋め込む）
+mod bundled {
+    include!(concat!(env!("OUT_DIR"), "/bundled_scheme.rs"));
+}
+pub use bundled::BUNDLED;
+
+/// 同梱の拡張を差し替えるファイルを置くフォルダ（設定のフォルダの下。`scheme/syake/calendar.scm` など）
+pub const SCHEME_DIR: &str = "scheme";
 
 /// フックの名前（引数）
 const HOOKS: &[&str] = &[
@@ -80,7 +90,65 @@ impl Custom for AnchorRef {
 
 struct ExtCmd {
     doc: String,
-    func: SteelVal,
+    /// 関数。無ければ autoload（初めて呼ばれたときに `module` を require する）
+    func: Option<SteelVal>,
+    module: Option<&'static str>,
+}
+
+/// 拡張のモード（`define-mode!`）。そのバッファだけのキーと、モードラインの名前
+struct Mode {
+    label: String,
+    keymap: Keymap,
+}
+
+/// 拡張がバッファに付けた色（`put-face!`。範囲は Anchor で、編集に追従する）
+pub struct Faces {
+    set: AnchorSetId,
+    /// 始め、終わり、構文の色の番号、スタイルの番号（0 なら変えない）
+    items: Vec<(AnchorId, AnchorId, u8, u8)>,
+}
+
+impl Faces {
+    /// `range` に重なるもの（バイトの範囲、色、スタイル）。後から付けたものが勝つように、付けた順
+    pub(super) fn visible(&self, buf: &Buffer, range: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, u8, u8)> {
+        self.items
+            .iter()
+            .map(|(a, b, f, st)| (buf.anchor(self.set, *a)..buf.anchor(self.set, *b), *f, *st))
+            .filter(|(r, ..)| r.start < range.end && r.end > range.start)
+            .collect()
+    }
+}
+
+/// 色の名前 → （構文の色の番号、スタイルの番号）。拡張は名前で指定する
+fn face_named(name: &str) -> Option<(u8, u8)> {
+    Some(match name {
+        "comment" => (face::COMMENT, 0),
+        "string" => (face::STRING, 0),
+        "keyword" => (face::KEYWORD, 0),
+        "function" => (face::FUNCTION, 0),
+        "type" => (face::TYPE, 0),
+        "constant" => (face::CONSTANT, 0),
+        "attribute" => (face::ATTRIBUTE, 0),
+        "error" => (face::DIAG_ERROR, 0),
+        "warning" => (face::DIAG_WARNING, 0),
+        "info" => (face::DIAG_INFO, 0),
+        "added" => (face::DIFF_ADDED, 0),
+        "removed" => (face::DIFF_REMOVED, 0),
+        "underline" => (0, style::UNDERLINE_INFO),
+        "highlight" => (0, style::LAZY),
+        "region" => (0, style::REGION),
+        "dim" => (0, style::DIM),
+        _ => return None,
+    })
+}
+
+const FACE_NAMES: &str = "comment、string、keyword、function、type、constant、attribute、error、warning、info、added、removed、underline、highlight、region、dim";
+
+/// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明）。emacs の autoload の印と同じ書き方
+fn autoloads(src: &str) -> Vec<(String, String)> {
+    let re = regex::Regex::new(r#";;;###autoload[ \t]*\r?\n[ \t]*\(define-command![ \t]+"([^"]+)"[ \t]+"([^"]*)""#)
+        .expect("正しい正規表現");
+    re.captures_iter(src).map(|c| (c[1].to_string(), c[2].to_string())).collect()
 }
 
 /// 拡張の状態（エディタに 1 つ）
@@ -122,6 +190,10 @@ pub struct Ext {
     run_buf: Option<u32>,
     /// プロジェクトの init.scm を、信頼していないので読まなかった（パス、中身）
     pub(super) untrusted: Option<(PathBuf, String)>,
+    /// モード（名前 → モード。いまの Engine のもの）
+    modes: HashMap<String, Mode>,
+    /// autoload で読んだ同梱の拡張（Engine を作り直したら、また読む）
+    required: BTreeSet<&'static str>,
     /// いまの Engine の世代（差し替えるたびに増やす）
     era: u64,
     /// フック（名前 → 関数。いまの Engine のもの）
@@ -138,6 +210,16 @@ pub struct Ext {
 }
 
 impl Ext {
+    /// モードのキー（そのバッファだけのキー）
+    pub(super) fn mode_keymap(&self, mode: &str) -> Option<&Keymap> {
+        self.modes.get(mode).map(|m| &m.keymap)
+    }
+
+    /// モードラインに出すモードの名前
+    pub(super) fn mode_label(&self, mode: &str) -> Option<&str> {
+        self.modes.get(mode).map(|m| m.label.as_str())
+    }
+
     /// Engine を作っている（テスト用）
     #[cfg(test)]
     pub(super) fn building(&self) -> bool {
@@ -250,7 +332,48 @@ impl Editor {
 
     /// ファイルの中身（ハッシュ）
     fn ext_hashes(&self) -> Vec<Option<u64>> {
-        self.ext.files.iter().map(|p| std::fs::read(p).ok().map(|b| crate::file::hash(&b))).collect()
+        let shadows = BUNDLED.iter().filter_map(|(name, _)| self.ext_shadow(name));
+        self.ext
+            .files
+            .iter()
+            .cloned()
+            .chain(shadows)
+            .map(|p| std::fs::read(p).ok().map(|b| crate::file::hash(&b)))
+            .collect()
+    }
+
+    /// 同梱の拡張を差し替えるファイル（`<設定のフォルダ>/scheme/syake/calendar.scm`）。設定のフォルダは init.scm の隣
+    fn ext_shadow(&self, module: &str) -> Option<PathBuf> {
+        let dir = self.ext.files.first()?.parent()?;
+        Some(dir.join(SCHEME_DIR).join(format!("{module}.scm")))
+    }
+
+    /// 同梱の拡張を Engine に登録し（中身は require したときにコンパイルする）、autoload のコマンドを並べる
+    fn ext_register_bundled(&mut self) {
+        for (name, text) in BUNDLED {
+            let shadow = self.ext_shadow(name).and_then(|p| std::fs::read_to_string(&p).ok().map(|s| (p, s)));
+            let src = match shadow {
+                Some((p, s)) => {
+                    log!("同梱の拡張 {name} の代わりに {} を使う", p.display());
+                    s
+                }
+                None => text.to_string(),
+            };
+            for (cmd, doc) in autoloads(&src) {
+                self.ext.cmds.insert(cmd, ExtCmd { doc, func: None, module: Some(name) });
+            }
+            if let Some(e) = self.ext.engine.as_mut() {
+                e.register_steel_module(name.to_string(), src);
+            }
+        }
+    }
+
+    /// 同梱の拡張を読む（require）。読んだものは、Engine を作り直したときにも読む
+    fn ext_require(&mut self, view: Option<u32>, module: &'static str) -> Result<(), ExtError> {
+        let src = format!("(require \"{module}\")");
+        self.ext_run(view, None, move |e| e.compile_and_run_raw_program(src).map(|_| ()))?;
+        self.ext.required.insert(module);
+        Ok(())
     }
 
     /// 拡張のファイルが変わっていれば読み直す（設定と同じきっかけで）
@@ -273,6 +396,7 @@ impl Editor {
         let old_engine = self.ext.engine.replace(engine);
         let old_cmds = std::mem::take(&mut self.ext.cmds);
         let old_hooks = std::mem::take(&mut self.ext.hooks);
+        let old_modes = std::mem::take(&mut self.ext.modes);
         let old_era = self.ext.era;
         self.ext.era += 1;
         let first_anchor = self.ext.next_anchor;
@@ -280,6 +404,13 @@ impl Editor {
         self.ext.untrusted = None;
         let mut errors = Vec::new();
         let mut loaded = Vec::new();
+        // 同梱の拡張（init.scm より先。init.scm から require して設定できる）
+        self.ext_register_bundled();
+        for m in std::mem::take(&mut self.ext.required) {
+            if let Err(e) = self.ext_require(None, m) {
+                errors.push(e);
+            }
+        }
         for (i, path) in self.ext.files.clone().into_iter().enumerate() {
             let Ok(src) = std::fs::read_to_string(&path) else { continue };
             // プロジェクトの init.scm は、信頼したものだけ読む
@@ -302,10 +433,12 @@ impl Editor {
             self.ext_remove_anchors(&old);
             self.ext_drop_era(old_era);
             drop(old_hooks);
+            drop(old_modes);
             drop(old_cmds);
             drop(old_engine);
             if !loaded.is_empty() {
-                log!("拡張を読んだ: {names}（コマンド {} 個）", self.ext.cmds.len());
+                let n = self.ext.cmds.values().filter(|c| c.module.is_none()).count();
+                log!("拡張を読んだ: {names}（コマンド {n} 個）");
             }
             if !startup && errors.is_empty() {
                 let msg = if loaded.is_empty() {
@@ -324,6 +457,7 @@ impl Editor {
             self.ext.engine = old_engine;
             self.ext.cmds = old_cmds;
             self.ext.hooks = old_hooks;
+            self.ext.modes = old_modes;
         }
         if let Some(first) = errors.first() {
             let keep = if keep_old { "（前の拡張のまま）" } else { "" };
@@ -494,9 +628,22 @@ impl Editor {
             self.echo(id, "拡張を読み込んでいる。できたら実行する");
             return Ok(());
         }
-        let func = match self.ext.cmds.get(&name) {
-            Some(c) => c.func.clone(),
-            None => return Err(format!("{name} というコマンドは無い")),
+        let func = match self.ext.cmds.get(&name).map(|c| (c.func.clone(), c.module)) {
+            Some((Some(f), _)) => f,
+            // autoload: 同梱の拡張を読んでから呼ぶ
+            Some((None, Some(m))) => {
+                self.ext_require(Some(id), m).map_err(|e| {
+                    if e.full != e.short {
+                        self.log_message(&e.full);
+                    }
+                    e.short
+                })?;
+                match self.ext.cmds.get(&name).and_then(|c| c.func.clone()) {
+                    Some(f) => f,
+                    None => return Err(format!("{m} を読んだが、{name} というコマンドが無い")),
+                }
+            }
+            _ => return Err(format!("{name} というコマンドは無い")),
         };
         self.ext.in_command = true;
         self.ext_run(Some(id), arg, move |e| e.call_function_with_args(func, Vec::new()).map(|_| ())).map_err(|e| {
@@ -558,7 +705,9 @@ fn short_error(e: &SteelErr, full: &str) -> String {
     match at {
         // M-: の式にはファイルが無い（「:1:2」）ので、場所を付けない
         Some(p) if !p.starts_with(':') => {
-            let name = p.rsplit(['/', '\\']).next().unwrap_or(&p).to_string();
+            // 同梱の拡張はモジュールの名前（syake/calendar:3:5）のまま
+            let bundled = BUNDLED.iter().any(|(n, _)| p.starts_with(&format!("{n}:")));
+            let name = if bundled { p.clone() } else { p.rsplit(['/', '\\']).next().unwrap_or(&p).to_string() };
             format!("{name}: {s}")
         }
         _ => s,
@@ -748,7 +897,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
             if Cmd::by_name(&name).is_some() {
                 return Err(format!("{name} は組み込みのコマンドの名前"));
             }
-            ed.ext.cmds.insert(name, ExtCmd { doc, func });
+            ed.ext.cmds.insert(name, ExtCmd { doc, func: Some(func), module: None });
             Ok(())
         })
     });
@@ -996,6 +1145,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     });
 
     install_async(e);
+    install_modes(e);
     e.compile_and_run_raw_program(PRELUDE).map_err(|e| format!("拡張の準備（prelude）に失敗した: {e}"))?;
     Ok(())
 }
@@ -1310,4 +1460,122 @@ fn run_process(
     let mut bytes = o.stdout;
     bytes.extend_from_slice(&o.stderr);
     Ok((crate::shell::decode_all(&bytes, enc), o.status.code().map_or(-1, |c| c as isize)))
+}
+
+// ---------------------------------------------------------------------------
+// バッファを作る、モード、色（同梱の拡張のカレンダーなどで使う）
+// ---------------------------------------------------------------------------
+
+fn install_modes(e: &mut Engine) {
+    e.register_fn("get-buffer-create", |name: String| {
+        with_ed(|ed, _| {
+            if name.is_empty() {
+                return Err("バッファの名前が空".into());
+            }
+            Ok(BufRef(match ed.buffer_by_name(&name) {
+                Some(b) => b,
+                None => ed.create_buffer(&name, Buffer::from_text("")),
+            }))
+        })
+    });
+    e.register_fn("kill-buffer!", |b: BufRef| {
+        with_ed(|ed, ctx| {
+            let b = ed.ext_buffer(b)?;
+            let e = &ed.bufs[&b];
+            if e.file.is_some() && e.buf.is_modified() {
+                return Err(format!("{} は未保存なので閉じない", e.name));
+            }
+            if e.comint.is_some() {
+                return Err(format!("{} はシェルのバッファなので閉じない（C-x k で閉じる）", e.name));
+            }
+            ed.kill_buffer_now(b);
+            // いまのバッファを閉じたら、ビューのバッファにする
+            if ctx.buf == b {
+                ctx.buf = match ctx.view {
+                    Some(v) if ed.views.contains_key(&v) => ed.views[&v].buf,
+                    _ => ed.buffer_by_name(SCRATCH).or_else(|| ed.bufs.keys().next().copied()).unwrap_or_default(),
+                };
+            }
+            Ok(())
+        })
+    });
+    e.register_fn("other-buffer", || {
+        with_ed(|ed, ctx| {
+            let id = ctx.view.filter(|v| ed.views.contains_key(v)).ok_or("コマンドの中でだけ使える")?;
+            Ok(ed.other_buffer(id, ctx.buf).map(BufRef))
+        })
+    });
+    e.register_fn("buffer-read-only?", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].read_only)));
+    e.register_fn("set-buffer-read-only!", |b: BufRef, ro: bool| {
+        with_ed(|ed, _| {
+            let b = ed.ext_buffer(b)?;
+            ed.bufs.get_mut(&b).expect("確かめた").read_only = ro;
+            Ok(())
+        })
+    });
+    e.register_fn("buffer-disable-undo!", |b: BufRef| {
+        with_ed(|ed, _| {
+            let b = ed.ext_buffer(b)?;
+            let buf = &mut ed.bufs.get_mut(&b).expect("確かめた").buf;
+            buf.set_undo_limit(0);
+            buf.clear_undo();
+            Ok(())
+        })
+    });
+
+    // --- モード
+    e.register_fn("define-mode!", |name: String, label: String, keys: Vec<Vec<String>>| {
+        with_ed(|ed, _| {
+            let mut keymap = Keymap::from_table(&[]);
+            for k in &keys {
+                let [spec, cmd] = k.as_slice() else {
+                    return Err(format!("{name}: キーは (\"キー\" \"コマンドの名前\") のリスト"));
+                };
+                let ks = keymap::parse_keys(spec)?;
+                keymap.set(&ks, Some(Bound::from_name(cmd)))?;
+            }
+            ed.ext.modes.insert(name, Mode { label, keymap });
+            Ok(())
+        })
+    });
+    e.register_fn("set-buffer-mode!", |b: BufRef, mode: SteelVal| {
+        with_ed(|ed, _| {
+            let b = ed.ext_buffer(b)?;
+            let m = match mode {
+                SteelVal::StringV(s) if ed.ext.modes.contains_key(s.as_str()) => Some(s.to_string()),
+                SteelVal::StringV(s) => return Err(format!("{s} というモードは無い（define-mode! で作る）")),
+                SteelVal::BoolV(false) => None,
+                _ => return Err("モードは名前（文字列）か #f".into()),
+            };
+            ed.bufs.get_mut(&b).expect("確かめた").ext_mode = m;
+            Ok(())
+        })
+    });
+    e.register_fn("buffer-mode", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].ext_mode.clone())));
+
+    // --- 色（いまのバッファ）
+    e.register_fn("put-face!", |s: isize, t: isize, name: SteelVal| {
+        with_ed(|ed, ctx| {
+            let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
+            let n = name_of(&name).ok_or("色の名前は文字列か記号")?;
+            let (f, st) = face_named(&n).ok_or_else(|| format!("{n} という色は無い（{FACE_NAMES}）"))?;
+            let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
+            let faces = match &mut e.ext_faces {
+                Some(fs) => fs,
+                none => none.insert(Faces { set: e.buf.add_anchor_set(), items: Vec::new() }),
+            };
+            let ids = e.buf.create_anchors(faces.set, &[(a.min(b), Bias::Right), (a.max(b), Bias::Left)]);
+            faces.items.push((ids[0], ids[1], f, st));
+            Ok(())
+        })
+    });
+    e.register_fn("clear-faces!", || {
+        with_ed(|ed, ctx| {
+            let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
+            if let Some(fs) = e.ext_faces.take() {
+                e.buf.remove_anchor_set(fs.set);
+            }
+            Ok(())
+        })
+    });
 }
