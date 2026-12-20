@@ -1,0 +1,25 @@
+[package]
+name = "syake-grammar-scss"
+description = "The tree-sitter grammar for SCSS, built as a library that syake loads at run time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# cdylib はバックエンドが実行時に読み込む。rlib はテストが直接リンクする
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+syake-grammar.workspace = true
+tree-sitter-scss.workspace = true
+# tree-sitter-scss は tree-sitter-language の LanguageFn を書き出さないので、言語の関数を直に引く
+tree-sitter-language.workspace = true
+# CSS の問い合わせを重ねる（SCSS の文法は CSS の文法を広げたもの）。syake-grammar-css には頼らない（同じ名前の関数を
+# 書き出すので、つなぐと記号が重なる）。syake が足した CSS の分は ../css/queries から読む
+tree-sitter-css.workspace = true
+
+[dev-dependencies]
+# 問い合わせが文法で読めるかのテスト
+tree-sitter.workspace = true

@@ -21,19 +21,27 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// 動かすコマンド
 pub struct ShellReq {
-    /// シェルと、コマンドの前に付ける引数（`["/bin/zsh", "-c"]` など。空でないこと）
+    /// シェルと、コマンドの前に付ける引数（`["/bin/zsh", "-c"]` など。空でないこと）。`direct` なら、
+    /// 動かすプログラムと引数そのもの
     pub program: Vec<String>,
+    /// シェルに渡すコマンド（`direct` なら使わない）
     pub command: String,
+    /// シェルを通さずに `program` を動かす（拡張の run-process）
+    pub direct: bool,
     pub cwd: PathBuf,
     /// 標準入力に渡すもの（無ければ空の入力）
     pub input: Option<Vec<u8>>,
+    /// 標準エラーを [`ShellEv::Err`] で分けて知らせる（false なら標準出力と混ぜる）
+    pub split_stderr: bool,
 }
 
 /// 裏のスレッドからの知らせ
 #[derive(Debug, PartialEq, Eq)]
 pub enum ShellEv {
-    /// 標準出力か標準エラーに出たもの
+    /// 標準出力に出たもの（標準エラーを分けなければ、標準エラーも）
     Out(Vec<u8>),
+    /// 標準エラーに出たもの（[`ShellReq::split_stderr`] のときだけ）
+    Err(Vec<u8>),
     /// 終わった（終了コード。シグナルで終わったら None）。起動できなければ Err
     Done(Result<Option<i32>, String>),
 }
@@ -101,6 +109,13 @@ impl ShellJobs {
         evs
     }
 
+    /// 動いているコマンドをすべて止める
+    pub fn cancel_all(&mut self) {
+        for c in self.cancels.values() {
+            c.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// 動いているコマンドの数
     pub fn running(&self) -> usize {
         self.cancels.len()
@@ -121,6 +136,9 @@ fn command(req: &ShellReq) -> Command {
     let (prog, args) = req.program.split_first().expect("呼んだ側で確かめた");
     let mut c = Command::new(prog);
     c.args(args);
+    if req.direct {
+        return c;
+    }
     // cmd.exe は引数の読み方が独特なので、/s /c の後に "…" で囲んでそのまま渡す（/s は外側の " を外す）
     #[cfg(windows)]
     {
@@ -175,7 +193,9 @@ fn run(req: ShellReq, cancel: Arc<AtomicBool>, sink: Sink) {
         child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>),
         child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>),
     ];
-    for mut r in readers.into_iter().flatten() {
+    for (i, r) in readers.into_iter().enumerate() {
+        let Some(mut r) = r else { continue };
+        let err = i == 1 && req.split_stderr;
         open.fetch_add(1, Ordering::SeqCst);
         let (open, sink) = (open.clone(), sink.clone());
         std::thread::spawn(move || {
@@ -184,7 +204,8 @@ fn run(req: ShellReq, cancel: Arc<AtomicBool>, sink: Sink) {
                 if n == 0 {
                     break;
                 }
-                sink.push(ShellEv::Out(buf[..n].to_vec()));
+                let bytes = buf[..n].to_vec();
+                sink.push(if err { ShellEv::Err(bytes) } else { ShellEv::Out(bytes) });
             }
             open.fetch_sub(1, Ordering::SeqCst);
         });
@@ -392,11 +413,19 @@ mod tests {
             command: command.into(),
             cwd: std::env::temp_dir(),
             input: input.map(|s| s.as_bytes().to_vec()),
+            split_stderr: false,
+            direct: false,
         };
         jobs.start(req("echo hello", None));
         let evs = wait(&mut jobs);
         assert_eq!(joined(&evs).trim_end(), "hello");
         assert_eq!(evs.last(), Some(&ShellEv::Done(Ok(Some(0)))));
+        // 標準エラーを分ける
+        jobs.start(ShellReq { split_stderr: true, ..req("echo out&& echo err 1>&2", None) });
+        let evs = wait(&mut jobs);
+        let err: Vec<u8> =
+            evs.iter().flat_map(|e| if let ShellEv::Err(b) = e { b.clone() } else { Vec::new() }).collect();
+        assert_eq!((joined(&evs).trim_end(), decode_all(&err, None).trim_end()), ("out", "err"));
         // 終了コード
         jobs.start(req("exit 3", None));
         assert_eq!(wait(&mut jobs).last(), Some(&ShellEv::Done(Ok(Some(3)))));

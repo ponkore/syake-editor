@@ -52,6 +52,11 @@ pub fn send_targets_file() -> PathBuf {
     state_dir().join("send-targets.tsv")
 }
 
+/// M-x shell の入力の履歴のフォルダ（§5-6。シェルの種類ごとのファイル）。
+pub fn shell_history_dir() -> PathBuf {
+    state_dir().join("shell-history")
+}
+
 /// 信頼したプロジェクトの設定（§5-10）。
 pub fn trust_file() -> PathBuf {
     state_dir().join("trust.toml")

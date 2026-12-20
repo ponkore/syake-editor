@@ -200,7 +200,7 @@ impl Editor {
     // -----------------------------------------------------------------------
 
     /// `range` を kill ring に入れる。直前も kill なら、最後のものに追記する（`before` なら前に）
-    fn push_kill(&mut self, id: u32, text: String, before: bool) {
+    pub(super) fn push_kill(&mut self, id: u32, text: String, before: bool) {
         if is_kill(self.views[&id].last_cmd) && !self.kill_ring.is_empty() {
             let k = &mut self.kill_ring[0];
             if before {
@@ -357,6 +357,10 @@ impl Editor {
             ComintBol => self.comint_bol(id)?,
             ComintPreviousPrompt => self.comint_prompt_move(id, -n)?,
             ComintNextPrompt => self.comint_prompt_move(id, n)?,
+            ConsultHistory => self.comint_history_search(id)?,
+            ComintDeleteOutput => self.comint_delete_output(id, raw)?,
+            ComintShowOutput => self.comint_show_output(id)?,
+            ComintClearBuffer => self.comint_clear_buffer(id)?,
             SplitWindowBelow | SplitWindowRight => self.split_window(id, cmd == SplitWindowRight)?,
             OtherWindow => self.other_window(id, n)?,
             DeleteWindow => self.delete_window(id)?,
@@ -389,11 +393,20 @@ impl Editor {
             SelfInsert => {
                 let c = ch.ok_or("入れる文字が無い")?;
                 self.insert(id, &c.to_string().repeat(times));
+                if matches!(c, ')' | ']' | '}') && self.electric_indent(id) {
+                    self.electric_close(id);
+                }
+            }
+            Newline if self.electric_indent(id) => {
+                for _ in 0..times {
+                    self.newline_and_indent(id);
+                }
             }
             Newline => self.insert(id, &"\n".repeat(times)),
             OpenLine => {
                 self.edit(id, p..p, &"\n".repeat(times));
             }
+            InsertTab if self.electric_indent(id) && !raw => self.indent_for_tab(id),
             InsertTab => self.insert(id, &"\t".repeat(times)),
             QuotedInsert => {
                 let v = self.views.get_mut(&id).expect("ある");

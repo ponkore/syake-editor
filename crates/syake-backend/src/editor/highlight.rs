@@ -12,7 +12,17 @@ impl Editor {
     /// バッファの言語をファイル名から決め、変わったら構文の解析を始め直す
     pub(super) fn set_language(&mut self, b: u32) {
         let Some(e) = self.bufs.get_mut(&b) else { return };
-        let lang = e.file.as_ref().and_then(|f| syntax::detect(&f.path));
+        if let Some(f) = &e.file {
+            let ec = crate::file::EditorConfig::for_path(&f.path);
+            e.indent_ec = (ec.indent_tabs, ec.indent_size);
+        }
+        // ファイル名で決まらなければ、先頭の行の #! から
+        let lang = e.file.as_ref().and_then(|f| {
+            syntax::detect(&f.path).or_else(|| {
+                let end = e.buf.line_end(0);
+                (end <= 512).then(|| syntax::detect_shebang(&e.buf.slice(0..end))).flatten()
+            })
+        });
         if e.lang != lang {
             e.lang = lang;
             self.restart_syntax(b);

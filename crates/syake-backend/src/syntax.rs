@@ -86,6 +86,11 @@ pub static LANGS: &[Lang] = &[
     lang("css", "CSS", "css", "css", &["css"], &[]),
     // C#。LSP の languageId は csharp。文法のライブラリは c_sharp
     lang("csharp", "C#", "c_sharp", "csharp", &["cs", "csx"], &[]),
+    // SCSS の文法は CSS の文法を広げたもの（問い合わせも CSS の分を重ねる）。LSP の languageId は scss
+    lang("scss", "SCSS", "scss", "css", &["scss"], &[]),
+    // YAML。Markdown の front matter にも埋め込む
+    lang("yaml", "YAML", "yaml", "yaml", &["yaml", "yml"], &[".clang-format", ".clang-tidy"]),
+    lang("sql", "SQL", "sql", "sql", &["sql"], &[]),
 ];
 
 /// 埋め込む言語の名前（```rust の `rust`、問い合わせの `markdown_inline` など）から、文法の名前を決める。
@@ -124,6 +129,32 @@ pub fn detect(path: &Path) -> Option<&'static Lang> {
     let name = path.file_name()?.to_str()?;
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     LANGS.iter().find(|l| l.files.contains(&name) || ext.as_deref().is_some_and(|e| l.exts.contains(&e)))
+}
+
+/// `#!` の行の、動かすプログラムの名前から言語を決める（ファイル名で決まらないとき。emacs の
+/// interpreter-mode-alist と同じ）。`#!/usr/bin/env -S python3 -u` のような env も読む
+pub fn detect_shebang(line: &str) -> Option<&'static Lang> {
+    let rest = line.strip_prefix("#!")?.trim();
+    let mut words = rest.split_whitespace();
+    let mut prog = words.next()?.rsplit('/').next()?;
+    if prog == "env" {
+        // env の後の、- で始まる引数（-S など）と、NAME=値 は飛ばす
+        prog = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+        prog = prog.rsplit('/').next()?;
+    }
+    // python3.12 → python、node22 → node
+    let base = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let name = match base {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash" => "shellscript",
+        "python" | "pypy" => "python",
+        "node" | "nodejs" | "deno" | "bun" => "javascript",
+        "ts-node" | "tsx" => "typescript",
+        "php" => "php",
+        "guile" | "chibi-scheme" | "gosh" | "csi" | "racket" | "steel" => "scheme",
+        "emacs" => "emacs-lisp",
+        _ => return None,
+    };
+    LANGS.iter().find(|l| l.name == name)
 }
 
 /// ハイライトの名前を色の番号にまとめる。色を付けない名前（variable、property、operator、punctuation など）は NONE
@@ -776,6 +807,30 @@ impl Highlighter {
 }
 
 impl Syntax {
+    /// `pos` の 1 バイトの括弧と対になる括弧の位置（構文木で、その括弧を最初か最後の子に持つノードの、反対の端の子）。
+    /// 構文木が無いか、括弧が構文木の 1 つの字句でなければ（文字列やコメントの中など）None
+    pub fn bracket_pair(&self, pos: usize) -> Option<usize> {
+        let State::Ready { tree, .. } = &self.state else { return None };
+        let node = tree.root_node().descendant_for_byte_range(pos, pos + 1)?;
+        if node.byte_range() != (pos..pos + 1) {
+            return None;
+        }
+        let parent = node.parent()?;
+        let n = parent.child_count();
+        if n < 2 {
+            return None;
+        }
+        let (first, last) = (parent.child(0)?, parent.child(n - 1)?);
+        let other = if first.id() == node.id() {
+            last
+        } else if last.id() == node.id() {
+            first
+        } else {
+            return None;
+        };
+        (other.byte_range().len() == 1).then_some(other.start_byte())
+    }
+
     /// 構文木がある（テスト用）
     #[cfg(test)]
     pub fn is_ready(&self) -> bool {
@@ -865,6 +920,18 @@ pub(crate) mod tests {
         assert_eq!(name("a.ts"), Some("typescript"));
         assert_eq!(name("a.d.ts"), Some("typescript"));
         assert_eq!(name("a.tsx"), Some("typescriptreact"));
+        assert_eq!(name("a.scss"), Some("scss"));
+        assert_eq!(name(".github/workflows/ci.yml"), Some("yaml"));
+        assert_eq!(name("q.SQL"), Some("sql"));
+        // ファイル名で決まらなければ、先頭の #! から
+        let sb = |line: &str| detect_shebang(line).map(|l| l.name);
+        assert_eq!(sb("#!/bin/sh"), Some("shellscript"));
+        assert_eq!(sb("#!/usr/bin/env bash"), Some("shellscript"));
+        assert_eq!(sb("#!/usr/bin/env -S python3.12 -u"), Some("python"));
+        assert_eq!(sb("#! /usr/local/bin/node"), Some("javascript"));
+        assert_eq!(sb("#!/usr/bin/env FOO=1 php"), Some("php"));
+        assert_eq!(sb("#!/usr/bin/perl"), None);
+        assert_eq!(sb("echo hi"), None);
         // JSX は JavaScript の文法を使い、JavaScript と TypeScript は 1 つのサーバーを共有する
         let l = detect(Path::new("a.jsx")).unwrap();
         assert_eq!((l.grammar, l.server), ("javascript", "typescript"));
@@ -946,8 +1013,11 @@ pub(crate) mod tests {
             ("csharp", Some("c_sharp")),
             ("cs", Some("c_sharp")),
             ("C#", Some("c_sharp")),
-            ("scss", None),
-            ("sql", None),
+            ("scss", Some("scss")),
+            ("sql", Some("sql")),
+            ("yaml", Some("yaml")),
+            ("yml", Some("yaml")),
+            ("toml", Some("toml")),
         ] {
             assert_eq!(injection_grammar(name), want, "{name}");
         }
@@ -1224,6 +1294,9 @@ fn f() {}
             ("a.html", "<p class=\"a\">x</p>\n", "class", face::ATTRIBUTE),
             ("a.css", ".box { color: red; }\n", "box", face::FUNCTION),
             ("a.cs", "class Greeter { void Run() {} }\n", "Greeter", face::TYPE),
+            ("a.scss", ".nav { &:hover { color: $c; } }\n", "$c", face::ATTRIBUTE),
+            ("a.yaml", "name: ci # c\n", "name", face::TYPE),
+            ("a.sql", "SELECT 1 FROM t;\n", "SELECT", face::KEYWORD),
         ];
         assert_eq!(samples.len(), LANGS.len(), "同梱するすべての言語を確かめる");
         for (file, text, word, want) in samples {

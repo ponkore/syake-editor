@@ -8,6 +8,10 @@
 //! - M-&（と、末尾に `&` を付けた M-!）は、出力を `*Async Shell Command*` に届いたそばから足していく。
 //!   そのバッファを閉じると止める
 //! - コマンドはバッファのファイルのフォルダで動かす（無ければプロジェクトのルート）
+//! - M-! と M-| の標準エラーは、別のバッファ（設定の shell.error_buffer）に入れ、何か出たらほかのウィンドウに出す
+//!   （emacs の shell-command-default-error-buffer）。C-u M-! で標準エラーがバッファに混ざらない
+//! - コマンドを読むとき、TAB でポイントの前の語をファイル名として補う（シェルの補完と同じく、
+//!   1 つなら補い、いくつもあれば共通の部分まで補って、候補をエコー領域に並べる）
 
 use syake_buffer::{AnchorId, Bias, Buffer};
 
@@ -47,6 +51,8 @@ pub(super) struct ShellRun {
     command: String,
     target: Target,
     out: Vec<u8>,
+    /// 標準エラー（分けるときだけ）
+    err: Vec<u8>,
     enc: Option<&'static encoding_rs::Encoding>,
 }
 
@@ -140,9 +146,12 @@ impl Editor {
             }
         };
         let cwd = self.default_directory(id);
-        let job = self.shell.start(ShellReq { program, command: command.clone(), cwd, input });
         let waits = !matches!(target, Target::Async { .. });
-        self.shell_runs.insert(job, ShellRun { view: id, command: command.clone(), target, out: Vec::new(), enc });
+        let split_stderr = waits && !self.global.shell_error_buffer.is_empty();
+        let job =
+            self.shell.start(ShellReq { program, command: command.clone(), cwd, input, split_stderr, direct: false });
+        let run = ShellRun { view: id, command: command.clone(), target, out: Vec::new(), err: Vec::new(), enc };
+        self.shell_runs.insert(job, run);
         if waits {
             self.echo(id, format!("実行中: {command}（C-g で止める）"));
         } else {
@@ -181,6 +190,7 @@ impl Editor {
                     }
                     _ => run.out.extend_from_slice(&bytes),
                 },
+                ShellEv::Err(bytes) => run.err.extend_from_slice(&bytes),
                 ShellEv::Done(result) => {
                     let run = self.shell_runs.remove(&job).expect("ある");
                     self.shell_finish(run, result);
@@ -219,6 +229,26 @@ impl Editor {
             Some(n) => Some(format!("終了コード {n}")),
             None => Some("シグナルで終わった".to_string()),
         };
+        let errors = shell::decode_all(&run.err, run.enc);
+        // 標準エラーは、出力を見せた後で別のウィンドウに（出力が *Shell Command Output* なら、その下に分ける）
+        let failed = if errors.is_empty() || !self.views.contains_key(&id) {
+            failed
+        } else {
+            let name = self.global.shell_error_buffer.clone();
+            let lines = errors.lines().count();
+            Some(match failed {
+                Some(f) => format!("{f}、標準エラーに {lines} 行出た（{name}）"),
+                None => format!("標準エラーに {lines} 行出た（{name}）"),
+            })
+        };
+        self.shell_finish_target(run, failed);
+        if !errors.is_empty() && self.views.contains_key(&id) {
+            self.shell_show_errors(id, &errors);
+        }
+    }
+
+    fn shell_finish_target(&mut self, run: ShellRun, failed: Option<String>) {
+        let id = run.view;
         match run.target {
             Target::Async { buf, mut dec } => {
                 let rest = dec.push(&[], true);
@@ -257,6 +287,31 @@ impl Editor {
                 self.after_shell_edit(id, buf, s, s + text.len(), failed);
             }
         }
+    }
+
+    /// 標準エラーを shell.error_buffer に入れて、ほかのウィンドウに出す。*Shell Command Output* を出していれば、
+    /// そのウィンドウを上下に分けて下に出す
+    fn shell_show_errors(&mut self, id: u32, text: &str) {
+        let name = self.global.shell_error_buffer.clone();
+        let b = match self.buffer_by_name(&name) {
+            Some(b) => b,
+            None => self.create_buffer(&name, Buffer::new()),
+        };
+        {
+            let e = &mut self.bufs.get_mut(&b).expect("ある").buf;
+            let len = e.len_bytes();
+            e.edit(0..len, text);
+            e.clear_undo();
+            e.set_base();
+        }
+        let out_win = self.buffer_by_name(OUTPUT).and_then(|o| self.views[&id].other_window_showing(o));
+        if let Some(w) = out_win.filter(|_| !self.views[&id].shows(b))
+            && self.split_other_window_for(id, w, b)
+        {
+            return;
+        }
+        self.show_in_other_window(id, b);
+        self.for_window_showing(id, b, |ed, id| ed.set_point(id, 0));
     }
 
     /// 入れた（置き換えた）後: ポイントを先頭に、マークを末尾に置く（emacs と同じ）
@@ -378,5 +433,148 @@ impl Editor {
             std::thread::sleep(std::time::Duration::from_millis(5));
             self.poll_shell();
         }
+    }
+}
+
+/// TAB で補ったもの
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Completed {
+    pub text: String,
+    pub cursor: usize,
+    /// 候補がいくつもあれば、その一覧
+    pub cands: Option<String>,
+}
+
+/// シェルのコマンドの、ポイントの前の語をファイル名として補う（`sep` はディレクトリの後ろに付ける区切り）。
+/// Unix では、空白などの前の `\` を逃がしとして読み、補った名前にも付ける。`"` で始まる語は逃がさない
+pub(super) fn complete_file_word(
+    text: &str,
+    cursor: usize,
+    dir: &std::path::Path,
+    sep: char,
+) -> Result<Completed, String> {
+    const SPECIAL: &[char] = &[' ', '\t', '\'', '"', '\\', '(', ')', '&', ';', '|', '<', '>', '$', '`', '*', '?', '['];
+    let unix = !cfg!(windows);
+    let before = &text[..cursor];
+    // 語の始まり（Unix では `\ ` は語の中。`"` の中の空白も語の中）
+    let mut start = 0;
+    let mut quoted = false;
+    let mut it = before.char_indices();
+    while let Some((i, c)) = it.next() {
+        if unix && c == '\\' && !quoted {
+            it.next();
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if c.is_whitespace() && !quoted {
+            start = i + c.len_utf8();
+        }
+    }
+    let raw = &before[start..];
+    let (quote, body) = match raw.strip_prefix('"') {
+        Some(rest) => ("\"", rest),
+        None => ("", raw),
+    };
+    let word = if unix && quote.is_empty() {
+        let mut w = String::new();
+        let mut cs = body.chars();
+        while let Some(c) = cs.next() {
+            w.push(if c == '\\' { cs.next().unwrap_or('\\') } else { c });
+        }
+        w
+    } else {
+        body.to_string()
+    };
+    let (dir_part, name) = super::complete::split_dir(&word);
+    let fold = |s: &str| if cfg!(windows) { s.to_lowercase() } else { s.to_string() };
+    let rd = std::fs::read_dir(super::complete::expand_dir(dir_part, dir)).map_err(|_| "補う候補は無い".to_string())?;
+    let mut cands: Vec<(String, bool)> = rd
+        .filter_map(Result::ok)
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir())))
+        .filter(|(n, _)| fold(n).starts_with(&fold(name)) && (name.starts_with('.') || !n.starts_with('.')))
+        .collect();
+    if cands.is_empty() {
+        return Err("補う候補は無い".into());
+    }
+    cands.sort();
+    // 共通の部分（文字の単位で）
+    let first = &cands[0].0;
+    let mut common = first.len();
+    for (c, _) in &cands[1..] {
+        let n = first
+            .char_indices()
+            .zip(c.chars())
+            .take_while(|((_, a), b)| fold(&a.to_string()) == fold(&b.to_string()))
+            .last()
+            .map_or(0, |((i, a), _)| i + a.len_utf8());
+        common = common.min(n);
+    }
+    let mut done = first[..common].to_string();
+    let single = cands.len() == 1;
+    if single {
+        done.push(if cands[0].1 { sep } else { ' ' });
+    }
+    let escape = |s: &str| -> String {
+        if !unix || !quote.is_empty() {
+            return s.to_string();
+        }
+        s.chars().fold(String::new(), |mut out, c| {
+            if SPECIAL.contains(&c) {
+                out.push('\\');
+            }
+            out.push(c);
+            out
+        })
+    };
+    let mut new_word = format!("{quote}{}", escape(dir_part));
+    match done.strip_suffix(' ') {
+        // 引用符の中のファイル名は、引用符を閉じてから空白
+        Some(d) if single && !quote.is_empty() => new_word.push_str(&format!("{d}\" ")),
+        Some(d) if single => new_word.push_str(&(escape(d) + " ")),
+        _ => new_word.push_str(&escape(&done)),
+    }
+    let mut out = text[..start].to_string();
+    out.push_str(&new_word);
+    let cursor = out.len();
+    out.push_str(&text[before.len()..]);
+    let list = (!single).then(|| {
+        let names: Vec<String> =
+            cands.iter().take(30).map(|(n, d)| if *d { format!("{n}{sep}") } else { n.clone() }).collect();
+        let more = if cands.len() > 30 { format!(" …（ほか {} 個）", cands.len() - 30) } else { String::new() };
+        format!("{}{more}", names.join("  "))
+    });
+    Ok(Completed { text: out, cursor, cands: list })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn シェルのコマンドの語をファイル名として補う() {
+        let d = std::env::temp_dir().join(format!("syake-shell-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src dir")).unwrap();
+        for f in ["main.rs", "map.txt", ".hidden", "src dir/x.txt"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        let c = |t: &str| complete_file_word(t, t.len(), &d, '/');
+        // 1 つなら補って空白を付ける。後ろの入力はそのまま
+        let r = complete_file_word("cat mai | wc", 7, &d, '/').unwrap();
+        assert_eq!((r.text.as_str(), r.cursor, r.cands), ("cat main.rs  | wc", 12, None));
+        // いくつもあれば共通の部分まで、候補を並べる
+        let r = c("cat ma").unwrap();
+        assert_eq!((r.text.as_str(), r.cands.as_deref()), ("cat ma", Some("main.rs  map.txt")));
+        // 隠しファイルは . で始めたときだけ
+        assert_eq!(c("cat .h").unwrap().text, "cat .hidden ");
+        assert!(c("cat zz").is_err());
+        if cfg!(windows) {
+            assert_eq!(c("type sr").unwrap().text, "type src dir/");
+        } else {
+            // 空白は逃がす。逃がした語の続きも補う
+            assert_eq!(c("ls sr").unwrap().text, "ls src\\ dir/");
+            assert_eq!(c("ls src\\ dir/").unwrap().text, "ls src\\ dir/x.txt ");
+            assert_eq!(c("ls \"src dir/").unwrap().text, "ls \"src dir/x.txt\" ");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

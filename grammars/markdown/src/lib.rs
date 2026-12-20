@@ -41,6 +41,21 @@ mod tests {
     }
 
     #[test]
+    fn 先頭の_front_matter_を読む() {
+        let lang = tree_sitter_md::LANGUAGE.into();
+        let mut p = Parser::new();
+        p.set_language(&lang).unwrap();
+        let src = "---
+title: a
+---
+# h
+";
+        let tree = p.parse(src, None).unwrap();
+        let first = tree.root_node().child(0).unwrap();
+        assert_eq!((first.kind(), &src[first.byte_range()]), ("minus_metadata", "---\ntitle: a\n---\n"));
+    }
+
+    #[test]
     fn emacs_の_markdown_mode_のように色を付ける() {
         let src = "# 見出し\n\n本文\n\n> 引用\n\n- [ ] 項目\n1. 番号\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n\n<!-- メモ -->\n\n[r]: https://example.com \"題\"\n\n---\n";
         let got = names(src);

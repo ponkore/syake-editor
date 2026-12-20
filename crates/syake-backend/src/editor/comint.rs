@@ -10,12 +10,18 @@
 //!   記録する（シェルのエコーは使わない）
 //! - OSC 133 の印（シェル統合）で、行ごとにプロンプトの終わりを覚える（C-a、C-c C-p / C-c C-n、前の行で RET）
 //! - 出力の編集は undo に残さない（出力が届くと undo の記録を捨てる。M-& と同じ）
+//! - 出力の色（SGR）も写す（設定の shell.color）。確定した出力の色は Anchor で持つ
+//! - シェル統合の印の無いシェル（nyagos など）は、プロンプトの形（shell.prompt_regexp）で区切る
+//! - 入力の履歴は、シェルの種類ごとに状態のフォルダの `shell-history/` に残す（shell.history_size）
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use std::ops::Range;
+
 use syake_buffer::{AnchorId, AnchorSetId, Bias, Buffer};
+use syake_protocol::msg::Attr;
 
 use super::Editor;
 use crate::comint::{self, Row, Session, Snapshot, SpawnReq, Wake};
@@ -46,6 +52,18 @@ pub(super) struct ShellBuf {
     prompts: Vec<AnchorId>,
     /// 画面の出力の、プロンプトの終わり（`live_start` からのバイト数）
     live_prompts: Vec<usize>,
+    /// 確定した出力の、プロンプトの最初の行の先頭（何行かにわたるプロンプトの区切り。C-c C-o など）
+    prompt_starts: Vec<AnchorId>,
+    /// 画面の出力の、プロンプトの最初の行の先頭（`live_start` からのバイト数）
+    live_starts: Vec<usize>,
+    /// シェル統合の印（OSC 133）が届いた。届かなければ、プロンプトの形で区切る
+    osc133: bool,
+    /// プロンプトの形（shell.prompt_regexp）
+    prompt_re: Option<regex::Regex>,
+    /// 確定した出力の色（始め、終わり、色）
+    colors: Vec<(AnchorId, AnchorId, Attr)>,
+    /// 画面の出力の色（`live_start` からのバイトの範囲）
+    live_colors: Vec<(Range<usize>, Attr)>,
     /// 確定したが、論理行が画面の行へ続いている（折り返している）行
     pending: Vec<Row>,
     /// 送った入力
@@ -68,21 +86,84 @@ fn common_prefix(a: &str, b: &str) -> usize {
     n
 }
 
-/// 行をつなぐ。折り返した行は改行を入れずに続ける。`terminate` なら最後の行にも改行を付ける。
-/// プロンプトの終わりの位置（つないだテキストの中のバイト数）も返す
-fn join_rows(rows: &[Row], terminate: bool) -> (String, Vec<usize>) {
+/// つないだ行。位置は、どれも `text` の中のバイト数
+#[derive(Default)]
+struct Joined {
+    text: String,
+    /// プロンプトの終わり
+    prompts: Vec<usize>,
+    /// プロンプトの最初の行の先頭
+    starts: Vec<usize>,
+    colors: Vec<(Range<usize>, Attr)>,
+}
+
+/// 行をつなぐ。折り返した行は改行を入れずに続ける。`terminate` なら最後の行にも改行を付ける
+fn join_rows(rows: &[Row], terminate: bool) -> Joined {
     let mut text = String::new();
     let mut prompts = Vec::new();
+    let mut starts = Vec::new();
+    let mut colors = Vec::new();
     for (i, r) in rows.iter().enumerate() {
+        if r.prompt_start {
+            starts.push(text.len());
+        }
         if r.prompt_cols > 0 {
             prompts.push(text.len() + comint::byte_at_col(&r.text, r.prompt_cols as usize));
         }
+        let at = text.len();
+        colors.extend(r.colors.iter().map(|(rg, a)| (at + rg.start..at + rg.end, *a)));
         text.push_str(&r.text);
         if !r.wraps && (terminate || i + 1 < rows.len()) {
             text.push('\n');
         }
     }
-    (text, prompts)
+    Joined { text, prompts, starts, colors }
+}
+
+/// 履歴のファイルの 1 行にする（`\` と改行を逃がす）
+fn hist_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\r', "").replace('\n', "\\n")
+}
+
+/// [`hist_escape`] の逆
+fn hist_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some(x) => out.push(x),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// 履歴のファイルの名前（シェルの種類ごと。`zsh`、`pwsh` など）
+fn history_name(program: &str) -> String {
+    let file = program.rsplit(['/', '\\']).next().unwrap_or(program).to_lowercase();
+    let name = file.strip_suffix(".exe").unwrap_or(&file);
+    name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).collect()
+}
+
+/// 行の頭がプロンプトの形に合えば、プロンプトとする（シェル統合の印の無いシェル）。折り返しの続きの行は見ない
+fn mark_prompts(re: &regex::Regex, prev_wraps: bool, rows: &mut [Row]) {
+    let mut prev = prev_wraps;
+    for r in rows {
+        if !prev
+            && let Some(m) = re.find(&r.text)
+            && m.start() == 0
+            && m.end() > 0
+        {
+            r.prompt_cols = comint::width(&r.text[..m.end()]) as u16;
+            r.prompt_start = true;
+        }
+        prev = r.wraps;
+    }
 }
 
 impl Editor {
@@ -158,6 +239,17 @@ impl Editor {
 
     /// シェルをバッファにつなぐ（起動し直すときは、履歴と確定した出力を残す）
     pub(super) fn comint_attach(&mut self, b: u32, session: Session, program: String, dir: PathBuf) {
+        session.vt.lock().expect("毒されない").colors = self.global.shell_color;
+        let pat = self.global.shell_prompt_regexp.clone();
+        let prompt_re = match regex::Regex::new(&pat) {
+            _ if pat.is_empty() => None,
+            Ok(re) => Some(re),
+            Err(err) => {
+                self.log_message(&format!("shell.prompt_regexp が正規表現として読めない（使わない）: {err}"));
+                None
+            }
+        };
+        let history = if self.bufs[&b].comint.is_none() { self.comint_load_history(&program) } else { Vec::new() };
         let e = self.bufs.get_mut(&b).expect("ある");
         let end = e.buf.len_bytes();
         match &mut e.comint {
@@ -168,6 +260,10 @@ impl Editor {
                 c.program = program;
                 c.status = Status::Run;
                 c.live_prompts.clear();
+                c.live_starts.clear();
+                c.live_colors.clear();
+                c.osc133 = false;
+                c.prompt_re = prompt_re;
                 c.pending.clear();
                 c.hist_pos = None;
             }
@@ -184,8 +280,14 @@ impl Editor {
                     pmark,
                     prompts: Vec::new(),
                     live_prompts: Vec::new(),
+                    prompt_starts: Vec::new(),
+                    live_starts: Vec::new(),
+                    osc133: false,
+                    prompt_re,
+                    colors: Vec::new(),
+                    live_colors: Vec::new(),
                     pending: Vec::new(),
-                    history: Vec::new(),
+                    history,
                     hist_pos: None,
                     dir: Some(dir),
                 });
@@ -245,18 +347,33 @@ impl Editor {
     }
 
     /// 端末の行をバッファに写す
-    fn comint_apply(&mut self, b: u32, snap: Snapshot) {
+    fn comint_apply(&mut self, b: u32, mut snap: Snapshot) {
         let e = self.bufs.get_mut(&b).expect("ある");
         let c = e.comint.as_mut().expect("comint のバッファ");
+        if snap.committed.iter().chain(&snap.live).any(|r| r.prompt_cols > 0) {
+            c.osc133 = true;
+        }
+        // シェル統合の印が無ければ、プロンプトの形で区切る（全画面のアプリの画面は見ない）
+        if !c.osc133
+            && !snap.alternate
+            && let Some(re) = &c.prompt_re
+        {
+            let prev = c.pending.last().is_some_and(|r| r.wraps);
+            mark_prompts(re, prev, &mut snap.committed);
+            let prev = snap.committed.last().map_or(prev, |r| r.wraps);
+            mark_prompts(re, prev, &mut snap.live);
+        }
         // 確定した行のうち、論理行が終わっているもの（折り返して画面の行へ続くものは、まだ足さない）
         let mut rows = std::mem::take(&mut c.pending);
         rows.extend(snap.committed);
         let done = rows.iter().rposition(|r| !r.wraps).map_or(0, |i| i + 1);
         c.pending = rows.split_off(done);
-        let (committed, committed_prompts) = join_rows(&rows, true);
+        let Joined { text: committed, prompts: committed_prompts, starts: committed_starts, colors: committed_colors } =
+            join_rows(&rows, true);
         let live_rows: Vec<Row> =
             if snap.alternate { snap.live } else { c.pending.iter().cloned().chain(snap.live).collect() };
-        let (live, live_prompts) = join_rows(&live_rows, false);
+        let Joined { text: live, prompts: live_prompts, starts: live_starts, colors: live_colors } =
+            join_rows(&live_rows, false);
         let ls = e.buf.anchor(c.set, c.live_start);
         let pm = e.buf.anchor(c.set, c.pmark);
         let new = committed.clone() + &live;
@@ -264,7 +381,10 @@ impl Editor {
         let new_ls = ls + committed.len();
         let new_pm = ls + new.len();
         let (set, live_start, pmark) = (c.set, c.live_start, c.pmark);
+        // 画面の出力の位置は、写した後の live_start（確定した出力の後ろ）から数える
         c.live_prompts = live_prompts;
+        c.live_starts = live_starts;
+        c.live_colors = live_colors;
         if old != new {
             // 入力の始まりにあるポイントは、出力の後ろへ動かす（Anchor は前に寄るので、編集の後で動かす）
             let ids: Vec<u32> = self.views.keys().copied().collect();
@@ -297,7 +417,42 @@ impl Editor {
         e.buf.move_anchor(set, pmark, new_pm);
         let anchors: Vec<AnchorId> =
             committed_prompts.iter().map(|o| e.buf.create_anchor(set, ls + o, Bias::Left)).collect();
-        e.comint.as_mut().expect("ある").prompts.extend(anchors);
+        let starts: Vec<AnchorId> =
+            committed_starts.iter().map(|o| e.buf.create_anchor(set, ls + o, Bias::Left)).collect();
+        let colors: Vec<(AnchorId, AnchorId, Attr)> = committed_colors
+            .iter()
+            .map(|(r, a)| {
+                let ids = e.buf.create_anchors(set, &[(ls + r.start, Bias::Right), (ls + r.end, Bias::Left)]);
+                (ids[0], ids[1], *a)
+            })
+            .collect();
+        let c = e.comint.as_mut().expect("ある");
+        c.prompts.extend(anchors);
+        c.prompt_starts.extend(starts);
+        c.colors.extend(colors);
+    }
+
+    /// 見えている範囲 `range` の、シェルの出力の色（バイトの範囲と色）
+    pub(super) fn comint_colors(&self, b: u32, range: Range<usize>) -> Vec<(Range<usize>, Attr)> {
+        let e = &self.bufs[&b];
+        let Some(c) = e.comint.as_ref() else { return Vec::new() };
+        let ls = e.buf.anchor(c.set, c.live_start);
+        let pm = e.buf.anchor(c.set, c.pmark);
+        // 確定した出力の色は前から順に並ぶので、見えている範囲の手前までは二分探索で飛ばす
+        let first = c.colors.partition_point(|(_, t, _)| e.buf.anchor(c.set, *t) <= range.start);
+        let mut out: Vec<(Range<usize>, Attr)> = c.colors[first..]
+            .iter()
+            .map(|(s, t, a)| (e.buf.anchor(c.set, *s)..e.buf.anchor(c.set, *t), *a))
+            .take_while(|(r, _)| r.start < range.end)
+            .filter(|(r, _)| !r.is_empty())
+            .collect();
+        out.extend(
+            c.live_colors
+                .iter()
+                .map(|(r, a)| (ls + r.start..(ls + r.end).min(pm), *a))
+                .filter(|(r, _)| r.start < r.end && r.start < range.end && r.end > range.start),
+        );
+        out
     }
 
     /// シェルが終わった: 終わったことをバッファに書く（emacs の「Process shell finished」）
@@ -465,10 +620,12 @@ impl Editor {
         let end = e.buf.len_bytes();
         let input = e.buf.slice(pm..end);
         let c = e.comint.as_mut().expect("上で確かめた");
-        if !input.trim().is_empty() && c.history.last() != Some(&input) {
+        let added = !input.trim().is_empty() && c.history.last() != Some(&input);
+        if added {
             c.history.push(input.clone());
         }
         c.hist_pos = None;
+        let program = c.program.clone();
         // 送った入力は画面の出力の側に入れる（シェルがエコーしたものに置き換わる）
         e.buf.move_anchor(set, c.pmark, end);
         e.buf.clear_undo();
@@ -476,6 +633,176 @@ impl Editor {
         bytes.push(b'\r');
         self.comint_session_of(id)?.write(&bytes);
         self.set_point(id, end);
+        if added {
+            self.comint_save_history(&program, &input);
+        }
+        Ok(())
+    }
+
+    /// 入力の履歴のファイル（残さない設定、テストでフォルダが無いときは None）
+    fn comint_history_path(&self, program: &str) -> Option<PathBuf> {
+        let name = history_name(program);
+        (self.global.shell_history_size > 0 && !name.is_empty())
+            .then(|| self.comint_history_dir.as_ref().map(|d| d.join(name)))
+            .flatten()
+    }
+
+    /// 入力の履歴を読む（多すぎれば、古いものを捨てて書き直す）
+    fn comint_load_history(&self, program: &str) -> Vec<String> {
+        let Some(path) = self.comint_history_path(program) else { return Vec::new() };
+        let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
+        let mut v: Vec<String> = text.lines().filter(|l| !l.is_empty()).map(hist_unescape).collect();
+        let max = self.global.shell_history_size;
+        if v.len() > max {
+            v.drain(..v.len() - max);
+            let body: String = v.iter().map(|h| hist_escape(h) + "\n").collect();
+            if let Err(err) = std::fs::write(&path, body) {
+                log!("{} に書けない: {err}", path.display());
+            }
+        }
+        v
+    }
+
+    /// 入力の履歴の 1 つをファイルの末尾に足す
+    fn comint_save_history(&self, program: &str, input: &str) {
+        let Some(path) = self.comint_history_path(program) else { return };
+        let res = (|| {
+            // 状態のフォルダは本人だけが読める（入力には秘密が入ることがある。§7-2）
+            syake_protocol::dirs::ensure_state_dir()?;
+            std::fs::create_dir_all(path.parent().expect("フォルダの下"))?;
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+            writeln!(f, "{}", hist_escape(input))
+        })();
+        if let Err(err) = res {
+            log!("入力の履歴を {} に書けない: {err}", path.display());
+        }
+    }
+
+    /// M-r（comint-history-isearch-backward-regexp の代わり）: 入力の履歴をミニバッファで絞り込んで選ぶ
+    pub(super) fn comint_history_search(&mut self, id: u32) -> R {
+        self.comint_marks(id)?;
+        let b = self.views[&id].buf;
+        if self.bufs[&b].comint.as_ref().is_some_and(|c| c.history.is_empty()) {
+            return Err("入力の履歴は無い".into());
+        }
+        self.read(id, "入力の履歴: ", "", None, super::minibuf::Read::ShellHistory(b));
+        Ok(())
+    }
+
+    /// M-r の候補（新しい順。同じものは 1 つ。改行は ⏎ で見せる）
+    pub(super) fn comint_history_cands(&self, b: u32) -> Vec<String> {
+        let Some(c) = self.bufs.get(&b).and_then(|e| e.comint.as_ref()) else { return Vec::new() };
+        let mut seen = std::collections::HashSet::new();
+        c.history.iter().rev().map(|h| h.replace('\n', " ⏎ ")).filter(|h| seen.insert(h.clone())).collect()
+    }
+
+    /// M-r で選んだ履歴を入力にする
+    pub(super) fn comint_history_chosen(&mut self, id: u32, b: u32, shown: &str) -> R {
+        if self.views[&id].buf != b {
+            return Err("シェルのバッファではない".into());
+        }
+        let (_, _, pm) = self.comint_marks(id)?;
+        let e = self.cur_mut(id);
+        let c = e.comint.as_mut().expect("上で確かめた");
+        let pos = c.history.iter().rposition(|h| h.replace('\n', " ⏎ ") == shown).ok_or("履歴に無い")?;
+        let text = c.history[pos].clone();
+        c.hist_pos = Some(pos);
+        let end = e.buf.len_bytes();
+        e.buf.edit(pm..end, &text);
+        let end = e.buf.len_bytes();
+        self.set_point(id, end);
+        Ok(())
+    }
+
+    /// 画面に残っている行も確定させる（もう写し直さないので、出力を編集できる）
+    fn comint_freeze(&mut self, id: u32) {
+        let b = self.views[&id].buf;
+        if let Some(s) = self.bufs[&b].comint.as_ref().and_then(|c| c.session.as_ref()) {
+            s.vt.lock().expect("毒されない").commit_above_cursor();
+            self.comint_refresh(b);
+        }
+    }
+
+    /// いまのプロンプト（何行かにわたるなら、その最初の行）の行
+    fn comint_current_prompt_line(&self, id: u32) -> Result<usize, String> {
+        let e = self.cur(id);
+        let c = e.comint.as_ref().ok_or("シェルのバッファではない")?;
+        let pm = e.buf.anchor(c.set, c.pmark);
+        let pm_line = e.buf.line_of(pm);
+        let ls = e.buf.anchor(c.set, c.live_start);
+        let starts = c
+            .prompt_starts
+            .iter()
+            .map(|a| e.buf.anchor(c.set, *a))
+            .chain(c.live_starts.iter().map(|o| ls + o))
+            .map(|o| e.buf.line_of(o))
+            .filter(|l| *l <= pm_line);
+        Ok(starts.max().unwrap_or(pm_line))
+    }
+
+    /// 直前のコマンドの出力の範囲（前の入力の行の次の行から、いまのプロンプトの最初の行の前まで）
+    fn comint_last_output(&mut self, id: u32) -> Result<Range<usize>, String> {
+        self.comint_freeze(id);
+        let cur = self.comint_current_prompt_line(id)?;
+        let qs = self.comint_prompts(id);
+        let b = &self.cur(id).buf;
+        let prev = qs.iter().map(|q| b.line_of(*q)).filter(|l| *l < cur).max().ok_or("前の入力が無い")?;
+        let (start, end) = (b.line_start(prev + 1), b.line_start(cur));
+        Ok(start..end.max(start))
+    }
+
+    /// C-c C-o（comint-delete-output）: 直前のコマンドの出力を消す（C-u なら kill ring に入れる）
+    pub(super) fn comint_delete_output(&mut self, id: u32, save: bool) -> R {
+        let r = self.comint_last_output(id)?;
+        if r.is_empty() {
+            return Err("消す出力が無い".into());
+        }
+        let text = self.cur(id).buf.slice(r.clone());
+        if save {
+            self.push_kill(id, text, false);
+        }
+        self.comint_replace_output(id, r, "*** 出力を消した ***\n");
+        Ok(())
+    }
+
+    /// C-c M-o（comint-clear-buffer）: いまのプロンプトより前をすべて消す
+    pub(super) fn comint_clear_buffer(&mut self, id: u32) -> R {
+        self.comint_freeze(id);
+        let cur = self.comint_current_prompt_line(id)?;
+        let end = self.cur(id).buf.line_start(cur);
+        if end == 0 {
+            return Err("消すものが無い".into());
+        }
+        self.comint_replace_output(id, 0..end, "");
+        Ok(())
+    }
+
+    /// 確定した出力の `r` を置き換える（画面の出力と入力の始まりは、置き換えた分だけずらす）
+    fn comint_replace_output(&mut self, id: u32, r: Range<usize>, text: &str) {
+        let p = self.point(id);
+        let e = self.cur_mut(id);
+        let c = e.comint.as_mut().expect("呼んだ側で確かめた");
+        let (set, ls_id, pm_id) = (c.set, c.live_start, c.pmark);
+        let (ls, pm) = (e.buf.anchor(set, ls_id), e.buf.anchor(set, pm_id));
+        let shift = |o: usize| if o >= r.end { o - r.len() + text.len() } else { o };
+        e.buf.edit(r.clone(), text);
+        e.buf.move_anchor(set, ls_id, shift(ls));
+        e.buf.move_anchor(set, pm_id, shift(pm));
+        e.buf.clear_undo();
+        e.buf.set_base();
+        let np = if r.contains(&p) { r.start } else { shift(p) };
+        self.set_point(id, np);
+    }
+
+    /// C-c C-r（comint-show-output）: 直前のコマンドの出力の始まりを、ウィンドウの先頭に出す
+    pub(super) fn comint_show_output(&mut self, id: u32) -> R {
+        let r = self.comint_last_output(id)?;
+        let line = self.cur(id).buf.line_of(r.start);
+        self.set_point(id, r.start);
+        let v = self.views.get_mut(&id).expect("ある");
+        v.top.line = line;
+        v.top.row = 0;
         Ok(())
     }
 
@@ -586,11 +913,21 @@ mod tests {
 
     #[test]
     fn 行をつなぐ() {
-        let r = |t: &str, wraps: bool, p: u16| Row { text: t.into(), wraps, prompt_cols: p };
-        let (t, p) = join_rows(&[r("$ ", false, 2), r("abc", true, 0), r("def", false, 0)], true);
-        assert_eq!((t.as_str(), p), ("$ \nabcdef\n", vec![2]));
-        let (t, _) = join_rows(&[r("a", false, 0), r("b", false, 0)], false);
-        assert_eq!(t, "a\nb");
+        let r = |t: &str, wraps: bool, p: u16| Row {
+            text: t.into(),
+            wraps,
+            prompt_cols: p,
+            prompt_start: p > 0,
+            colors: Vec::new(),
+        };
+        let j = join_rows(&[r("$ ", false, 2), r("abc", true, 0), r("def", false, 0)], true);
+        assert_eq!((j.text.as_str(), j.prompts, j.starts), ("$ \nabcdef\n", vec![2], vec![0]));
+        let j = join_rows(&[r("a", false, 0), r("b", false, 0)], false);
+        assert_eq!(j.text, "a\nb");
+        assert_eq!(hist_unescape(&hist_escape("a\\b\nc\r\n")), "a\\b\nc\n");
+        assert_eq!(hist_escape("a\\b\nc"), "a\\\\b\\nc");
+        assert_eq!(history_name(r"C:\Program Files\PowerShell\7\pwsh.exe"), "pwsh");
+        assert_eq!(history_name("/bin/zsh"), "zsh");
         assert_eq!(common_prefix("あいう", "あいx"), "あい".len());
         assert_eq!(common_prefix("ab", "abc"), 2);
     }

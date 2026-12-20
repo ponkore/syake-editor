@@ -862,6 +862,26 @@ impl Terminal {
         }
     }
 
+    /// 画面の座標の行 `y` に、既定でない見た目（色や太字）のセルがあるか。行が無ければ false
+    pub fn row_styled(&self, y: u32) -> bool {
+        let Ok(r) = self.grid_ref(0, y) else { return false };
+        let mut row: ffi::GhosttyRow = 0;
+        let mut styled = false;
+        unsafe {
+            ffi::ghostty_grid_ref_row(&r.0, &mut row) == ffi::GHOSTTY_SUCCESS
+                && ffi::ghostty_row_get(row, ffi::GHOSTTY_ROW_DATA_STYLED, &mut styled as *mut bool as *mut c_void)
+                    == ffi::GHOSTTY_SUCCESS
+                && styled
+        }
+    }
+
+    /// 画面の座標の (桁, 行) のセルの見た目。セルが無ければ None
+    pub fn cell_style(&self, x: u16, y: u32) -> Option<Style> {
+        let r = self.grid_ref(x, y).ok()?;
+        let mut st = Style::default();
+        (unsafe { ffi::ghostty_grid_ref_style(&r.0, &mut st) } == ffi::GHOSTTY_SUCCESS).then_some(st)
+    }
+
     /// 画面の座標の行 `y` のプロンプトの種別（OSC 133。T-119）。行が無ければ [`RowPrompt::None`]
     pub fn row_prompt(&self, y: u32) -> RowPrompt {
         let Ok(r) = self.grid_ref(0, y) else { return RowPrompt::None };

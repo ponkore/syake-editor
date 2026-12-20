@@ -33,6 +33,7 @@ mod merge;
 mod shell;
 mod syntax;
 mod term;
+mod theme;
 mod trust;
 mod watch;
 
@@ -349,6 +350,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         // OS のクリップボード（テストでは使わない）
         ed.clipboard.enable();
         ed.send_targets = editor::Targets::load(syake_protocol::dirs::send_targets_file(), shared.project.clone());
+        ed.comint_history_dir = Some(syake_protocol::dirs::shell_history_dir());
         // 信頼したプロジェクトの設定（設定を読む前に）
         ed.trust = trust::TrustStore::load(syake_protocol::dirs::trust_file());
     }
@@ -441,6 +443,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Shutdown => {
                     ed.lsp_shutdown_all();
                     ed.shell_shutdown();
+                    ed.ext_shutdown();
                     ed.comint_shutdown();
                     let n = ed.autosave_all();
                     if n > 0 {

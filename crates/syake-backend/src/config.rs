@@ -39,7 +39,7 @@ pub enum Check {
     Coding {
         allow_empty: bool,
     },
-    /// 色（`"#rrggbb"` か、256 色の番号 `"0"`〜`"255"`）
+    /// 色（`"#rrggbb"` か、256 色の番号 `"0"`〜`"255"`）。空ならテーマの色
     Color,
     /// プログラムを動かす設定（実行ファイルの名前か、コマンドと引数の配列）。プロジェクトの設定に書いたものは、
     /// 信頼したときだけ使う（docs/concept-r4.md §5-10）
@@ -111,7 +111,7 @@ impl SettingValue for String {
             Check::Coding { allow_empty } if !(allow_empty && s.is_empty()) && file::parse_coding(s).is_none() => {
                 Err(format!("\"{s}\" という文字コードは無い（\"utf-8\"、\"shift_jis\"、\"euc-jp\" など）"))
             }
-            Check::Color if syake_protocol::msg::Rgb::parse(s).is_none() => {
+            Check::Color if !s.is_empty() && syake_protocol::msg::Rgb::parse(s).is_none() => {
                 Err(format!("\"#rrggbb\" か、256 色の番号 \"0\"〜\"255\" を書く（\"{s}\" が書いてある）"))
             }
             _ => Ok(s.to_string()),
@@ -190,6 +190,10 @@ macro_rules! settings {
 settings! {
     tab_width: usize = 8, "editor.tab_width", View, Check::Range(1, 16),
         "タブの幅（桁）";
+    electric_indent: bool = true, "editor.electric_indent", View, Check::Any,
+        "言語の決まったバッファ（Markdown を除く）で、RET で次の行を字下げし、TAB で今の行を字下げする（emacs の electric-indent-mode と indent-for-tab-command）。閉じ括弧を打ったときも字下げし直す。1 段の幅は editorconfig の indent_size、無ければ言語ごとの既定（多くは 2、Rust、Python、C#、PHP、SQL、シェルは 4）";
+    show_paren: bool = true, "editor.show_paren", View, Check::Any,
+        "ポイントの括弧（直後の開き括弧か、直前の閉じ括弧）と、対になる括弧に色を付ける（emacs の show-paren-mode）。対にならなければ別の色";
     fill_column: usize = 70, "editor.fill_column", View, Check::Range(10, 1000),
         "M-q で段落を詰め直すときの、行の幅（桁）";
     kill_ring_max: usize = crate::editor::KILL_RING_MAX, "editor.kill_ring_max", Global, Check::Range(1, 10_000),
@@ -198,18 +202,40 @@ settings! {
         "幅が曖昧な文字（○、※、①、ギリシャ文字など）の幅。端末の設定に合わせる";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
         "Windows で、ミニバッファやエコー領域に見せるパスの区切り（\"/\" か \"\\\\\"）。どちらで打っても開ける。macOS と Linux では、いつも /";
-    color_popup_bg: String = "#303030".into(), "colors.popup_bg", View, Check::Color,
-        "補完の小窓の背景の色";
-    color_popup_selected_bg: String = "#264f78".into(), "colors.popup_selected_bg", View, Check::Color,
-        "補完の小窓で、選んでいる候補の背景の色";
-    color_popup_selected_fg: String = "15".into(), "colors.popup_selected_fg", View, Check::Color,
-        "補完の小窓で、選んでいる候補の文字の色";
-    color_popup_annotation_fg: String = "246".into(), "colors.popup_annotation_fg", View, Check::Color,
-        "補完の小窓の、候補の注釈（型など）の文字の色";
-    color_popup_match_fg: String = "11".into(), "colors.popup_match_fg", View, Check::Color,
-        "補完の小窓で、打った文字に合った所の文字の色（太字にする）";
-    color_snippet_field_bg: String = "#4a401c".into(), "colors.snippet_field_bg", View, Check::Color,
-        "スニペットの欄（TAB で移る所）の背景の色";
+    color_theme: String = "default".into(), "colors.theme", View, Check::OneOf(crate::theme::THEMES),
+        "カラーテーマ（\"default\": 端末の 16 色だけ、\"dark\": 暗い背景の端末に合わせた 24 ビットの色、\"light\": 明るい背景の端末に合わせた色）。[colors] のほかの色で、テーマの色を 1 つずつ変えられる";
+    color_comment: String = String::new(), "colors.comment", View, Check::Color,
+        "コメントの色（空ならテーマの色）";
+    color_string: String = String::new(), "colors.string", View, Check::Color,
+        "文字列の色（空ならテーマの色）";
+    color_keyword: String = String::new(), "colors.keyword", View, Check::Color,
+        "キーワードの色（空ならテーマの色）";
+    color_function: String = String::new(), "colors.function", View, Check::Color,
+        "関数の名前の色（空ならテーマの色）";
+    color_type: String = String::new(), "colors.type", View, Check::Color,
+        "型の名前の色（空ならテーマの色）";
+    color_constant: String = String::new(), "colors.constant", View, Check::Color,
+        "定数（数、真偽値など）の色（空ならテーマの色）";
+    color_attribute: String = String::new(), "colors.attribute", View, Check::Color,
+        "属性（Rust の #[...]、マクロなど）の色（空ならテーマの色）";
+    color_region_bg: String = String::new(), "colors.region_bg", View, Check::Color,
+        "リージョンの背景の色（空ならテーマの色）";
+    color_paren_match_bg: String = String::new(), "colors.paren_match_bg", View, Check::Color,
+        "対応する括弧の背景の色（空ならテーマの色）";
+    color_paren_mismatch_bg: String = String::new(), "colors.paren_mismatch_bg", View, Check::Color,
+        "対応しない括弧の背景の色（空ならテーマの色）";
+    color_popup_bg: String = String::new(), "colors.popup_bg", View, Check::Color,
+        "補完の小窓の背景の色（空ならテーマの色。default は \"#303030\"）";
+    color_popup_selected_bg: String = String::new(), "colors.popup_selected_bg", View, Check::Color,
+        "補完の小窓で、選んでいる候補の背景の色（空ならテーマの色。default は \"#264f78\"）";
+    color_popup_selected_fg: String = String::new(), "colors.popup_selected_fg", View, Check::Color,
+        "補完の小窓で、選んでいる候補の文字の色（空ならテーマの色。default は \"15\"）";
+    color_popup_annotation_fg: String = String::new(), "colors.popup_annotation_fg", View, Check::Color,
+        "補完の小窓の、候補の注釈（型など）の文字の色（空ならテーマの色。default は \"246\"）";
+    color_popup_match_fg: String = String::new(), "colors.popup_match_fg", View, Check::Color,
+        "補完の小窓で、打った文字に合った所の文字の色（太字にする。空ならテーマの色。default は \"11\"）";
+    color_snippet_field_bg: String = String::new(), "colors.snippet_field_bg", View, Check::Color,
+        "スニペットの欄（TAB で移る所）の背景の色（空ならテーマの色。default は \"#4a401c\"）";
     clipboard_os: bool = true, "clipboard.os", Global, Check::Any,
         "OS のクリップボードと kill ring をつなぐ（kill したら書き、C-y の前に読む。ほかのアプリでコピーしたものがあれば、kill ring の先頭に入れる）";
     clipboard_osc52: bool = true, "clipboard.osc52", View, Check::Any,
@@ -254,6 +280,14 @@ settings! {
         "M-! などで使うシェルと、コマンドの前に付ける引数（[\"pwsh\", \"-NoProfile\", \"-Command\"] など）。空なら、Unix は $SHELL -c（無ければ /bin/sh -c）、Windows は cmd.exe /d /s /c";
     shell_interactive: String = String::new(), "shell.interactive", Global, Check::Program,
         "M-x shell で動かすシェル（\"zsh\"、\"pwsh\" など。引数は付けない）。空なら、Unix は $SHELL（無ければ /bin/sh）、Windows は pwsh（PATH に無ければ cmd.exe）。zsh、bash、pwsh、cmd は、ふだんの設定を読んだうえでシェル統合（OSC 133、OSC 7）を足して起動する";
+    shell_color: bool = true, "shell.color", Global, Check::Any,
+        "M-x shell で、出力の色（SGR）も写す";
+    shell_history_size: usize = 500, "shell.history_size", Global, Check::Range(0, 100_000),
+        "M-x shell の入力の履歴を、いくつまでファイルに残すか（emacs の comint-input-ring-size と同じ 500。0 なら残さない）";
+    shell_prompt_regexp: String = r"^[^#$%>\n]*[#$%>] *".to_string(), "shell.prompt_regexp", Global, Check::Any,
+        "M-x shell で、シェル統合の印（OSC 133）の無いシェルのプロンプトの形（正規表現。emacs の shell-prompt-pattern と同じ）。空なら使わない";
+    shell_error_buffer: String = "*Shell Command Errors*".into(), "shell.error_buffer", Global, Check::Any,
+        "M-! と M-| の標準エラーを入れるバッファ（emacs の shell-command-default-error-buffer）。空なら、標準出力と混ぜる";
     shell_coding: String = String::new(), "shell.coding", Global, Check::Coding { allow_empty: true },
         "シェルのコマンドの入出力の文字コード。空なら、出力が UTF-8 として読めれば UTF-8、読めなければ OS の既定（Windows は OEM のコードページ。日本語なら CP932）で読み、入力は UTF-8 で渡す。入力の改行は Windows は CRLF、ほかは LF（-unix / -dos を付けるとそれに従う）";
     mcp_exclude: Vec<String> = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ecdsa*", "id_ed25519*", ".git/**"].map(String::from).to_vec(),

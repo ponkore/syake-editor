@@ -252,6 +252,22 @@ impl View {
         std::mem::swap(&mut self.recenter_cycle, &mut st.recenter_cycle);
     }
 
+    /// バッファ `b` を出している、選んでいないウィンドウ
+    pub(super) fn other_window_showing(&self, b: u32) -> Option<usize> {
+        self.wins.others.iter().find(|(_, w)| w.buf == b).map(|(w, _)| *w)
+    }
+
+    /// ウィンドウ `w` を選んだことにする（小窓などはそのまま。裏で別のウィンドウを触るとき）
+    fn raw_select(&mut self, w: usize) {
+        if w == self.wins.sel {
+            return;
+        }
+        let mut st = self.wins.others.remove(&w).expect("ある");
+        self.swap_state(&mut st);
+        let old = std::mem::replace(&mut self.wins.sel, w);
+        self.wins.others.insert(old, st);
+    }
+
     /// ウィンドウ `w` の状態を、選んでいるウィンドウの場所に入れる（描くとき。もう一度呼ぶと戻る）
     pub(super) fn swap_with(&mut self, w: usize) {
         let mut st = self.wins.others.remove(&w).expect("選んでいないウィンドウ");
@@ -301,8 +317,54 @@ impl Editor {
         Ok(())
     }
 
+    /// 選んでいないウィンドウ `w` を上下に分け、下に `b` を出す（選ぶウィンドウは変えない。分けられなければ false）
+    pub(super) fn split_other_window_for(&mut self, id: u32, w: usize, b: u32) -> bool {
+        let v = self.views.get_mut(&id).expect("ある");
+        let orig = v.wins.sel;
+        v.raw_select(w);
+        let ok = self.split_window(id, false).is_ok();
+        if ok {
+            self.mark_popped(id);
+            let v = self.views.get_mut(&id).expect("ある");
+            let new = v.wins.next - 1;
+            v.raw_select(new);
+            self.switch_to(id, b);
+            self.set_point(id, 0);
+        }
+        self.views.get_mut(&id).expect("ある").raw_select(orig);
+        ok
+    }
+
+    /// 選んでいないウィンドウ `w` を選んだことにして `f` を動かす（拡張のウィンドウの API。選ぶウィンドウは変えない）
+    pub(super) fn in_window<R>(&mut self, id: u32, w: usize, f: impl FnOnce(&mut Editor, u32) -> R) -> R {
+        let orig = self.views[&id].wins.sel;
+        self.views.get_mut(&id).expect("ある").raw_select(w);
+        let r = f(self, id);
+        let v = self.views.get_mut(&id).expect("ある");
+        if v.wins.layout.contains(orig) {
+            v.raw_select(orig);
+        }
+        r
+    }
+
+    /// ウィンドウの番号（左上から）
+    pub(super) fn window_ids(&self, id: u32) -> Vec<usize> {
+        self.views[&id].wins.layout.leaves()
+    }
+
+    /// ウィンドウの大きさ（桁、行。モードラインを含む）
+    pub(super) fn window_size(&self, id: u32, w: usize) -> Option<(usize, usize)> {
+        let v = &self.views[&id];
+        v.wins.layout.rect_of(w, v.win_area()).map(|r| (r.w, r.h))
+    }
+
+    /// 最後に分けて作ったウィンドウ
+    pub(super) fn newest_window(&self, id: u32) -> usize {
+        self.views[&id].wins.next - 1
+    }
+
     /// ウィンドウ `w` を選ぶ
-    fn select_window(&mut self, id: u32, w: usize) {
+    pub(super) fn select_window(&mut self, id: u32, w: usize) {
         let v = self.views.get_mut(&id).expect("ある");
         if w == v.wins.sel {
             return;

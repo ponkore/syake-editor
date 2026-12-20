@@ -85,11 +85,15 @@ pub struct EditorConfig {
     pub charset: Option<(Charset, bool)>,
     pub eol: Option<Eol>,
     pub final_newline: Option<bool>,
+    /// 字下げにタブを使うか（indent_style）
+    pub indent_tabs: Option<bool>,
+    /// 字下げの幅（indent_size。tab なら tab_width）
+    pub indent_size: Option<usize>,
 }
 
 impl EditorConfig {
     pub fn for_path(path: &Path) -> Self {
-        use ec4rs::property::{Charset as C, EndOfLine, FinalNewline};
+        use ec4rs::property::{Charset as C, EndOfLine, FinalNewline, IndentSize, IndentStyle, TabWidth};
         let Ok(props) = ec4rs::properties_of(path) else { return Self::default() };
         Self {
             charset: props.get::<C>().ok().map(|c| match c {
@@ -102,6 +106,12 @@ impl EditorConfig {
             // CR だけの改行は扱わない（Phase 1 では LF にする）
             eol: props.get::<EndOfLine>().ok().map(|e| if e == EndOfLine::CrLf { Eol::Crlf } else { Eol::Lf }),
             final_newline: props.get::<FinalNewline>().ok().map(|FinalNewline::Value(b)| b),
+            indent_tabs: props.get::<IndentStyle>().ok().map(|s| s == IndentStyle::Tabs),
+            indent_size: match props.get::<IndentSize>().ok() {
+                Some(IndentSize::Value(n)) => Some(n),
+                Some(IndentSize::UseTabWidth) => props.get::<TabWidth>().ok().map(|TabWidth::Value(n)| n),
+                None => None,
+            },
         }
     }
 

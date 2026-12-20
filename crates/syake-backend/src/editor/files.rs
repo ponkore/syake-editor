@@ -367,6 +367,13 @@ impl Editor {
                 let how = if method == file::Method::InPlace { "（その場で書き換えた）" } else { "" };
                 self.echo(id, format!("{} を保存した{how}", self.show_path(&path)));
                 self.lsp_saved(b);
+                // 言語が決まっていなければ、#! を書いて保存したかもしれないので決め直す（emacs と同じ）
+                if self.bufs[&b].lang.is_none() {
+                    self.set_language(b);
+                    if self.bufs[&b].lang.is_some() {
+                        self.lsp_attach(b);
+                    }
+                }
                 self.ext_hook(Some(id), b, "after-save", vec![super::ext::buffer_value(b)]);
                 // 設定のファイルなら、監視を待たずに読み直す
                 if self.config_paths.contains(&path) {

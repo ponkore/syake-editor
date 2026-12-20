@@ -741,6 +741,13 @@ impl Editor {
         };
         // スニペットのいまの欄
         let field = self.snippet_field(id).filter(|r| active && !r.is_empty());
+        // 括弧の対応（選んでいるウィンドウだけ。emacs と同じ）
+        let paren = if active { self.paren_hit(id) } else { None };
+        let paren_at = |off: usize| match paren {
+            Some((p, m)) if off == p => Some(if m.is_some() { style::PAREN_MATCH } else { style::PAREN_MISMATCH }),
+            Some((_, Some(m))) if off == m => Some(style::PAREN_MATCH),
+            _ => None,
+        };
         // 拡張が付けた色（見えている範囲の分）
         let ext_faces = e
             .ext_faces
@@ -751,6 +758,13 @@ impl Editor {
             |off: usize| ext_faces.iter().rev().find(|(r, f, _)| *f != 0 && r.contains(&off)).map(|x| x.1);
         let ext_style_at =
             |off: usize| ext_faces.iter().rev().find(|(r, _, st)| *st != 0 && r.contains(&off)).map(|x| x.2);
+        // シェルの出力の色
+        let term_colors = if e.comint.is_some() {
+            self.comint_colors(v.buf, b.line_start(shown.start)..b.line_start(shown.end))
+        } else {
+            Vec::new()
+        };
+        let term_color_at = |off: usize| term_colors.iter().find(|(r, _)| r.contains(&off)).map(|x| x.1);
         let mut out: Vec<Row> = Vec::with_capacity(v.term.rows as usize);
         let mut cursor = (0u16, 0u16);
         let (mut line, mut row) = (v.top.line, v.top.row);
@@ -839,14 +853,17 @@ impl Editor {
                         spans.push(Span::with_face(format!("{g} "), style::GUTTER, f));
                     }
                 }
-                let mut push = |text: &str, st: u8, f: u8| match spans.last_mut() {
-                    Some(s) if s.style == st && s.face == f => s.text.push_str(text),
-                    _ => spans.push(Span::with_face(text, st, f)),
-                };
+                let mut push_attr =
+                    |text: &str, st: u8, f: u8, a: Option<syake_protocol::msg::Attr>| match spans.last_mut() {
+                        Some(s) if s.style == st && s.face == f && s.attr == a => s.text.push_str(text),
+                        _ => spans.push(Span { text: text.into(), style: st, face: f, attr: a }),
+                    };
                 for c in &lay.cells[range.clone()] {
                     let off = start + c.byte;
                     let st = if found.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::MATCH
+                    } else if let Some(st) = paren_at(off) {
+                        st
                     } else if region.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::REGION
                     } else if field.as_ref().is_some_and(|rg| rg.contains(&off)) {
@@ -873,8 +890,11 @@ impl Editor {
                         face::NONE => line_face,
                         f => f,
                     };
-                    push(&c.text, st, f);
+                    // シェルの出力の色は、ふだんの文字の所にだけ付ける（リージョンや一致の色を消さない）
+                    let a = if st == plain { term_color_at(off) } else { None };
+                    push_attr(&c.text, st, f, a);
                 }
+                let mut push = |text: &str, st: u8, f: u8| push_attr(text, st, f, None);
                 let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
                 if r + 1 < lay.rows.len() {
                     push(&" ".repeat(cols - 1 - w.min(cols - 1)), plain, face::NONE);

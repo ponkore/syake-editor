@@ -15,8 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use std::ops::Range;
+
+use syake_protocol::msg::{Attr, Rgb, attr};
 use syake_pty::{ExitStatus, Pty, PtyOptions, PtyWriter};
-use syake_vt::{CellSemantic, Effects, Terminal, TrackedRef};
+use syake_vt::{CellSemantic, Effects, RowPrompt, Style, Terminal, TrackedRef};
 
 /// 起こしてもらう（出力が届いた、終わった）
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -35,6 +38,10 @@ pub struct Row {
     pub wraps: bool,
     /// プロンプト（OSC 133;A〜B）の終わりの桁。プロンプトが無ければ 0
     pub prompt_cols: u16,
+    /// プロンプトの最初の行（OSC 133;A。何行かにわたるプロンプトの、最初の行だけ）
+    pub prompt_start: bool,
+    /// 色（`text` の中のバイトの範囲と、その色。既定の見た目の所は持たない）
+    pub colors: Vec<(Range<usize>, Attr)>,
 }
 
 /// 文字の幅の和（端末と同じ表で数える）
@@ -62,8 +69,55 @@ fn pad_to(s: &mut String, cols: usize) {
     }
 }
 
-/// 画面の座標の行 `y` を読む
-fn read_row(t: &Terminal, y: u32) -> Row {
+/// 端末の色（SGR）を、表示の色にする。既定の見た目なら None
+fn style_attr(st: &Style) -> Option<Attr> {
+    let color = |c: &syake_vt::ffi::GhosttyStyleColor| match c.tag {
+        syake_vt::ffi::GHOSTTY_STYLE_COLOR_PALETTE => Some(Rgb::Index(c.value[0])),
+        syake_vt::ffi::GHOSTTY_STYLE_COLOR_RGB => Some(Rgb::Rgb(c.value[0], c.value[1], c.value[2])),
+        _ => None,
+    };
+    let f = st.flags;
+    let mut flags = 0;
+    for (bit, a) in [
+        (syake_vt::ffi::GHOSTTY_STYLE_FLAG_BOLD, attr::BOLD),
+        (syake_vt::ffi::GHOSTTY_STYLE_FLAG_ITALIC, attr::ITALIC),
+        (syake_vt::ffi::GHOSTTY_STYLE_FLAG_INVERSE, attr::REVERSE),
+    ] {
+        if f & bit != 0 {
+            flags |= a;
+        }
+    }
+    if f & syake_vt::ffi::GHOSTTY_STYLE_UNDERLINE_MASK != 0 {
+        flags |= attr::UNDERLINE;
+    }
+    let a = Attr { fg: color(&st.fg_color), bg: color(&st.bg_color), flags };
+    (a != Attr::default()).then_some(a)
+}
+
+/// 行 `y` の色（`text` の中のバイトの範囲。同じ色が続くところはまとめる）
+fn row_colors(t: &Terminal, y: u32, text: &str) -> Vec<(Range<usize>, Attr)> {
+    if !t.row_styled(y) {
+        return Vec::new();
+    }
+    let mut out: Vec<(Range<usize>, Attr)> = Vec::new();
+    // 桁 → バイト（2 桁の文字の右半分は、前の文字に含める）
+    let mut col = 0usize;
+    for (i, ch) in text.char_indices() {
+        let w = syake_vt::codepoint_width(ch).max(1) as usize;
+        let a = t.cell_style(col as u16, y).as_ref().and_then(style_attr);
+        let end = i + ch.len_utf8();
+        match (a, out.last_mut()) {
+            (Some(a), Some((r, prev))) if *prev == a && r.end == i => r.end = end,
+            (Some(a), _) => out.push((i..end, a)),
+            (None, _) => {}
+        }
+        col += w;
+    }
+    out
+}
+
+/// 画面の座標の行 `y` を読む（`colors` なら色も）
+fn read_row(t: &Terminal, y: u32, colors: bool) -> Row {
     let (cols, _) = t.size();
     let mut text = t.text_range((0, y), (cols.saturating_sub(1), y), false).unwrap_or_default();
     let wraps = t.row_wraps(y);
@@ -71,7 +125,9 @@ fn read_row(t: &Terminal, y: u32) -> Row {
         pad_to(&mut text, cols as usize);
     }
     let prompt_cols = (0..cols).rev().find(|&x| t.cell_semantic(x, y) == CellSemantic::Prompt).map_or(0, |x| x + 1);
-    Row { text, wraps, prompt_cols }
+    let colors = if colors { row_colors(t, y, &text) } else { Vec::new() };
+    let prompt_start = t.row_prompt(y) == RowPrompt::Prompt;
+    Row { text, wraps, prompt_cols, prompt_start, colors }
 }
 
 /// 端末の状態と、写し取った行（同じロックで守る）
@@ -86,6 +142,8 @@ pub struct Vt {
     rows: u16,
     /// 前の snapshot の後に出力が届いた
     dirty: bool,
+    /// 色も写す（設定の shell.color）
+    pub colors: bool,
 }
 
 // TrackedRef は生ポインタを持つので Send ではない。Vt は Mutex の中でだけ使う（Terminal は Send）
@@ -104,7 +162,7 @@ pub struct Snapshot {
 
 impl Vt {
     fn new(term: Terminal, rows: u16) -> Vt {
-        Vt { term, next: None, committed: Vec::new(), lost: 0, rows, dirty: true }
+        Vt { term, next: None, committed: Vec::new(), lost: 0, rows, dirty: true, colors: true }
     }
 
     /// まだ写していない最初の行（画面の座標）
@@ -141,7 +199,7 @@ impl Vt {
             return;
         }
         for y in start..active_top {
-            self.committed.push(read_row(&self.term, y));
+            self.committed.push(read_row(&self.term, y, self.colors));
         }
         self.next = self.term.track(0, active_top).ok();
     }
@@ -154,7 +212,7 @@ impl Vt {
         let total = self.term.total_rows() as u32;
         let active_top = total.saturating_sub(self.rows as u32);
         if self.term.is_alternate_screen() {
-            let mut live: Vec<Row> = (active_top..total).map(|y| read_row(&self.term, y)).collect();
+            let mut live: Vec<Row> = (active_top..total).map(|y| read_row(&self.term, y, self.colors)).collect();
             while live.last().is_some_and(|r| r.text.is_empty()) {
                 live.pop();
             }
@@ -162,15 +220,38 @@ impl Vt {
         }
         let (cx, cy) = self.term.cursor();
         let cursor_row = active_top + cy as u32;
-        let mut live: Vec<Row> = (self.next_row()..=cursor_row).map(|y| read_row(&self.term, y)).collect();
+        let mut live: Vec<Row> = (self.next_row()..=cursor_row).map(|y| read_row(&self.term, y, self.colors)).collect();
         if let Some(last) = live.last_mut() {
             // カーソルの桁で切る（右のプロンプトや、シェルの入力の候補の表示を含めない）。足りなければ埋める
             let cut = byte_at_col(&last.text, cx as usize);
             last.text.truncate(cut);
+            last.colors.retain_mut(|(r, _)| {
+                r.end = r.end.min(cut);
+                r.start < r.end
+            });
             pad_to(&mut last.text, cx as usize);
             last.wraps = false;
         }
         Some(Snapshot { committed: std::mem::take(&mut self.committed), live, alternate: false })
+    }
+
+    /// カーソルの行より上を、画面に残っていても確定した行にする（C-c C-o などで、直前の出力を編集するため。
+    /// 確定した行は、もう端末から写し直さない）
+    pub fn commit_above_cursor(&mut self) {
+        if self.term.is_alternate_screen() {
+            return;
+        }
+        self.commit();
+        let total = self.term.total_rows() as u32;
+        let cursor_row = total.saturating_sub(self.rows as u32) + self.term.cursor().1 as u32;
+        let start = self.next_row();
+        for y in start..cursor_row {
+            self.committed.push(read_row(&self.term, y, self.colors));
+        }
+        if start < cursor_row {
+            self.next = self.term.track(0, cursor_row).ok();
+        }
+        self.dirty = true;
     }
 
     fn resize(&mut self, cols: u16, rows: u16) {
@@ -365,6 +446,7 @@ const ZSHENV: &str = include_str!("../shell-integration/zsh/.zshenv");
 const ZSHRC: &str = include_str!("../shell-integration/zsh/.zshrc");
 const BASHRC: &str = include_str!("../shell-integration/bashrc");
 const PWSH: &str = include_str!("../shell-integration/integration.ps1");
+const NYAGOS: &str = include_str!("../shell-integration/integration.lua");
 
 /// cmd.exe のプロンプトに足す印（$e は ESC）。終了コードと C（コマンドの開始）は出せない
 const CMD_BEFORE: &str = r"$e]133;D$e\$e]7;file://localhost/$P$e\$e]133;A$e\";
@@ -390,7 +472,9 @@ pub enum ShellType {
     Bash,
     Pwsh,
     Cmd,
-    /// そのまま起動する（fish 4 は自分で OSC 133 を出す。nyagos などは印が無い）
+    /// OSC 7 と終了コードだけ（プロンプトの区切りは、プロンプトの形で見つける。§8 の C12）
+    Nyagos,
+    /// そのまま起動する（fish 4 は自分で OSC 133 を出す。印の無いシェルは、プロンプトの形で区切る）
     Other,
 }
 
@@ -403,14 +487,20 @@ pub fn shell_type(program: &str) -> ShellType {
         "bash" => ShellType::Bash,
         "pwsh" | "powershell" => ShellType::Pwsh,
         "cmd" => ShellType::Cmd,
+        "nyagos" => ShellType::Nyagos,
         _ => ShellType::Other,
     }
 }
 
 /// シェル統合のファイルを `dir` に書く（同じ中身なら書かない）
 fn write_integration(dir: &Path) -> std::io::Result<()> {
-    for (name, text) in [("zsh/.zshenv", ZSHENV), ("zsh/.zshrc", ZSHRC), ("bashrc", BASHRC), ("integration.ps1", PWSH)]
-    {
+    for (name, text) in [
+        ("zsh/.zshenv", ZSHENV),
+        ("zsh/.zshrc", ZSHRC),
+        ("bashrc", BASHRC),
+        ("integration.ps1", PWSH),
+        ("integration.lua", NYAGOS),
+    ] {
         let p = dir.join(name);
         if std::fs::read_to_string(&p).is_ok_and(|t| t == text) {
             continue;
@@ -460,6 +550,12 @@ pub fn launch(program: &str, dir: &Path) -> std::io::Result<(Vec<OsString>, EnvC
             env.push(("PROMPT".into(), Some(format!("{CMD_BEFORE}{base}{CMD_AFTER}").into())));
             vec![p]
         }
+        ShellType::Nyagos => {
+            // ふだんの設定を読んだ後に、統合の Lua を読む（-k はコマンドを動かしてから続ける）。nyagos は \ を
+            // 逃がしの文字として読むので、パスは / で区切る
+            let lua = dir.join("integration.lua").to_string_lossy().replace('\\', "/");
+            vec![p, "-k".into(), format!("lua_f \"{lua}\"").into()]
+        }
         ShellType::Other => vec![p],
     };
     Ok((argv, env))
@@ -503,7 +599,8 @@ mod tests {
         assert_eq!(shell_type(r"C:\Program Files\PowerShell\7\pwsh.exe"), ShellType::Pwsh);
         assert_eq!(shell_type("powershell.exe"), ShellType::Pwsh);
         assert_eq!(shell_type("CMD.EXE"), ShellType::Cmd);
-        assert_eq!(shell_type("nyagos"), ShellType::Other);
+        assert_eq!(shell_type(r"C:\scoop\shims\nyagos.exe"), ShellType::Nyagos);
+        assert_eq!(shell_type("fish"), ShellType::Other);
     }
 
     #[test]
@@ -512,6 +609,27 @@ mod tests {
         assert_eq!(pwd_path("file://localhost/C:/Users/a"), Some(PathBuf::from("C:/Users/a")));
         assert_eq!(pwd_path(r"file://localhost/C:\Users\a b"), Some(PathBuf::from(r"C:\Users\a b")));
         assert_eq!(pwd_path("file://host"), None);
+    }
+
+    #[test]
+    fn 色を写す() {
+        let s = Session::detached(20, 3);
+        s.feed(b"a\x1b[31mred\x1b[0m \x1b[1;38;2;1;2;3m\xe8\x89\xb2\x1b[0m\r\n");
+        let snap = s.vt.lock().unwrap().snapshot().unwrap();
+        let r = &snap.live[0];
+        assert_eq!(r.text, "ared 色");
+        assert_eq!(
+            r.colors,
+            vec![
+                (1..4, Attr { fg: Some(Rgb::Index(1)), bg: None, flags: 0 }),
+                (5..8, Attr { fg: Some(Rgb::Rgb(1, 2, 3)), bg: None, flags: attr::BOLD }),
+            ]
+        );
+        // 色を写さない設定
+        s.vt.lock().unwrap().colors = false;
+        s.feed(b"\x1b[32mgreen\x1b[0m\r\n");
+        let snap = s.vt.lock().unwrap().snapshot().unwrap();
+        assert!(snap.live.iter().all(|r| r.colors.is_empty()));
     }
 
     #[test]

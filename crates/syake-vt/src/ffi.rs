@@ -138,6 +138,7 @@ pub const GHOSTTY_POINT_TAG_SCREEN: c_int = 2;
 pub type GhosttyRow = u64;
 pub const GHOSTTY_ROW_DATA_WRAP: c_int = 1;
 pub const GHOSTTY_ROW_DATA_WRAP_CONTINUATION: c_int = 2;
+pub const GHOSTTY_ROW_DATA_STYLED: c_int = 4;
 
 /// grid_ref.h
 #[repr(C)]
@@ -762,6 +763,7 @@ unsafe extern "C" {
     pub fn ghostty_grid_ref_row(grid_ref: *const GhosttyGridRef, out_row: *mut GhosttyRow) -> GhosttyResult;
     pub fn ghostty_grid_ref_cell(grid_ref: *const GhosttyGridRef, out_cell: *mut GhosttyCell) -> GhosttyResult;
     pub fn ghostty_row_get(row: GhosttyRow, data: c_int, out: *mut c_void) -> GhosttyResult;
+    pub fn ghostty_grid_ref_style(grid_ref: *const GhosttyGridRef, out_style: *mut GhosttyStyle) -> GhosttyResult;
     pub fn ghostty_grid_ref_hyperlink_uri(
         grid_ref: *const GhosttyGridRef,
         buf: *mut u8,

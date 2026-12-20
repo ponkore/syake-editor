@@ -2913,6 +2913,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "syake-grammar-scss"
+version = "0.1.0"
+dependencies = [
+ "syake-grammar",
+ "tree-sitter",
+ "tree-sitter-css",
+ "tree-sitter-language",
+ "tree-sitter-scss",
+]
+
+[[package]]
+name = "syake-grammar-sql"
+version = "0.1.0"
+dependencies = [
+ "syake-grammar",
+ "tree-sitter",
+ "tree-sitter-sequel",
+]
+
+[[package]]
 name = "syake-grammar-toml"
 version = "0.1.0"
 dependencies = [
@@ -2938,6 +2958,15 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-javascript",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "syake-grammar-yaml"
+version = "0.1.0"
+dependencies = [
+ "syake-grammar",
+ "tree-sitter",
+ "tree-sitter-yaml",
 ]
 
 [[package]]
@@ -3274,6 +3303,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-scss"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33909a9ca86390ebbf3461e9949c4bbe2767d2d024b486306d27616641d4ba24"
+dependencies = [
+ "cc",
+ "tree-sitter",
+]
+
+[[package]]
+name = "tree-sitter-sequel"
+version = "0.3.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "711e236e1ae0708f911d8413c3b5656f522416cba683ea91589aebc49eda1b5a"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-toml-ng"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3288,6 +3337,16 @@ name = "tree-sitter-typescript"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-yaml"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97"
 dependencies = [
  "cc",
  "tree-sitter-language",

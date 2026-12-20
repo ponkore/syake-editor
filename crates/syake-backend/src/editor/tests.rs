@@ -613,6 +613,32 @@ fn m_bang_の出力は_1_行ならエコー領域_2_行以上ならほかのウ�
 }
 
 #[test]
+fn m_bang_の標準エラーは別のバッファに出す() {
+    let mut e = ed("abc\n");
+    e.resize(1, 80, 40);
+    keys(&mut e, "M->");
+    shell(&mut e, "C-u M-!", "echo out&& echo oops 1>&2");
+    assert_eq!(text(&e), "abc\nout\n", "C-u M-! で標準エラーは混ざらない");
+    let err = e.buffer_by_name("*Shell Command Errors*").unwrap();
+    assert_eq!(e.bufs[&err].buf.text().trim_end(), "oops");
+    assert!(e.views[&1].shows(err), "標準エラーをほかのウィンドウに出す");
+    assert_eq!(echo(&e), "（シェルのコマンドは標準エラーに 1 行出た（*Shell Command Errors*））");
+    // 出力も 2 行以上なら、出力のウィンドウを分けて、その下に出す
+    keys(&mut e, "C-x 1");
+    shell(&mut e, "M-!", "echo a&& echo b&& echo bad 1>&2");
+    let out = e.buffer_by_name(shell::OUTPUT).unwrap();
+    assert!(e.views[&1].shows(out) && e.views[&1].shows(err));
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 3);
+    assert_eq!(e.cur(1).name, "t", "選んでいるのは元のウィンドウ");
+    assert_eq!(echo(&e), "出力は 2 行（*Shell Command Output*）（標準エラーに 1 行出た（*Shell Command Errors*））");
+    keys(&mut e, "C-x 1");
+    // 空なら混ぜる
+    e.global.shell_error_buffer.clear();
+    shell(&mut e, "M-!", "echo bad 1>&2");
+    assert_eq!(echo(&e).trim_end(), "bad");
+}
+
+#[test]
 fn c_u_m_bang_はポイントに入れ_c_u_m_bar_はリージョンを置き換える() {
     let mut e = ed("b\nc\na\n");
     keys(&mut e, "M->");
@@ -2104,6 +2130,24 @@ fn 補完の小窓の色を設定で変え_変わったときだけ送る() {
     std::fs::write(&p, "").unwrap();
     e.check_config();
     assert_eq!(e.palette_update(1), Some(Palette::default()));
+}
+
+#[test]
+fn カラーテーマを選び_色を_1_つずつ変える() {
+    use syake_protocol::msg::{Rgb, face};
+    let t = Tmp::new("cfg-theme");
+    let (mut e, p) = with_config(&t, "");
+    assert_eq!(e.palette_update(1), None);
+    std::fs::write(&p, "[colors]\ntheme = \"dark\"\nkeyword = \"#010203\"\n").unwrap();
+    e.check_config();
+    let got = e.palette_update(1).expect("変わった");
+    let dark = crate::theme::palette("dark");
+    assert_eq!(got.faces[face::KEYWORD as usize], Some(Rgb::Rgb(1, 2, 3)), "テーマの色を上書きする");
+    assert_eq!(got.faces[face::STRING as usize], dark.faces[face::STRING as usize]);
+    assert_eq!((got.region_bg, got.popup_bg), (dark.region_bg, dark.popup_bg));
+    std::fs::write(&p, "[colors]\ntheme = \"solarized\"\n").unwrap();
+    e.check_config();
+    assert!(echo(&e).contains("\"default\""), "{}", echo(&e));
 }
 
 #[test]
@@ -3696,7 +3740,10 @@ fn php_と_c_sharp_の_lsp() {
     open(&mut e, &t.path("a.php"));
     open(&mut e, &t.path("b.cs"));
     assert!(lsp_wait(&mut e, |_| sh.langs.lock().unwrap().len() == 2), "{:?}", sh.langs.lock().unwrap());
-    assert_eq!(*sh.langs.lock().unwrap(), ["php", "csharp"]);
+    // サーバーは裏で起動するので、どちらが先に初期化を終えるかは決まらない
+    let mut langs = sh.langs.lock().unwrap().clone();
+    langs.sort();
+    assert_eq!(langs, ["csharp", "php"]);
     assert_eq!(*sh.starts.lock().unwrap(), 2, "言語ごとに 1 つ");
     assert!(lsp_wait(&mut e, |e| !diag_lines(e).is_empty()));
     assert!(mode_line(&mut e).contains("(C#)"), "{}", mode_line(&mut e));
@@ -4543,6 +4590,99 @@ fn comint_のシェルが終わる_osc7_のディレクトリ_大きさ() {
 }
 
 #[test]
+fn comint_は出力の色を写す() {
+    use syake_protocol::msg::{Attr, Rgb};
+    let (mut e, b) = comint_ed();
+    comint_feed(&mut e, b, &format!("\x1b[31mred\x1b[0m plain \x1b[1;32m緑\x1b[0m\r\n{PROMPT}"));
+    assert_eq!(text(&e), "red plain 緑\n$ ");
+    let red = Attr { fg: Some(Rgb::Index(1)), bg: None, flags: 0 };
+    let green = Attr { fg: Some(Rgb::Index(2)), bg: None, flags: syake_protocol::msg::attr::BOLD };
+    assert_eq!(e.comint_colors(b, 0..100), vec![(0..3, red), (10..13, green)]);
+    // 描くときは Span の attr で色を付ける
+    let (rows, _) = e.render(1).unwrap();
+    let red_span = rows.iter().flatten().find(|s| s.text == "red").expect("red の Span");
+    assert_eq!(red_span.attr, Some(red));
+    // 画面から押し出されて確定した行の色も残る（Anchor で持つ）
+    comint_feed(&mut e, b, &"x\r\n".repeat(10));
+    let c = e.comint_colors(b, 0..100);
+    assert!(c.contains(&(0..3, red)) && c.contains(&(10..13, green)), "{c:?}");
+}
+
+#[test]
+fn comint_はシェル統合が無ければプロンプトの形で区切る() {
+    let (mut e, b) = comint_ed();
+    comint_feed(&mut e, b, "banner\r\nC:\\work> ");
+    typing(&mut e, 1, "dir");
+    keys(&mut e, "C-a");
+    assert_eq!(e.point(1), "banner\nC:\\work> ".len(), "プロンプトの形の後ろ");
+    keys(&mut e, "C-e RET");
+    comint_feed(&mut e, b, "dir\r\nfile.txt\r\nC:\\work> ");
+    assert_eq!(text(&e), "banner\nC:\\work> dir\nfile.txt\nC:\\work> ");
+    keys(&mut e, "C-c C-p");
+    assert_eq!(e.point(1), "banner\nC:\\work> ".len(), "前のプロンプトへ");
+    keys(&mut e, "C-c C-o");
+    assert_eq!(text(&e), "banner\nC:\\work> dir\n*** 出力を消した ***\nC:\\work> ");
+}
+
+#[test]
+fn comint_の出力を消す_見せる_すべて消す() {
+    // 2 行のプロンプト（starship など。最初の行も OSC 133 のプロンプト）
+    const P2: &str = "\x1b]133;A\x07~/w\r\n$ \x1b]133;B\x07";
+    let (mut e, b) = comint_ed();
+    comint_feed(&mut e, b, &format!("{P2}ls\r\n\x1b]133;C\x07a\r\nb\r\n\x1b]133;D;0\x07{P2}"));
+    assert_eq!(text(&e), "~/w\n$ ls\na\nb\n~/w\n$ ");
+    typing(&mut e, 1, "pwd");
+    keys(&mut e, "C-c C-r");
+    assert_eq!(e.point(1), "~/w\n$ ls\n".len(), "出力の始まりへ");
+    keys(&mut e, "C-u C-c C-o");
+    assert_eq!(text(&e), "~/w\n$ ls\n*** 出力を消した ***\n~/w\n$ pwd", "2 行のプロンプトの最初の行は残す");
+    assert_eq!(e.kill_ring[0], "a\nb\n", "C-u なら kill ring に");
+    // 消した後も、出力は写り続ける
+    keys(&mut e, "RET");
+    comint_feed(&mut e, b, &format!("pwd\r\n\x1b]133;C\x07/w\r\n\x1b]133;D;0\x07{P2}"));
+    assert_eq!(text(&e), "~/w\n$ ls\n*** 出力を消した ***\n~/w\n$ pwd\n/w\n~/w\n$ ");
+    // 出力の無いコマンドの後では、消すものが無い
+    keys(&mut e, "RET");
+    comint_feed(&mut e, b, &format!("\r\n\x1b]133;D;0\x07{P2}"));
+    keys(&mut e, "C-c C-o");
+    assert_eq!(echo(&e), "消す出力が無い");
+    keys(&mut e, "C-c M-o");
+    assert_eq!(text(&e), "~/w\n$ ");
+    typing(&mut e, 1, "x");
+    assert_eq!(text(&e), "~/w\n$ x", "入力はそのまま打てる");
+}
+
+#[test]
+fn comint_の入力の履歴をファイルに残し_m_r_で選ぶ() {
+    let t = Tmp::new("comint-hist");
+    std::fs::write(t.path("test"), "old 1\nold\\n2\nold 3\n").unwrap();
+    let mut e = ed("");
+    e.resize(1, 40, 10);
+    e.comint_history_dir = Some(t.0.clone());
+    e.global.shell_history_size = 2;
+    let b = e.comint_test_open(1, crate::comint::Session::detached(30, 6));
+    assert_eq!(std::fs::read_to_string(t.path("test")).unwrap(), "old\\n2\nold 3\n", "多すぎれば古いものを捨てる");
+    comint_feed(&mut e, b, PROMPT);
+    keys(&mut e, "M-p");
+    assert_eq!(text(&e), "$ old 3");
+    keys(&mut e, "M-p");
+    assert_eq!(text(&e), "$ old\n2", "改行を含む入力も戻る");
+    keys(&mut e, "C-c C-u");
+    typing(&mut e, 1, "echo a\\b");
+    keys(&mut e, "RET");
+    assert_eq!(std::fs::read_to_string(t.path("test")).unwrap(), "old\\n2\nold 3\necho a\\\\b\n");
+    comint_feed(&mut e, b, &format!("echo a\\b\r\n{PROMPT}"));
+    // M-r: 履歴を絞り込んで選ぶ（新しい順）
+    keys(&mut e, "M-r");
+    assert!(echo_line(&mut e).contains("入力の履歴"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "old");
+    keys(&mut e, "RET");
+    assert!(text(&e).ends_with("$ old 3"), "{}", text(&e));
+    keys(&mut e, "M-p");
+    assert!(text(&e).ends_with("$ old\n2"), "M-p は選んだものの前から");
+}
+
+#[test]
 fn comint_のバッファを閉じるときは尋ねる() {
     let (mut e, b) = comint_ed();
     keys(&mut e, "C-x k RET");
@@ -4691,6 +4831,108 @@ fn comint_で_pwsh_を動かす() {
     typing(&mut e, 1, "exit");
     keys(&mut e, "RET");
     comint_wait(&mut e, "終わり", |e| text(e).contains("プロセス pwsh.exe は終了した"));
+}
+
+// ---------------------------------------------------------------------------
+// 字下げ、括弧の対応、#! での言語の判定
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ret_と_tab_で字下げする() {
+    let t = Tmp::new("indent-rs");
+    let (mut e, _) = opened(&t, "a.rs", "");
+    typing(&mut e, 1, "fn main() {");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "let v = vec![");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "1,");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "];");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "}");
+    assert_eq!(text(&e), "fn main() {\n    let v = vec![\n        1,\n    ];\n}", "閉じ括弧を打つと字下げし直す");
+    // 空白だけの行を残さない
+    keys(&mut e, "M-< C-e RET RET");
+    assert_eq!(text(&e), "fn main() {\n\n    \n    let v = vec![\n        1,\n    ];\n}");
+    // TAB: 崩れた行を直す（ポイントは字下げの後ろへ）
+    let (mut e, _) = opened(&t, "b.rs", "fn f() {\nx();\n      }\n");
+    keys(&mut e, "C-n TAB");
+    assert_eq!(text(&e), "fn f() {\n    x();\n      }\n");
+    assert_eq!(e.point(1), "fn f() {\n    ".len());
+    keys(&mut e, "C-n TAB");
+    assert_eq!(text(&e), "fn f() {\n    x();\n}\n", "閉じ括弧は開いた行にそろえる");
+    // リージョンの行すべて
+    let (mut e, _) = opened(&t, "c.rs", "fn f() {\nif x {\ny();\n}\n}\n");
+    keys(&mut e, "C-x h TAB");
+    assert_eq!(text(&e), "fn f() {\n    if x {\n        y();\n    }\n}\n");
+    // 数引数を付けた TAB はタブ（C-u なら 4 つ）
+    keys(&mut e, "M-< C-u 1 TAB");
+    assert!(text(&e).starts_with("\tfn"), "{}", text(&e));
+}
+
+#[test]
+fn 字下げの幅は言語と_editorconfig_で決める() {
+    let t = Tmp::new("indent-py");
+    let (mut e, _) = opened(&t, "a.py", "");
+    typing(&mut e, 1, "def f(x):");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "return x");
+    assert_eq!(text(&e), "def f(x):\n    return x", "Python は : の次を深くする");
+    let (mut e, _) = opened(&t, "a.js", "");
+    typing(&mut e, 1, "if (a) {");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "if (a) {\n  ", "JavaScript は 2");
+    std::fs::write(t.path(".editorconfig"), "root = true\n[*.ts]\nindent_style = tab\n").unwrap();
+    let (mut e, _) = opened(&t, "a.ts", "");
+    typing(&mut e, 1, "{");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "{\n\t", "editorconfig でタブ");
+    // 言語の無いバッファは、これまでどおり
+    let (mut e, _) = opened(&t, "a.txt", "");
+    typing(&mut e, 1, "  {");
+    keys(&mut e, "RET TAB");
+    assert_eq!(text(&e), "  {\n\t");
+    // 設定で切る
+    let (mut e, _) = opened(&t, "b.rs", "");
+    e.views.get_mut(&1).unwrap().settings.electric_indent = false;
+    typing(&mut e, 1, "{");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "{\n");
+}
+
+#[test]
+fn ポイントの括弧と対になる括弧に色を付ける() {
+    use syake_protocol::msg::style;
+    let mut e = ed("f(a, [b]) )");
+    let styled = |e: &mut Editor| -> Vec<(String, u8)> {
+        let (rows, _) = e.render(1).unwrap();
+        rows[0]
+            .iter()
+            .filter(|s| s.style == style::PAREN_MATCH || s.style == style::PAREN_MISMATCH)
+            .map(|s| (s.text.clone(), s.style))
+            .collect()
+    };
+    keys(&mut e, "C-f");
+    assert_eq!(styled(&mut e), [("(".into(), style::PAREN_MATCH), (")".into(), style::PAREN_MATCH)], "直後の開き括弧");
+    keys(&mut e, "C-e");
+    assert_eq!(styled(&mut e), [(")".into(), style::PAREN_MISMATCH)], "対にならない");
+    keys(&mut e, "C-b C-b");
+    assert_eq!(styled(&mut e), [("(".into(), style::PAREN_MATCH), (")".into(), style::PAREN_MATCH)], "直前の閉じ括弧");
+    e.views.get_mut(&1).unwrap().settings.show_paren = false;
+    assert!(styled(&mut e).is_empty());
+}
+
+#[test]
+fn ファイル名で決まらなければ_先頭の_shebang_で言語を決める() {
+    let t = Tmp::new("shebang");
+    let (e, _) = opened(&t, "tool", "#!/usr/bin/env python3\nprint(1)\n");
+    assert_eq!(e.cur(1).lang.map(|l| l.name), Some("python"));
+    // 書いて保存したら決め直す
+    let (mut e, _) = opened(&t, "run", "");
+    assert!(e.cur(1).lang.is_none());
+    typing(&mut e, 1, "#!/bin/sh");
+    keys(&mut e, "C-x C-s");
+    assert_eq!(e.cur(1).lang.map(|l| l.name), Some("shellscript"));
 }
 
 // ---------------------------------------------------------------------------
@@ -4979,13 +5221,134 @@ fn 拡張のミニバッファとタイマーとプロセス() {
         e.poll_ext();
     }
     assert_eq!(echo(&e), format!("{want} 3"));
-    assert!(eval(&mut e, "(run-process '(\"no-such-program-x\") (lambda (o c) 1))").is_empty());
+    eval(&mut e, "(run-process '(\"no-such-program-x\") (lambda (o c) 1))");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !echo(&e).contains("を起動できない") {
         assert!(std::time::Instant::now() < until, "起動できないことが知らされない: {}", echo(&e));
         std::thread::sleep(std::time::Duration::from_millis(10));
         e.poll_ext();
     }
+}
+
+/// 拡張のプロセスの知らせを、`cond` になるまで待つ
+fn ext_wait_for(e: &mut Editor, what: &str, cond: impl Fn(&Editor) -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !cond(e) {
+        assert!(std::time::Instant::now() < until, "{what}: {}", text(e));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        e.poll_ext();
+    }
+}
+
+#[test]
+fn 拡張のプロセスの出力を少しずつ受け取り_止められる() {
+    let (mut e, _t) = ext_ed("", "");
+    // 少しずつ: 1 つ目の行が届いてから、2 つ目を出す
+    #[cfg(unix)]
+    let argv = r#"'("sh" "-c" "echo a; sleep 0.3; echo b; exit 2")"#;
+    #[cfg(windows)]
+    let argv = r#"'("cmd.exe" "/d" "/c" "echo a& ping -n 2 127.0.0.1 >nul& echo b& exit 2")"#;
+    eval(
+        &mut e,
+        &format!(
+            r#"(start-process {argv} (lambda (s) (insert! (string-append "[" (trim s) "]"))) (lambda (c) (insert! (string-append "=" (number->string c)))))"#
+        ),
+    );
+    ext_wait_for(&mut e, "1 つ目の出力", |e| text(e).starts_with("[a]"));
+    assert!(!text(&e).contains("[b]"), "終わる前に受け取る: {}", text(&e));
+    ext_wait_for(&mut e, "終わり", |e| text(e).ends_with("=2"));
+    assert!(text(&e).contains("[b]"), "{}", text(&e));
+    // 止める: 終了コードの代わりに #f
+    #[cfg(unix)]
+    let long = r#"'("sleep" "30")"#;
+    #[cfg(windows)]
+    let long = r#"'("ping" "-n" "30" "127.0.0.1")"#;
+    eval(
+        &mut e,
+        &format!(r#"(define p (start-process {long} (lambda (s) 1) (lambda (c) (insert! (if c "続いた" "止めた")))))"#),
+    );
+    assert_eq!(eval(&mut e, "(process-live? p)"), "#true");
+    assert_eq!(eval(&mut e, "(kill-process! p)"), "#true");
+    ext_wait_for(&mut e, "止まる", |e| text(e).ends_with("止めた"));
+    assert_eq!(eval(&mut e, "(process-live? p)"), "#false");
+    assert_eq!(eval(&mut e, "(kill-process! p)"), "#false");
+}
+
+#[test]
+fn 拡張のウィンドウの_api() {
+    let (mut e, _t) = ext_ed("main", "");
+    e.resize(1, 80, 24);
+    assert_eq!(eval(&mut e, "(length (window-list))"), "1");
+    // 右に分けて、新しいウィンドウにバッファを出す（選ぶものは変えない）
+    eval(
+        &mut e,
+        r#"(define w (split-window! (selected-window) 'right)) (set-window-buffer! w (get-buffer-create "*side*"))"#,
+    );
+    let side = e.buffer_by_name("*side*").unwrap();
+    assert!(e.views[&1].shows(side));
+    assert_eq!(e.cur(1).name, "t");
+    assert_eq!(eval(&mut e, "(length (window-list))"), "2");
+    assert_eq!(eval(&mut e, "(buffer-name (window-buffer w))"), "*side*");
+    // 左右に分けたときの区切りの 1 桁は、どちらにも入らない
+    assert_eq!(eval(&mut e, "(+ (window-width w) (window-width (selected-window)))"), "79");
+    assert_eq!(eval(&mut e, "(equal? (get-buffer-window (get-buffer \"*side*\")) w)"), "#true");
+    // ほかのウィンドウのポイント
+    eval(&mut e, r#"(with-current-buffer (window-buffer w) (insert! "abcdef")) (set-window-point! w 3)"#);
+    assert_eq!(eval(&mut e, "(window-point w)"), "3");
+    // 選ぶと、いまのバッファも変わる
+    assert_eq!(eval(&mut e, "(begin (select-window! w) (buffer-name (current-buffer)))"), "*side*");
+    assert_eq!(e.cur(1).name, "*side*");
+    eval(&mut e, "(delete-other-windows! (selected-window))");
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 1);
+    assert_eq!(eval(&mut e, "(window-live? w)"), "#true");
+    // display-buffer はほかのウィンドウに出す。消したウィンドウは使えない
+    eval(&mut e, r#"(define d (display-buffer (get-buffer "t")))"#);
+    assert_eq!(e.cur(1).name, "*side*");
+    eval(&mut e, "(delete-window! d)");
+    assert_eq!(eval(&mut e, "(window-live? d)"), "#false");
+    assert!(eval(&mut e, "(window-buffer d)").contains("もう無い"));
+    // pop-to-buffer! は出して選ぶ
+    eval(&mut e, r#"(pop-to-buffer! (get-buffer "t"))"#);
+    assert_eq!(e.cur(1).name, "t");
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 2);
+}
+
+#[test]
+fn 拡張のモードを言語につなぐ() {
+    let t = Tmp::new("ext-lang-mode");
+    std::fs::write(t.path("a.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(t.path("b.txt"), "x\n").unwrap();
+    // 拡張を読む前に開いたバッファにも、読んだ後でつなぐ
+    let mut e = ed("");
+    e.find_file(1, &t.path("a.rs"), false);
+    std::fs::write(
+        t.path("init.scm"),
+        r#"
+(define-command! "rust-hello" "" (lambda () (insert! "hello")))
+(define-mode! "my-rust-mode" "MyRust" '(("C-c C-h" "rust-hello")))
+(set-language-mode! "rust" "my-rust-mode")
+(add-mode-hook! "my-rust-mode" (lambda (b) (with-current-buffer b (goto-char! (point-max)) (insert! "// hook\n"))))
+"#,
+    )
+    .unwrap();
+    e.ext_start_now(vec![t.path("init.scm")]);
+    e.ext_flush();
+    assert_eq!(text(&e), "fn main() {}\n// hook\n", "読んだ後に、開いているバッファのフックを動かす");
+    keys(&mut e, "M-< C-c C-h");
+    assert!(text(&e).starts_with("hellofn main"), "言語のバッファにモードのキー: {}", text(&e));
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "my-rust-mode");
+    assert_eq!(eval(&mut e, "(buffer-language (current-buffer))"), "rust");
+    // 読み直しても、同じモードのフックは動かし直さない
+    e.ext_reload();
+    ext_wait(&mut e);
+    e.ext_flush();
+    assert_eq!(text(&e).matches("// hook").count(), 1);
+    // ほかの言語のバッファには付けない
+    e.find_file(1, &t.path("b.txt"), false);
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "#false");
+    keys(&mut e, "C-c C-h");
+    assert_eq!(text(&e), "x\n");
+    assert!(eval(&mut e, r#"(set-language-mode! "cobol" "my-rust-mode")"#).contains("という言語は無い"));
 }
 
 #[test]

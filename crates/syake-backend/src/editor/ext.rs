@@ -11,6 +11,11 @@
 //! - 1 つのコマンドは 1 回の undo で戻る（コマンドの前で区切る。ほかのバッファは、最初に編集する前に区切る）
 //! - フック（`add-hook!`）と非同期（`read-string`、`run-process`、`run-at-time` など）はコールバックで書く
 //!   （§8 の C18）。コールバック、フック、タイマーは、作った Engine の世代を持ち、差し替えた後の古いものは動かさない
+//! - プロセス（`run-process`、`start-process`）は [`crate::shell::ShellJobs`] で動かす（シェルを通さない）。
+//!   `kill-process!` で止める。Engine を差し替えたら、古い世代のプロセスは止める
+//! - ウィンドウ（`selected-window`、`split-window!` など）は、コマンドを実行したビューのウィンドウ
+//! - 言語の major mode とのつなぎ: `(set-language-mode! "rust" "my-rust-mode")` で、その言語のバッファに
+//!   拡張のモード（キーとモードのフック）を付ける
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -62,12 +67,35 @@ struct Hook {
     buf: u32,
     name: &'static str,
     args: Vec<SteelVal>,
+    /// 名前で引かずに、この関数を動かす（モードのフック）
+    func: Option<SteelVal>,
 }
 
-/// 裏の仕事が済んだ（編集スレッドに届く）
-enum Done {
-    /// run-process: 世代、ビュー、コールバック、出力、終了コード
-    Process { era: u64, view: Option<u32>, cb: SteelVal, out: Result<(String, isize), String> },
+/// 拡張が動かしているプロセス（run-process、start-process）
+struct ExtProc {
+    era: u64,
+    view: Option<u32>,
+    /// 出力を少しずつ渡す関数（start-process）。無ければ溜めて、終わったら `done` に渡す（run-process）
+    filter: Option<SteelVal>,
+    /// 終わったら呼ぶ関数（run-process は出力と終了コード、start-process は終了コード）
+    done: SteelVal,
+    out: Vec<u8>,
+    dec: crate::shell::StreamDecoder,
+    enc: Option<&'static encoding_rs::Encoding>,
+    /// kill-process! で止めた（終了コードの代わりに #f を渡す）
+    killed: bool,
+}
+
+/// ウィンドウ（Steel の値）。ビューと、ビューの中のウィンドウの番号
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinRef {
+    view: u32,
+    win: usize,
+}
+impl Custom for WinRef {
+    fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
+        Some(Ok(format!("#<window {}>", self.win)))
+    }
 }
 
 /// バッファ（Steel の値）
@@ -219,8 +247,15 @@ pub struct Ext {
     next_cb: u64,
     /// タイマー（番号 → 世代、時刻、ビュー、関数）
     timers: BTreeMap<u64, (u64, Instant, Option<u32>, SteelVal)>,
-    /// 裏の仕事の結果
-    done: Option<(mpsc::Sender<Done>, mpsc::Receiver<Done>)>,
+    /// プロセス（番号 → 状態）と、それを動かすもの（初めて使うときに作る）
+    procs: HashMap<u64, ExtProc>,
+    jobs: Option<crate::shell::ShellJobs>,
+    /// 言語の名前（`rust` など） → その言語のバッファに付けるモード（`set-language-mode!`。いまの Engine のもの）
+    lang_modes: HashMap<String, String>,
+    /// モードのフック（モードの名前 → 関数。`add-mode-hook!`。いまの Engine のもの）
+    mode_hooks: HashMap<String, Vec<SteelVal>>,
+    /// 言語とモードのつなぎが変わった（開いているバッファのモードのフックを確かめる）
+    mode_dirty: bool,
 }
 
 impl Ext {
@@ -232,6 +267,11 @@ impl Ext {
     /// モードラインに出すモードの名前
     pub(super) fn mode_label(&self, mode: &str) -> Option<&str> {
         self.modes.get(mode).map(|m| m.label.as_str())
+    }
+
+    /// バッファのモード: `set-buffer-mode!` で付けたもの、無ければ言語につないだもの（`set-language-mode!`）
+    pub(super) fn buffer_mode<'a>(&'a self, ext_mode: Option<&'a str>, lang: Option<&str>) -> Option<&'a str> {
+        ext_mode.or_else(|| lang.and_then(|l| self.lang_modes.get(l)).map(String::as_str))
     }
 
     /// Engine を作っている（テスト用）
@@ -422,6 +462,8 @@ impl Editor {
         let old_cmds = std::mem::take(&mut self.ext.cmds);
         let old_hooks = std::mem::take(&mut self.ext.hooks);
         let old_modes = std::mem::take(&mut self.ext.modes);
+        let old_lang_modes = std::mem::take(&mut self.ext.lang_modes);
+        let old_mode_hooks = std::mem::take(&mut self.ext.mode_hooks);
         let old_faces = std::mem::take(&mut self.ext.ui_faces);
         let old_mode_line = self.ext.mode_line.take();
         let old_era = self.ext.era;
@@ -461,10 +503,14 @@ impl Editor {
             self.ext_drop_era(old_era);
             drop(old_hooks);
             drop(old_modes);
+            drop(old_lang_modes);
+            drop(old_mode_hooks);
             drop(old_faces);
             drop(old_mode_line);
             drop(old_cmds);
             drop(old_engine);
+            // 言語につないだモードのフック（起動の後で拡張を読んだときの、開いているバッファにも）
+            self.ext.mode_dirty = true;
             if !loaded.is_empty() {
                 let n = self.ext.cmds.values().filter(|c| c.module.is_none()).count();
                 log!("拡張を読んだ: {names}（コマンド {n} 個）");
@@ -487,6 +533,8 @@ impl Editor {
             self.ext.cmds = old_cmds;
             self.ext.hooks = old_hooks;
             self.ext.modes = old_modes;
+            self.ext.lang_modes = old_lang_modes;
+            self.ext.mode_hooks = old_mode_hooks;
             self.ext.ui_faces = old_faces;
             self.ext.mode_line = old_mode_line;
         }
@@ -561,6 +609,26 @@ impl Editor {
         x.callbacks.retain(|_, (g, _)| *g != era);
         x.timers.retain(|_, (g, ..)| *g != era);
         x.hook_queue.retain(|h| h.era != era);
+        let old: Vec<u64> = x.procs.iter().filter(|(_, p)| p.era == era).map(|(k, _)| *k).collect();
+        for k in old {
+            x.procs.remove(&k);
+            if let Some(j) = &mut x.jobs {
+                j.cancel(k);
+            }
+        }
+    }
+
+    /// バックエンドを止めるとき: 拡張のプロセスを止める
+    pub fn ext_shutdown(&mut self) {
+        self.ext.procs.clear();
+        let Some(j) = &mut self.ext.jobs else { return };
+        j.cancel_all();
+        // 止まるのを少し待つ（プロセスグループを分けているので、放っておくと残る）
+        let until = Instant::now() + Duration::from_millis(500);
+        while j.running() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            j.take();
+        }
     }
 
     fn ext_remove_anchors(&mut self, serials: &[u64]) {
@@ -1197,6 +1265,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
 
     install_async(e);
     install_modes(e);
+    install_windows(e);
     install_mode_line(e);
     e.compile_and_run_raw_program(PRELUDE).map_err(|e| format!("拡張の準備（prelude）に失敗した: {e}"))?;
     Ok(())
@@ -1229,13 +1298,35 @@ impl Editor {
         if !self.ext.hooks.contains_key(name) {
             return;
         }
-        self.ext.hook_queue.push(Hook { era: self.ext.era, view, buf: b, name, args });
+        self.ext.hook_queue.push(Hook { era: self.ext.era, view, buf: b, name, args, func: None });
     }
 
-    /// バッファの言語が変わった（after-mode-change）
+    /// バッファの言語が変わった（after-mode-change。言語につないだモードがあれば、そのフックも）
     pub(super) fn ext_mode_changed(&mut self, b: u32) {
         let lang = self.bufs[&b].lang.map_or(SteelVal::BoolV(false), |l| SteelVal::StringV(l.name.into()));
         self.ext_hook(None, b, "after-mode-change", vec![buf_val(b), lang]);
+        self.ext_mode_hooks(b, false);
+    }
+
+    /// バッファのモードのフックを積む。`again` でなければ、そのモードで一度動かしたバッファには動かさない
+    /// （読み直したときや、起動の後で拡張を読んだときに、言語につないだモードのフックを動かすため）
+    fn ext_mode_hooks(&mut self, b: u32, again: bool) {
+        let Some(e) = self.bufs.get(&b) else { return };
+        let mode = self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).map(str::to_string);
+        if mode.is_none() || (!again && e.mode_ran == mode) {
+            if mode.is_none() {
+                self.bufs.get_mut(&b).expect("ある").mode_ran = None;
+            }
+            return;
+        }
+        let mode = mode.expect("確かめた");
+        self.bufs.get_mut(&b).expect("ある").mode_ran = Some(mode.clone());
+        let era = self.ext.era;
+        for f in self.ext.mode_hooks.get(&mode).cloned().unwrap_or_default() {
+            let h =
+                Hook { era, view: None, buf: b, name: "モードのフック", args: vec![buf_val(b)], func: Some(f) };
+            self.ext.hook_queue.push(h);
+        }
     }
 
     /// 保存の前のフック（その場で動かす。拡張のコマンドの中から保存したときは動かせないので、飛ばす）
@@ -1268,16 +1359,26 @@ impl Editor {
 
     /// 待たせたフックを動かす（コマンドの後と、編集スレッドのループで）
     pub(super) fn ext_flush(&mut self) {
+        if self.ext.engine.is_some() && std::mem::take(&mut self.ext.mode_dirty) {
+            let bs: Vec<u32> = self.bufs.keys().copied().collect();
+            for b in bs {
+                self.ext_mode_hooks(b, false);
+            }
+        }
         // フックの中で保存すれば、またフックが積まれる。限りなく続かないように打ち切る
         for _ in 0..100 {
             if self.ext.hook_queue.is_empty() || self.ext.engine.is_none() {
                 return;
             }
-            for Hook { era, view, buf: b, name, args } in std::mem::take(&mut self.ext.hook_queue) {
+            for Hook { era, view, buf: b, name, args, func } in std::mem::take(&mut self.ext.hook_queue) {
                 if era != self.ext.era || !self.bufs.contains_key(&b) {
                     continue;
                 }
-                for f in self.ext.hooks.get(name).cloned().unwrap_or_default() {
+                let fs = match func {
+                    Some(f) => vec![f],
+                    None => self.ext.hooks.get(name).cloned().unwrap_or_default(),
+                };
+                for f in fs {
                     self.ext_call(view, Some(b), f, args.clone(), name);
                 }
             }
@@ -1286,25 +1387,93 @@ impl Editor {
         self.ext.hook_queue.clear();
     }
 
-    /// 裏の仕事（run-process）が済んでいれば、コールバックを動かす（poll_ext から）
+    /// プロセス（run-process、start-process）の出力と終わりを、コールバックに渡す（poll_ext から）
     fn ext_poll_done(&mut self) {
-        let Some((_, rx)) = &self.ext.done else { return };
-        let done: Vec<Done> = rx.try_iter().collect();
-        for d in done {
-            match d {
-                Done::Process { era, view, cb, out } if era == self.ext.era => match out {
-                    Ok((text, code)) => self.ext_call(
-                        view,
-                        None,
-                        cb,
-                        vec![SteelVal::StringV(text.into()), SteelVal::IntV(code)],
-                        "run-process",
-                    ),
-                    Err(e) => self.ext_report(view, e),
+        let Some(jobs) = &mut self.ext.jobs else { return };
+        for (job, ev) in jobs.take() {
+            let Some(p) = self.ext.procs.get_mut(&job) else { continue };
+            match ev {
+                crate::shell::ShellEv::Out(bytes) | crate::shell::ShellEv::Err(bytes) => match &p.filter {
+                    Some(f) => {
+                        let text = p.dec.push(&bytes, false);
+                        if !text.is_empty() {
+                            let (f, view) = (f.clone(), p.view);
+                            self.ext_call(view, None, f, vec![SteelVal::StringV(text.into())], "start-process");
+                        }
+                    }
+                    None => p.out.extend_from_slice(&bytes),
                 },
-                Done::Process { .. } => {}
+                crate::shell::ShellEv::Done(r) => {
+                    let mut p = self.ext.procs.remove(&job).expect("ある");
+                    let code = match r {
+                        Err(e) => {
+                            self.ext_report(p.view, e);
+                            continue;
+                        }
+                        Ok(_) if p.killed => SteelVal::BoolV(false),
+                        Ok(c) => SteelVal::IntV(c.map_or(-1, |c| c as isize)),
+                    };
+                    match p.filter.take() {
+                        Some(f) => {
+                            let rest = p.dec.push(&[], true);
+                            if !rest.is_empty() {
+                                self.ext_call(p.view, None, f, vec![SteelVal::StringV(rest.into())], "start-process");
+                            }
+                            self.ext_call(p.view, None, p.done, vec![code], "start-process");
+                        }
+                        None => {
+                            let text = crate::shell::decode_all(&p.out, p.enc);
+                            let args = vec![SteelVal::StringV(text.into()), code];
+                            self.ext_call(p.view, None, p.done, args, "run-process");
+                        }
+                    }
+                }
             }
         }
+    }
+
+    /// プロセスを動かし始める（番号を返す）
+    fn ext_spawn(
+        &mut self,
+        view: Option<u32>,
+        argv: Vec<String>,
+        filter: Option<SteelVal>,
+        done: SteelVal,
+    ) -> Result<isize, String> {
+        let dir = match view {
+            Some(v) if self.views.contains_key(&v) => self.default_directory(v),
+            _ => self.default_dir.clone(),
+        };
+        let enc = crate::shell::encoding_of(crate::file::parse_coding(&self.global.shell_coding));
+        let wake = self.ext.wake.clone();
+        let jobs = self.ext.jobs.get_or_insert_with(|| {
+            let mut j = crate::shell::ShellJobs::default();
+            if let Some(w) = wake {
+                j.set_wake(w);
+            }
+            j
+        });
+        let req = crate::shell::ShellReq {
+            program: argv,
+            command: String::new(),
+            cwd: dir,
+            input: None,
+            split_stderr: false,
+            direct: true,
+        };
+        let job = jobs.start(req);
+        let p = ExtProc {
+            era: self.ext.era,
+            view,
+            filter,
+            done,
+            out: Vec::new(),
+            dec: crate::shell::StreamDecoder::new(enc),
+            enc,
+            killed: false,
+        };
+        self.ext.procs.insert(job, p);
+        Ok(job as isize)
     }
 
     /// コールバックやフックを動かす（エラーは知らせる）
@@ -1448,28 +1617,36 @@ fn install_async(e: &mut Engine) {
             if !is_function(&f) {
                 return Err("run-process の 2 つ目の引数は関数".into());
             }
-            let dir = match ctx.view {
-                Some(v) if ed.views.contains_key(&v) => ed.default_directory(v),
-                _ => ed.default_dir.clone(),
-            };
-            let enc = crate::shell::encoding_of(crate::file::parse_coding(&ed.global.shell_coding));
-            let (tx, _) = ed.ext.done.get_or_insert_with(mpsc::channel);
-            let tx = tx.clone();
-            let wake = ed.ext.wake.clone();
-            let (era, view) = (ed.ext.era, ctx.view);
-            std::thread::Builder::new()
-                .name("ext-process".into())
-                .spawn(move || {
-                    let out = run_process(&argv, &dir, enc);
-                    let _ = tx.send(Done::Process { era, view, cb: f, out });
-                    if let Some(w) = wake {
-                        w();
-                    }
-                })
-                .map_err(|e| format!("スレッドを起動できない: {e}"))?;
-            Ok(())
+            ed.ext_spawn(ctx.view, argv, None, f)
         })
     });
+    e.register_fn("start-process", |argv: Vec<String>, filter: SteelVal, sentinel: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            if argv.is_empty() {
+                return Err("start-process の 1 つ目の引数は、プログラムと引数のリスト".into());
+            }
+            if !is_function(&filter) || !is_function(&sentinel) {
+                return Err("start-process の 2 つ目と 3 つ目の引数は関数（出力を受け取る、終わったら呼ぶ）".into());
+            }
+            ed.ext_spawn(ctx.view, argv, Some(filter), sentinel)
+        })
+    });
+    e.register_fn("kill-process!", |n: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let Some(p) = ed.ext.procs.get_mut(&(n.max(0) as u64)) else { return Ok(false) };
+            if p.killed {
+                return Ok(false);
+            }
+            p.killed = true;
+            if let Some(j) = &mut ed.ext.jobs {
+                j.cancel(n as u64);
+            }
+            Ok(true)
+        })
+    });
+    e.register_fn("process-live?", |n: isize| with_ed(|ed, _| Ok(ed.ext.procs.contains_key(&(n.max(0) as u64)))));
     e.register_fn("run-at-time", |secs: SteelVal, f: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
@@ -1499,28 +1676,162 @@ fn install_async(e: &mut Engine) {
     });
 }
 
-/// プログラムを動かし、標準出力と標準エラー（続けて）と終了コードを返す（裏のスレッドで）
-fn run_process(
-    argv: &[String],
-    dir: &Path,
-    enc: Option<&'static encoding_rs::Encoding>,
-) -> Result<(String, isize), String> {
-    let mut cmd = std::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .env("PAGER", "cat")
-        .env("GIT_PAGER", "cat");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+// ---------------------------------------------------------------------------
+// ウィンドウ（コマンドを実行したビューのウィンドウ）
+// ---------------------------------------------------------------------------
+
+/// コマンドを実行したビュー（フックやタイマーで、ビューが無ければエラー）
+fn view_of(ed: &Editor, ctx: &Ctx) -> Result<u32, String> {
+    ctx.view.filter(|v| ed.views.contains_key(v)).ok_or_else(|| "ウィンドウは、コマンドの中でだけ使える".into())
+}
+
+/// ウィンドウが生きていれば、そのビュー
+fn win_of(ed: &Editor, ctx: &Ctx, w: WinRef) -> Result<u32, String> {
+    let v = view_of(ed, ctx)?;
+    if w.view != v || !ed.window_ids(v).contains(&w.win) {
+        return Err(format!("#<window {}> はもう無い", w.win));
     }
-    let o = cmd.output().map_err(|e| format!("{} を起動できない: {e}", argv[0]))?;
-    let mut bytes = o.stdout;
-    bytes.extend_from_slice(&o.stderr);
-    Ok((crate::shell::decode_all(&bytes, enc), o.status.code().map_or(-1, |c| c as isize)))
+    Ok(v)
+}
+
+fn install_windows(e: &mut Engine) {
+    e.register_fn("selected-window", || {
+        with_ed(|ed, ctx| {
+            let v = view_of(ed, ctx)?;
+            Ok(WinRef { view: v, win: ed.views[&v].wins.sel })
+        })
+    });
+    e.register_fn("window-list", || {
+        with_ed(|ed, ctx| {
+            let v = view_of(ed, ctx)?;
+            Ok(ed.window_ids(v).into_iter().map(|win| WinRef { view: v, win }).collect::<Vec<_>>())
+        })
+    });
+    e.register_fn("window-live?", |w: WinRef| with_ed(|ed, ctx| Ok(win_of(ed, ctx, w).is_ok())));
+    e.register_fn("window-buffer", |w: WinRef| {
+        with_ed(|ed, ctx| {
+            let v = win_of(ed, ctx, w)?;
+            Ok(BufRef(ed.in_window(v, w.win, |ed, v| ed.views[&v].buf)))
+        })
+    });
+    e.register_fn("set-window-buffer!", |w: WinRef, b: BufRef| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = win_of(ed, ctx, w)?;
+            let b = ed.ext_buffer(b)?;
+            ed.in_window(v, w.win, |ed, v| ed.switch_to(v, b));
+            Ok(())
+        })
+    });
+    e.register_fn("window-point", |w: WinRef| {
+        with_ed(|ed, ctx| {
+            let v = win_of(ed, ctx, w)?;
+            Ok(ed.in_window(v, w.win, |ed, v| ed.point(v)) as isize)
+        })
+    });
+    e.register_fn("set-window-point!", |w: WinRef, p: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = win_of(ed, ctx, w)?;
+            let b = ed.in_window(v, w.win, |ed, v| ed.views[&v].buf);
+            let p = pos(ed, b, p)?;
+            ed.in_window(v, w.win, |ed, v| ed.set_point(v, p));
+            Ok(())
+        })
+    });
+    e.register_fn("window-width", |w: WinRef| {
+        with_ed(|ed, ctx| Ok(ed.window_size(win_of(ed, ctx, w)?, w.win).map_or(0, |s| s.0)))
+    });
+    e.register_fn("window-height", |w: WinRef| {
+        with_ed(|ed, ctx| Ok(ed.window_size(win_of(ed, ctx, w)?, w.win).map_or(0, |s| s.1)))
+    });
+    // (split-window! w 'below) / (split-window! w 'right): 分けて、新しいウィンドウを返す（選ぶものは変えない）
+    e.register_fn("split-window!", |w: WinRef, side: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = win_of(ed, ctx, w)?;
+            let side = match name_of(&side).as_deref() {
+                Some("below") => false,
+                Some("right") => true,
+                _ => return Err("分ける向きは 'below か 'right".into()),
+            };
+            ed.in_window(v, w.win, |ed, v| ed.split_window(v, side))?;
+            Ok(WinRef { view: v, win: ed.newest_window(v) })
+        })
+    });
+    e.register_fn("select-window!", |w: WinRef| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = win_of(ed, ctx, w)?;
+            ed.select_window(v, w.win);
+            // いまのバッファも、選んだウィンドウのバッファにする（emacs と同じ）
+            ctx.buf = ed.views[&v].buf;
+            Ok(())
+        })
+    });
+    e.register_fn("delete-window!", |w: WinRef| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = win_of(ed, ctx, w)?;
+            if w.win == ed.views[&v].wins.sel {
+                ed.delete_window(v)?;
+                ctx.buf = ed.views[&v].buf;
+            } else {
+                ed.in_window(v, w.win, |ed, v| ed.delete_window(v))?;
+            }
+            Ok(())
+        })
+    });
+    e.register_fn("delete-other-windows!", |w: WinRef| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = win_of(ed, ctx, w)?;
+            ed.select_window(v, w.win);
+            ctx.buf = ed.views[&v].buf;
+            let _ = ed.delete_other_windows(v);
+            Ok(())
+        })
+    });
+    // バッファを、ほかのウィンドウに出す（C-x 4 C-o と同じ。選ぶものは変えない）。出したウィンドウを返す
+    e.register_fn("display-buffer", |b: BufRef| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = view_of(ed, ctx)?;
+            let b = ed.ext_buffer(b)?;
+            ed.display_buffer(v, b);
+            let win = if ed.views[&v].buf == b {
+                ed.views[&v].wins.sel
+            } else {
+                ed.views[&v].other_window_showing(b).unwrap_or(ed.views[&v].wins.sel)
+            };
+            Ok(WinRef { view: v, win })
+        })
+    });
+    // バッファを、ほかのウィンドウに出して選ぶ（C-x 4 b と同じ）
+    e.register_fn("pop-to-buffer!", |b: BufRef| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = view_of(ed, ctx)?;
+            let b = ed.ext_buffer(b)?;
+            if let Some(w) = ed.views[&v].other_window_showing(b) {
+                ed.select_window(v, w);
+            } else if ed.views[&v].buf != b {
+                ed.pop_to_other_window(v);
+                ed.switch_to(v, b);
+            }
+            ctx.buf = b;
+            Ok(WinRef { view: v, win: ed.views[&v].wins.sel })
+        })
+    });
+    e.register_fn("get-buffer-window", |b: BufRef| {
+        with_ed(|ed, ctx| {
+            let v = view_of(ed, ctx)?;
+            let b = ed.ext_buffer(b)?;
+            let view = &ed.views[&v];
+            let win = if view.buf == b { Some(view.wins.sel) } else { view.other_window_showing(b) };
+            Ok(win.map(|win| WinRef { view: v, win }))
+        })
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1615,10 +1926,52 @@ fn install_modes(e: &mut Engine) {
                 _ => return Err("モードは名前（文字列）か #f".into()),
             };
             ed.bufs.get_mut(&b).expect("確かめた").ext_mode = m;
+            ed.ext_mode_hooks(b, true);
             Ok(())
         })
     });
-    e.register_fn("buffer-mode", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].ext_mode.clone())));
+    e.register_fn("buffer-mode", |b: BufRef| {
+        with_ed(|ed, _| {
+            let e = &ed.bufs[&ed.ext_buffer(b)?];
+            Ok(ed.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).map(str::to_string))
+        })
+    });
+    e.register_fn("buffer-language", |b: BufRef| {
+        with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].lang.map(|l| l.name.to_string())))
+    });
+    e.register_fn("set-language-mode!", |lang: String, mode: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            if !crate::syntax::LANGS.iter().any(|l| l.name == lang) {
+                let names: Vec<&str> = crate::syntax::LANGS.iter().map(|l| l.name).collect();
+                return Err(format!("{lang} という言語は無い（{}）", names.join("、")));
+            }
+            match mode {
+                SteelVal::StringV(s) if ed.ext.modes.contains_key(s.as_str()) => {
+                    ed.ext.lang_modes.insert(lang.clone(), s.to_string());
+                }
+                SteelVal::StringV(s) => return Err(format!("{s} というモードは無い（define-mode! で作る）")),
+                SteelVal::BoolV(false) => {
+                    ed.ext.lang_modes.remove(&lang);
+                }
+                _ => return Err("モードは名前（文字列）か #f".into()),
+            }
+            // もう開いているバッファにも、モードのフックを動かす（読み込みの後で add-mode-hook! したものも
+            // 動かすように、すぐには動かさずに、次に待たせたフックを動かすときに）
+            ed.ext.mode_dirty = true;
+            Ok(())
+        })
+    });
+    e.register_fn("add-mode-hook!", |mode: String, f: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            if !is_function(&f) {
+                return Err("add-mode-hook! の 2 つ目の引数は関数（バッファを受け取る）".into());
+            }
+            ed.ext.mode_hooks.entry(mode).or_default().push(f);
+            Ok(())
+        })
+    });
 
     // --- 色（いまのバッファ）
     e.register_fn("put-face!", |s: isize, t: isize, name: SteelVal| {

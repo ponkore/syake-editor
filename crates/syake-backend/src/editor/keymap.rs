@@ -73,6 +73,10 @@ commands! {
     ComintBol = "comint-bol", "プロンプトの後ろへ移る（そこにいれば行の先頭へ）";
     ComintPreviousPrompt = "comint-previous-prompt", "前のプロンプトの後ろへ移る";
     ComintNextPrompt = "comint-next-prompt", "次のプロンプトの後ろへ移る";
+    ConsultHistory = "consult-history", "入力の履歴をミニバッファで絞り込んで選び、入力にする（consult の consult-history と同じ）";
+    ComintDeleteOutput = "comint-delete-output", "直前のコマンドの出力を消す（C-u なら kill ring に入れる）";
+    ComintShowOutput = "comint-show-output", "直前のコマンドの出力の始まりを、ウィンドウの先頭に出す";
+    ComintClearBuffer = "comint-clear-buffer", "いまのプロンプトより前を、すべて消す";
     SplitWindowBelow = "split-window-below", "ウィンドウを上下に分ける";
     SplitWindowRight = "split-window-right", "ウィンドウを左右に分ける";
     OtherWindow = "other-window", "次のウィンドウを選ぶ（数引数で、その数だけ先へ。負なら前へ）";
@@ -98,9 +102,9 @@ commands! {
     QueryReplaceRegexp = "query-replace-regexp", "正規表現で、尋ねながら置き換える（\\1 などで括弧の中を使える）";
     // 編集
     SelfInsert = "self-insert-command", "打った文字を入れる";
-    Newline = "newline", "改行を入れる";
+    Newline = "newline", "改行を入れる（言語の決まったバッファでは、次の行を字下げする）";
     OpenLine = "open-line", "ポイントの後ろに改行を入れる（ポイントは動かない）";
-    InsertTab = "tab-to-tab-stop", "タブを入れる";
+    InsertTab = "indent-for-tab-command", "言語の決まったバッファでは今の行（リージョンがあれば、その行すべて）を字下げし、ほかではタブを入れる（C-u ならタブ）";
     QuotedInsert = "quoted-insert", "次に打つ文字をそのまま入れる";
     DeleteChar = "delete-char", "ポイントの文字を消す";
     DeleteBackwardChar = "delete-backward-char", "ポイントの前の文字を消す";
@@ -366,6 +370,10 @@ pub const SHELL_KEYS: &[(&str, Cmd)] = &[
     ("C-a", Cmd::ComintBol),
     ("C-c C-p", Cmd::ComintPreviousPrompt),
     ("C-c C-n", Cmd::ComintNextPrompt),
+    ("M-r", Cmd::ConsultHistory),
+    ("C-c C-o", Cmd::ComintDeleteOutput),
+    ("C-c C-r", Cmd::ComintShowOutput),
+    ("C-c M-o", Cmd::ComintClearBuffer),
 ];
 
 pub const DIFF_KEYS: &[(&str, Cmd)] = &[

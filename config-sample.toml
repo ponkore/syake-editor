@@ -33,6 +33,16 @@
 # タブの幅（桁）。1〜16。端末ごと
 # tab_width = 8
 
+# 言語の決まったバッファ（Markdown を除く）で、RET で次の行を字下げし、TAB で今の行を字下げする
+# （emacs の electric-indent-mode と indent-for-tab-command）。閉じ括弧を打ったときも字下げし直す。
+# 1 段の幅は editorconfig の indent_size、無ければ言語ごとの既定（多くは 2、Rust、Python、C#、PHP、SQL、シェルは 4）。
+# false なら、RET は改行だけ、TAB はタブを入れる。端末ごと
+# electric_indent = true
+
+# ポイントの括弧（直後の開き括弧か、直前の閉じ括弧）と、対になる括弧に色を付ける（emacs の show-paren-mode）。
+# 対にならなければ別の色（colors.paren_match_bg と colors.paren_mismatch_bg）。端末ごと
+# show_paren = true
+
 # M-q で段落を詰め直すときの、行の幅（桁）。10〜1000。端末ごと
 # fill_column = 70
 
@@ -69,27 +79,47 @@
 
 
 # ---------------------------------------------------------------------------
-# 色（いまは補完の小窓とスニペットの欄。構文の色などのテーマは後で作る）
+# 色（カラーテーマと、その色を 1 つずつ変えるもの）
 # ---------------------------------------------------------------------------
 # 色は "#rrggbb" か、256 色の番号 "0"〜"255" で書く。"#rrggbb" は、端末が 24 ビットの色を使えなければ
-# （環境変数 COLORTERM が truecolor か 24bit でなければ）、256 色の近い色にする。どれも端末ごと
+# （環境変数 COLORTERM が truecolor か 24bit でなければ）、256 色の近い色にする。空ならテーマの色。どれも端末ごと
 # [colors]
 
-# 補完の小窓の背景
-# popup_bg = "#303030"
+# カラーテーマ。"default"（端末の 16 色だけ。端末の配色に従う）、"dark"（暗い背景の端末に合わせた 24 ビットの色）、
+# "light"（明るい背景の端末に合わせた色）。背景の色は変えない（端末の背景のまま）
+# theme = "default"
 
-# 選んでいる候補の背景と文字
-# popup_selected_bg = "#264f78"
-# popup_selected_fg = "15"
+# 構文の色（コメント、文字列、キーワード、関数の名前、型の名前、定数、属性）
+# comment = ""
+# string = ""
+# keyword = ""
+# function = ""
+# type = ""
+# constant = ""
+# attribute = ""
 
-# 候補の注釈（型など）の文字
-# popup_annotation_fg = "246"
+# リージョンの背景
+# region_bg = ""
 
-# 打った文字に合った所の文字（太字にする）
-# popup_match_fg = "11"
+# 対応する括弧と、対応しない括弧の背景（editor.show_paren）
+# paren_match_bg = ""
+# paren_mismatch_bg = ""
 
-# スニペットの欄（TAB で移る所）の背景
-# snippet_field_bg = "#4a401c"
+# 補完の小窓の背景（default のテーマでは "#303030"）
+# popup_bg = ""
+
+# 選んでいる候補の背景と文字（default のテーマでは "#264f78" と "15"）
+# popup_selected_bg = ""
+# popup_selected_fg = ""
+
+# 候補の注釈（型など）の文字（default のテーマでは "246"）
+# popup_annotation_fg = ""
+
+# 打った文字に合った所の文字（太字にする。default のテーマでは "11"）
+# popup_match_fg = ""
+
+# スニペットの欄（TAB で移る所）の背景（default のテーマでは "#4a401c"）
+# snippet_field_bg = ""
 
 
 # ---------------------------------------------------------------------------
@@ -223,6 +253,20 @@
 # シェル統合（OSC 133 でプロンプト・入力・出力を区切り、OSC 7 でカレントディレクトリを知らせる）を足して起動する
 # ※ プログラムを動かす（プロジェクトの設定に書いたものは、信頼するまで使わない）
 # interactive = ""
+
+# M-x shell で、出力の色（SGR）も写す
+# color = true
+
+# M-x shell の入力の履歴を、いくつまでファイルに残すか（0 なら残さない）。状態のフォルダの shell-history に書く
+# history_size = 500
+
+# M-x shell で、シェル統合の印（OSC 133）の無いシェル（nyagos、fish 3 など）のプロンプトの形（正規表現）。
+# 行の頭からこの形に合う所までをプロンプトとみなす。空なら使わない
+# prompt_regexp = '^[^#$%>\n]*[#$%>] *'
+
+# M-! と M-| の標準エラーを入れるバッファ。標準エラーに何か出たら、ほかのウィンドウに出す。
+# 空なら、標準出力と混ぜる（M-& はいつも混ぜる）
+# error_buffer = "*Shell Command Errors*"
 
 # 入出力の文字コード（"utf-8"、"shift_jis" など）。空なら、出力が UTF-8 として読めれば UTF-8、
 # 読めなければ OS の既定（Windows は OEM のコードページ。日本語なら CP932）で読み、入力は UTF-8 で渡す。

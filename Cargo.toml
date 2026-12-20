@@ -88,6 +88,11 @@ tree-sitter-html = "0.23"
 tree-sitter-css = "0.25"
 # C#。問い合わせは文法のクレートのものをそのまま使う
 tree-sitter-c-sharp = "0.25"
+# SCSS（CSS の文法では入れ子の規則や変数を読めないので）、YAML、SQL（DerekStride の tree-sitter-sql。crates.io では
+# tree-sitter-sequel）。どれも MIT
+tree-sitter-scss = "1.0"
+tree-sitter-yaml = "0.7"
+tree-sitter-sequel = "0.3"
 # OS
 libc = "0.2"
 windows = "0.62"

@@ -50,6 +50,8 @@ pub enum Read {
     Rename(String),
     /// 外部の変更との衝突をどうするか（バッファ。M-x resolve-external-conflict）
     Conflict(u32),
+    /// シェルの入力の履歴（バッファ。M-r）
+    ShellHistory(u32),
     /// 拡張の read-string（コールバックの番号）
     Ext(u64),
     /// 拡張の completing-read（コールバックの番号、候補）
@@ -86,6 +88,7 @@ impl Read {
             Read::Eval => "eval",
             Read::Rename(_) => "rename",
             Read::Conflict(_) => "conflict",
+            Read::ShellHistory(_) => "shell-history",
             Read::Ext(_) | Read::ExtChoice(..) => "ext",
         }
     }
@@ -243,6 +246,13 @@ impl Editor {
             Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
             Read::ExtChoice(_, c) => Comp::new(Source::Choices, Self::ext_choices(c), true, hist),
             Read::Conflict(_) => Comp::new(Source::Choices, super::files::conflict_cands(), true, &[]),
+            // 履歴は新しい順のまま見せる
+            Read::ShellHistory(b) => Comp::new(
+                Source::Choices,
+                self.comint_history_cands(*b).into_iter().map(|h| Cand::new(h, "")).collect(),
+                true,
+                &[],
+            ),
             Read::GotoLine
             | Read::ReplaceFrom(_)
             | Read::ReplaceTo(..)
@@ -380,6 +390,20 @@ impl Editor {
                 if files && m.cursor == m.text.len() {
                     shadow_file_name(&mut m.text, cfg!(windows));
                     m.cursor = m.text.len();
+                }
+            }
+            Key::Tab if !ev.ctrl && !ev.alt && matches!(m.kind, Kind::Read(Read::Shell(_))) => {
+                let (text, cursor) = (m.text.clone(), m.cursor);
+                let dir = self.default_directory(id);
+                let v = self.views.get_mut(&id).expect("ある");
+                let m = v.mini.as_mut().expect("ある");
+                match super::shell::complete_file_word(&text, cursor, &dir, sep) {
+                    Ok(c) => {
+                        m.text = c.text;
+                        m.cursor = c.cursor;
+                        v.echo = c.cands.unwrap_or_default();
+                    }
+                    Err(e) => v.echo = e,
                 }
             }
             Key::Tab if !ev.ctrl && !ev.alt => v.echo = "補う候補は無い".into(),
@@ -561,6 +585,11 @@ impl Editor {
             Read::Eval => self.ext_eval(id, text),
             Read::Rename(from) => self.lsp_rename_to(id, from, text),
             Read::Conflict(b) => self.resolve_conflict(id, b, &text),
+            Read::ShellHistory(b) => {
+                if let Err(e) = self.comint_history_chosen(id, b, &text) {
+                    self.echo(id, e);
+                }
+            }
             Read::Ext(n) | Read::ExtChoice(n, _) => self.ext_answer(id, n, steel::SteelVal::StringV(text.into())),
             Read::ReplaceTo(from, regex) => self.replace_start(id, from, text, regex),
             Read::Shell(k) => {

@@ -41,6 +41,7 @@ mod files;
 mod fill;
 mod highlight;
 mod hover;
+mod indent;
 mod isearch;
 pub mod keymap;
 mod loclist;
@@ -49,6 +50,7 @@ mod marks;
 mod mcp;
 mod minibuf;
 mod overlay;
+mod paren;
 mod rename;
 mod render;
 mod replace;
@@ -70,7 +72,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use syake_buffer::{AnchorId, Bias, Buffer, Version};
-use syake_protocol::msg::{Key, KeyEv, Palette, Rgb, Row, TermInfo};
+use syake_protocol::msg::{Key, KeyEv, Palette, Rgb, Row, TermInfo, face};
 
 pub use files::{FileState, Recheck};
 use keymap::{Cmd, Keymap, Lookup};
@@ -153,6 +155,10 @@ pub struct BufEntry {
     comint: Option<comint::ShellBuf>,
     /// 拡張のモード（`set-buffer-mode!`。そのバッファだけのキーと、モードラインの名前）
     ext_mode: Option<String>,
+    /// モードのフックを動かしたモード（`add-mode-hook!`。同じモードで何度も動かさないため）
+    mode_ran: Option<String>,
+    /// editorconfig の字下げ（タブを使うか、幅）。言語を決めるときに読む
+    indent_ec: (Option<bool>, Option<usize>),
     /// 拡張が付けた色（`put-face!`）
     ext_faces: Option<ext::Faces>,
     /// 場所の一覧（`*xref*`、診断の一覧）なら、その項目
@@ -297,6 +303,8 @@ pub struct Editor {
     comint_files: PathBuf,
     /// comint: シェルに足す環境変数（テストで HOME を差し替える）
     comint_env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+    /// comint: 入力の履歴のフォルダ（lib.rs が設定する。テストでは無いか、一時的なフォルダ）
+    pub(crate) comint_history_dir: Option<PathBuf>,
     kill_ring: Vec<String>,
     /// yank-pop で次に使う kill ring の位置
     yank_idx: usize,
@@ -381,6 +389,7 @@ impl Editor {
             comint_pending: Default::default(),
             comint_files: syake_protocol::dirs::runtime_dir().join("shell-integration"),
             comint_env: Vec::new(),
+            comint_history_dir: None,
             kill_ring: Vec::new(),
             yank_idx: 0,
             typing: None,
@@ -461,6 +470,8 @@ impl Editor {
             lsp_foreign: None,
             comint: None,
             ext_mode: None,
+            mode_ran: None,
+            indent_ec: (None, None),
             locs: None,
             ext_faces: None,
         };
@@ -689,8 +700,27 @@ impl Editor {
         let v = self.views.get_mut(&id)?;
         let s = &v.settings;
         let c = |t: &str, d: Rgb| Rgb::parse(t).unwrap_or(d);
-        let d = Palette::default();
+        // テーマの色を、[colors] の色で 1 つずつ上書きする
+        let d = crate::theme::palette(&s.color_theme);
+        let mut faces = d.faces;
+        for (f, t) in [
+            (face::COMMENT, &s.color_comment),
+            (face::STRING, &s.color_string),
+            (face::KEYWORD, &s.color_keyword),
+            (face::FUNCTION, &s.color_function),
+            (face::TYPE, &s.color_type),
+            (face::CONSTANT, &s.color_constant),
+            (face::ATTRIBUTE, &s.color_attribute),
+        ] {
+            if let Some(rgb) = Rgb::parse(t) {
+                faces[f as usize] = Some(rgb);
+            }
+        }
         let p = Palette {
+            faces,
+            region_bg: c(&s.color_region_bg, d.region_bg),
+            paren_match_bg: c(&s.color_paren_match_bg, d.paren_match_bg),
+            paren_mismatch_bg: c(&s.color_paren_mismatch_bg, d.paren_mismatch_bg),
             popup_bg: c(&s.color_popup_bg, d.popup_bg),
             popup_selected_bg: c(&s.color_popup_selected_bg, d.popup_selected_bg),
             popup_selected_fg: c(&s.color_popup_selected_fg, d.popup_selected_fg),
@@ -1118,8 +1148,8 @@ impl Editor {
         } else if e.locs.is_some() {
             Some(&self.locs_keymap)
         } else {
-            // 拡張のモード（calendar-mode など）
-            e.ext_mode.as_deref().and_then(|m| self.ext.mode_keymap(m))
+            // 拡張のモード（calendar-mode など。言語につないだモードも）
+            self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).and_then(|m| self.ext.mode_keymap(m))
         };
         let lookup = |keys: &[KeyEv]| match local.map(|m| m.lookup(keys)) {
             Some(Lookup::Command(c)) => Lookup::Command(c),

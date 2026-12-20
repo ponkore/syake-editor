@@ -20,3 +20,7 @@
 ((html_block) @injection.content
   (#set! injection.language "html")
   (#set! injection.combined))
+
+;; 先頭の front matter（`---` で囲んだ YAML）
+((minus_metadata) @injection.content
+  (#set! injection.language "yaml"))

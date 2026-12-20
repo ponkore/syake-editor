@@ -63,29 +63,9 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
     Some(KeyEv { key, ctrl, alt })
 }
 
-/// 構文の色。端末の 16 色のうち、どの配色でも読みやすい通常の 8 色を使う（テーマは §5-13 で作る）。
-/// リージョンの背景（暗い青）と重ならないようにしている。差分の色は、構文の色と区別できるように明るい色にする
-fn face_color(f: u8) -> Option<Color> {
-    Some(match f {
-        face::COMMENT => Color::DarkGrey,
-        face::STRING => Color::DarkGreen,
-        face::KEYWORD => Color::DarkMagenta,
-        face::FUNCTION => Color::DarkCyan,
-        face::TYPE => Color::DarkYellow,
-        face::CONSTANT => Color::DarkRed,
-        face::ATTRIBUTE => Color::Blue,
-        face::DIFF_ADDED => Color::Green,
-        face::DIFF_REMOVED => Color::Red,
-        face::DIFF_HUNK => Color::Cyan,
-        face::DIAG_ERROR => Color::Red,
-        face::DIAG_WARNING => Color::Yellow,
-        face::DIAG_INFO => Color::Cyan,
-        // 文書（Markdown）。見出しは関数の色の太字、リンクは青の下線、印は目立たない灰色（emacs の markdown-mode）
-        face::HEADING => Color::DarkCyan,
-        face::LINK => Color::Blue,
-        face::MARKUP => Color::DarkGrey,
-        _ => return None,
-    })
+/// 構文の色（テーマ。バックエンドが [`Palette`] で送る。既定は端末の 16 色のうち、どの配色でも読みやすい通常の 8 色）
+fn face_color(f: u8, pal: &Palette) -> Option<Color> {
+    pal.faces.get(f as usize).copied().flatten().map(color)
 }
 
 /// 構文の色の飾り（太字、斜体など）
@@ -146,10 +126,30 @@ fn osc52(text: &str) -> String {
     s
 }
 
-/// 設定の色（[`Palette`]）を端末の色にする（24 ビットの色が使えなければ、256 色の近い色）
+/// 設定の色（[`Palette`]）を端末の色にする（24 ビットの色が使えなければ、256 色の近い色）。0〜15 は端末の
+/// 16 色の名前で出す（端末の配色に従う）
 fn color(c: Rgb) -> Color {
+    const NAMED: [Color; 16] = [
+        Color::Black,
+        Color::DarkRed,
+        Color::DarkGreen,
+        Color::DarkYellow,
+        Color::DarkBlue,
+        Color::DarkMagenta,
+        Color::DarkCyan,
+        Color::Grey,
+        Color::DarkGrey,
+        Color::Red,
+        Color::Green,
+        Color::Yellow,
+        Color::Blue,
+        Color::Magenta,
+        Color::Cyan,
+        Color::White,
+    ];
     match c {
         Rgb::Rgb(r, g, b) if truecolor() => Color::Rgb { r, g, b },
+        Rgb::Index(i) if i < 16 => NAMED[i as usize],
         _ => Color::AnsiValue(c.to_index()),
     }
 }
@@ -163,7 +163,7 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
         queue!(out, cursor::MoveTo(0, *y))?;
         for sp in row {
             // 構文の色を付けてから、スタイルの色で上書きする（リージョンは背景だけなので、構文の色が残る）
-            if let Some(c) = face_color(sp.face) {
+            if let Some(c) = face_color(sp.face, pal) {
                 queue!(out, SetForegroundColor(c))?;
             }
             if let Some(a) = face_attribute(sp.face) {
@@ -176,7 +176,11 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
                 }
                 style::ECHO => queue!(out, SetForegroundColor(Color::Cyan))?,
                 style::DIM => queue!(out, SetForegroundColor(Color::DarkGrey))?,
-                style::REGION => queue!(out, SetBackgroundColor(Color::DarkBlue))?,
+                style::REGION => queue!(out, SetBackgroundColor(color(pal.region_bg)))?,
+                style::PAREN_MATCH => queue!(out, SetBackgroundColor(color(pal.paren_match_bg)))?,
+                style::PAREN_MISMATCH => {
+                    queue!(out, SetBackgroundColor(color(pal.paren_mismatch_bg)), SetForegroundColor(Color::White))?
+                }
                 style::PROMPT => queue!(out, SetForegroundColor(Color::Cyan), SetAttribute(Attribute::Bold))?,
                 style::MATCH => queue!(out, SetBackgroundColor(Color::Magenta), SetForegroundColor(Color::White))?,
                 style::LAZY => queue!(out, SetBackgroundColor(Color::DarkCyan), SetForegroundColor(Color::Black))?,
@@ -198,7 +202,7 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
                         style::UNDERLINE_WARNING => face::DIAG_WARNING,
                         _ => face::DIAG_INFO,
                     };
-                    if let Some(c) = face_color(f) {
+                    if let Some(c) = face_color(f, pal) {
                         queue!(out, SetUnderlineColor(c))?;
                     }
                     queue!(out, SetAttribute(Attribute::Underlined))?

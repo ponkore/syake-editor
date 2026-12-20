@@ -188,6 +188,10 @@ pub mod style {
     pub const GUTTER_CURRENT: u8 = 25;
     /// 選んでいないウィンドウのモードラインと、左右に分けたウィンドウの区切りの線
     pub const MODE_LINE_INACTIVE: u8 = 26;
+    /// 対応する括弧（ポイントの括弧と、その相手。emacs の show-paren-match）
+    pub const PAREN_MATCH: u8 = 27;
+    /// 対応しない括弧（emacs の show-paren-mismatch）
+    pub const PAREN_MISMATCH: u8 = 28;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
@@ -236,6 +240,8 @@ pub mod face {
     pub const STRIKE: u8 = 19;
     /// 文書の印（markup.delimiter など。見出しの `#`、リストの `-`、強調の `*`。目立たない灰色）
     pub const MARKUP: u8 = 20;
+    /// 色の番号の数（[`super::Palette::faces`] の長さ）
+    pub const COUNT: usize = 21;
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -401,9 +407,16 @@ impl Rgb {
     }
 }
 
-/// 描くときに使う色のうち、設定で変えられるもの（§5-13 のテーマの手前。いまは補完の小窓とスニペットの欄）
+/// 描くときに使う色のうち、設定で変えられるもの（§5-13 のテーマ。設定の `display.theme` と `[colors]`）
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
+    /// 構文の色（[`face`] の番号ごと。None なら色を付けない）
+    pub faces: [Option<Rgb>; face::COUNT],
+    /// リージョンの背景
+    pub region_bg: Rgb,
+    /// 対応する括弧と、対応しない括弧の背景
+    pub paren_match_bg: Rgb,
+    pub paren_mismatch_bg: Rgb,
     /// 補完の小窓の背景
     pub popup_bg: Rgb,
     /// 選んでいる候補の背景と文字
@@ -419,7 +432,34 @@ pub struct Palette {
 
 impl Default for Palette {
     fn default() -> Self {
+        // 構文の色は端末の 16 色のうち、どの配色でも読みやすい通常の 8 色（テーマの "default"）
+        let mut faces = [None; face::COUNT];
+        for (f, c) in [
+            (face::COMMENT, 8),
+            (face::STRING, 2),
+            (face::KEYWORD, 5),
+            (face::FUNCTION, 6),
+            (face::TYPE, 3),
+            (face::CONSTANT, 1),
+            (face::ATTRIBUTE, 12),
+            (face::DIFF_ADDED, 10),
+            (face::DIFF_REMOVED, 9),
+            (face::DIFF_HUNK, 14),
+            (face::DIAG_ERROR, 9),
+            (face::DIAG_WARNING, 11),
+            (face::DIAG_INFO, 14),
+            (face::HEADING, 6),
+            (face::LINK, 12),
+            (face::MARKUP, 8),
+        ] {
+            faces[f as usize] = Some(Rgb::Index(c));
+        }
         Palette {
+            faces,
+            region_bg: Rgb::Index(4),
+            // emacs の show-paren-match（steelblue3）と show-paren-mismatch（purple）
+            paren_match_bg: Rgb::Rgb(0x4f, 0x94, 0xcd),
+            paren_mismatch_bg: Rgb::Rgb(0xa0, 0x20, 0xf0),
             popup_bg: Rgb::Rgb(0x30, 0x30, 0x30),
             popup_selected_bg: Rgb::Rgb(0x26, 0x4f, 0x78),
             popup_selected_fg: Rgb::Index(15),
