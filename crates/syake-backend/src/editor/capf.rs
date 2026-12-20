@@ -172,7 +172,7 @@ fn flex(q: &str, cand: &str) -> Option<(u8, Vec<Range<usize>>)> {
 }
 
 /// 編集の並び（TextEdit[]）を読む（位置は `snap` の位置にする）
-fn parse_edits(v: Option<&Value>, snap: &Snapshot, utf8: bool) -> Vec<(Range<usize>, String)> {
+pub(super) fn parse_edits(v: Option<&Value>, snap: &Snapshot, utf8: bool) -> Vec<(Range<usize>, String)> {
     let range = |r: &Value| -> Option<Range<usize>> {
         let s = super::lsp::offset(snap, r.get("start")?, utf8)?;
         let e = super::lsp::offset(snap, r.get("end")?, utf8)?;

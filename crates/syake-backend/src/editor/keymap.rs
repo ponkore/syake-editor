@@ -78,11 +78,24 @@ commands! {
     OtherWindow = "other-window", "次のウィンドウを選ぶ（数引数で、その数だけ先へ。負なら前へ）";
     DeleteWindow = "delete-window", "選んでいるウィンドウを消す";
     DeleteOtherWindows = "delete-other-windows", "ほかのウィンドウをすべて消す";
+    EnlargeWindow = "enlarge-window", "選んでいるウィンドウを高くする（数引数の行だけ。負なら低くする）";
+    ShrinkWindow = "shrink-window", "選んでいるウィンドウを低くする（数引数の行だけ）";
+    EnlargeWindowHorizontally = "enlarge-window-horizontally", "選んでいるウィンドウを広くする（数引数の桁だけ）";
+    ShrinkWindowHorizontally = "shrink-window-horizontally", "選んでいるウィンドウを狭くする（数引数の桁だけ）";
+    BalanceWindows = "balance-windows", "ウィンドウの大きさをそろえる";
+    FindFileOtherWindow = "find-file-other-window", "ファイルを、ほかのウィンドウで開く";
+    SwitchToBufferOtherWindow = "switch-to-buffer-other-window", "バッファを、ほかのウィンドウに切り替える";
+    DisplayBuffer = "display-buffer", "バッファを、ほかのウィンドウに出す（選ぶウィンドウは変えない）";
+    KillBufferAndWindow = "kill-buffer-and-window", "いまのバッファを閉じ、ウィンドウも消す";
     GotoLine = "goto-line", "指定した行へ";
     // 検索
     IsearchForward = "isearch-forward", "インクリメンタルサーチ（前へ）";
     IsearchBackward = "isearch-backward", "インクリメンタルサーチ（後ろへ）";
     QueryReplace = "query-replace", "尋ねながら置き換える（リージョンがあればその中、無ければポイントから末尾まで）";
+    FillParagraph = "fill-paragraph", "段落を詰め直す（editor.fill_column の桁に収める。リージョンがあれば、その中の段落をすべて）";
+    IsearchForwardRegexp = "isearch-forward-regexp", "正規表現のインクリメンタルサーチ（前へ）";
+    IsearchBackwardRegexp = "isearch-backward-regexp", "正規表現のインクリメンタルサーチ（後ろへ）";
+    QueryReplaceRegexp = "query-replace-regexp", "正規表現で、尋ねながら置き換える（\\1 などで括弧の中を使える）";
     // 編集
     SelfInsert = "self-insert-command", "打った文字を入れる";
     Newline = "newline", "改行を入れる";
@@ -136,6 +149,7 @@ commands! {
     // 差分（§5-3 の 2）
     DiffSinceReviewed = "diff-since-reviewed", "前回見た時点（確認済みにした時点）からの変更を見せる";
     DiffBufferWithFile = "diff-buffer-with-file", "未保存の変更（ディスクの内容との差分）を見せる";
+    ResolveExternalConflict = "resolve-external-conflict", "外部の変更との衝突をどうするかを選ぶ（印を入れてマージ、バッファのまま、ディスクの内容、差分を見る）";
     MarkReviewed = "mark-reviewed", "いまの内容を確認済みにする（前回見た時点を、いまにする）";
     DiffHunkNext = "diff-hunk-next", "差分の、次の変更の塊へ";
     DiffHunkPrev = "diff-hunk-prev", "差分の、前の変更の塊へ";
@@ -157,6 +171,16 @@ commands! {
     XrefFindDefinitions = "xref-find-definitions", "ポイントの記号の定義へ移る（LSP）";
     XrefFindReferences = "xref-find-references", "ポイントの記号の参照を選んで移る（LSP）";
     XrefGoBack = "xref-go-back", "定義や参照へ移る前の場所へ戻る";
+    LspFindTypeDefinition = "lsp-find-type-definition", "ポイントの記号の型の定義へ移る（LSP）";
+    LspRename = "lsp-rename", "ポイントの記号の名前を変える（LSP。ほかのファイルも。保存はしない）";
+    LspSignatureActivate = "lsp-signature-activate", "ポイントの所の関数の引数のヒントをエコー領域に出す（LSP）";
+    LspFindImplementation = "lsp-find-implementation", "ポイントの記号の実装へ移る（LSP。いくつかあれば選ぶ）";
+    FlymakeShowBufferDiagnostics = "flymake-show-buffer-diagnostics", "このバッファの LSP の診断を一覧にする";
+    FlymakeShowProjectDiagnostics = "flymake-show-project-diagnostics", "LSP をつないでいるすべてのバッファの診断を一覧にする";
+    XrefGotoXref = "xref-goto-xref", "一覧の、この行の場所へ移る（ほかのウィンドウで）";
+    XrefShowLocation = "xref-show-location-at-point", "一覧の、この行の場所をほかのウィンドウに見せる";
+    XrefNextLine = "xref-next-line", "一覧の次の項目へ移り、その場所を見せる";
+    XrefPrevLine = "xref-prev-line", "一覧の前の項目へ移り、その場所を見せる";
     DisplayLocalHelp = "display-local-help", "ポイントの記号の説明（LSP の hover）を小窓に出す。もう一度押すと *lsp-help* に全文";
     CompletionAtPoint = "completion-at-point", "ポイントの所の補完の候補を出す（LSP）";
     CompletionAccept = "completion-accept", "補完の小窓で選んでいる候補を入れる（小窓の TAB / RET）";
@@ -227,6 +251,10 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-M-i", Cmd::CompletionAtPoint),
     ("C-s", Cmd::IsearchForward),
     ("M-%", Cmd::QueryReplace),
+    ("M-q", Cmd::FillParagraph),
+    ("C-M-s", Cmd::IsearchForwardRegexp),
+    ("C-M-r", Cmd::IsearchBackwardRegexp),
+    ("C-M-%", Cmd::QueryReplaceRegexp),
     ("M-!", Cmd::ShellCommand),
     ("M-|", Cmd::ShellCommandOnRegion),
     ("M-&", Cmd::AsyncShellCommand),
@@ -235,6 +263,15 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x o", Cmd::OtherWindow),
     ("C-x 0", Cmd::DeleteWindow),
     ("C-x 1", Cmd::DeleteOtherWindows),
+    ("C-x ^", Cmd::EnlargeWindow),
+    ("C-x }", Cmd::EnlargeWindowHorizontally),
+    ("C-x {", Cmd::ShrinkWindowHorizontally),
+    ("C-x +", Cmd::BalanceWindows),
+    ("C-x 4 f", Cmd::FindFileOtherWindow),
+    ("C-x 4 C-f", Cmd::FindFileOtherWindow),
+    ("C-x 4 b", Cmd::SwitchToBufferOtherWindow),
+    ("C-x 4 C-o", Cmd::DisplayBuffer),
+    ("C-x 4 0", Cmd::KillBufferAndWindow),
     ("C-r", Cmd::IsearchBackward),
     ("RET", Cmd::Newline),
     ("C-m", Cmd::Newline),
@@ -336,6 +373,18 @@ pub const DIFF_KEYS: &[(&str, Cmd)] = &[
     ("p", Cmd::DiffHunkPrev),
     ("RET", Cmd::DiffGotoSource),
     ("r", Cmd::MarkReviewed),
+    ("g", Cmd::RevertBuffer),
+    ("q", Cmd::QuitWindow),
+    ("SPC", Cmd::ScrollUp),
+    ("DEL", Cmd::ScrollDown),
+];
+
+/// 場所の一覧（`*xref*`、診断の一覧）のバッファのキー（emacs の xref と flymake の一覧に合わせる）
+pub const LOCS_KEYS: &[(&str, Cmd)] = &[
+    ("RET", Cmd::XrefGotoXref),
+    ("C-o", Cmd::XrefShowLocation),
+    ("n", Cmd::XrefNextLine),
+    ("p", Cmd::XrefPrevLine),
     ("g", Cmd::RevertBuffer),
     ("q", Cmd::QuitWindow),
     ("SPC", Cmd::ScrollUp),

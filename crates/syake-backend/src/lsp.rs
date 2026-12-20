@@ -77,6 +77,21 @@ pub fn write_message(w: &mut impl Write, v: &Value) -> io::Result<()> {
 }
 
 /// 届いた JSON を分ける
+/// 取り消された頼みの返事の、理由の頭に付ける印（ContentModified と ServerCancelled。問い合わせ直してよいもの）
+pub const CANCELLED: &str = "[取り消された] ";
+
+/// 返事の error を、理由の文字列にする（問い合わせ直してよい取り消しなら、頭に [`CANCELLED`] を付ける）
+fn error_text(e: &Value) -> String {
+    let msg = e.get("message").and_then(Value::as_str).unwrap_or("（理由は無い）");
+    let code = e.get("code").and_then(Value::as_i64);
+    // ServerCancelled の data.retriggerRequest が false なら、問い合わせ直さない
+    let retrigger = e.get("data").and_then(|d| d.get("retriggerRequest")).and_then(Value::as_bool) != Some(false);
+    match code {
+        Some(-32801 | -32802) if retrigger => format!("{CANCELLED}{msg}"),
+        _ => msg.to_string(),
+    }
+}
+
 fn classify(v: Value) -> Option<Incoming> {
     let method = v.get("method").and_then(Value::as_str).map(str::to_string);
     let id = v.get("id").cloned();
@@ -90,7 +105,7 @@ fn classify(v: Value) -> Option<Incoming> {
         (None, Some(id)) => {
             let id = id.as_i64()?;
             let result = match v.get("error") {
-                Some(e) => Err(e.get("message").and_then(Value::as_str).unwrap_or("（理由は無い）").to_string()),
+                Some(e) => Err(error_text(e)),
                 None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
             };
             Some(Incoming::Response { id, result })
@@ -375,6 +390,9 @@ mod tests {
     #[test]
     fn メッセージを区切って読み書きする() {
         let mut buf = Vec::new();
+        assert_eq!(error_text(&json!({ "code": -32802, "message": "x" })), format!("{CANCELLED}x"));
+        assert_eq!(error_text(&json!({ "code": -32802, "message": "x", "data": { "retriggerRequest": false } })), "x");
+        assert_eq!(error_text(&json!({ "code": -32601, "message": "x" })), "x");
         write_message(&mut buf, &json!({ "a": "あ" })).unwrap();
         write_message(&mut buf, &json!([1, 2])).unwrap();
         let mut r = io::Cursor::new(buf);

@@ -99,6 +99,7 @@
         "PHP" ""
         "HTML" ""
         "CSS" ""
+        "C#" "󰌛"
         "Scheme" ""
         "Calendar" ""))
 

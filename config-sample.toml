@@ -33,6 +33,9 @@
 # タブの幅（桁）。1〜16。端末ごと
 # tab_width = 8
 
+# M-q で段落を詰め直すときの、行の幅（桁）。10〜1000。端末ごと
+# fill_column = 70
+
 # kill ring（C-k や M-w で取ったもの。M-y でさかのぼる）に残す数。1〜10000
 # kill_ring_max = 120
 
@@ -122,7 +125,17 @@
 
 
 # ---------------------------------------------------------------------------
-# 検索（C-s / C-r）
+# 引数のヒント（LSP の signatureHelp）
+# ---------------------------------------------------------------------------
+# [signature]
+
+# サーバーが決めた文字（`(` や `,`）を打ったら、関数の形をエコー領域に出し、いまの引数の色を変える。
+# false なら M-x lsp-signature-activate で出す
+# auto = true
+
+
+# ---------------------------------------------------------------------------
+# 検索（C-s / C-r、C-M-s / C-M-r）
 # ---------------------------------------------------------------------------
 # [search]
 
@@ -236,6 +249,12 @@
 # サーバーは（プロジェクトのルート, 言語）ごとに 1 つ（JavaScript と TypeScript は 1 つを共有する）。止まったら M-x lsp-restart で起動し直す
 # enabled = true
 
+# バックエンドを起動したら（最初の描画を送った後に）、ファイルを開く前にサーバーを起動しておく言語。
+# rust、typescript、python、php、csharp を書ける。プロジェクトのルートにその言語の印（Cargo.toml、package.json か
+# tsconfig.json、pyproject.toml、composer.json、*.sln か *.csproj）があるときだけ起動する。
+# rust-analyzer のように準備（索引づくり）に時間のかかるサーバーを、先に動かしておくため。[] なら起動しておかない
+# prestart = ["rust"]
+
 # 言語ごとのサーバーのコマンドと引数（文字列の配列）。空の配列 [] なら、その言語では使わない。
 # ※ どれもプログラムを動かす（プロジェクトの設定に書いたものは、信頼するまで使わない）
 
@@ -259,6 +278,14 @@
 # ["vtsls", "--stdio"]。機械ごとに変えるなら、下のプロファイル（when = { os = ... }）に書く
 # [lsp.typescript]
 # command = ["tsc", "--lsp", "--stdio"]
+
+# PHP（.php .phtml）。既定は intelephense（npm install -g intelephense）。例: ["phpactor", "language-server"]
+# [lsp.php]
+# command = ["intelephense", "--stdio"]
+
+# C#（.cs .csx）。既定は csharp-ls（dotnet tool install --global csharp-ls）。例: ["OmniSharp", "-lsp"]
+# [lsp.csharp]
+# command = ["csharp-ls"]
 
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,11 @@
 //! - RET: 検索を終える（始めた位置にマークを置く）。ほかのキーも検索を終え、そのキーのコマンドを実行する
 //! - C-w: ポイントの後ろの単語（単語の文字でなければ 1 文字）を加える。C-y / M-y: kill ring の先頭を加える。
 //!   C-j: 改行を加える。M-c: 大文字と小文字を区別するかを切り替える（既定は、大文字を打てば区別する）
-//! - M-%: 検索の文字列を置き換える（[`super::replace`]）
+//! - M-%: 検索の文字列を置き換える（[`super::replace`]。正規表現で探しているなら、正規表現で置き換える）。C-M-% は
+//!   いつも正規表現で置き換える
+//! - C-M-s / C-M-r: 正規表現で探す（Rust の regex の書き方。[`super::search`]）。検索の中の M-r で、文字列と正規表現を
+//!   切り替える。書きかけの正規表現（`(` だけなど）は、理由を知らせて、ポイントを動かさない。長さ 0 の一致（`^` など）で
+//!   止まらないように、続けて探すときは 1 文字進めてから探す。検索の文字列の履歴は、文字列と正規表現で分ける
 //! - 見えている範囲の一致すべてに色を付ける（lazy highlight）
 //! - ほかのクライアントや外部の変更でバッファが変わったら、覚えている位置を編集ログで動かす
 
@@ -18,7 +22,7 @@ use syake_buffer::{Bias, Version};
 use syake_protocol::msg::{Key, KeyEv};
 
 use super::Editor;
-use super::search::{Pattern, smart_fold};
+use super::search::{Pattern, smart_fold, smart_fold_regex};
 
 /// 検索の文字列の履歴に残す数（emacs の search-ring-max）
 const RING_MAX: usize = 16;
@@ -32,6 +36,8 @@ struct State {
     failing: bool,
     wrapped: bool,
     point: usize,
+    /// 正規表現が書きかけなら、その理由
+    invalid: Option<String>,
 }
 
 pub struct Isearch {
@@ -43,6 +49,8 @@ pub struct Isearch {
     stack: Vec<State>,
     /// 大文字と小文字を区別するか（M-c か、設定の search.case_fold で決めたもの。None なら打った文字から決める）
     case_sensitive: Option<bool>,
+    /// 正規表現で探す（C-M-s、C-M-r、M-r）
+    regex: bool,
 }
 
 impl Isearch {
@@ -51,7 +59,18 @@ impl Isearch {
     }
 
     fn fold(&self, pat: &str) -> bool {
-        self.case_sensitive.map_or_else(|| smart_fold(pat), |s| !s)
+        let smart = if self.regex { smart_fold_regex(pat) } else { smart_fold(pat) };
+        self.case_sensitive.map_or(smart, |s| !s)
+    }
+
+    /// 探すもの（正規表現が書きかけなら、その理由）
+    fn pattern(&self, pat: &str) -> Result<Pattern, String> {
+        if self.regex { Pattern::regex(pat, self.fold(pat)) } else { Ok(Pattern::new(pat, self.fold(pat))) }
+    }
+
+    /// 書きかけの正規表現の知らせ（検索の文字列の後ろに出す）
+    pub fn note(&self) -> Option<String> {
+        self.cur().invalid.as_ref().map(|e| format!("正規表現が書きかけ: {e}"))
     }
 
     /// エコー領域に出すプロンプトと、見つからない部分
@@ -64,7 +83,7 @@ impl Isearch {
         if c.wrapped {
             p.push_str("Wrapped ");
         }
-        p.push_str("I-search");
+        p.push_str(if self.regex { "Regexp I-search" } else { "I-search" });
         if !c.forward {
             p.push_str(" backward");
         }
@@ -81,25 +100,27 @@ impl Isearch {
     /// 描画に使う: いまの一致と、見えている範囲の一致を探すための文字列
     pub fn highlight(&self) -> (Option<Range<usize>>, Option<Pattern>) {
         let c = self.cur();
-        let lazy = (!c.pat.is_empty() && !c.pat.contains('\n')).then(|| Pattern::new(&c.pat, self.fold(&c.pat)));
+        let lazy =
+            (!c.pat.is_empty() && (self.regex || !c.pat.contains('\n'))).then(|| self.pattern(&c.pat).ok()).flatten();
         (c.found.clone(), lazy)
     }
 }
 
 impl Editor {
-    /// C-s / C-r: 検索を始める
-    pub(super) fn isearch_start(&mut self, id: u32, forward: bool) {
+    /// C-s / C-r（`regex` なら C-M-s / C-M-r）: 検索を始める
+    pub(super) fn isearch_start(&mut self, id: u32, forward: bool, regex: bool) {
         let p = self.point(id);
         let v = self.views.get_mut(&id).expect("ある");
         let b = v.buf;
         let version = self.bufs[&b].buf.version();
-        let st = State { pat: String::new(), forward, found: None, failing: false, wrapped: false, point: p };
+        let st =
+            State { pat: String::new(), forward, found: None, failing: false, wrapped: false, point: p, invalid: None };
         let case_sensitive = match self.global.case_fold.as_str() {
             "ignore" => Some(false),
             "respect" => Some(true),
             _ => None,
         };
-        v.isearch = Some(Isearch { buf: b, version, start: p, stack: vec![st], case_sensitive });
+        v.isearch = Some(Isearch { buf: b, version, start: p, stack: vec![st], case_sensitive, regex });
         v.echo.clear();
     }
 
@@ -143,8 +164,9 @@ impl Editor {
             KeyEv { key: Key::Char(c), ctrl: false, alt: false } => self.isearch_add(id, c.encode_utf8(&mut [0; 4])),
             KeyEv { key: Key::Tab, ctrl: false, alt: false } => self.isearch_add(id, "\t"),
             KeyEv { key: Key::Char('j'), ctrl: true, alt: false } => self.isearch_add(id, "\n"),
-            KeyEv { key: Key::Char('s'), ctrl: true, alt: false } => self.isearch_repeat(id, true),
-            KeyEv { key: Key::Char('r'), ctrl: true, alt: false } => self.isearch_repeat(id, false),
+            // C-M-s / C-M-r も同じ（正規表現の検索を始めたキーで続けられる）
+            KeyEv { key: Key::Char('s'), ctrl: true, .. } => self.isearch_repeat(id, true),
+            KeyEv { key: Key::Char('r'), ctrl: true, .. } => self.isearch_repeat(id, false),
             KeyEv { key: Key::Backspace, ctrl: false, alt: false } => {
                 let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
                 if is.stack.len() > 1 {
@@ -174,9 +196,11 @@ impl Editor {
                     self.isearch_add(id, &s);
                 }
             }
-            // M-%: 検索の文字列を置き換える（emacs の isearch-query-replace）
-            KeyEv { key: Key::Char('%'), ctrl: false, alt: true } => {
-                let c = self.views[&id].isearch.as_ref().expect("ある").cur().clone();
+            // M-%: 検索の文字列を置き換える（emacs の isearch-query-replace）。C-M-% は正規表現で
+            KeyEv { key: Key::Char('%'), ctrl, alt: true } => {
+                let is = self.views[&id].isearch.as_ref().expect("ある");
+                let regex = ctrl || is.regex;
+                let c = is.cur().clone();
                 let pat = c.pat;
                 self.isearch_exit(id);
                 // いまの一致の先頭から置き換える（emacs と同じ）
@@ -184,9 +208,20 @@ impl Editor {
                     self.set_point(id, r.start);
                 }
                 if pat.is_empty() {
-                    self.query_replace(id);
+                    self.query_replace(id, regex);
                 } else {
-                    self.replace_from_read(id, pat);
+                    self.replace_from_read(id, pat, regex);
+                }
+            }
+            // M-r: 文字列と正規表現を切り替える（emacs の isearch-toggle-regexp）
+            KeyEv { key: Key::Char('r'), ctrl: false, alt: true } => {
+                let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
+                is.regex = !is.regex;
+                let msg = if is.regex { "正規表現で探す" } else { "文字列で探す" };
+                self.isearch_add(id, "");
+                let v = self.views.get_mut(&id).expect("ある");
+                if v.echo.is_empty() {
+                    v.echo = msg.into();
                 }
             }
             KeyEv { key: Key::Char('c'), ctrl: false, alt: true } => {
@@ -214,9 +249,18 @@ impl Editor {
         let is = self.views[&id].isearch.as_ref().expect("ある");
         let c = is.cur().clone();
         let pat = c.pat.clone() + s;
-        let p = Pattern::new(&pat, is.fold(&pat));
-        // 見つからない文字列を延ばしても見つからない
-        let found = if c.failing && !s.is_empty() {
+        let p = match is.pattern(&pat) {
+            Ok(p) => p,
+            Err(e) => {
+                // 書きかけの正規表現: ポイントを動かさずに、理由を知らせる
+                let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
+                is.stack.push(State { pat, invalid: Some(e), ..c });
+                self.isearch_apply(id);
+                return;
+            }
+        };
+        // 見つからない文字列を延ばしても見つからない（正規表現は `a|` のように見つかることがある）
+        let found = if c.failing && !s.is_empty() && !is.regex {
             None
         } else {
             let b = &self.cur(id).buf;
@@ -229,18 +273,21 @@ impl Editor {
                 p.search_backward(b, anchor, Some(anchor))
             }
         };
-        self.isearch_push(id, State { pat, ..c }, found);
+        self.isearch_push(id, State { pat, invalid: None, ..c }, found);
     }
 
     /// C-s / C-r
     fn isearch_repeat(&mut self, id: u32, forward: bool) {
-        let ring_last = self.search_ring.last().cloned();
         let is = self.views[&id].isearch.as_ref().expect("ある");
+        let ring_last = self.search_ring[is.regex as usize].last().cloned();
         let c = is.cur().clone();
+        if c.invalid.is_some() {
+            return;
+        }
         if c.forward != forward {
             // 向きを変える。見つからない状態なら、いまの位置から新しい向きで探す
             if c.failing {
-                let p = Pattern::new(&c.pat, is.fold(&c.pat));
+                let Ok(p) = is.pattern(&c.pat) else { return };
                 let b = &self.cur(id).buf;
                 let found =
                     if forward { p.search_forward(b, c.point) } else { p.search_backward(b, c.point, Some(c.point)) };
@@ -272,7 +319,7 @@ impl Editor {
             }
             return;
         }
-        let p = Pattern::new(&c.pat, is.fold(&c.pat));
+        let Ok(p) = is.pattern(&c.pat) else { return };
         let b = &self.cur(id).buf;
         let (found, wrapped) = if c.failing {
             // 端から探し直す
@@ -280,6 +327,9 @@ impl Editor {
             (f, true)
         } else {
             let f = match &c.found {
+                // 長さ 0 の一致（`^` など）からは、1 文字進めてから探す
+                Some(r) if forward && r.is_empty() && r.end < b.len_bytes() => p.search_forward(b, b.next_char(r.end)),
+                Some(r) if forward && r.is_empty() => None,
                 Some(r) if forward => p.search_forward(b, r.end),
                 Some(r) if r.start == 0 => None,
                 Some(r) => p.search_backward(b, b.prev_char(r.start), None),
@@ -317,10 +367,11 @@ impl Editor {
         let Some(is) = self.views.get_mut(&id).and_then(|v| v.isearch.take()) else { return };
         let pat = is.cur().pat.clone();
         if !pat.is_empty() {
-            self.search_ring.retain(|s| *s != pat);
-            self.search_ring.push(pat);
-            if self.search_ring.len() > RING_MAX {
-                self.search_ring.remove(0);
+            let ring = &mut self.search_ring[is.regex as usize];
+            ring.retain(|s| *s != pat);
+            ring.push(pat);
+            if ring.len() > RING_MAX {
+                ring.remove(0);
             }
         }
         if self.point(id) != is.start {

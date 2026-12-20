@@ -81,16 +81,21 @@ fn contents_markdown(v: &Value) -> String {
     }
 }
 
-/// 文の中の飾りを外す（`code`、**強調**、*強調*、[リンク](url)、\逃がし、見出しの #）
+/// 文の中の飾りを外す（`code`、**強調**、*強調*、__強調__、_強調_、[リンク](url)、\逃がし、見出しの #）
 fn strip_inline(s: &str) -> String {
     let s = s.trim_end();
     let body = s.trim_start_matches('#');
     let s = if body.len() < s.len() && body.starts_with(' ') { body.trim_start() } else { s };
     let chars: Vec<char> = s.chars().collect();
+    let drop = underscore_marks(&chars);
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        if drop[i] {
+            i += 1;
+            continue;
+        }
         match c {
             '\\' if chars.get(i + 1).is_some_and(|n| n.is_ascii_punctuation()) => {
                 out.push(chars[i + 1]);
@@ -117,6 +122,47 @@ fn strip_inline(s: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// `_強調_` と `__強調__` の、外す `_` の位置（intelephense が使う）。語の中の `_`（`$my_var`）と、
+/// 閉じる側の無いもの（`__construct`）は外さない
+fn underscore_marks(chars: &[char]) -> Vec<bool> {
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '\\');
+    let run_at = |j: usize| chars[j..].iter().take_while(|&&c| c == '_').count();
+    let mut drop = vec![false; chars.len()];
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '_' {
+            i += 1;
+            continue;
+        }
+        let run = run_at(i);
+        let opens = run <= 2
+            && !word(i.checked_sub(1).and_then(|p| chars.get(p)))
+            && chars.get(i + run).is_some_and(|c| !c.is_whitespace());
+        if opens {
+            let mut j = i + run;
+            while j < chars.len() {
+                if chars[j] != '_' {
+                    j += 1;
+                    continue;
+                }
+                let r = run_at(j);
+                if r == run && !chars[j - 1].is_whitespace() && !word(chars.get(j + r)) {
+                    drop[i..i + run].fill(true);
+                    drop[j..j + run].fill(true);
+                    break;
+                }
+                j += r;
+            }
+            if drop[i] {
+                i = j + run;
+                continue;
+            }
+        }
+        i += run;
+    }
+    drop
 }
 
 /// markdown を行に分ける（空行は続けない。前後の空行は捨てる）
@@ -171,6 +217,10 @@ fn summary(md: &str) -> Option<String> {
                 && !t.starts_with("where")
                 && !t.starts_with("//")
                 && !t.starts_with("#[")
+                // intelephense は、コードの塊を `<?php` と名前空間から書く
+                && !t.starts_with("<?php")
+                && *t != "?>"
+                && !t.starts_with("namespace ")
         });
         if let Some(t) = pick {
             return Some(t.to_string());
@@ -289,8 +339,11 @@ impl Editor {
         if v.hover_req.as_ref().is_some_and(|r| !r.popup) {
             v.hover_req = None;
         }
-        // 小窓に出す頼み（C-h .）を待っている間も、自動では頼まない（上書きしないように）
-        if !self.global.hover_auto
+        // 小窓に出す頼み（C-h .）を待っている間と、引数のヒントを出している間も、自動では頼まない（上書きしないように）
+        let sig = self.signature_shown(id);
+        let Some(v) = self.views.get_mut(&id) else { return };
+        if sig
+            || !self.global.hover_auto
             || v.mini.is_some()
             || v.popup.is_some()
             || v.hover_popup.is_some()
@@ -380,6 +433,21 @@ mod tests {
         assert_eq!(summary(helper).as_deref(), Some("fn helper(x: i32) -> i32"));
         assert_eq!(summary("ただの **文**。\n\n続き").as_deref(), Some("ただの 文。"));
         assert_eq!(summary("").as_deref(), None);
+        // intelephense
+        let php = "__Demo\\add__\n\n```php\n<?php\nfunction add(int $a, int $b): int { }\n```\n\n_@param_ `int $a`";
+        assert_eq!(summary(php).as_deref(), Some("function add(int $a, int $b): int { }"));
+        let class = "__Demo\\Square__\n\n```php\n<?php\nnamespace Demo;\nclass Square implements Shape { }\n```";
+        assert_eq!(summary(class).as_deref(), Some("class Square implements Shape { }"));
+    }
+
+    #[test]
+    fn 下線の強調を外す() {
+        assert_eq!(strip_inline("__Demo\\add__"), "Demo\\add");
+        assert_eq!(strip_inline("_@param_ int $a"), "@param int $a");
+        assert_eq!(strip_inline("call __construct() and $my_var_name"), "call __construct() and $my_var_name");
+        assert_eq!(strip_inline("snake_case と _a b_ と __x"), "snake_case と a b と __x");
+        assert_eq!(strip_inline("_ a_ と x_y_"), "_ a_ と x_y_");
+        assert_eq!(strip_inline("**太字** と _斜体_。"), "太字 と 斜体。");
     }
 
     #[test]

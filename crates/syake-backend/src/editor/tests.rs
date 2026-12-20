@@ -758,6 +758,80 @@ fn ウィンドウを左右に分け_別のバッファを表示する() {
 }
 
 #[test]
+fn ウィンドウの大きさを変え_そろえる() {
+    let mut e = ed("one\ntwo\n");
+    e.resize(1, 30, 12);
+    keys(&mut e, "C-x ^");
+    assert_eq!(echo(&e), "上下に分けていない");
+    keys(&mut e, "C-x 2");
+    let modelines = |e: &mut Editor| -> Vec<usize> {
+        screen(e).iter().enumerate().filter(|(_, l)| l.starts_with("-:")).map(|(i, _)| i).collect()
+    };
+    assert_eq!(modelines(&mut e), [5, 10]);
+    keys(&mut e, "C-u 2 C-x ^");
+    assert_eq!(modelines(&mut e), [7, 10], "上が 2 行高くなる");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "shrink-window\n");
+    assert_eq!(modelines(&mut e), [6, 10]);
+    // 下を選んで高くすると、上が低くなる
+    keys(&mut e, "C-x o C-u 3 C-x ^");
+    assert_eq!(modelines(&mut e), [3, 10]);
+    // どちらも本文の 1 行とモードラインは残す
+    keys(&mut e, "C-u 2 0 C-x ^");
+    assert_eq!(modelines(&mut e), [1, 10]);
+    keys(&mut e, "C-x ^");
+    assert_eq!(echo(&e), "これ以上は変えられない");
+    keys(&mut e, "C-x +");
+    assert_eq!(modelines(&mut e), [5, 10]);
+    // 左右
+    let mut e = ed("x\n");
+    e.resize(1, 41, 6);
+    keys(&mut e, "C-x 3 C-u 4 C-x }");
+    let s = screen(&mut e);
+    assert_eq!(s[0].find('|'), Some(24), "{s:?}");
+    keys(&mut e, "C-u 6 C-x {");
+    assert_eq!(screen(&mut e)[0].find('|'), Some(18));
+}
+
+#[test]
+fn ほかのウィンドウで開く() {
+    let d = Tmp::new("other-window");
+    let f = d.path("other.txt");
+    std::fs::write(&f, "other file\n").unwrap();
+    let mut e = ed("main\n");
+    e.resize(1, 40, 12);
+    keys(&mut e, "C-x 4 f");
+    assert!(echo_line(&mut e).contains("Find file in other window: "), "{}", echo_line(&mut e));
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, &format!("{}\n", f.display()));
+    e.resize(1, 40, 12);
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 2, "分けた");
+    assert_eq!(e.cur(1).name, "other.txt", "ほかのウィンドウを選んで開く");
+    assert_eq!(e.views[&1].wins.sel, 1);
+    // C-x 4 b は、ウィンドウがあれば次のウィンドウで
+    keys(&mut e, "C-x 4 b");
+    typing(&mut e, 1, "*scratch*\n");
+    assert_eq!(e.views[&1].wins.sel, 0);
+    assert_eq!(e.cur(1).name, "*scratch*");
+    // C-x 4 C-o は出すだけ（選ぶウィンドウは変えない）
+    keys(&mut e, "C-x 4 C-o");
+    typing(&mut e, 1, "t\n");
+    assert_eq!(e.views[&1].wins.sel, 0);
+    assert_eq!(e.cur(1).name, "*scratch*");
+    assert!(screen_trim(&mut e)[6..].iter().any(|l| l.starts_with("main")), "{:?}", screen_trim(&mut e));
+    // C-x 4 0 はバッファを閉じ、ウィンドウも消す
+    keys(&mut e, "C-x 4 0");
+    assert!(e.buffer_by_name("*scratch*").is_none() || e.cur(1).name != "*scratch*");
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 1);
+    // 幅が 160 桁以上なら左右に分ける
+    let mut e = ed("main\n");
+    e.resize(1, 160, 12);
+    keys(&mut e, "C-x 4 b");
+    typing(&mut e, 1, "*scratch*\n");
+    assert!(matches!(e.views[&1].wins.layout, window::Layout::Split { side: true, .. }));
+}
+
+#[test]
 fn ビューごとに表示位置を持つ() {
     let body: String = (0..100).map(|i| format!("line {i}\n")).collect();
     let mut e = ed(&body);
@@ -1277,6 +1351,57 @@ fn 衝突したらマージせず_保存の前に尋ねる() {
 }
 
 #[test]
+fn 衝突は印を入れてマージするか_バッファかディスクを選ぶ() {
+    let t = Tmp::new("conflict-resolve");
+    // 衝突していなければ知らせる
+    let (mut e, p) = opened(&t, "a.txt", "1\n2\n3\n4\n5\n");
+    mx(&mut e, "resolve-external-conflict");
+    assert!(echo(&e).contains("衝突していない"), "{}", echo(&e));
+    let conflict = |e: &mut Editor| {
+        keys(e, "M-<");
+        typing(e, 1, "mine");
+        std::fs::write(&p, "theirs\n2\n3\n4\nfive\n").unwrap();
+        e.check_files();
+        assert!(echo(e).contains("M-x resolve-external-conflict で"), "{}", echo(e));
+    };
+    // merge: 印を入れ、ほかの変更はマージする。ポイントは最初の印へ
+    conflict(&mut e);
+    mx(&mut e, "resolve-external-conflict");
+    assert!(echo_line(&mut e).contains("衝突をどうする？"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "merge");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "<<<<<<< バッファ\nmine1\n=======\ntheirs\n>>>>>>> ディスク\n2\n3\n4\nfive\n");
+    assert_eq!(e.point(1), 0);
+    assert!(echo(&e).contains("1 か所の衝突に印を入れた"), "{}", echo(&e));
+    assert!(!mode_line(&mut e).contains("衝突"));
+    // 直して保存すれば、尋ねずに書く（ディスクの内容が基準になった）
+    keys(&mut e, "C-k C-k C-k C-k C-k C-k C-n C-k C-k");
+    save(&mut e);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs\n2\n3\n4\nfive\n");
+    // keep: バッファのまま。保存すれば上書きする（尋ねない）
+    std::fs::write(&p, "1\n2\n3\n4\n5\n").unwrap();
+    e.check_files();
+    conflict(&mut e);
+    mx(&mut e, "resolve-external-conflict");
+    typing(&mut e, 1, "keep");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "mine1\n2\n3\n4\n5\n");
+    assert!(!mode_line(&mut e).contains("衝突"));
+    save(&mut e);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine1\n2\n3\n4\n5\n");
+    // disk: ディスクの内容にする
+    std::fs::write(&p, "1\n2\n3\n4\n5\n").unwrap();
+    e.check_files();
+    conflict(&mut e);
+    mx(&mut e, "resolve-external-conflict");
+    typing(&mut e, 1, "disk");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "theirs\n2\n3\n4\nfive\n");
+    assert!(!mode_line(&mut e).contains("衝突"));
+    assert!(!mode_line(&mut e).contains("**"), "{}", mode_line(&mut e));
+}
+
+#[test]
 fn 消えたら少し待ってから知らせ_保存すれば作り直す() {
     let t = Tmp::new("missing");
     let (mut e, p) = opened(&t, "a.txt", "x\n");
@@ -1643,6 +1768,125 @@ fn 検索の途中の_m_パーセントは検索の文字列を置き換える()
     assert!(echo_line(&mut e).contains("foo を置き換える文字列"), "{}", echo_line(&mut e));
     typing(&mut e, 1, "baz\n!");
     assert_eq!(text(&e), "baz bar baz\n", "いまの一致の先頭から置き換える");
+}
+
+#[test]
+fn c_m_パーセントは正規表現で置き換える() {
+    let mut e = ed("f(1, 2) g(3, 4)\n");
+    keys(&mut e, "C-M-%");
+    assert_eq!(echo_line(&mut e), "置き換える正規表現: ");
+    typing(&mut e, 1, "(\\w)\\((\\d), (\\d)\\)\n\\1[\\3 \\2]\n");
+    assert!(echo_line(&mut e).starts_with("正規表現"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "!");
+    assert_eq!(text(&e), "f[2 1] g[4 3]\n");
+    assert_eq!(echo(&e), "2 個置き換えた");
+    // 長さ 0 の一致（行の先頭）も置き換え、止まらない
+    let mut e = ed("a\nb\nc\n");
+    keys(&mut e, "C-M-%");
+    typing(&mut e, 1, "^\n> \n!");
+    assert_eq!(text(&e), "> a\n> b\n> c\n> ");
+    // 前回の組は、文字列と正規表現で分ける
+    keys(&mut e, "M-%");
+    assert_eq!(echo_line(&mut e), "置き換える文字列: ");
+    keys(&mut e, "C-g C-M-%");
+    assert!(echo_line(&mut e).contains("既定は ^ → > "), "{}", echo_line(&mut e));
+    keys(&mut e, "C-g");
+    // 誤った正規表現は始めない
+    keys(&mut e, "C-M-%");
+    typing(&mut e, 1, "(\n");
+    assert!(echo(&e).starts_with("正規表現の誤り"), "{}", echo(&e));
+}
+
+#[test]
+fn 正規表現のインクリメンタルサーチ() {
+    let mut e = ed("foo1 bar22\nbaz333\n");
+    keys(&mut e, "C-M-s");
+    typing(&mut e, 1, "[0-9]+");
+    assert_eq!(isearch_prompt(&mut e), "Regexp I-search: [0-9]+");
+    assert_eq!(e.point(1), 4);
+    keys(&mut e, "C-M-s");
+    assert_eq!(e.point(1), 10, "C-M-s でも次へ");
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), 17);
+    // 書きかけの正規表現はポイントを動かさずに知らせる
+    keys(&mut e, "RET M-< C-M-s");
+    typing(&mut e, 1, "(ba");
+    assert!(isearch_prompt(&mut e).contains("[正規表現が書きかけ"), "{}", isearch_prompt(&mut e));
+    assert_eq!(e.point(1), 0);
+    typing(&mut e, 1, "r|baz)");
+    assert_eq!(e.point(1), 8);
+    // ^ は行の先頭
+    keys(&mut e, "RET M-< C-M-s");
+    typing(&mut e, 1, "^b");
+    assert_eq!(e.point(1), 12);
+    // M-r で文字列の検索に切り替える
+    keys(&mut e, "RET M-< C-M-s");
+    typing(&mut e, 1, "o.");
+    assert_eq!(e.point(1), 3);
+    keys(&mut e, "M-r");
+    assert!(isearch_prompt(&mut e).starts_with("Failing I-search: o."), "{}", isearch_prompt(&mut e));
+    keys(&mut e, "M-r");
+    assert!(isearch_prompt(&mut e).starts_with("Regexp I-search: o."), "{}", isearch_prompt(&mut e));
+    keys(&mut e, "C-g C-g");
+    // 後ろ向き
+    keys(&mut e, "M-> C-M-r");
+    typing(&mut e, 1, "a.");
+    assert_eq!(e.point(1), 12);
+    keys(&mut e, "C-M-r");
+    assert_eq!(e.point(1), 6);
+    // 検索の中の M-% は正規表現で置き換える
+    keys(&mut e, "M-%");
+    typing(&mut e, 1, "<\\&>\n!");
+    assert_eq!(text(&e), "foo1 b<ar>22\nb<az>333\n");
+}
+
+#[test]
+fn m_q_で段落を詰め直す() {
+    let mut e =
+        ed("aaa bbb\nccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt uuu vvv\n\nnext\n");
+    keys(&mut e, "C-n C-f M-q");
+    assert_eq!(
+        text(&e),
+        "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq\nrrr sss ttt uuu vvv\n\nnext\n",
+        "70 桁に収める"
+    );
+    assert_eq!(e.point(1), 9, "ポイントは同じ文字の前（ccc の 2 文字目）");
+    keys(&mut e, "C-/");
+    assert_eq!(e.cur(1).buf.line_count(), 5, "1 回の undo で戻る");
+    // 幅は設定で。2 行目の頭を付ける
+    let mut e = ed("> one two three four five six\n> seven\n");
+    e.views.get_mut(&1).unwrap().settings.fill_column = 14;
+    keys(&mut e, "M-q");
+    assert_eq!(text(&e), "> one two\n> three four\n> five six\n> seven\n");
+    // 変わらなければバッファを変えない
+    let before = e.cur(1).buf.version();
+    keys(&mut e, "M-q");
+    assert_eq!(e.cur(1).buf.version(), before);
+    // 箇条書きは項目ごと。続きの行は印と同じ幅の空白で
+    let mut e = ed("- alpha beta gamma delta\n- one\n");
+    e.views.get_mut(&1).unwrap().settings.fill_column = 12;
+    keys(&mut e, "M-q");
+    assert_eq!(text(&e), "- alpha beta\n  gamma\n  delta\n- one\n");
+    // 日本語は文字の間で折り返す（全角は 2 桁）
+    let mut e = ed("これは日本語の文章です。\n続きの行。\n");
+    e.views.get_mut(&1).unwrap().settings.fill_column = 10;
+    keys(&mut e, "M-q");
+    assert_eq!(text(&e), "これは日本\n語の文章で\nす。続きの\n行。\n");
+}
+
+#[test]
+fn m_q_はプログラムではコメントだけを詰め直し_リージョンの段落をすべて詰め直す() {
+    let mut e = ed("fn main() {\n    // aaa bbb\n    // ccc\n    let x = 1;\n}\n");
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.rs"));
+    keys(&mut e, "M-q");
+    assert!(echo(&e).contains("コメントだけ"), "{}", echo(&e));
+    keys(&mut e, "C-n M-q");
+    assert_eq!(text(&e), "fn main() {\n    // aaa bbb ccc\n    let x = 1;\n}\n");
+    // リージョンの中の段落をすべて
+    let mut e = ed("a\nb\n\nc\nd\n\ne\nf\n");
+    keys(&mut e, "C-SPC C-n C-n C-n C-n M-q");
+    assert_eq!(text(&e), "a b\n\nc d\n\ne\nf\n");
+    assert!(!e.cur(1).mark_active);
 }
 
 #[test]
@@ -3066,6 +3310,8 @@ mod fake_lsp {
         pub langs: Arc<Mutex<Vec<String>>>,
         /// 診断の返し方。0 は送る（push）だけ、1 は問い合わせ（pull）だけ、2 は両方（push は ERR、pull は WARN）
         pub diag_mode: Arc<Mutex<u8>>,
+        /// この回数だけ、問い合わせ（pull）の診断を取り消す（ServerCancelled）
+        pub cancel_pulls: Arc<Mutex<u32>>,
     }
 
     impl Shared {
@@ -3190,6 +3436,14 @@ mod fake_lsp {
                 let def = format!("fn {w}");
                 text.match_indices(&def).next().map_or(Value::Null, |(i, _)| loc(i + 3))
             }
+            // 型の定義は `struct 単語`、実装は `impl 単語` の所すべて
+            "textDocument/typeDefinition" => {
+                let def = format!("struct {w}");
+                text.match_indices(&def).next().map_or(Value::Null, |(i, _)| loc(i + 7))
+            }
+            "textDocument/implementation" => {
+                Value::Array(text.match_indices(&format!("impl {w}")).map(|(i, _)| loc(i + 5)).collect())
+            }
             _ => Value::Array(text.match_indices(&w).map(|(i, _)| i).filter(|i| whole(*i)).map(loc).collect()),
         }
     }
@@ -3209,7 +3463,9 @@ mod fake_lsp {
                     let mut caps = json!({ "positionEncoding": enc,
                         "textDocumentSync": { "openClose": true, "change": sync, "save": true },
                         "completionProvider": { "triggerCharacters": ["."], "resolveProvider": true },
-                        "hoverProvider": true, "definitionProvider": true, "referencesProvider": true });
+                        "hoverProvider": true, "definitionProvider": true, "referencesProvider": true,
+                        "typeDefinitionProvider": true, "implementationProvider": true, "renameProvider": true,
+                        "signatureHelpProvider": { "triggerCharacters": ["(", ","] } });
                     if *sh.diag_mode.lock().unwrap() > 0 {
                         caps["diagnosticProvider"] =
                             json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
@@ -3254,12 +3510,64 @@ mod fake_lsp {
                         "result": completion(&text, &p["position"], utf8) }),
                     );
                 }
-                "textDocument/hover" | "textDocument/definition" | "textDocument/references" => {
+                "textDocument/rename" => {
+                    // 単語の現れる所すべてを、新しい名前に（changes の形で）
+                    let uri = p["textDocument"]["uri"].as_str().unwrap().to_string();
+                    let text = sh.docs.lock().unwrap()[&uri].clone();
+                    let refs = navigate("textDocument/references", &uri, &text, &p["position"], utf8, None);
+                    let new = p["newName"].clone();
+                    let edits: Vec<Value> = refs
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|l| json!({ "range": l["range"], "newText": new }))
+                        .collect();
+                    let result = json!({ "changes": { uri: edits } });
+                    let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "result": result }));
+                }
+                "textDocument/signatureHelp" => {
+                    // 閉じていない `(` の前の単語の形。`,` の数がいまの引数
+                    let uri = p["textDocument"]["uri"].as_str().unwrap();
+                    let text = sh.docs.lock().unwrap()[uri].clone();
+                    let at = off(&text, &p["position"], utf8);
+                    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                    let mut depth = 0;
+                    let mut open = None;
+                    for (i, c) in text[line_start..at].char_indices().rev() {
+                        match c {
+                            ')' => depth += 1,
+                            '(' if depth == 0 => {
+                                open = Some(line_start + i);
+                                break;
+                            }
+                            '(' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    let result = open.and_then(|o| word_at(&text, o).map(|w| (o, w))).map_or(Value::Null, |(o, w)| {
+                        let n = text[o..at].matches(',').count();
+                        json!({ "signatures": [{ "label": format!("fn {w}(a: i32, b: &str)"),
+                            "parameters": [{ "label": "a: i32" }, { "label": "b: &str" }] }],
+                            "activeSignature": 0, "activeParameter": n })
+                    });
+                    let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "result": result }));
+                }
+                "textDocument/hover"
+                | "textDocument/definition"
+                | "textDocument/references"
+                | "textDocument/typeDefinition"
+                | "textDocument/implementation" => {
                     let uri = p["textDocument"]["uri"].as_str().unwrap().to_string();
                     let text = sh.docs.lock().unwrap()[&uri].clone();
                     let outside = sh.outside.lock().unwrap().clone();
                     let result = navigate(&method, &uri, &text, &p["position"], utf8, outside);
                     let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "result": result }));
+                }
+                "textDocument/diagnostic" if *sh.cancel_pulls.lock().unwrap() > 0 => {
+                    *sh.cancel_pulls.lock().unwrap() -= 1;
+                    let err = json!({ "code": -32802, "message": "server cancelled the request",
+                        "data": { "retriggerRequest": true } });
+                    let _ = write_message(&mut w, &json!({ "jsonrpc": "2.0", "id": m["id"], "error": err }));
                 }
                 "textDocument/diagnostic" => {
                     let uri = p["textDocument"]["uri"].as_str().unwrap();
@@ -3345,6 +3653,56 @@ fn lsp_synced(e: &mut Editor, sh: &fake_lsp::Shared) -> bool {
 }
 
 #[test]
+fn 設定の言語のサーバーは先に起動しておく() {
+    let t = Tmp::new("lsp-prestart");
+    std::fs::write(t.path("Cargo.toml"), "[package]\n").unwrap();
+    std::fs::write(t.path("a.rs"), "fn main() {}\n").unwrap();
+    let mut e = ed("");
+    let sh = with_fake_lsp(&mut e, true, 2);
+    e.project = Some(t.0.clone());
+    e.lsp_prestart();
+    assert!(lsp_wait(&mut e, |_| sh.got("initialize")));
+    assert_eq!(e.servers.len(), 1);
+    // 1 度だけ
+    e.lsp_prestart();
+    assert_eq!(*sh.starts.lock().unwrap(), 1);
+    // 開いたファイルは、起動しておいたサーバーにつなぐ
+    open(&mut e, &t.path("a.rs"));
+    assert!(lsp_wait(&mut e, |_| sh.got("textDocument/didOpen")));
+    assert_eq!(*sh.starts.lock().unwrap(), 1);
+    // 印が無ければ起動しない
+    let u = Tmp::new("lsp-prestart-none");
+    let mut e = ed("");
+    let sh = with_fake_lsp(&mut e, true, 2);
+    e.project = Some(u.0.clone());
+    e.lsp_prestart();
+    lsp_settle(&mut e);
+    assert_eq!(*sh.starts.lock().unwrap(), 0);
+}
+
+#[test]
+fn php_と_c_sharp_の_lsp() {
+    assert_eq!(Editor::new(std::env::temp_dir()).global.lsp_php, ["intelephense", "--stdio"]);
+    assert_eq!(Editor::new(std::env::temp_dir()).global.lsp_csharp, ["csharp-ls"]);
+    let t = Tmp::new("lsp-php-cs");
+    std::fs::write(t.path("a.php"), "<?php ERR;\n").unwrap();
+    std::fs::write(t.path("b.cs"), "class A { ERR }\n").unwrap();
+    let mut e = ed("");
+    let sh = with_fake_lsp(&mut e, false, 2);
+    e.global.lsp_rust = Vec::new();
+    e.global.lsp_php = vec!["fake-lsp".into()];
+    e.global.lsp_csharp = vec!["fake-lsp".into()];
+    e.project = Some(t.0.clone());
+    open(&mut e, &t.path("a.php"));
+    open(&mut e, &t.path("b.cs"));
+    assert!(lsp_wait(&mut e, |_| sh.langs.lock().unwrap().len() == 2), "{:?}", sh.langs.lock().unwrap());
+    assert_eq!(*sh.langs.lock().unwrap(), ["php", "csharp"]);
+    assert_eq!(*sh.starts.lock().unwrap(), 2, "言語ごとに 1 つ");
+    assert!(lsp_wait(&mut e, |e| !diag_lines(e).is_empty()));
+    assert!(mode_line(&mut e).contains("(C#)"), "{}", mode_line(&mut e));
+}
+
+#[test]
 fn javascript_と_typescript_は_1_つのサーバーを共有する() {
     let t = Tmp::new("lsp-ts");
     let files = ["a.ts", "b.jsx", "c.tsx", "d.mjs"];
@@ -3391,6 +3749,25 @@ fn 問い合わせる診断_pull_も出し_送られる診断と合わせる() {
         keys(&mut e, "M-< C-k");
         assert!(lsp_wait(&mut e, |e| diag_lines(e) == [(1, 2), (2, 2), (2, 1)]), "{mode}: {:?}", diag_lines(&e));
     }
+}
+
+#[test]
+fn 取り消された診断の問い合わせは問い合わせ直す() {
+    let t = Tmp::new("lsp-pull-cancel");
+    std::fs::write(t.path("a.rs"), "fn main() { ERR }\n").unwrap();
+    let mut e = ed("");
+    let sh = with_fake_lsp(&mut e, true, 2);
+    *sh.diag_mode.lock().unwrap() = 1;
+    *sh.cancel_pulls.lock().unwrap() = 2;
+    open(&mut e, &t.path("a.rs"));
+    assert!(lsp_wait(&mut e, |e| !diag_lines(e).is_empty()), "取り消された後に問い合わせ直して、診断が出る");
+    assert_eq!(*sh.cancel_pulls.lock().unwrap(), 0);
+    // 取り消しが続くときは、上限で止める
+    *sh.cancel_pulls.lock().unwrap() = 100;
+    typing(&mut e, 1, "x");
+    lsp_settle(&mut e);
+    let left = *sh.cancel_pulls.lock().unwrap();
+    assert!((90..=95).contains(&left), "{left}");
 }
 
 #[test]
@@ -3822,6 +4199,158 @@ fn 参照をミニバッファで選び_下見して移る() {
     assert_eq!(e.point(1), NAV.find("helper(2)").unwrap());
     keys(&mut e, "M-,");
     assert_eq!(e.point(1), from);
+}
+
+#[test]
+fn 型の定義と実装へ移る() {
+    let t = Tmp::new("xref-type");
+    let src = "struct Foo;\nimpl Foo {}\nimpl Foo {}\nfn main() { let x: Foo; }\n";
+    let (mut e, _sh) = lsp_opened(&t, src, true);
+    e.set_point(1, src.find(": Foo").unwrap() + 3);
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "lsp-find-type-definition\n");
+    assert!(lsp_wait(&mut e, |e| e.point(1) == 7), "{}", e.point(1));
+    keys(&mut e, "M-,");
+    // 実装は 2 つあるので選ぶ
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "lsp-find-implementation\n");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].mini.is_some()));
+    assert!(echo_line(&mut e).contains("実装（2 件）"), "{}", echo_line(&mut e));
+    keys(&mut e, "C-n RET");
+    assert_eq!(e.point(1), src.find("impl Foo {}\nfn").unwrap() + 5);
+}
+
+#[test]
+fn 参照を_xref_バッファに出し_n_と_p_で見て_ret_で移る() {
+    let t = Tmp::new("xref-buffer");
+    let (mut e, _sh) = lsp_opened(&t, NAV, true);
+    e.resize(1, 80, 20);
+    keys(&mut e, "C-n C-a M-f M-b");
+    keys(&mut e, "C-u M-?");
+    assert!(lsp_wait(&mut e, |e| e.cur(1).name == "*xref*"), "{}", e.cur(1).name);
+    assert_eq!(text(&e), "参照（3 件）\na.rs\n  2:5: helper(1);\n  3:5: helper(2);\n  6:4: fn helper(x: i32) {}\n");
+    assert_eq!(lc(&e), (2, 0), "最初の項目の行");
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 2, "ほかのウィンドウに出す");
+    // n で次の項目へ移り、ほかのウィンドウに見せる（選ぶのは一覧のまま）
+    keys(&mut e, "n");
+    assert_eq!(lc(&e), (3, 0));
+    let other = e.views[&1].wins.others.values().next().unwrap();
+    assert_eq!(e.bufs[&other.buf_id()].name, "a.rs");
+    // RET で移る（ほかのウィンドウを選ぶ）
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "a.rs");
+    assert_eq!(e.point(1), NAV.find("helper(2)").unwrap());
+    // ミニバッファで選んでいる途中の C-c C-o でも出す
+    keys(&mut e, "C-x 1 M-?");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].mini.is_some()));
+    keys(&mut e, "C-c C-o");
+    assert!(e.views[&1].mini.is_none());
+    assert_eq!(e.cur(1).name, "*xref*");
+    // g は作り直せない、q で閉じる
+    keys(&mut e, "g");
+    assert!(echo(&e).contains("作り直せない"), "{}", echo(&e));
+    keys(&mut e, "q");
+    assert_ne!(e.cur(1).name, "*xref*");
+}
+
+#[test]
+fn 診断の一覧を出し_g_で作り直す() {
+    let t = Tmp::new("diag-list");
+    let (mut e, _sh) = lsp_opened(&t, "fn main() {\n    ERR;\n    WARN;\n}\n", true);
+    e.resize(1, 80, 20);
+    assert!(lsp_wait(&mut e, |e| diag_lines(e).len() == 2));
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "flymake-show-buffer-diagnostics\n");
+    assert_eq!(e.cur(1).name, "*Flymake diagnostics for `a.rs`*");
+    let t1 = text(&e);
+    assert_eq!(
+        t1,
+        "a.rs の診断（2 件）\na.rs\n  2:5: E ERR があった（2 行目）（fake）\n  3:5: W WARN があった（3 行目）（fake）\n"
+    );
+    // 診断が変わったら g で作り直す
+    keys(&mut e, "C-x o M-< C-n C-e");
+    typing(&mut e, 1, " ERR;");
+    assert!(lsp_wait(&mut e, |e| diag_lines(e).len() == 3));
+    keys(&mut e, "C-x o g");
+    assert!(text(&e).starts_with("a.rs の診断（3 件）"), "{}", text(&e));
+    // RET で移る
+    keys(&mut e, "M-< n RET");
+    assert_eq!(e.cur(1).name, "a.rs");
+    assert_eq!(lc(&e), (1, 4));
+    // プロジェクトの診断
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "flymake-show-project-diagnostics\n");
+    assert!(text(&e).starts_with("プロジェクトの診断（3 件）"), "{}", text(&e));
+    // q で、一覧のために分けたウィンドウを消す（emacs の quit-restore）
+    keys(&mut e, "q");
+    assert!(e.views[&1].wins.others.is_empty());
+    assert_eq!(e.cur(1).name, "a.rs");
+    // もとから分けてあったウィンドウに出したときは、消さずに前のバッファに戻す
+    keys(&mut e, "C-x 2 M-x");
+    typing(&mut e, 1, "flymake-show-buffer-diagnostics\n");
+    keys(&mut e, "q");
+    assert_eq!(e.views[&1].wins.others.len(), 1);
+    assert_eq!(e.cur(1).name, "a.rs");
+}
+
+#[test]
+fn 名前を変える() {
+    let t = Tmp::new("rename");
+    let (mut e, sh) = lsp_opened(&t, NAV, true);
+    keys(&mut e, "C-n C-a M-f M-b M-x");
+    typing(&mut e, 1, "lsp-rename\n");
+    assert!(echo_line(&mut e).contains("helper の新しい名前: helper"), "{}", echo_line(&mut e));
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, "assist\n");
+    assert!(lsp_wait(&mut e, |e| text(e).contains("assist(1)")), "{}", text(&e));
+    assert_eq!(text(&e), NAV.replace("helper", "assist"));
+    assert!(echo(&e).contains("helper を assist に変えた（1 ファイル、3 か所。保存していない）"), "{}", echo(&e));
+    assert!(e.cur(1).buf.is_modified());
+    assert!(lsp_synced(&mut e, &sh));
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), NAV, "1 回の undo で戻る");
+    // 同じ名前なら頼まない
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "lsp-rename\n\n");
+    assert_eq!(echo(&e), "名前を変えなかった");
+}
+
+#[test]
+fn 引数のヒントを出し_引数の位置を追う() {
+    let t = Tmp::new("signature");
+    let (mut e, sh) = lsp_opened(&t, "fn main() {\n    \n}\n", true);
+    e.resize(1, 60, 12);
+    keys(&mut e, "C-n C-e");
+    typing(&mut e, 1, "helper(");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].sig.is_some()));
+    assert_eq!(echo_line(&mut e).trim_end(), "fn helper(a: i32, b: &str)");
+    let (rows, _) = e.render(1).unwrap();
+    let echo_row = &rows[rows.len() - 1];
+    assert!(echo_row.iter().any(|s| s.text == "a: i32" && s.style == style::CAND_MATCH), "{echo_row:?}");
+    // , を打つと次の引数
+    typing(&mut e, 1, "1, ");
+    assert!(lsp_wait(&mut e, |e| {
+        let (rows, _) = e.render(1).unwrap();
+        rows[rows.len() - 1].iter().any(|s| s.text == "b: &str" && s.style == style::CAND_MATCH)
+    }));
+    // 括弧を閉じて外に出たら消える
+    typing(&mut e, 1, "x)");
+    keys(&mut e, "C-e");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].sig.is_none() && e.views[&1].sig_req.is_none()));
+    assert!(lsp_synced(&mut e, &sh));
+    // C-g でも消える
+    typing(&mut e, 1, ";\nhelper(");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].sig.is_some()));
+    keys(&mut e, "C-g");
+    assert!(e.views[&1].sig.is_none());
+    // 設定で切れる
+    e.global.signature_auto = false;
+    typing(&mut e, 1, "1,");
+    lsp_settle(&mut e);
+    assert!(e.views[&1].sig.is_none());
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "lsp-signature-activate\n");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].sig.is_some()));
 }
 
 #[test]

@@ -527,6 +527,10 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         send_frames(&mut ed, &txs);
         // 変わったバッファを LSP のサーバーに送る（描画を送ってから。キー入力から描画までを短くするため）
         ed.lsp_tick();
+        // 設定の言語のサーバーを先に起動しておく（最初の描画を送った後に 1 度だけ）
+        if shared.user_dirs {
+            ed.lsp_prestart();
+        }
         // 描画を送ってから差分の再解析をし、色が変われば描き直す（キー入力から描画までを短くするため。§7-1）
         if ed.reparse_syntax() {
             send_frames(&mut ed, &txs);

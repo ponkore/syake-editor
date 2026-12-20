@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use syake_buffer::Buffer;
 
-use super::minibuf::YesNo;
+use super::complete::Cand;
+use super::diff::DiffKind;
+use super::minibuf::{Read, YesNo};
 use super::{BufEntry, Editor};
 use crate::file::{self, EditorConfig, Format};
 use crate::merge;
@@ -527,8 +529,12 @@ impl Editor {
                 Err(c) => {
                     f.conflict = Some(h);
                     log!("{path} の外部の変更が、未保存の変更と衝突した（{} か所）", c.count);
+                    let how = match self.keymap.keys_for(super::keymap::Cmd::ResolveExternalConflict) {
+                        Some(k) => format!("{k} で"),
+                        None => "M-x resolve-external-conflict で".into(),
+                    };
                     self.echo_all(format!(
-                        "{name} の外部の変更が、未保存の変更と衝突している（{} か所、{} 行目から）。マージしなかった",
+                        "{name} の外部の変更が、未保存の変更と衝突している（{} か所、{} 行目から）。マージしなかった（{how}どうするかを選ぶ）",
                         c.count, c.first_line
                     ));
                     return;
@@ -556,6 +562,105 @@ impl Editor {
         };
         log!("{path}: {msg}");
         self.echo_all(msg);
+    }
+}
+
+/// 衝突をどうするかの候補（M-x resolve-external-conflict）
+pub(super) fn conflict_cands() -> Vec<Cand> {
+    [
+        ("merge", "衝突した所に印（<<<<<<< バッファ、=======、>>>>>>> ディスク）を入れてマージし、バッファの中で直す"),
+        ("keep", "バッファのままにする（ディスクの変更は取り込まない。保存すれば上書きする）"),
+        ("disk", "ディスクの内容にする（未保存の変更を捨てる。C-/ で戻せる）"),
+        ("diff", "バッファとディスクの差分を見る（diff-buffer-with-file）"),
+    ]
+    .into_iter()
+    .map(|(n, d)| Cand::new(n, d))
+    .collect()
+}
+
+impl Editor {
+    /// 外部の変更との衝突をどうするかを尋ねる（M-x resolve-external-conflict。§8 の B3）
+    pub(super) fn resolve_conflict_start(&mut self, id: u32) -> Result<(), String> {
+        let b = self.views[&id].buf;
+        let e = &self.bufs[&b];
+        if !e.file.as_ref().is_some_and(|f| f.conflict.is_some()) {
+            return Err(format!("{} は外部の変更と衝突していない", e.name));
+        }
+        let prompt = format!("{} の外部の変更との衝突をどうする？: ", e.name);
+        self.read(id, prompt, "", None, Read::Conflict(b));
+        Ok(())
+    }
+
+    /// 選んだとおりに衝突を片付ける。ディスクはもう一度読む（尋ねている間に変わったかもしれないので）
+    pub(super) fn resolve_conflict(&mut self, id: u32, b: u32, choice: &str) {
+        let Some(e) = self.bufs.get(&b) else { return };
+        let name = e.name.clone();
+        let Some(f) = e.file.as_ref().filter(|f| f.conflict.is_some()) else {
+            self.echo(id, format!("{name} は外部の変更と衝突していない"));
+            return;
+        };
+        let path = f.path.clone();
+        if choice == "diff" {
+            if self.views[&id].buf != b {
+                self.switch_to(id, b);
+            }
+            if let Err(err) = self.show_diff(id, DiffKind::File) {
+                self.echo(id, err);
+            }
+            return;
+        }
+        if choice == "disk" {
+            self.revert(id, b, None, true);
+            return;
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.echo(id, format!("{} を読めない: {err}", self.show_path(&path)));
+                return;
+            }
+        };
+        let h = file::hash(&bytes);
+        let decoded = file::decode(&bytes, &self.editorconfig(&path));
+        if decoded.lossy {
+            self.echo(
+                id,
+                format!("{name} のディスクの内容に読めないバイトがある（C-x RET r で文字コードを決めて読み直す）"),
+            );
+            return;
+        }
+        let e = self.bufs.get_mut(&b).expect("上で確かめた");
+        let ours = e.buf.text();
+        let marked = match choice {
+            "keep" => None,
+            "merge" => Some(merge::merge3_marked(&e.buf.base_text(), &ours, &decoded.text, ("バッファ", "ディスク"))),
+            _ => {
+                self.echo(id, format!("{choice} という選び方は無い"));
+                return;
+            }
+        };
+        if let Some((m, _)) = &marked {
+            apply_diff(e, &ours, m);
+        }
+        // ディスクの内容を基準にする（次の外部の変更は、これを祖先にしてマージする）。未保存の変更は残る
+        e.buf.set_base_text(&decoded.text);
+        let f = e.file.as_mut().expect("上で確かめた");
+        (f.disk_hash, f.conflict, f.missing) = (Some(h), None, false);
+        self.typing = None;
+        let msg = match marked {
+            None => format!("{name} はバッファのままにした（ディスクの変更は取り込んでいない。保存すれば上書きする）"),
+            Some((_, 0)) => format!("{name} の外部の変更をマージした（ディスクがまた変わって、衝突しなくなった）"),
+            Some((m, n)) => {
+                // ポイントを最初の印へ
+                let first = if m.starts_with("<<<<<<< ") { Some(0) } else { m.find("\n<<<<<<< ").map(|i| i + 1) };
+                if let Some(off) = first.filter(|_| self.views[&id].buf == b) {
+                    self.set_point(id, off);
+                }
+                format!("{name} の {n} か所の衝突に印を入れた（<<<<<<< から >>>>>>> までを直して保存する）")
+            }
+        };
+        log!("{}: {msg}", path.display());
+        self.echo(id, msg);
     }
 }
 

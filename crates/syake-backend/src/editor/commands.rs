@@ -10,6 +10,7 @@ use syake_buffer::Buffer;
 use super::diff::DiffKind;
 use super::keymap::Cmd;
 use super::minibuf::Read;
+use super::minibuf::Switch;
 use super::render::{byte_at_col, display_col};
 use super::shell::ShellKind;
 use super::{Arg, Editor};
@@ -58,6 +59,8 @@ fn modifies(c: Cmd) -> bool {
             | UndoRedo
             | CompletionAccept
             | QueryReplace
+            | QueryReplaceRegexp
+            | FillParagraph
     )
 }
 
@@ -358,6 +361,22 @@ impl Editor {
             OtherWindow => self.other_window(id, n)?,
             DeleteWindow => self.delete_window(id)?,
             DeleteOtherWindows => self.delete_other_windows(id)?,
+            EnlargeWindow | ShrinkWindow => {
+                self.enlarge_window(id, if cmd == EnlargeWindow { n } else { -n }, false)?
+            }
+            EnlargeWindowHorizontally | ShrinkWindowHorizontally => {
+                self.enlarge_window(id, if cmd == EnlargeWindowHorizontally { n } else { -n }, true)?;
+            }
+            BalanceWindows => self.balance_windows(id),
+            KillBufferAndWindow => {
+                let b = self.views[&id].buf;
+                let alone = self.views[&id].wins.others.is_empty();
+                self.kill_buffer(id, b);
+                // 閉じたら（尋ねていなければ）、ウィンドウも消す
+                if !alone && !self.bufs.contains_key(&b) {
+                    self.delete_window(id)?;
+                }
+            }
             GotoLine => match arg.and_then(|a| a.value) {
                 Some(k) => self.goto_line(id, k.max(1) as usize),
                 None => {
@@ -551,9 +570,11 @@ impl Editor {
             }
 
             // --- ファイルとバッファ ---
-            FindFile => {
+            FindFile | FindFileOtherWindow => {
                 let initial = self.dir_input(&self.default_directory(id));
-                self.read(id, "Find file: ", &initial, None, Read::FindFile);
+                let other = cmd == FindFileOtherWindow;
+                let prompt = if other { "Find file in other window: " } else { "Find file: " };
+                self.read(id, prompt, &initial, None, Read::FindFile(other));
             }
             SaveBuffer => {
                 let b = self.views[&id].buf;
@@ -561,14 +582,19 @@ impl Editor {
             }
             WriteFile => self.start_write_file(id),
             SaveSomeBuffers => self.save_some_buffers(id),
-            SwitchToBuffer => {
+            SwitchToBuffer | SwitchToBufferOtherWindow | DisplayBuffer => {
                 let cur = self.views[&id].buf;
                 let def = self.other_buffer(id, cur).map(|b| self.bufs[&b].name.clone());
-                let prompt = match &def {
-                    Some(d) => format!("Switch to buffer（{d}）: "),
-                    None => "Switch to buffer: ".into(),
+                let (what, how) = match cmd {
+                    SwitchToBuffer => ("Switch to buffer", Switch::Here),
+                    SwitchToBufferOtherWindow => ("Switch to buffer in other window", Switch::OtherWindow),
+                    _ => ("Display buffer", Switch::Display),
                 };
-                self.read(id, prompt, "", def, Read::SwitchBuffer);
+                let prompt = match &def {
+                    Some(d) => format!("{what}（{d}）: "),
+                    None => format!("{what}: "),
+                };
+                self.read(id, prompt, "", def, Read::SwitchBuffer(how));
             }
             KillBuffer => {
                 let name = self.cur(id).name.clone();
@@ -577,6 +603,7 @@ impl Editor {
             ListBuffers => self.list_buffers(id),
             // 差分のバッファでは、差分を作り直す（diff-mode の g と同じ）
             RevertBuffer if self.cur(id).diff.is_some() => self.refresh_diff(id)?,
+            RevertBuffer if self.cur(id).locs.is_some() => self.loc_refresh(id)?,
             RevertBuffer if self.cur(id).log.is_some() => self.vc_log_refresh(id)?,
             RevertBuffer => {
                 let b = self.views[&id].buf;
@@ -598,6 +625,7 @@ impl Editor {
             // --- 差分 ---
             DiffSinceReviewed => self.show_diff(id, DiffKind::Reviewed)?,
             DiffBufferWithFile => self.show_diff(id, DiffKind::File)?,
+            ResolveExternalConflict => self.resolve_conflict_start(id)?,
             MarkReviewed => self.mark_reviewed(id),
             DiffHunkNext => self.diff_hunk_move(id, n)?,
             DiffHunkPrev => self.diff_hunk_move(id, -n)?,
@@ -618,8 +646,22 @@ impl Editor {
             TrustProject => self.trust_project(id)?,
             UntrustProject => self.untrust_project(id)?,
             CompletionAtPoint => self.completion_at_point(id)?,
-            XrefFindDefinitions => self.xref_find(id, super::xref::XrefKind::Definition)?,
-            XrefFindReferences => self.xref_find(id, super::xref::XrefKind::References)?,
+            XrefFindDefinitions => self.xref_find(id, super::xref::XrefKind::Definition, false)?,
+            // C-u M-? は *xref* バッファに出す
+            XrefFindReferences => self.xref_find(id, super::xref::XrefKind::References, raw)?,
+            LspFindTypeDefinition => self.xref_find(id, super::xref::XrefKind::TypeDefinition, false)?,
+            LspFindImplementation => self.xref_find(id, super::xref::XrefKind::Implementation, false)?,
+            LspRename => self.lsp_rename(id)?,
+            LspSignatureActivate => self.signature_activate(id)?,
+            FlymakeShowBufferDiagnostics => {
+                let b = self.views[&id].buf;
+                self.diagnostics_list(id, Some(b))?;
+            }
+            FlymakeShowProjectDiagnostics => self.diagnostics_list(id, None)?,
+            XrefGotoXref => self.loc_goto(id, true)?,
+            XrefShowLocation => self.loc_goto(id, false)?,
+            XrefNextLine => self.loc_next(id, n)?,
+            XrefPrevLine => self.loc_next(id, -n)?,
             XrefGoBack => self.xref_go_back(id)?,
             DisplayLocalHelp => self.display_local_help(id)?,
             CompletionAccept => self.capf_accept(id)?,
@@ -669,8 +711,13 @@ impl Editor {
             ExtCommand => self.ext_command(id, arg)?,
 
             // --- 検索 ---
-            IsearchForward | IsearchBackward => self.isearch_start(id, cmd == IsearchForward),
-            QueryReplace => self.query_replace(id),
+            IsearchForward | IsearchBackward => self.isearch_start(id, cmd == IsearchForward, false),
+            IsearchForwardRegexp | IsearchBackwardRegexp => {
+                self.isearch_start(id, cmd == IsearchForwardRegexp, true);
+            }
+            QueryReplace => self.query_replace(id, false),
+            QueryReplaceRegexp => self.query_replace(id, true),
+            FillParagraph => self.fill_paragraph(id)?,
 
             // --- その他 ---
             ExecuteExtendedCommand => self.read(id, "M-x ", "", None, Read::Command),

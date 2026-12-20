@@ -403,6 +403,10 @@ impl Editor {
     /// 前のバッファに戻る（q）。履歴のバッファからは、元のバッファへ戻る
     /// （履歴 → コミットの差分 → q → 履歴 → q で、差分に戻らないように）
     pub(super) fn quit_window(&mut self, id: u32) {
+        // ほかのウィンドウに出すために分けたウィンドウなら、ウィンドウごと消す（emacs の quit-restore）
+        if self.quit_popped_window(id) {
+            return;
+        }
         let cur = self.views[&id].buf;
         let source = self.bufs[&cur].log.as_ref().map(|l| l.source).filter(|s| self.bufs.contains_key(s));
         if let Some(b) = source.or_else(|| self.other_buffer(id, cur)) {

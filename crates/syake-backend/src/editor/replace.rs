@@ -10,6 +10,9 @@
 //!   先頭が大文字なら先頭を大文字に。emacs の case-replace と同じ）
 //! - 置き換えた全体を、1 回の undo で戻せる（emacs は 1 つずつ戻す）
 //! - 終えたら、始めた位置にマークを置き、置き換えた数を知らせる
+//! - C-M-%: 正規表現で置き換える（emacs の query-replace-regexp）。置き換えた後の文字列では、`\&` が一致全体、
+//!   `\1`〜`\9` がその番号の括弧、`\\` が `\` になる。長さ 0 の一致（`^` など）も置き換え、その後は 1 文字進めて探す。
+//!   前回の組と履歴は、文字列と正規表現で分ける
 
 use std::ops::Range;
 
@@ -18,7 +21,7 @@ use syake_protocol::msg::{Key, KeyEv};
 
 use super::Editor;
 use super::minibuf::Read;
-use super::search::{Pattern, smart_fold};
+use super::search::{Pattern, smart_fold, smart_fold_regex};
 
 /// 置き換えの途中の状態
 pub struct Replace {
@@ -27,6 +30,8 @@ pub struct Replace {
     from: String,
     to: String,
     fold: bool,
+    /// 正規表現で置き換える（C-M-%）
+    regex: bool,
     /// いま尋ねている一致
     cur: Range<usize>,
     /// ここまで（リージョンの終わり。無ければバッファの末尾まで）
@@ -39,12 +44,22 @@ pub struct Replace {
 impl Replace {
     /// エコー領域に出す問い
     pub fn prompt(&self) -> String {
-        format!("{} を {} に置き換える？ (y / n / ! / . / q / ?)", self.from, self.to)
+        let what = if self.regex { "正規表現 " } else { "" };
+        format!("{what}{} を {} に置き換える？ (y / n / ! / . / q / ?)", self.from, self.to)
+    }
+
+    /// 探すもの（正規表現は、始めるときに確かめてある）
+    fn pattern(&self) -> Pattern {
+        if self.regex {
+            Pattern::regex(&self.from, self.fold).unwrap_or_else(|_| Pattern::new(&self.from, self.fold))
+        } else {
+            Pattern::new(&self.from, self.fold)
+        }
     }
 
     /// 描画に使う: いまの一致と、見えている範囲の一致を探すための文字列
     pub fn highlight(&self) -> (Option<Range<usize>>, Option<Pattern>) {
-        let lazy = (!self.from.contains('\n')).then(|| Pattern::new(&self.from, self.fold));
+        let lazy = (self.regex || !self.from.contains('\n')).then(|| self.pattern());
         (Some(self.cur.clone()), lazy)
     }
 }
@@ -68,36 +83,42 @@ fn match_case(matched: &str, to: &str, fold: bool) -> String {
 }
 
 impl Editor {
-    /// M-%: 置き換える文字列を読む
-    pub(super) fn query_replace(&mut self, id: u32) {
-        let prompt = match &self.replace_last {
-            Some((f, t)) => format!("置き換える文字列（既定は {f} → {t}）: "),
-            None => "置き換える文字列: ".to_string(),
+    /// M-%（`regex` なら C-M-%）: 置き換える文字列を読む
+    pub(super) fn query_replace(&mut self, id: u32, regex: bool) {
+        let what = if regex { "置き換える正規表現" } else { "置き換える文字列" };
+        let prompt = match &self.replace_last[regex as usize] {
+            Some((f, t)) => format!("{what}（既定は {f} → {t}）: "),
+            None => format!("{what}: "),
         };
-        self.read(id, prompt, "", None, Read::ReplaceFrom);
+        self.read(id, prompt, "", None, Read::ReplaceFrom(regex));
     }
 
     /// 置き換える文字列を読んだ。置き換えた後の文字列を読む（空なら、前回の組ですぐに始める）
-    pub(super) fn replace_from_read(&mut self, id: u32, from: String) {
+    pub(super) fn replace_from_read(&mut self, id: u32, from: String, regex: bool) {
         if from.is_empty() {
-            match self.replace_last.clone() {
-                Some((f, t)) => self.replace_start(id, f, t),
+            match self.replace_last[regex as usize].clone() {
+                Some((f, t)) => self.replace_start(id, f, t, regex),
                 None => self.echo(id, "置き換える文字列が無い"),
             }
             return;
         }
-        let prompt = format!("{from} を置き換える文字列: ");
-        self.read(id, prompt, "", None, Read::ReplaceTo(from));
+        if regex && let Err(e) = Pattern::regex(&from, true) {
+            self.echo(id, format!("正規表現の誤り: {e}"));
+            return;
+        }
+        let what = if regex { "正規表現 " } else { "" };
+        let prompt = format!("{what}{from} を置き換える文字列: ");
+        self.read(id, prompt, "", None, Read::ReplaceTo(from, regex));
     }
 
     /// 置き換えを始める（リージョンがあればその中、無ければポイントから末尾まで）
-    pub(super) fn replace_start(&mut self, id: u32, from: String, to: String) {
+    pub(super) fn replace_start(&mut self, id: u32, from: String, to: String, regex: bool) {
         if self.cur(id).read_only {
             let name = self.cur(id).name.clone();
             self.echo(id, format!("{name} は読み取り専用"));
             return;
         }
-        self.replace_last = Some((from.clone(), to.clone()));
+        self.replace_last[regex as usize] = Some((from.clone(), to.clone()));
         let p = self.point(id);
         let region = (self.cur(id).mark_active && self.cur(id).mark_set).then(|| {
             let m = self.mark(id).expect("上で確かめた");
@@ -110,8 +131,13 @@ impl Editor {
         let fold = match self.global.case_fold.as_str() {
             "ignore" => true,
             "respect" => false,
+            _ if regex => smart_fold_regex(&from),
             _ => smart_fold(&from),
         };
+        if regex && let Err(e) = Pattern::regex(&from, fold) {
+            self.echo(id, format!("正規表現の誤り: {e}"));
+            return;
+        }
         // 置き換え全体を 1 つの undo にする
         let b = self.views[&id].buf;
         self.typing = None;
@@ -120,7 +146,7 @@ impl Editor {
         e.buf.undo_boundary();
         e.buf.set_undo_point(p);
         let version = e.buf.version();
-        let st = Replace { buf: b, version, from, to, fold, cur: from_pos..from_pos, end, start: p, count: 0 };
+        let st = Replace { buf: b, version, from, to, fold, regex, cur: from_pos..from_pos, end, start: p, count: 0 };
         self.views.get_mut(&id).expect("ある").replace = Some(st);
         self.replace_next(id, from_pos);
     }
@@ -157,7 +183,7 @@ impl Editor {
     fn replace_next(&mut self, id: u32, from: usize) {
         let r = self.views[&id].replace.as_ref().expect("ある");
         let b = &self.cur(id).buf;
-        let found = Pattern::new(&r.from, r.fold).search_forward(b, from).filter(|m| r.end.is_none_or(|e| m.end <= e));
+        let found = r.pattern().search_forward(b, from).filter(|m| r.end.is_none_or(|e| m.end <= e));
         match found {
             Some(m) => {
                 let end = m.end;
@@ -172,8 +198,10 @@ impl Editor {
     fn replace_current(&mut self, id: u32) -> usize {
         let r = self.views[&id].replace.as_ref().expect("ある");
         let cur = r.cur.clone();
-        let matched = self.cur(id).buf.slice(cur.clone());
-        let text = match_case(&matched, &r.to, r.fold);
+        let b = &self.cur(id).buf;
+        let matched = b.slice(cur.clone());
+        let to = r.pattern().expand(b, &cur, &r.to);
+        let text = match_case(&matched, &to, r.fold);
         self.edit(id, cur.clone(), &text);
         // 自分の編集の分だけ、覚えている位置を動かす（いまの一致は置き換えたので、編集ログでは動かせない）
         let v = self.views.get_mut(&id).expect("ある");
@@ -187,6 +215,28 @@ impl Editor {
         r.version = e.buf.version();
         r.count += 1;
         cur.start + text.len()
+    }
+
+    /// 次を探す位置（長さ 0 の一致の後ろは、1 文字進める。末尾なら None）
+    fn replace_after(&self, id: u32, end: usize, empty: bool) -> Option<usize> {
+        if !empty {
+            return Some(end);
+        }
+        let b = &self.cur(id).buf;
+        (end < b.len_bytes()).then(|| b.next_char(end))
+    }
+
+    /// いまの一致を置き換えて、次を尋ねる
+    fn replace_and_next(&mut self, id: u32) {
+        let empty = self.views[&id].replace.as_ref().expect("ある").cur.is_empty();
+        let end = self.replace_current(id);
+        match self.replace_after(id, end, empty) {
+            Some(next) => self.replace_next(id, next),
+            None => {
+                self.set_point(id, end);
+                self.replace_finish(id);
+            }
+        }
     }
 
     /// 終える: 始めた位置にマークを置き、置き換えた数を知らせる
@@ -207,22 +257,18 @@ impl Editor {
         self.views.get_mut(&id).expect("ある").echo.clear();
         let plain = !ev.ctrl && !ev.alt;
         match ev.key {
-            Key::Char('y' | ' ') if plain => {
-                let next = self.replace_current(id);
-                self.replace_next(id, next);
-            }
+            Key::Char('y' | ' ') if plain => self.replace_and_next(id),
             Key::Char('n') | Key::Backspace if plain => {
-                let next = self.views[&id].replace.as_ref().expect("ある").cur.end;
-                self.replace_next(id, next);
+                let cur = self.views[&id].replace.as_ref().expect("ある").cur.clone();
+                match self.replace_after(id, cur.end, cur.is_empty()) {
+                    Some(next) => self.replace_next(id, next),
+                    None => self.replace_finish(id),
+                }
             }
             Key::Char('!') if plain => {
                 // 残りをすべて置き換える
-                loop {
-                    let next = self.replace_current(id);
-                    self.replace_next(id, next);
-                    if self.views[&id].replace.is_none() {
-                        break;
-                    }
+                while self.views[&id].replace.is_some() {
+                    self.replace_and_next(id);
                 }
             }
             Key::Char('.') if plain => {

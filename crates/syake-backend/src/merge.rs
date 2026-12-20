@@ -6,6 +6,8 @@
 //!   バッファに「編集」として適用する（変わっていない部分の Anchor をそのまま残すため）
 //! - [`merge3`] … 共通の祖先（基準の内容）、自分（バッファ）、相手（ディスク）の 3-way マージ。
 //!   両方が同じ場所（隣り合う場所を含む）を違うように変えていれば衝突にする
+//! - [`merge3_marked`] … 衝突した所に、git と同じ印（`<<<<<<<`、`=======`、`>>>>>>>`）を入れてマージする
+//!   （外部変更の衝突を、バッファの中で直すため。§8 の B3）
 
 use std::ops::Range;
 
@@ -53,11 +55,26 @@ pub struct Conflict {
 
 /// 3-way マージ。衝突が無ければ、マージしたテキストを返す
 pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<String, Conflict> {
+    match merge(base, ours, theirs, None) {
+        (m, None) => Ok(m),
+        (_, Some(c)) => Err(c),
+    }
+}
+
+/// 衝突した所に印を入れる 3-way マージ。マージしたテキストと、衝突の数を返す。
+/// 印は git と同じ形（`<<<<<<< 自分の名前`、自分の行、`=======`、相手の行、`>>>>>>> 相手の名前`）
+pub fn merge3_marked(base: &str, ours: &str, theirs: &str, names: (&str, &str)) -> (String, usize) {
+    let (m, c) = merge(base, ours, theirs, Some(names));
+    (m, c.map_or(0, |c| c.count))
+}
+
+/// 3-way マージ。`names` が無ければ、衝突したときはテキストを作り終えない（返すテキストは使わない）
+fn merge(base: &str, ours: &str, theirs: &str, names: Option<(&str, &str)>) -> (String, Option<Conflict>) {
     if ours == theirs || theirs == base {
-        return Ok(ours.to_string());
+        return (ours.to_string(), None);
     }
     if ours == base {
-        return Ok(theirs.to_string());
+        return (theirs.to_string(), None);
     }
     let (bl, ol, tl) = (line_starts(base), line_starts(ours), line_starts(theirs));
     // (祖先の行の範囲, 変えた側の行の範囲, 0 = 自分 / 1 = 相手)
@@ -101,6 +118,10 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<String, Conflict> 
             [Some(o), Some(t)] if o != t => {
                 let c = conflict.get_or_insert(Conflict { count: 0, first_line: gs + 1 });
                 c.count += 1;
+                let Some((on, tn)) = names else { return (String::new(), conflict) };
+                // 末尾の改行の無い最後の行でも、印は行の頭に置く
+                let nl = |s: &str| if s.is_empty() || s.ends_with('\n') { "" } else { "\n" };
+                out.push_str(&format!("<<<<<<< {on}\n{o}{}=======\n{t}{}>>>>>>> {tn}\n", nl(o), nl(t)));
             }
             [Some(x), _] | [None, Some(x)] => out.push_str(x),
             [None, None] => unreachable!("まとまりには変更が 1 つ以上ある"),
@@ -108,13 +129,8 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<String, Conflict> 
         pos = ge;
         i = j;
     }
-    match conflict {
-        Some(c) => Err(c),
-        None => {
-            out.push_str(&base[bl[pos]..]);
-            Ok(out)
-        }
-    }
+    out.push_str(&base[bl[pos]..]);
+    (out, conflict)
 }
 
 #[cfg(test)]
@@ -167,6 +183,23 @@ mod tests {
         assert!(merge3(base, "1\nA\n3\n4\n5\n", "1\n2\nB\n4\n5\n").is_err());
         // 1 行あいていればマージする
         assert_eq!(merge3(base, "1\nA\n3\n4\n5\n", "1\n2\n3\nB\n5\n").unwrap(), "1\nA\n3\nB\n5\n");
+    }
+
+    #[test]
+    fn 衝突した所に印を入れる() {
+        let base = "1\n2\n3\n4\n5\n6\n";
+        let ours = "1\nA\n3\n4\n5\nX\n";
+        let theirs = "1\nB\nB2\n3\n4\n5\n6\n";
+        let (m, n) = merge3_marked(base, ours, theirs, ("バッファ", "ディスク"));
+        assert_eq!(n, 1);
+        assert_eq!(m, "1\n<<<<<<< バッファ\nA\n=======\nB\nB2\n>>>>>>> ディスク\n3\n4\n5\nX\n");
+        // 片方が消した所と、末尾の改行の無い行
+        let (m, n) = merge3_marked("a\nb", "a\n", "a\nc", ("o", "t"));
+        assert_eq!(n, 1);
+        assert_eq!(m, "a\n<<<<<<< o\n=======\nc\n>>>>>>> t\n");
+        // 衝突が無ければ merge3 と同じ
+        assert_eq!(merge3_marked(base, ours, base, ("o", "t")), (ours.to_string(), 0));
+        assert_eq!(merge3_marked(base, "1\nA\n3\n4\n5\n6\n", "1\n2\n3\n4\n5\nZ\n", ("o", "t")).0, "1\nA\n3\n4\n5\nZ\n");
     }
 
     #[test]

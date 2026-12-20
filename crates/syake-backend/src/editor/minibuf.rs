@@ -23,9 +23,10 @@ use crate::file::{self, Coding};
 /// 文字列を入力して何をするか
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Read {
-    FindFile,
+    /// ファイルを開く（true なら、ほかのウィンドウで）
+    FindFile(bool),
     WriteFile,
-    SwitchBuffer,
+    SwitchBuffer(Switch),
     KillBuffer,
     GotoLine,
     Command,
@@ -37,36 +38,54 @@ pub enum Read {
     SendPane(Box<super::send::PanePick>),
     /// 定義や参照の場所
     Xref(Box<super::xref::XrefPick>),
-    /// 置き換える文字列（M-%）
-    ReplaceFrom,
-    /// 置き換えた後の文字列（置き換える文字列）
-    ReplaceTo(String),
+    /// 置き換える文字列（M-%。正規表現なら C-M-%）
+    ReplaceFrom(bool),
+    /// 置き換えた後の文字列（置き換える文字列、正規表現か）
+    ReplaceTo(String, bool),
     /// シェルのコマンド（M-!、M-|、M-&）
     Shell(super::shell::ShellKind),
     /// Steel の式（M-:）
     Eval,
+    /// 記号の新しい名前（いまの名前。M-x lsp-rename）
+    Rename(String),
+    /// 外部の変更との衝突をどうするか（バッファ。M-x resolve-external-conflict）
+    Conflict(u32),
     /// 拡張の read-string（コールバックの番号）
     Ext(u64),
     /// 拡張の completing-read（コールバックの番号、候補）
     ExtChoice(u64, Vec<String>),
 }
 
+/// バッファを切り替える先
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// 選んでいるウィンドウ（C-x b）
+    Here,
+    /// ほかのウィンドウを選んで（C-x 4 b）
+    OtherWindow,
+    /// ほかのウィンドウに出すだけ（C-x 4 C-o）
+    Display,
+}
+
 impl Read {
     fn history_key(&self) -> &'static str {
         match self {
-            Read::FindFile | Read::WriteFile => "file",
-            Read::SwitchBuffer | Read::KillBuffer => "buffer",
+            Read::FindFile(_) | Read::WriteFile => "file",
+            Read::SwitchBuffer(_) | Read::KillBuffer => "buffer",
             Read::GotoLine => "line",
             Read::Command => "command",
             Read::Coding(_) => "coding",
             Read::SendTarget => "send-target",
             Read::SendPane(_) => "pane",
             Read::Xref(_) => "xref",
-            Read::ReplaceFrom => "replace-from",
-            Read::ReplaceTo(_) => "replace-to",
+            Read::ReplaceFrom(false) => "replace-from",
+            Read::ReplaceFrom(true) => "replace-regexp-from",
+            Read::ReplaceTo(..) => "replace-to",
             // 3 つのコマンドで履歴を分けない（emacs の shell-command-history と同じ）
             Read::Shell(_) => "shell",
             Read::Eval => "eval",
+            Read::Rename(_) => "rename",
+            Read::Conflict(_) => "conflict",
             Read::Ext(_) | Read::ExtChoice(..) => "ext",
         }
     }
@@ -119,6 +138,8 @@ pub struct Mini {
     hist: Option<usize>,
     /// completion（行番号と y / n では None）
     pub comp: Option<Comp>,
+    /// C-c を押した（場所を選んでいるときの C-c C-o）
+    cc: bool,
 }
 
 impl Mini {
@@ -149,6 +170,7 @@ impl Editor {
         let comp = self.completion_for(id, &kind);
         let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
         v.mini = Some(Mini {
+            cc: false,
             prompt: prompt.into(),
             text: initial.to_string(),
             cursor: initial.len(),
@@ -165,13 +187,13 @@ impl Editor {
     fn completion_for(&self, id: u32, kind: &Read) -> Option<Comp> {
         let hist = self.history.get(kind.history_key()).map(Vec::as_slice).unwrap_or(&[]);
         let comp = match kind {
-            Read::FindFile | Read::WriteFile => Comp::files(),
-            Read::SwitchBuffer | Read::KillBuffer => {
+            Read::FindFile(_) | Read::WriteFile => Comp::files(),
+            Read::SwitchBuffer(_) | Read::KillBuffer => {
                 let cur = self.views[&id].buf;
                 let mut ids: Vec<u32> = self.bufs.keys().copied().collect();
                 // 最近表示した順。切り替えでは既定（直前のバッファ）を先頭に、いまのバッファを最後にする
                 ids.sort_by_key(|b| std::cmp::Reverse(self.bufs[b].shown_at));
-                if *kind == Read::SwitchBuffer {
+                if matches!(kind, Read::SwitchBuffer(_)) {
                     ids.retain(|b| *b != cur);
                     if let Some(d) = self.other_buffer(id, cur) {
                         ids.retain(|b| *b != d);
@@ -220,7 +242,14 @@ impl Editor {
             // 場所は並べた順（いまのファイルが先）のまま見せる
             Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
             Read::ExtChoice(_, c) => Comp::new(Source::Choices, Self::ext_choices(c), true, hist),
-            Read::GotoLine | Read::ReplaceFrom | Read::ReplaceTo(_) | Read::Shell(_) | Read::Eval | Read::Ext(_) => {
+            Read::Conflict(_) => Comp::new(Source::Choices, super::files::conflict_cands(), true, &[]),
+            Read::GotoLine
+            | Read::ReplaceFrom(_)
+            | Read::ReplaceTo(..)
+            | Read::Shell(_)
+            | Read::Eval
+            | Read::Rename(_)
+            | Read::Ext(_) => {
                 return None;
             }
         };
@@ -245,6 +274,7 @@ impl Editor {
     pub(super) fn ask(&mut self, id: u32, prompt: impl Into<String>, what: YesNo) {
         let Some(v) = self.views.get_mut(&id) else { return };
         v.mini = Some(Mini {
+            cc: false,
             prompt: prompt.into(),
             text: String::new(),
             cursor: 0,
@@ -281,6 +311,22 @@ impl Editor {
             return;
         }
         v.echo.clear();
+        // 場所を選んでいるときの C-c C-o: `*xref*` バッファに出す
+        if matches!(m.kind, Kind::Read(Read::Xref(_))) {
+            if std::mem::take(&mut m.cc) {
+                if ev == KeyEv::ctrl('o') {
+                    let m = v.mini.take().expect("ある");
+                    if let Kind::Read(Read::Xref(pick)) = m.kind {
+                        self.xref_export(id, *pick);
+                    }
+                    return;
+                }
+            } else if ev == KeyEv::ctrl('c') {
+                m.cc = true;
+                v.echo = "C-c-".into();
+                return;
+            }
+        }
         let files = m.comp.as_ref().is_some_and(|c| c.source == Source::Files);
         // ファイル名では、C-l は DEL と同じ（区切りの直後なら 1 つ上へ）
         let ev = if files && ev == KeyEv::ctrl('l') { KeyEv::plain(Key::Backspace) } else { ev };
@@ -445,11 +491,14 @@ impl Editor {
             h.push(text.clone());
         }
         match r {
-            Read::FindFile => {
+            Read::FindFile(other) => {
                 if text.is_empty() {
                     return;
                 }
                 let p = self.expand_path(id, &text);
+                if other {
+                    self.pop_to_other_window(id);
+                }
                 self.find_file(id, &p, false);
             }
             Read::WriteFile => {
@@ -459,14 +508,21 @@ impl Editor {
                 let p = self.expand_path(id, &text);
                 self.write_file(id, p, false);
             }
-            Read::SwitchBuffer => {
+            Read::SwitchBuffer(how) => {
                 let b = match self.buffer_by_name(&text) {
                     Some(b) => b,
                     // emacs と同じく、無ければ作る
                     None if !text.is_empty() => self.create_buffer(&text, syake_buffer::Buffer::new()),
                     None => return,
                 };
-                self.switch_to(id, b);
+                match how {
+                    Switch::Here => self.switch_to(id, b),
+                    Switch::OtherWindow => {
+                        self.pop_to_other_window(id);
+                        self.switch_to(id, b);
+                    }
+                    Switch::Display => self.display_buffer(id, b),
+                }
             }
             Read::KillBuffer => match self.buffer_by_name(&text) {
                 Some(b) => self.kill_buffer(id, b),
@@ -501,10 +557,12 @@ impl Editor {
             Read::SendTarget => self.send_target_chosen(id, &text),
             Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
             Read::Xref(p) => self.xref_chosen(id, *p, &text),
-            Read::ReplaceFrom => self.replace_from_read(id, text),
+            Read::ReplaceFrom(regex) => self.replace_from_read(id, text, regex),
             Read::Eval => self.ext_eval(id, text),
+            Read::Rename(from) => self.lsp_rename_to(id, from, text),
+            Read::Conflict(b) => self.resolve_conflict(id, b, &text),
             Read::Ext(n) | Read::ExtChoice(n, _) => self.ext_answer(id, n, steel::SteelVal::StringV(text.into())),
-            Read::ReplaceTo(from) => self.replace_start(id, from, text),
+            Read::ReplaceTo(from, regex) => self.replace_start(id, from, text, regex),
             Read::Shell(k) => {
                 if let Err(e) = self.shell_command_start(id, k, text) {
                     self.echo(id, e);

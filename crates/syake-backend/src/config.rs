@@ -190,6 +190,8 @@ macro_rules! settings {
 settings! {
     tab_width: usize = 8, "editor.tab_width", View, Check::Range(1, 16),
         "タブの幅（桁）";
+    fill_column: usize = 70, "editor.fill_column", View, Check::Range(10, 1000),
+        "M-q で段落を詰め直すときの、行の幅（桁）";
     kill_ring_max: usize = crate::editor::KILL_RING_MAX, "editor.kill_ring_max", Global, Check::Range(1, 10_000),
         "kill ring に残す数";
     ambiguous_width: usize = 1, "display.ambiguous_width", View, Check::Range(1, 2),
@@ -224,6 +226,8 @@ settings! {
         "ポイントが記号の上で止まったら、型や関数の形（LSP の hover）をエコー領域に出す（emacs の eldoc）";
     hover_auto_delay_ms: u64 = 500, "hover.auto_delay_ms", Global, Check::Range(0, 10_000),
         "ポイントが止まってから、説明を自動で頼むまでのミリ秒";
+    signature_auto: bool = true, "signature.auto", Global, Check::Any,
+        "LSP の引数のヒントを自動で出す（サーバーが決めた文字、`(` や `,` を打ったとき）。false なら M-x lsp-signature-activate で出す";
     case_fold: String = "smart".into(), "search.case_fold", Global, Check::OneOf(&["smart", "ignore", "respect"]),
         "インクリメンタルサーチで大文字と小文字を区別するか。smart は、大文字を打ったときだけ区別する";
     charset: String = String::new(), "files.charset", Global, Check::Coding { allow_empty: true },
@@ -257,6 +261,8 @@ settings! {
         "MCP（syake mcp）でエージェントに見せないファイルのパターン（* は / をまたがず、** はまたぐ。/ を含まないパターンはファイルやフォルダの名前と比べる）";
     lsp_enabled: bool = true, "lsp.enabled", Global, Check::Any,
         "LSP を使う（言語ごとのサーバーのコマンドが PATH にあれば、その言語のファイルを開いたときに起動する）";
+    lsp_prestart: Vec<String> = vec!["rust".into()], "lsp.prestart", Global, Check::Any,
+        "バックエンドを起動したら、ファイルを開く前にサーバーを起動しておく言語（rust、typescript、python、php、csharp）。プロジェクトのルートにその言語の印（Cargo.toml、package.json、pyproject.toml、composer.json、*.sln か *.csproj）があるときだけ。rust-analyzer のように準備に時間のかかるサーバーを、先に動かしておく";
     lsp_rust: Vec<String> = vec!["rust-analyzer".into()], "lsp.rust.command", Global, Check::Program,
         "Rust の LSP サーバーのコマンドと引数。空の配列なら使わない";
     lsp_python: Vec<String> = vec!["ruff".into(), "server".into()], "lsp.python.command", Global, Check::Program,
@@ -268,6 +274,10 @@ settings! {
     lsp_typescript: Vec<String> = vec!["tsc".into(), "--lsp".into(), "--stdio".into()], "lsp.typescript.command",
         Global, Check::Program,
         "JavaScript と TypeScript（JSX、TSX も）の LSP サーバーのコマンドと引数。既定は TypeScript 7 の tsc。TypeScript 6 までなら [\"typescript-language-server\", \"--stdio\"]。同じルートなら 1 つのサーバーで扱う。空の配列なら使わない";
+    lsp_php: Vec<String> = vec!["intelephense".into(), "--stdio".into()], "lsp.php.command", Global, Check::Program,
+        "PHP の LSP サーバーのコマンドと引数。既定は intelephense（npm install -g intelephense）。phpactor なら [\"phpactor\", \"language-server\"]。空の配列なら使わない";
+    lsp_csharp: Vec<String> = vec!["csharp-ls".into()], "lsp.csharp.command", Global, Check::Program,
+        "C# の LSP サーバーのコマンドと引数。既定は csharp-ls（dotnet tool install --global csharp-ls）。OmniSharp なら [\"OmniSharp\", \"-lsp\"]。空の配列なら使わない";
 }
 
 pub fn spec(key: &str) -> Option<&'static Spec> {

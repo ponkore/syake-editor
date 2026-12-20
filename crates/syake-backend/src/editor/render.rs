@@ -609,9 +609,13 @@ impl Editor {
             }
         }
         let tcols = self.term_cols_full(id);
+        let sig = self.signature_spans(id);
         // エコー領域かミニバッファ
         let v = &self.views[&id];
-        let note = (!v.echo.is_empty()).then(|| format!("  [{}]", v.echo.lines().next().unwrap_or("")));
+        let note = match v.isearch.as_ref().and_then(|is| is.note()) {
+            Some(n) if v.echo.is_empty() => Some(format!("  [{n}]")),
+            _ => (!v.echo.is_empty()).then(|| format!("  [{}]", v.echo.lines().next().unwrap_or(""))),
+        };
         match &v.mini {
             Some(m) => {
                 // vertico と同じく、プロンプトの前に「選んでいる番号/候補の数」を出す
@@ -649,10 +653,17 @@ impl Editor {
                     }
                     out.push(fit_spans(&segs, tcols, mt).0);
                 }
-                None => {
-                    let first = v.echo.lines().next().unwrap_or("");
-                    out.push(vec![Span::new(fit(first, tcols, mt).0, style::ECHO)]);
-                }
+                None => match &sig {
+                    // 引数のヒント（エコー領域が空のとき）
+                    Some(segs) => {
+                        let segs: Vec<(&str, u8)> = segs.iter().map(|(t, st)| (t.as_str(), *st)).collect();
+                        out.push(fit_spans(&segs, tcols, mt).0);
+                    }
+                    None => {
+                        let first = v.echo.lines().next().unwrap_or("");
+                        out.push(vec![Span::new(fit(first, tcols, mt).0, style::ECHO)]);
+                    }
+                },
             },
         }
         out.truncate(v.term.rows as usize);

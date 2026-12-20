@@ -38,21 +38,25 @@ mod diff;
 pub mod ext;
 pub mod filer;
 mod files;
+mod fill;
 mod highlight;
 mod hover;
 mod isearch;
 pub mod keymap;
+mod loclist;
 mod lsp;
 mod marks;
 mod mcp;
 mod minibuf;
 mod overlay;
+mod rename;
 mod render;
 mod replace;
 mod search;
 mod send;
 mod server;
 mod shell;
+mod signature;
 mod snippet;
 #[cfg(test)]
 mod tests;
@@ -151,6 +155,8 @@ pub struct BufEntry {
     ext_mode: Option<String>,
     /// 拡張が付けた色（`put-face!`）
     ext_faces: Option<ext::Faces>,
+    /// 場所の一覧（`*xref*`、診断の一覧）なら、その項目
+    locs: Option<loclist::LocList>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -247,6 +253,12 @@ pub struct View {
     hover_at: Option<std::time::Instant>,
     /// 説明の小窓（C-h .）
     hover_popup: Option<hover::HoverPopup>,
+    /// 名前の変更の、返事を待っている頼み
+    rename_req: Option<rename::RenameReq>,
+    /// 引数のヒント: 返事を待っている頼み、出しているもの、頼んでいる間に変わったか
+    sig_req: Option<signature::SigReq>,
+    sig: Option<signature::Sig>,
+    sig_dirty: bool,
 }
 
 impl View {
@@ -273,6 +285,8 @@ pub struct Editor {
     log_keymap: Keymap,
     /// comint（M-x shell）のバッファの中だけで使うキー
     shell_keymap: Keymap,
+    /// 場所の一覧（`*xref*`、診断の一覧）のバッファの中だけで使うキー
+    locs_keymap: Keymap,
     /// 拡張（Steel。§4-5）
     pub ext: ext::Ext,
     /// comint: 出力が届いたら起こしてもらう口（lib.rs が設定する）
@@ -299,9 +313,11 @@ pub struct Editor {
     /// バッファを表示するたびに増やす（BufEntry::shown_at）
     tick: u64,
     /// インクリメンタルサーチの文字列の履歴（全体で 1 つ）
-    search_ring: Vec<String>,
+    /// 検索の文字列の履歴（0 は文字列、1 は正規表現）
+    search_ring: [Vec<String>; 2],
     /// 前回の置き換えの組（M-% で何も打たずに RET したときに使う）
-    replace_last: Option<(String, String)>,
+    /// 前回の置き換えの組（0 は文字列、1 は正規表現）
+    replace_last: [Option<(String, String)>; 2],
     /// 設定のファイル（ユーザー、プロジェクトの順。テストでは空）
     config_paths: Vec<PathBuf>,
     config: Config,
@@ -341,6 +357,8 @@ pub struct Editor {
     servers: HashMap<lsp::ServerKey, lsp::Server>,
     /// 見つからなかった LSP のサーバーのコマンド（*Messages* に 1 度だけ知らせる）
     lsp_missing: HashSet<String>,
+    /// サーバーを先に起動した（lsp.prestart。1 度だけ）
+    lsp_prestarted: bool,
     /// 定義へ移ってファイルを開いている間だけ: ルートの外のファイルをつなぐサーバー
     lsp_foreign: Option<lsp::ServerKey>,
     /// 信頼したプロジェクトの設定（テストでは書き出さない）
@@ -356,6 +374,7 @@ impl Editor {
             keymap: Keymap::default(),
             diff_keymap: Keymap::from_table(keymap::DIFF_KEYS),
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
+            locs_keymap: Keymap::from_table(keymap::LOCS_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
             ext: ext::Ext::default(),
             comint_wake: None,
@@ -370,8 +389,8 @@ impl Editor {
             history: HashMap::new(),
             autosave: None,
             tick: 0,
-            search_ring: Vec::new(),
-            replace_last: None,
+            search_ring: [Vec::new(), Vec::new()],
+            replace_last: [None, None],
             config_paths: Vec::new(),
             config: Config::default(),
             config_seen: Vec::new(),
@@ -393,6 +412,7 @@ impl Editor {
             lsp: Default::default(),
             servers: HashMap::new(),
             lsp_missing: HashSet::new(),
+            lsp_prestarted: false,
             lsp_foreign: None,
             trust: Default::default(),
         };
@@ -441,6 +461,7 @@ impl Editor {
             lsp_foreign: None,
             comint: None,
             ext_mode: None,
+            locs: None,
             ext_faces: None,
         };
         self.bufs.insert(id, e);
@@ -597,6 +618,10 @@ impl Editor {
             hover_req: None,
             hover_at: None,
             hover_popup: None,
+            rename_req: None,
+            sig_req: None,
+            sig: None,
+            sig_dirty: false,
         };
         self.tick += 1;
         self.bufs.get_mut(&b).expect("ある").shown_at = self.tick;
@@ -1090,6 +1115,8 @@ impl Editor {
             Some(&self.log_keymap)
         } else if e.comint.is_some() {
             Some(&self.shell_keymap)
+        } else if e.locs.is_some() {
+            Some(&self.locs_keymap)
         } else {
             // 拡張のモード（calendar-mode など）
             e.ext_mode.as_deref().and_then(|m| self.ext.mode_keymap(m))
@@ -1185,6 +1212,7 @@ impl Editor {
         let changed = self.bufs.get(&b).is_some_and(|e| e.buf.version() != version);
         self.snippet_after(id);
         self.capf_after_command(id, cmd, ch, changed);
+        self.signature_after_command(id, cmd, ch);
         self.hover_after_command(id, cmd);
         // ポイントの所に診断があれば、エコー領域に出す
         self.echo_diagnostic_at_point(id);

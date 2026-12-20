@@ -84,6 +84,8 @@ pub static LANGS: &[Lang] = &[
     lang("html", "HTML", "html", "html", &["html", "htm", "xhtml"], &[]),
     // HTML の `<style>` の中にも埋め込む
     lang("css", "CSS", "css", "css", &["css"], &[]),
+    // C#。LSP の languageId は csharp。文法のライブラリは c_sharp
+    lang("csharp", "C#", "c_sharp", "csharp", &["cs", "csx"], &[]),
 ];
 
 /// 埋め込む言語の名前（```rust の `rust`、問い合わせの `markdown_inline` など）から、文法の名前を決める。
@@ -879,6 +881,7 @@ pub(crate) mod tests {
         assert_eq!(name("index.html"), Some("html"));
         assert_eq!(name("a.HTM"), Some("html"));
         assert_eq!(name("style.css"), Some("css"));
+        assert_eq!(name("Program.cs"), Some("csharp"));
         assert_eq!(name("a.markdown"), Some("markdown"));
         assert_eq!(name("Makefile"), None);
     }
@@ -940,6 +943,9 @@ pub(crate) mod tests {
             ("html", Some("html")),
             ("HTML", Some("html")),
             ("css", Some("css")),
+            ("csharp", Some("c_sharp")),
+            ("cs", Some("c_sharp")),
+            ("C#", Some("c_sharp")),
             ("scss", None),
             ("sql", None),
         ] {
@@ -1217,6 +1223,7 @@ fn f() {}
             ("a.php", "<?php function f() {}\n", "function", face::KEYWORD),
             ("a.html", "<p class=\"a\">x</p>\n", "class", face::ATTRIBUTE),
             ("a.css", ".box { color: red; }\n", "box", face::FUNCTION),
+            ("a.cs", "class Greeter { void Run() {} }\n", "Greeter", face::TYPE),
         ];
         assert_eq!(samples.len(), LANGS.len(), "同梱するすべての言語を確かめる");
         for (file, text, word, want) in samples {

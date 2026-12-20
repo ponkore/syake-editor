@@ -312,7 +312,7 @@
 | VT エンジン | **libghostty-vt 1.1.0**（2026-12-20 に 1.0.0 から上げた。ヘッダの違いは足されたものだけ）。FFI とラッパは **EmbTerm の `crates/vt`（et-vt）を取り込む**（`crates/syake-vt`。画像の PNG のデコーダは外した）。各 OS で、ソースから Zig 0.17 でビルドする（`cargo xtask ghostty-vt`。§8 の C1） | Ghostty 本体は MIT。静的ライブラリに入っている部品もすべて §7-4 の範囲（2026-12-14 確認。一覧は §7-4）。et-vt は自作（MIT OR Apache-2.0。作者が同じなので MIT として取り込める） |
 | PTY | **EmbTerm の `crates/pty`（et-pty）を取り込む**（`crates/syake-pty`）。Windows は ConPTY（再配布版の `conpty.dll` を優先し、無ければ OS 同梱）＋ Job Object、Unix は `openpty` ＋ プロセスグループ。portable-pty は使わない（ConPTY のフラグや `OpenConsole.exe` の差し替えに手が届きにくいため。EmbTerm ADR 0003） | et-pty は自作（同上）。依存は windows クレートと libc（どちらも MIT OR Apache-2.0。2026-12-14 確認）。再配布版の ConPTY は MIT（同） |
 | ターミナルアダプタ | ライブラリは使わず、各端末の CLI（`wezterm cli`、`tmux`、`rex`）を外部コマンドとして呼ぶ（使用中。`crates/syake-term`）。CLI の出す JSON は serde_json で読む | 外部コマンドを呼ぶだけなので、ライセンスの影響を受けない。serde_json は MIT OR Apache-2.0（2026-12-17。cargo-deny で確認） |
-| 構文解析 | tree-sitter 0.27（使用中。文法は libloading 0.9 で動的にロード）。キー入力のたびには差分の再解析と画面の範囲の問い合わせだけを行う（§7-1）。同梱する文法: tree-sitter-rust 0.24、tree-sitter-toml-ng 0.7、tree-sitter-json 0.24、tree-sitter-python 0.25、tree-sitter-javascript 0.25、tree-sitter-typescript 0.23、tree-sitter-scheme 0.25、tree-sitter-elisp 1.7、tree-sitter-md 0.5（Markdown のブロックと段落の中の 2 つ）、tree-sitter-bash 0.25、tree-sitter-php 0.25（php と php_only の 2 つ）、tree-sitter-html 0.23、tree-sitter-css 0.25 | 本体と tree-sitter-language は MIT（2026-12-14 確認）、libloading は ISC。同梱する 15 の文法は、どれも MIT（2026-12-16、JavaScript と TypeScript は 2026-12-19、Scheme、Emacs Lisp、Markdown、bash、PHP、HTML、CSS は 2026-12-20 確認。ハイライトの問い合わせは文法のクレートに含まれるもの。Scheme と Markdown は自分で書き、Emacs Lisp、bash、HTML、CSS は足した） |
+| 構文解析 | tree-sitter 0.27（使用中。文法は libloading 0.9 で動的にロード）。キー入力のたびには差分の再解析と画面の範囲の問い合わせだけを行う（§7-1）。同梱する文法: tree-sitter-rust 0.24、tree-sitter-toml-ng 0.7、tree-sitter-json 0.24、tree-sitter-python 0.25、tree-sitter-javascript 0.25、tree-sitter-typescript 0.23、tree-sitter-scheme 0.25、tree-sitter-elisp 1.7、tree-sitter-md 0.5（Markdown のブロックと段落の中の 2 つ）、tree-sitter-bash 0.25、tree-sitter-php 0.25（php と php_only の 2 つ）、tree-sitter-html 0.23、tree-sitter-css 0.25、tree-sitter-c-sharp 0.25 | 本体と tree-sitter-language は MIT（2026-12-14 確認）、libloading は ISC。同梱する 16 の文法は、どれも MIT（2026-12-16、JavaScript と TypeScript は 2026-12-19、Scheme、Emacs Lisp、Markdown、bash、PHP、HTML、CSS、C# は 2026-12-20 確認。ハイライトの問い合わせは文法のクレートに含まれるもの。Scheme と Markdown は自分で書き、Emacs Lisp、bash、HTML、CSS は足した。C# は順を入れ替えた） |
 | LSP | lsp-types など | lsp-types は MIT（2026-12-14 確認）。Phase 2 の手順 7-1 では使わず、serde_json で必要な所だけを読み書きした（使う部分が少なく、位置の変換などは自分で持つので） |
 | git | **gix 0.91**（使用中。HEAD の内容、ファイルの履歴、blame。feature は `sha1` と `blame` だけ）。git のコマンドは呼ばない（Phase 2 の手順 4 で決めた。§5-7） | gix は MIT OR Apache-2.0（2026-12-14 確認）。推移的な依存を含めて cargo-deny を通した（2026-12-17）。バックエンドの依存は 78 から 216 クレートに増え、実行ファイルは 4.8 から 7.8 MB になった（macOS、リリースビルド） |
 | ファイル監視 | notify 9.0.0（使用中） | CC0-1.0（2026-12-14 確認）。notify 9 は xxhash-rust（BSL-1.0）を使う。BSL-1.0 は許可リストに加えた（§7-4、§8 の A7） |
@@ -397,7 +397,23 @@
   - リージョン、検索の一致、補完や説明の小窓は、選んでいるウィンドウにだけ出す（emacs の highlight-nonselected-windows の既定と同じ）
   - バッファを閉じると、それを表示していたウィンドウはどれも別のバッファにする。C-x 0 は場所を兄弟のウィンドウに引き継ぎ、そのうち最初のものを選ぶ
   - 作りは、選んでいるウィンドウの状態（バッファ、ポイント、表示の先頭など）を、これまでどおりビューに置き、ほかのウィンドウの状態はしまっておいて、選ぶときと描くときに入れ替える。コマンドは選んでいるウィンドウだけを見ればよい
-  - まだ作っていないもの: ウィンドウの大きさを変える（C-x ^、C-x } など）、ほかのウィンドウをスクロールする（C-M-v）、ほかのウィンドウで開く（C-x 4 f など）。マウスで選ぶこと
+  - まだ作っていないもの: ~~ウィンドウの大きさを変える（C-x ^、C-x } など）~~、ほかのウィンドウをスクロールする（C-M-v）、~~ほかのウィンドウで開く（C-x 4 f など）~~（2026-12-20 に作った。下の「作った内容（Phase 2 から持ち越した編集の機能）」）。マウスで選ぶこと
+- **作った内容（Phase 2 から持ち越した編集の機能）**（2026-12-20。§10-4 で Phase 3 の合間に回したもの。細部は【案】）
+  - **正規表現の検索**（C-M-s / C-M-r。emacs の isearch-forward-regexp）: インクリメンタルサーチと同じ形で、プロンプトは `Regexp I-search: `。検索の中の M-r で、文字列と正規表現を切り替える（isearch-toggle-regexp）。C-M-s / C-M-r でも次（前）へ。正規表現の書き方は Rust の regex クレートのもの（emacs の `\(` `\)` `\|` ではなく `(` `)` `|`。Steel の正規表現と同じ）。`^` と `$` は行の先頭と末尾
+    - 書きかけの正規表現（`(` だけなど）は、ポイントを動かさず、`[正規表現が書きかけ: …]` と知らせる
+    - 大文字と小文字は、文字列と同じく大文字を打てば区別する。ただし `\W` のような `\` の後の文字は数えない
+    - 長さ 0 の一致（`^` など）で止まらないように、続けて探すときは 1 文字進めてから探す。見えている一致の色付け（lazy highlight）では、長さ 0 の一致は除く
+    - バッファを探すときは、探し始める行の先頭から末尾までを文字列にして探す（`^` や `\b` が正しく効くように）。後ろ向きは、先頭から探し始める位置まで重なる一致も見ながら進む（長いファイルの末尾から後ろ向きに探すと、その分だけ時間がかかる）
+    - 検索の文字列の履歴は、文字列と正規表現で分ける（emacs の search-ring と regexp-search-ring）
+  - **正規表現の置き換え**（C-M-%。query-replace-regexp）: M-% と同じく尋ねながら置き換える。置き換えた後の文字列では `\&` が一致全体、`\1`〜`\9` がその番号の括弧、`\\` が `\`（emacs と同じ書き方）。長さ 0 の一致（`^` に `> ` を入れるなど）も置き換え、その後は 1 文字進めて探す。誤った正規表現は始める前に知らせる。前回の組と履歴は文字列と正規表現で分ける。正規表現の検索の中の M-% と C-M-% は、正規表現で置き換える
+  - **段落の詰め直し**（M-q。fill-paragraph）: ポイントの段落の行をつなぎ、設定の `editor.fill_column`（既定 70 桁。emacs と同じ）に収めて折り返す。リージョンがあれば、その中の段落をすべて。1 回の undo で戻り、中身が変わらなければバッファを変えない。ポイントは同じ文字の前に保つ
+    - 段落: 空の行（行の頭だけの行も）で区切る。箇条書きの印（`- `、`* `、`+ `、`1. `、`・` など）で始まる行と、行の頭が変わる行も、新しい段落の始まりにする。Markdown の見出し、コードブロックの囲み、表の行は段落に入れない
+    - 行の頭（fill prefix）: 行の始めの空白、コメントの印（言語ごと。Rust などは `//` `///` `//!` `*`、Python やシェルは `#`、Lisp は `;`）、引用の `>`。1 行目は 1 行目の頭のまま、2 行目からは 2 行目の頭を付ける（1 行だけなら 1 行目の頭。箇条書きの印は同じ幅の空白に。emacs の adaptive-fill-mode と同じ）
+    - プログラムの言語のバッファでは、コメントの中だけを詰め直す（コードの行では「コメントだけを詰め直す」と知らせる）
+    - 日本語: 空白の無いところでも全角の文字の間で折り返す（全角は 2 桁と数える）。行頭に来てはいけない文字（`、。）」ー` など）と、行末に来てはいけない文字（`「（` など）を避ける（禁則）。行をつなぐとき、全角の文字どうしの間には空白を入れない
+    - まだ: C-u M-q の両端揃え、C-x f（fill-column をその場で変える）、auto-fill-mode
+  - **ウィンドウの大きさを変える**: C-x ^（高くする。数引数の行だけ。負なら低くする）、C-x }（広くする）、C-x {（狭くする）、M-x shrink-window、C-x +（そろえる）。選んでいるウィンドウを含む、同じ向きのいちばん近い分割を動かす（その向きの分割が無ければ知らせる）。どちらのウィンドウも、本文の 1 行とモードライン（左右なら 10 桁）は残す。分割は半分からのずれを持つので、端末の大きさが変わっても、ずれはそのまま（収まらなければ縮める）
+  - **ほかのウィンドウで開く**: C-x 4 f / C-x 4 C-f（find-file-other-window）、C-x 4 b（switch-to-buffer-other-window）、C-x 4 C-o（display-buffer。出すだけで、選ぶウィンドウは変えない）、C-x 4 0（kill-buffer-and-window）。ウィンドウが 1 つなら分ける。幅が 160 桁以上なら左右に、でなければ上下に（emacs の split-width-threshold と同じ）
 - **作った内容（M-x、completion、インクリメンタルサーチ）**（Phase 1 の手順 8。2026-12-16）。どれも【案】
   - completion は vertico ＋ orderless の既定に合わせた。候補はプロンプトの下に縦に並べ、プロンプトの前に「選んでいる番号/候補の数」を出す（vertico-count-format）。行の数は 10 まで、かつミニバッファが端末の高さの 1/4 まで（emacs の max-mini-window-height）。高さは増やすだけで、絞り込んでも減らさない（vertico の grow-only）
   - 候補: ファイル名（入力のディレクトリの中身。隠しファイルも含む）、バッファ名、コマンド名、文字コード。行番号には候補を出さない。候補の右に説明を薄く出す（コマンドはキーバインドと説明、バッファはファイルのパスと未保存の印 `*`、文字コードは説明。marginalia 相当）
@@ -414,7 +430,7 @@
   - 検索中にほかのクライアントや外部の変更でバッファが変わったら、覚えている位置（始めた位置、一致、DEL で戻る先）を編集ログで動かす
   - 尋ねながら置き換える（M-%。emacs の query-replace。2026-12-19。§10-4 の 2 で締める前に入れると決めた）: ミニバッファで置き換える文字列と置き換えた後の文字列を読む（何も打たずに RET なら前回の組）。リージョンがあればその中、無ければポイントから末尾まで。一致ごとに y / SPC（置き換えて次へ）、n / DEL（飛ばす）、!（残りをすべて）、.（置き換えて終える）、q / RET（終える）、?（キーの説明）。ほかのキーと C-g は終える（置き換えたものは残す）。大文字と小文字は検索と同じで、区別しないときは置き換えた後の文字列を一致の形に合わせる（case-replace）。検索の途中の M-% は、検索の文字列をいまの一致の先頭から置き換える（isearch-query-replace）。終えたら始めた位置にマークを置き、置き換えた数を知らせる
     - emacs と違うところ: 置き換え全体を 1 回の undo で戻す（emacs は 1 つずつ）。`^`（前の一致に戻る）、`,`（置き換えて留まる）、`C-r`（再帰編集）、`E`（置き換えた後の文字列を直す）は作っていない
-  - まだ作っていないもの: 正規表現の検索（C-M-s）と置き換え（C-M-%）、一致の数の表示（isearch-lazy-count）、日本語のローマ字での検索（migemo）
+  - まだ作っていないもの: ~~正規表現の検索（C-M-s）と置き換え（C-M-%）~~（2026-12-20 に作った。下の「作った内容（Phase 2 から持ち越した編集の機能）」）、一致の数の表示（isearch-lazy-count）、日本語のローマ字での検索（migemo）
   - 文字コードを指定して読み直す: `revert-buffer-with-coding-system`（C-x RET r）。名前は emacs に合わせる（`utf-8`、`utf-8-with-signature`、`utf-16le`、`shift_jis`、`cp932`、`euc-jp`、`iso-2022-jp`、`windows-1252` など。`-unix` / `-dos` を付けると改行コードも決める。`sjis`、`latin-1` などの別名も受け付ける）。`revert-buffer`（C-x x g。emacs 28 と同じ）も作った。どちらも差分を編集として適用するので、ポイントが残り、undo できる。未保存の変更があれば尋ねる
   - プロトコルに表示の種類（いまの一致、ほかの一致、選んでいる候補、一致した文字、見つからない部分）を加え、版を 4 にした
 
@@ -424,7 +440,9 @@
 - XON/XOFF は無効にし、C-s と C-q を使えるようにする。
 - **【案】** キーバインドの初期値は emacs の標準に合わせる（§8 の B5）。Phase 1 の手順 6 で作ったもの（一覧は `crates/syake-backend/src/editor/keymap.rs`。C-h k でキーのコマンドを見られる）:
   - 移動: C-f / C-b / C-n / C-p / C-a / C-e（と矢印、Home、End）、M-m、M-f / M-b、M-{ / M-}、M-< / M->、C-v / M-v（と PageDown / PageUp）、C-l、M-g g
-  - 検索: C-s、C-r（手順 8。検索中のキーは §5-1 の「作った内容（手順 8）」）
+  - 検索: C-s、C-r（手順 8。検索中のキーは §5-1 の「作った内容（手順 8）」）。正規表現で C-M-s、C-M-r（検索の中の M-r で切り替える）。置き換えは M-%、正規表現で C-M-%（2026-12-20）
+  - 段落の詰め直し: M-q（2026-12-20）
+  - ウィンドウ: C-x 2、C-x 3、C-x o、C-x 0、C-x 1、大きさは C-x ^、C-x }、C-x {、C-x +、ほかのウィンドウで C-x 4 f（C-x 4 C-f）、C-x 4 b、C-x 4 C-o、C-x 4 0（2026-12-20）
   - 編集: RET、C-o、TAB、C-q、C-d、DEL、M-\\、M-SPC、M-^、C-t、M-u / M-l / M-c
   - kill と yank: C-k、M-d、M-DEL、C-w、M-w、C-y、M-y。マーク: C-SPC、C-x C-x、C-x h
   - undo: C-/（C-_、C-x u）、redo: C-M-_（C-M-/）
@@ -435,7 +453,7 @@
   - 差分（Phase 2 の手順 1）: C-x C-d（diff-since-reviewed）。差分のバッファの中では n、p、RET、r、g、q、SPC、DEL（§5-3 の 2 の「作った内容」）
   - LSP（Phase 2 の手順 7-1）: M-g n / M-g p（flymake-goto-next-error / flymake-goto-prev-error。次 / 前の診断へ。emacs の next-error の位置）。M-x lsp-restart（起動し直す）、M-x trust-project / untrust-project（プロジェクトの設定を信頼する / やめる。§5-10）
   - 補完（Phase 2 の手順 7-2）: M-TAB / C-M-i（completion-at-point。emacs と同じ）。小窓を出している間は C-n / C-p と上下の矢印で選び、TAB / RET で入れ、C-g で閉じる（corfu と同じ）。スニペットの欄を移っている間は TAB / S-TAB で次 / 前の欄へ（yasnippet と同じ）。S-TAB はプロトコルに `<backtab>` として加えた
-  - 定義と参照、説明（Phase 2 の手順 7-3）: M-.（xref-find-definitions）、M-?（xref-find-references）、M-,（xref-go-back）、C-h .（display-local-help。説明の小窓。もう一度で *lsp-help* に全文）。どれも emacs と同じキー
+  - 定義と参照、説明（Phase 2 の手順 7-3）: M-.（xref-find-definitions）、M-?（xref-find-references。C-u M-? で *xref* バッファに）、M-,（xref-go-back）、C-h .（display-local-help。説明の小窓。もう一度で *lsp-help* に全文）。どれも emacs と同じキー。型の定義、実装、名前の変更、引数のヒント、診断の一覧は M-x で（§10-3 の 7 の「LSP の続き」）
   - ファイラー（Phase 2 の手順 6）: C-x d（filer。yazi で選んだファイルを開く。C-u C-x d ならプロジェクトのルートから。§5-8）。emacs の C-x d（dired）の代わり
   - 差分を重ねる（Phase 2 の手順 5）: C-c C-d（diff-overlay-mode。C-u C-c C-d で HEAD と比べる。§5-3 の 2 の「重ねる表示」）。差分のバッファ（C-x C-d）と同じ D を使い、C-c C-文字の慣習に合わせた
   - git（Phase 2 の手順 4。emacs の vc と diff-hl のキー）: C-x v =（vc-diff）、C-x v ] / C-x v [（diff-hl-next-hunk / diff-hl-previous-hunk）、C-x v l（vc-print-log）、C-x v g（vc-annotate）。履歴のバッファの中では n、p、RET（d、=）、g、q、SPC、DEL（§5-7 の「作った内容」）
@@ -758,7 +776,14 @@
   - 判断: ファイルを読んでハッシュを取り、最後に読み込んだか保存した時点のハッシュと比べる。自分の保存は同じハッシュになるので無視される
   - 差分: imara-diff（Histogram）の行単位の差分を、後ろから順に置き換えとしてバッファに適用する。変わった行の中の Anchor は、その塊の端に寄る
   - 3-way マージ: 行単位。両方が同じ場所（**隣り合う行を含む**。git と同じ）を違うように変えていれば衝突にする。同じ変更なら 1 つにする。マージした後は、基準の内容をディスクの内容にする（自分の変更は未保存のまま残る）
-  - 衝突したとき: マージせず、エコー領域とモードライン（`[外部の変更と衝突]`）で知らせる。同じディスクの内容では何度も知らせない。衝突の見せ方と選び方は後で決める（§8 の B3）
+  - 衝突したとき: マージせず、エコー領域とモードライン（`[外部の変更と衝突]`）で知らせる。同じディスクの内容では何度も知らせない。~~衝突の見せ方と選び方は後で決める（§8 の B3）~~
+  - 衝突の片付け（2026-12-20。§8 の B3。細部は【案】）: `M-x resolve-external-conflict` で、どうするかをミニバッファで選ぶ（衝突の知らせにもコマンドを出す）。選ぶときにディスクをもう一度読む
+    - `merge`: 衝突した所に git と同じ印（`<<<<<<< バッファ`、自分の行、`=======`、ディスクの行、`>>>>>>> ディスク`）を入れ、ほかの所はマージする。ポイントは最初の印へ。1 回の undo で戻る。ディスクの内容を基準にするので、印を直して保存すれば尋ねずに書く
+    - `keep`: バッファのままにする（ディスクの内容を基準にし、保存すれば尋ねずに上書きする）
+    - `disk`: ディスクの内容にする（revert-buffer と同じ。C-/ で戻せる）
+    - `diff`: バッファとディスクの差分を見る（diff-buffer-with-file）
+    - 差分の画面を使って選ぶ形（ediff の 3 つの窓）にはしなかった。git の衝突と同じ印なら、ふだんの編集で直せ、エージェントにも渡せるので
+    - まだ: 印の行の色付けと、印の間を移る、片方を残すコマンド（emacs の smerge-mode）
   - 保存の前の確認: 保存のときにディスクのハッシュを確かめ、外部で変わっていれば「上書きして保存する？ (y / n)」と尋ねる（衝突したまま保存して、外部の変更を黙って消さないため）
   - 消えたとき: 500 ms 待って確かめ直し、まだ無ければ知らせる（`[ディスクから消えた]`）。バッファは残し、保存すれば作り直す
   - 外部の内容に読めないバイトがあるときは、読み直さずに知らせる
@@ -771,7 +796,7 @@
   - イベントが届かない場所（ネットワークドライブなど）のために、バッファを表示したときと、クライアントが端末のフォーカスを得たとき（端末が対応していれば）にも確かめる
 - **【案】外部変更の反映**:
   - 未保存の変更が無い: 自動で読み直す。このとき**ディスクの内容との差分を「編集」として適用する**（差分の塊ごとに §4-4 の置き換えを行う）。ポイント、マーク、診断などの Anchor が、変わっていない部分ではそのまま残る。全体を 1 つの置き換えにすると、すべての Anchor が先頭か末尾に寄ってしまう
-  - 未保存の変更がある: 基準の内容を共通の祖先にして 3-way マージする。衝突が無ければ反映して通知する。**衝突があれば自動では反映せず**、衝突の箇所を示して利用者に選ばせる（【要検討】衝突の UI。§8 の B3）
+  - 未保存の変更がある: 基準の内容を共通の祖先にして 3-way マージする。衝突が無ければ反映して通知する。**衝突があれば自動では反映せず**、衝突の箇所を示して利用者に選ばせる（衝突の UI は 2026-12-20 に作った。下の「衝突の片付け」。§8 の B3）
   - 読み直しやマージは 1 つの undo の単位にし、取り消せるようにする（§4-4-1）
   - ファイルが消えた場合は、バッファを残して通知する（エージェントが rename した直後に作り直すことがあるので、少し待ってから判断する）
   - 変更があったことは、モードラインと `*Messages*` で知らせる
@@ -933,6 +958,11 @@
   - モードラインの見本（starship 風）の言語の記号に、PHP、HTML、CSS を足した
   - 問い合わせの細かい確かめは、文法のクレートのテスト（`cargo test -p syake-grammar-bash -p syake-grammar-php -p syake-grammar-php-only -p syake-grammar-html -p syake-grammar-css`）。言語をまたぐ埋め込み（Markdown の中のシェル、PHP、HTML、CSS、PHP の中の HTML、HTML の中の JavaScript と CSS）は、動的ライブラリを読むテストで確かめる
   - まだ作っていないもの: `#!` での言語の判定、SCSS と Less、PHPDoc、Blade などのテンプレート、シェルの変数（`$VAR`）の色（syake には変数の色が無い）
+- **作った内容（C# のハイライト）**（2026-12-20。C# の LSP（利用者の要望。§10-3 の 7 の「LSP の続き」）のために、言語として加えた）
+  - 文法は tree-sitter-c-sharp（`grammars/c-sharp`。.cs .csx。文法のライブラリの名前は `c_sharp`）。モードラインは `(C#)`、LSP の languageId は `csharp`
+  - 問い合わせは文法のクレートのもの。ただし、クレートの問い合わせは後に書いたものが勝つ書き方（neovim の流儀）で、先頭にすべての識別子に当たる `(identifier) @variable` がある。syake は同じ範囲なら先に書いたものを使う（§7-1 の上）ので、これを最後に回した（ほかの形は互いに重ならない）
+  - 埋め込みも文法のクレートのもの（`// lang=json` などのコメントの後の文字列に JSON、HTML、CSS、JavaScript。正規表現、SQL、XML の文法は同梱していないので色は付かない）
+  - モードラインの見本（starship 風）の言語の記号に C# を足した
 - **【調査結果】 Phase 1 の終わりの計測**（手順 11。2026-12-16、macOS（M1 Max）と Windows（x86_64））。道具はスパイクから `tools/bench/` に移し、目標と比べて満たしたかどうかを出すようにした（§7-5。結果の全体は `tools/bench/results/`）
   - **測った条件がよくない**: 仮想マシンが動いていて、計測の前半には Spotlight の索引づくりも動いていた。同じ日に測り直すと、vim の起動は 53 → 64 ms、骨格（§4-2）の起動済みのバックエンドへの接続は 14 → 20 ms と、どれも 2026-12-14（A-6）より遅かった。静かな状態で測り直したい
   - macOS の結果（対策の後。メモリは RSS で測った回。`results/2026-12-16-macos-m1max.txt`）:
@@ -1077,7 +1107,7 @@
 |---|---|---|---|
 | B1 | ~~アロケータを mimalloc にするか（全 OS か Windows だけか。C のビルドを受け入れるか）~~ **決定**（2026-12-19）: 使わない。Phase 2 の終わりの計測で、mimalloc 無しでも Windows のすべての目標を満たしたため（§10-4 の 1）。Steel を載せた後の計測で遅ければ見直す。→ 2026-12-20 に測り、見直さないことにした（§7-1 の「Steel を載せた後の計測」） | §4-7 | 2 |
 | B2 | ~~プロファイル合成のマージ規則~~ **決定**（2026-12-19）: 作ったとおり（手順 9）。表は深くマージし、値は置き換える | §4-6 | 4 |
-| B3 | 外部変更の衝突の UI（いまはマージせずに知らせるだけ。差分は M-x diff-buffer-with-file で見られ、revert-buffer か上書きの保存で選べる）。Windows での監視の挙動（rename による保存、ネットワークドライブ）。2026-12-19 に、今の形のまま Phase 3 に持ち越すことにした（利用者が決めた） | §5-14 | 新 |
+| B3 | ~~外部変更の衝突の UI（いまはマージせずに知らせるだけ。差分は M-x diff-buffer-with-file で見られ、revert-buffer か上書きの保存で選べる）~~（2026-12-20 に作った。`M-x resolve-external-conflict` で、印を入れてマージ、バッファのまま、ディスクの内容、差分を見る、から選ぶ。§5-14）。Windows での監視の挙動（rename による保存、ネットワークドライブ）。2026-12-19 に、今の形のまま Phase 3 に持ち越すことにした（利用者が決めた） | §5-14 | 新 |
 | B4 | ~~C-g の前に打ったキー入力（溜まっているもの）を捨てるか、順番に処理するか~~ **決定**（2026-12-19）: 捨てずに順番に処理する（作ったとおり。スパイクと同じ） | §4-3 | 22 |
 | B5 | ~~キーバインドの初期値~~ **決定**（2026-12-19）: 作ったとおり。emacs の標準に、送るキー（C-c C-a / C-c C-r / C-c C-s）などを足した今のもの（§5-2）。細かな調整は、締めた後も日常の違和感として続ける | §5-2 | 新 |
 | B6 | ~~テキストの差分のライブラリ（imara-diff か similar か）~~ **決定**（2026-12-17）: imara-diff（Histogram）。外部変更の読み直しと 3-way マージ（Phase 1 の手順 5）ですでに使っていて、差分の画面にも足りた。行の中の文字の差分（diff-refine）も、同じライブラリで文字を単位にして取れる | §4-7、§5-14 | 新 |
@@ -1212,7 +1242,7 @@ Steel は Phase 3 だが、§4-3 の「編集スレッド ＝ Steel のワーカ
    - 同期: 前回送ったスナップショットといまの内容の、同じ先頭と末尾を除いた 1 つの置き換えを送る（サーバーが差分を受け付けなければ全体）。描画を送ってから送る。位置は UTF-8 で数えることを申し出て、サーバーが UTF-16 を選べば変換する
    - 診断: 届いた診断を、その版のスナップショット（最近の 32 版を覚えておく）で位置にし、編集ログでいまの版に合わせて Anchor に載せる（git の差分マーカーと同じ）。ガターに 1 桁の列（E / W / I / H。行の中でいちばん重いもの）を足し、範囲に下線を引く（色はエラー赤、警告黄、情報水色。ヒントは引かない）。ポイントの行に診断があれば、コマンドの後でエコー領域に出す。モードラインにサーバーの名前と、エラーと警告の数、起動中や進み具合（`$/progress`）を出す。プロトコルに face と style を加え、版を 11 にした
    - 計測（1 万行の Rust ファイル。rust-analyzer の代わりに ruff server をつないで同期だけを動かした）: キー入力の中央値は、LSP なしで 1.90 ms、つないで 2.26 ms（ゆらぎの中）
-   - まだ: 診断の一覧（flymake-show-buffer-diagnostics）、~~pull 型の診断（textDocument/diagnostic）~~（2026-12-19 に作った。下の「JavaScript と TypeScript」）、サーバーごとの初期化の設定（initializationOptions）、ファイルの監視の通知（workspace/didChangeWatchedFiles）
+   - まだ: ~~診断の一覧（flymake-show-buffer-diagnostics）~~（2026-12-20 に作った。下の「LSP の続き」）、~~pull 型の診断（textDocument/diagnostic）~~（2026-12-19 に作った。下の「JavaScript と TypeScript」）、サーバーごとの初期化の設定（initializationOptions）、ファイルの監視の通知（workspace/didChangeWatchedFiles）
 
    補完（7-2 で作った内容）。出し方、きっかけ、スニペットの扱いは利用者が決めた（【決定】）。細部は【案】
    - **【決定】** 候補は**ポイントの下に小窓**で出す（corfu や VS Code と同じ。下に余地が無ければ上）。プロトコルは変えずに、バックエンドが画面の行に重ねて描く（幅の広い文字が小窓の境目にかかれば空白にする）。候補の文字を、打っている単語の始まりにそろえる。ラベル（引数などの labelDetails.detail は薄く）、右に説明（labelDetails.description か detail）と種類（`fn`、`meth`、`st` など）。候補が多ければ右端にスクロールの印。行の数は `completion.max_rows`（既定 10）まで
@@ -1230,7 +1260,23 @@ Steel は Phase 3 だが、§4-3 の「編集スレッド ＝ Steel のワーカ
    - 定義が 1 つならすぐに移る。移る前の場所は、ビューごとに 16 か所まで覚え（emacs の xref のマーカーと同じく、編集しても位置がずれない Anchor にする）、M-, で戻る。閉じたバッファの場所は飛ばす。LocationLink なら targetSelectionRange（名前の所）へ移る
    - 頼んだ後にバッファを替えたり、ポイントを動かしたりしていれば、返事は捨てる（説明は版とポイントも比べる）
    - 計測（1 万行の Rust ファイル。rust-analyzer を自動で起動した状態と、LSP なし。自動の説明は動かしたまま）: キー入力の中央値は、LSP なしで 1.89 ms、rust-analyzer を動かして 0.41 ms（7-2 と同じ傾向）
-   - まだ: 型の定義へ（textDocument/typeDefinition）、実装へ（textDocument/implementation）、引数のヒント（textDocument/signatureHelp）、記号の名前を変える（textDocument/rename）、参照の一覧を残すバッファ（*xref*）
+   - まだ: ~~型の定義へ（textDocument/typeDefinition）、実装へ（textDocument/implementation）、引数のヒント（textDocument/signatureHelp）、記号の名前を変える（textDocument/rename）、参照の一覧を残すバッファ（*xref*）~~（2026-12-20 に作った。下の「LSP の続き」）
+
+   LSP の続き（2026-12-20。§10-4 で Phase 3 の合間に回したもの。細部は【案】）
+   - **型の定義へ、実装へ**: `M-x lsp-find-type-definition`（textDocument/typeDefinition）と `M-x lsp-find-implementation`（textDocument/implementation）。定義（M-.）と同じく、1 つならすぐに移り、いくつかあればミニバッファで選ぶ。M-, で戻る。キーは割り当てていない（emacs の eglot と lsp-mode にも既定のキーは無い。`[keys]` で割り当てられる）
+   - **`*xref*` バッファ**: C-u M-? は、参照をミニバッファではなく `*xref*` バッファに出す。ミニバッファで選んでいる途中なら、C-c C-o でそれまでの候補を `*xref*` に出す（consult と embark-export を使う emacs と同じ）。ファイルごとにまとめて `行:桁: その行` を並べ、ほかのウィンドウに出して選ぶ
+   - **診断の一覧**: `M-x flymake-show-buffer-diagnostics`（いまのバッファ。`*Flymake diagnostics for `名前`*`）と `M-x flymake-show-project-diagnostics`（LSP をつないでいるすべてのバッファ）。`行:桁: E メッセージ（出どころ）` をファイルごとに並べる。g で作り直す
+   - 一覧のバッファのキー（`*xref*` と診断の一覧で同じ。emacs の xref に合わせる）: RET でその場所へ移る（ほかのウィンドウで。M-, で戻れる）、C-o はほかのウィンドウに見せるだけ、n / p で次（前）の項目へ移り、その場所をほかのウィンドウに見せる、q で閉じる（一覧を出すためにウィンドウを分けたのなら、そのウィンドウも消す。emacs の quit-restore。差分や履歴のバッファの q も同じ）。位置は一覧を作ったときの行と桁（後から編集するとずれることがある）
+   - **名前の変更**: `M-x lsp-rename`（textDocument/rename。emacs の eglot-rename）。新しい名前をミニバッファで読み（いまの名前を入れておく）、返事の WorkspaceEdit（`changes` か `documentChanges` の TextDocumentEdit）をファイルごとのバッファに当てる。開いていないファイルは開く。ファイルを作る、名前を変える、消す操作が入っていたり、読み取り専用のバッファ（ルートの外）が入っていたりすれば、何も当てない。当てたバッファは保存しない（eglot と同じ。C-x s でまとめて保存できる）。バッファごとに 1 回の undo で戻る。頼んだ後にバッファを編集していたら、返事を捨てる
+   - **引数のヒント**: サーバーが決めた文字（rust-analyzer なら `(` と `,`）を打ったら textDocument/signatureHelp を頼み、関数の形をエコー領域に出す。いまの引数は色を変える（補完の一致と同じ色）。形がいくつかあれば `（1/3）` を付ける。出している間は、編集やポイントの移動のたびに頼み直し（引数の位置を追う）、サーバーが何も返さなければ（括弧の外に出たら）消す。C-g、ミニバッファ、バッファの切り替えでも消す。出している間は、自動の説明（hover）を出さない。設定の `signature.auto = false` で止め、`M-x lsp-signature-activate` で出す
+   - **PHP と C# のサーバー**（利用者の要望）: 既定は PHP が intelephense（`intelephense --stdio`。`npm install -g intelephense`）、C# が csharp-ls（`csharp-ls`。`dotnet tool install --global csharp-ls`）。どちらも helix や neovim でよく使われるもの。設定の `lsp.php.command`、`lsp.csharp.command` で、phpactor（`["phpactor", "language-server"]`）や OmniSharp（`["OmniSharp", "-lsp"]`）に変えられる。C# は色付けの文法も加えた（§7-1 の「作った内容（C# のハイライト）」）
+     - 実物で確かめた（2026-12-20、macOS。intelephense 1.18.5、csharp-ls 0.30.0 と .NET 11 SDK）: 診断、説明、定義、参照（`*xref*` も）、引数のヒント、診断の一覧。csharp-ls は名前の変更と実装も。intelephense の名前の変更、型の定義、実装は有料版（ライセンスキー）の機能なので、「対応していない」と知らせる
+     - intelephense は、閉じていない `add(1, ` のように、`,` の後に空白を打つと引数のヒントを返さない（サーバーの振る舞い。閉じ括弧があれば返す）
+     - csharp-ls は `dotnet tool install --global csharp-ls` で `~/.dotnet/tools` に入る。そこを PATH に足す。Homebrew の dotnet では、`DOTNET_ROOT`（`/opt/homebrew/opt/dotnet/libexec`）も要る（無いと「You must install .NET」で起動しない）。.sln が無ければ、ルートの .csproj を読む
+     - 説明（hover）: intelephense はコードの塊を `<?php` と `namespace …;` から書くので、エコー領域の 1 行にはそれを飛ばした行を出す。`__強調__` と `_強調_` の飾りも外すようにした（語の中の `_` と `__construct` は残す）
+   - **サーバーを先に起動する**（rust-analyzer の起動の時機。利用者の指摘）: 設定の `lsp.prestart`（既定は `["rust"]`）の言語のサーバーを、バックエンドが最初の描画を送った後に、ファイルを開く前から起動しておく。プロジェクトのルートにその言語の印（Cargo.toml、package.json か tsconfig.json、pyproject.toml、composer.json、*.sln か *.csproj）があるときだけ。rust-analyzer の索引づくりを先に進め、最初に .rs を開いたときの待ちを短くする。サーバーは、バッファを閉じても止めない（これまでどおり）
+   - 初期化で申し出る機能（capabilities）に、typeDefinition、implementation、rename、signatureHelp（引数の位置を範囲で受け取る、形ごとの activeParameter）、workspaceEdit の documentChanges を足した
+   - まだ: 名前を変えられるかの下調べ（prepareRename）、コードアクション（textDocument/codeAction）、整形（formatting）、一覧の位置を編集に追従させること、`*xref*` の g（探し直す）、`M-g n` / `M-g p` を一覧の次（前）の項目に使うこと（emacs の next-error）
 
    JavaScript と TypeScript（2026-12-19 に加えた）。対象と既定のサーバーは利用者が決めた（【決定】）。細部は【案】
    - **【決定】** 対象は JavaScript、JSX、TypeScript、TSX のすべて（色付けと LSP）
@@ -1248,10 +1294,10 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 - 手順 1〜7 のほかに作ったもの: JavaScript と TypeScript（色付けと LSP。pull 型の診断）、`--wait` の C-x C-c と閉じたときの動き、`[colors]` の設定、設定を読み直したときの知らせ、C-u C-c C-a、M-%、クリップボードとの連携、ウィンドウの分割
 - §8 の B: B1（mimalloc）は使わない、B2・B4・B5 は作ったとおりに決め、B3（外部変更の衝突の UI）は Phase 3 に持ち越した
 - 持ち越したもの（Phase 3 の合間に、日常の使用で要るものから）:
-  - 機能: 正規表現の検索と置き換え（C-M-s、C-M-%）、段落の詰め直し（M-q）、ウィンドウの大きさを変える・ほかのウィンドウで開く（§5-1）、yazi を tmux / Rex のフローティングペインに出す（利用者の要望）
-  - LSP: §10-3 の 7 の「まだ」（型の定義、実装、引数のヒント、名前の変更、診断の一覧、*xref* のバッファなど）。PHP と C# のサーバー（利用者の要望）。rust-analyzer の起動の時機（起動が遅いので、調整が要るかもしれない。利用者の指摘）
+  - 機能: ~~正規表現の検索と置き換え（C-M-s、C-M-%）、段落の詰め直し（M-q）、ウィンドウの大きさを変える・ほかのウィンドウで開く（§5-1）~~（2026-12-20 に作った。§5-1 の「作った内容（Phase 2 から持ち越した編集の機能）」）、yazi を tmux / Rex のフローティングペインに出す（利用者の要望。2026-12-20 に、さらに後へ回した。利用者が決めた）
+  - LSP: ~~§10-3 の 7 の「まだ」（型の定義、実装、引数のヒント、名前の変更、診断の一覧、*xref* のバッファなど）。PHP と C# のサーバー（利用者の要望）。rust-analyzer の起動の時機（起動が遅いので、調整が要るかもしれない。利用者の指摘）~~（2026-12-20 に作った。§10-3 の 7 の「LSP の続き」）
   - 計測: macOS の上の 2 つ。静かな状態で測れたときに見直す。Steel を載せた後にも測る（§7-1）
-  - §8 の B3
+  - ~~§8 の B3~~（衝突の UI は 2026-12-20 に作った。Windows での監視の挙動は残る）
 
 ### 10-4. Phase 2 を締めるまでと、その後（案）
 2026-12-19 に整理した（§10-3 の手順 1〜7 はすべて済んだ）。実機での確認（`docs/checklist.md`）は途中で、細かな違和感は見つけ次第つぶしていく。ここに書いたことは【案】で、順序と範囲は利用者が決める。
@@ -1462,3 +1508,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 44） | 2026-12-20 | Scheme と Emacs Lisp の構文のハイライトを加えた（§7-1 の「作った内容（Lisp のハイライト）」。文法は tree-sitter-scheme と tree-sitter-elisp。Scheme の問い合わせは emacs の scheme-mode に合わせて自分で書いた） |
 | r4（追記 45） | 2026-12-20 | Markdown の構文のハイライトと、埋め込み（injection）を作った（§7-1 の「作った内容（Markdown のハイライトと埋め込み）」）。段落の中の強調やリンク、```rust などのコードブロックに、その言語の色を付ける。文法は tree-sitter-md（ブロックと段落の中の 2 つ）。問い合わせは emacs の markdown-mode に合わせて自分で書いた。文法のライブラリの取り決めに、埋め込みの問い合わせ（無くてもよい）を足した。色の番号を 6 つ足し、プロトコルの版を 19 にした |
 | r4（追記 46） | 2026-12-20 | シェル（bash）、PHP、HTML、CSS の構文のハイライトを加えた（§7-1 の「作った内容（シェル、PHP、HTML、CSS のハイライト）」）。文法は tree-sitter-bash、tree-sitter-php（php と php_only）、tree-sitter-html、tree-sitter-css。Markdown のコードブロック、PHP の中の HTML、HTML の中の JavaScript と CSS にも色を付ける。埋め込みの `injection.combined` を読むようにした |
+| r4（追記 47） | 2026-12-20 | Phase 2 から持ち越した機能を作った（yazi のフローティングペインは、さらに後へ回した）。正規表現の検索と置き換え（C-M-s、C-M-r、C-M-%）、段落の詰め直し（M-q。`editor.fill_column`）、ウィンドウの大きさ（C-x ^ / } / { / +）、ほかのウィンドウで開く（C-x 4 f / b / C-o / 0）（§5-1）。LSP の続き: 型の定義と実装、`*xref*` バッファ、診断の一覧、名前の変更、引数のヒント（`signature.auto`）、PHP（intelephense）と C#（csharp-ls）のサーバー、サーバーを先に起動する `lsp.prestart`（§10-3 の 7）。C# の構文のハイライトを加えた（§7-1）。外部変更の衝突を片付けるコマンド（`M-x resolve-external-conflict`。§5-14、§8 の B3）。rust-analyzer が取り消した診断の問い合わせを、問い合わせ直すようにした。intelephense と csharp-ls を入れて実物で確かめた（§10-3 の 7 の「LSP の続き」）。intelephense の説明の 1 行と飾りを直し、q で、一覧のために分けたウィンドウを消すようにした |

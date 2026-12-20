@@ -7,8 +7,13 @@
 //! - ポイントはウィンドウごと（同じバッファを 2 つのウィンドウで見ても、別々に動く。emacs と同じ）
 //! - 左右に分けたときは、左のウィンドウの右端の 1 桁を区切りの線にする。モードラインはウィンドウごと
 //!   （選んでいないウィンドウのモードラインは暗くする）
+//! - 大きさを変える（C-x ^ / C-x } / C-x { / C-x +）: 分割は、半分からのずれ（行か桁）を持つ。選んでいるウィンドウを
+//!   含む、同じ向きのいちばん近い分割のずれを変える。端末の大きさが変わっても、ずれはそのまま（収まらなければ縮める）。
+//!   C-x + で、すべての分割を半分に戻す
+//! - ほかのウィンドウで開く（C-x 4 f / C-x 4 b / C-x 4 C-o / C-x 4 0）: ウィンドウが 1 つなら分ける（幅が 160 桁以上なら
+//!   左右に、でなければ上下に。emacs の split-width-threshold と同じ）
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use syake_buffer::{AnchorId, Bias, Buffer};
 
@@ -28,16 +33,28 @@ pub(super) struct Rect {
     pub h: usize,
 }
 
+/// 左右に分ける幅の下限（これより狭ければ上下に分ける。emacs の split-width-threshold）
+const SPLIT_WIDTH: usize = 160;
+
 /// 分割の木
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Layout {
     Leaf(usize),
-    /// `side` なら左右に、でなければ上下に分ける（半分ずつ）
+    /// `side` なら左右に、でなければ上下に分ける。`delta` は、前（上か左）の大きさの、半分からのずれ
     Split {
         side: bool,
+        delta: i32,
         a: Box<Layout>,
         b: Box<Layout>,
     },
+}
+
+/// 前（上か左）の大きさ。`total` を半分にし（余りは `half` の決め方で）、ずれを足して、両方が `min` 以上に収まるようにする
+fn first_size(total: usize, half: usize, delta: i32, min: usize, sep: usize) -> usize {
+    if total < 2 * min + sep {
+        return half;
+    }
+    (half as i64 + delta as i64).clamp(min as i64, (total - sep - min) as i64) as usize
 }
 
 impl Layout {
@@ -51,15 +68,15 @@ impl Layout {
     fn collect(&self, r: Rect, out: &mut Vec<(usize, Rect)>) {
         match self {
             Layout::Leaf(w) => out.push((*w, r)),
-            Layout::Split { side: true, a, b } => {
+            Layout::Split { side: true, delta, a, b } => {
                 // 左の幅（区切りの線の 1 桁は含めない）。右に余りを渡す
-                let lw = r.w.saturating_sub(1) / 2;
+                let lw = first_size(r.w, r.w.saturating_sub(1) / 2, *delta, MIN_COLS, 1);
                 a.collect(Rect { w: lw, ..r }, out);
                 b.collect(Rect { x: r.x + lw + 1, w: r.w.saturating_sub(lw + 1), ..r }, out);
             }
-            Layout::Split { side: false, a, b } => {
-                // 上に余りを渡す（emacs と同じ）
-                let th = r.h.div_ceil(2);
+            Layout::Split { side: false, delta, a, b } => {
+                // 上に余りを渡す（emacs と同じ）。どちらも本文の 1 行とモードラインを残す
+                let th = first_size(r.h, r.h.div_ceil(2), *delta, MIN_ROWS + 1, 0);
                 a.collect(Rect { h: th, ..r }, out);
                 b.collect(Rect { y: r.y + th, h: r.h - th, ..r }, out);
             }
@@ -83,7 +100,7 @@ impl Layout {
     fn split(&mut self, w: usize, new: usize, side: bool) {
         match self {
             Layout::Leaf(x) if *x == w => {
-                *self = Layout::Split { side, a: Box::new(Layout::Leaf(w)), b: Box::new(Layout::Leaf(new)) };
+                *self = Layout::Split { side, delta: 0, a: Box::new(Layout::Leaf(w)), b: Box::new(Layout::Leaf(new)) };
             }
             Layout::Leaf(_) => {}
             Layout::Split { a, b, .. } => {
@@ -107,6 +124,58 @@ impl Layout {
         }
         a.remove(w).or_else(|| b.remove(w))
     }
+
+    fn contains(&self, w: usize) -> bool {
+        match self {
+            Layout::Leaf(x) => *x == w,
+            Layout::Split { a, b, .. } => a.contains(w) || b.contains(w),
+        }
+    }
+
+    /// ウィンドウ `w` を含む、向きが `side` のいちばん近い分割のずれを変え、`w` を `n` だけ大きくする。
+    /// そういう分割が無ければ false
+    fn grow(&mut self, w: usize, side: bool, n: i32) -> bool {
+        let Layout::Split { side: s, delta, a, b } = self else { return false };
+        let in_a = a.contains(w);
+        if !in_a && !b.contains(w) {
+            return false;
+        }
+        // 内側の分割が先
+        let inner = if in_a { a.grow(w, side, n) } else { b.grow(w, side, n) };
+        if inner {
+            return true;
+        }
+        if *s != side {
+            return false;
+        }
+        *delta += if in_a { n } else { -n };
+        true
+    }
+
+    /// ずれを、描いたときの大きさに合わせる（収まらずに縮めた分を捨てる。続けて押したときに効くように）
+    fn settle(&mut self, r: Rect) {
+        let Layout::Split { side, delta, a, b } = self else { return };
+        let (total, half, min, sep) =
+            if *side { (r.w, r.w.saturating_sub(1) / 2, MIN_COLS, 1) } else { (r.h, r.h.div_ceil(2), MIN_ROWS + 1, 0) };
+        let first = first_size(total, half, *delta, min, sep);
+        *delta = first as i32 - half as i32;
+        let (ra, rb) = if *side {
+            (Rect { w: first, ..r }, Rect { x: r.x + first + 1, w: r.w.saturating_sub(first + 1), ..r })
+        } else {
+            (Rect { h: first, ..r }, Rect { y: r.y + first, h: r.h - first, ..r })
+        };
+        a.settle(ra);
+        b.settle(rb);
+    }
+
+    /// すべての分割を半分に戻す
+    fn balance(&mut self) {
+        if let Layout::Split { delta, a, b, .. } = self {
+            *delta = 0;
+            a.balance();
+            b.balance();
+        }
+    }
 }
 
 /// 選んでいないウィンドウの状態（選ぶと [`View`] のフィールドに入れる）
@@ -119,6 +188,13 @@ pub(super) struct WinState {
     recenter_cycle: u8,
 }
 
+#[cfg(test)]
+impl WinState {
+    pub fn buf_id(&self) -> u32 {
+        self.buf
+    }
+}
+
 /// ビューの、ウィンドウの分割
 pub(super) struct Windows {
     pub layout: Layout,
@@ -127,13 +203,22 @@ pub(super) struct Windows {
     /// 選んでいないウィンドウの状態
     pub others: BTreeMap<usize, WinState>,
     next: usize,
+    /// ほかのウィンドウに出すために分けて作ったウィンドウ（q（quit-window）で消す。emacs の quit-restore）
+    pub popped: BTreeSet<usize>,
     /// いま描いているウィンドウの四角（描いている間だけ。無ければ選んでいるウィンドウ）
     pub drawing: Option<Rect>,
 }
 
 impl Default for Windows {
     fn default() -> Self {
-        Self { layout: Layout::Leaf(0), sel: 0, others: BTreeMap::new(), next: 1, drawing: None }
+        Self {
+            layout: Layout::Leaf(0),
+            sel: 0,
+            others: BTreeMap::new(),
+            next: 1,
+            popped: BTreeSet::new(),
+            drawing: None,
+        }
     }
 }
 
@@ -264,6 +349,7 @@ impl Editor {
         let v = self.views.get_mut(&id).expect("ある");
         v.wins.layout = layout;
         let st = v.wins.others.remove(&sel).expect("選び直した");
+        v.wins.popped.remove(&sel);
         v.last = None;
         self.drop_window_state(st);
         Ok(())
@@ -276,6 +362,7 @@ impl Editor {
             return Err("ほかのウィンドウが無い".into());
         }
         v.wins.layout = Layout::Leaf(v.wins.sel);
+        v.wins.popped.clear();
         let others = std::mem::take(&mut v.wins.others);
         v.last = None;
         for st in others.into_values() {
@@ -321,9 +408,12 @@ impl Editor {
     /// 選んでいるウィンドウの次のウィンドウで `f` を実行する（選ぶウィンドウは変えない）。ウィンドウが 1 つなら上下に
     /// 分ける（小さくて分けられなければ、選んでいるウィンドウで）
     pub(super) fn with_other_window(&mut self, id: u32, f: impl FnOnce(&mut Editor, u32)) {
-        if self.views[&id].wins.others.is_empty() && self.split_window(id, false).is_err() {
-            f(self, id);
-            return;
+        if self.views[&id].wins.others.is_empty() {
+            if self.split_window(id, false).is_err() {
+                f(self, id);
+                return;
+            }
+            self.mark_popped(id);
         }
         let v = &self.views[&id];
         let ws = v.wins.layout.leaves();
@@ -332,6 +422,66 @@ impl Editor {
         self.views.get_mut(&id).expect("ある").swap_with(w);
         f(self, id);
         self.views.get_mut(&id).expect("ある").swap_with(w);
+    }
+
+    /// いま分けて作ったウィンドウ（最後に作ったもの）を、ほかのウィンドウに出すためのものとして覚える
+    fn mark_popped(&mut self, id: u32) {
+        let w = &mut self.views.get_mut(&id).expect("ある").wins;
+        w.popped.insert(w.next - 1);
+    }
+
+    /// q（quit-window）で、選んでいるウィンドウを消すか（ほかのウィンドウに出すために作ったもので、ほかにもウィンドウがある）。
+    /// 消したら true
+    pub(super) fn quit_popped_window(&mut self, id: u32) -> bool {
+        let w = &self.views[&id].wins;
+        w.popped.contains(&w.sel) && !w.others.is_empty() && self.delete_window(id).is_ok()
+    }
+
+    /// C-x ^ / C-x }（`n` が負なら縮める）: 選んでいるウィンドウを `n` 行（`side` なら桁）大きくする
+    pub(super) fn enlarge_window(&mut self, id: u32, n: i64, side: bool) -> Result<(), String> {
+        let v = self.views.get_mut(&id).expect("ある");
+        let area = v.win_area();
+        let before = v.wins.layout.rects(area);
+        let n = n.clamp(-10_000, 10_000) as i32;
+        if !v.wins.layout.grow(v.wins.sel, side, n) {
+            return Err(if side { "左右に分けていない" } else { "上下に分けていない" }.into());
+        }
+        v.wins.layout.settle(area);
+        v.last = None;
+        if v.wins.layout.rects(area) == before {
+            return Err("これ以上は変えられない".into());
+        }
+        Ok(())
+    }
+
+    /// C-x +: ウィンドウの大きさをそろえる
+    pub(super) fn balance_windows(&mut self, id: u32) {
+        let v = self.views.get_mut(&id).expect("ある");
+        v.wins.layout.balance();
+        v.last = None;
+    }
+
+    /// ほかのウィンドウを選ぶ（ウィンドウが 1 つなら分ける。小さくて分けられなければ、何もしない）
+    pub(super) fn pop_to_other_window(&mut self, id: u32) {
+        if self.views[&id].wins.others.is_empty() {
+            let side = self.views[&id].win_rect().w >= SPLIT_WIDTH;
+            if self.split_window(id, side).is_err() && (!side || self.split_window(id, false).is_err()) {
+                return;
+            }
+            self.mark_popped(id);
+        }
+        let _ = self.other_window(id, 1);
+    }
+
+    /// C-x 4 C-o: バッファ `b` を、ほかのウィンドウに出す（選ぶウィンドウは変えない。出していても、そのまま）
+    pub(super) fn display_buffer(&mut self, id: u32, b: u32) {
+        if self.views[&id].wins.others.is_empty() {
+            let side = self.views[&id].win_rect().w >= SPLIT_WIDTH;
+            if self.split_window(id, side).is_ok() || self.split_window(id, false).is_ok() {
+                self.mark_popped(id);
+            }
+        }
+        self.show_in_other_window(id, b);
     }
 
     /// バッファ `b` を出しているウィンドウそれぞれで `f` を実行する
@@ -390,5 +540,30 @@ mod tests {
         l.split(0, 1, false);
         let r = l.rects(Rect { h: 7, ..area });
         assert_eq!((r[0].1.h, r[1].1.h), (4, 3));
+    }
+
+    #[test]
+    fn ウィンドウの大きさを変える() {
+        let area = Rect { x: 0, y: 0, w: 81, h: 20 };
+        let mut l = Layout::Leaf(0);
+        l.split(0, 1, false);
+        l.split(1, 2, true);
+        // 下の右のウィンドウを高くする: 上下の分割を動かす（下が大きくなる）
+        assert!(l.grow(2, false, 3));
+        let r = l.rects(area);
+        assert_eq!((r[0].1.h, r[2].1.h), (7, 13));
+        // 幅: 左右の分割（内側）
+        assert!(l.grow(2, true, 5));
+        assert_eq!(l.rects(area)[2].1.w, 45);
+        // 上のウィンドウには左右の分割が無い
+        assert!(!l.grow(0, true, 1));
+        // 収まらない分は縮め、settle で捨てる
+        assert!(l.grow(0, false, 100));
+        l.settle(area);
+        assert_eq!(l.rects(area)[0].1.h, 18);
+        assert!(l.grow(0, false, -1));
+        assert_eq!(l.rects(area)[0].1.h, 17, "続けて押せば、すぐに効く");
+        l.balance();
+        assert_eq!(l.rects(area)[0].1.h, 10);
     }
 }

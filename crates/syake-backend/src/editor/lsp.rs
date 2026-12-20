@@ -26,6 +26,9 @@ use crate::lsp::{self, Conn, Incoming, ServerId};
 /// 覚えておく、送った版の数（診断が古い版に対して届いたときに、位置を合わせるため）
 const HISTORY: usize = 32;
 
+/// pull の診断の問い合わせが取り消されたとき、続けて問い合わせ直す回数の上限（取り消しが続くサーバーで回り続けないように）
+const MAX_CANCELS: u8 = 5;
+
 /// サーバーの区別（ルートと言語）
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct ServerKey {
@@ -75,7 +78,7 @@ pub(super) struct Server {
     /// 補完の候補の問い合わせ（completionItem/resolve）を受け付ける
     completion_resolve: bool,
     /// サーバーの capabilities（initialize の返事）
-    caps: Value,
+    pub(super) caps: Value,
     progress: BTreeMap<String, Progress>,
 }
 
@@ -127,6 +130,8 @@ pub(super) struct LspDoc {
     pull: Option<(i64, i32)>,
     /// 問い合わせ中に変わったので、返事が届いたらもう一度問い合わせる
     pull_again: bool,
+    /// pull の問い合わせが続けて取り消された回数（問い合わせ直すのは、変更を送るまで MAX_CANCELS 回まで）
+    pull_cancels: u8,
 }
 
 /// 診断の出どころ: サーバーが送ってきたもの
@@ -145,7 +150,18 @@ impl LspDoc {
     fn new(key: ServerKey, uri: String, language_id: &'static str) -> Self {
         let history = VecDeque::new();
         let diags = Default::default();
-        Self { key, uri, language_id, version: 0, sent: None, history, diags, pull: None, pull_again: false }
+        Self {
+            key,
+            uri,
+            language_id,
+            version: 0,
+            sent: None,
+            history,
+            diags,
+            pull: None,
+            pull_again: false,
+            pull_cancels: 0,
+        }
     }
 }
 
@@ -209,6 +225,25 @@ pub(super) fn offset(snap: &Snapshot, pos: &Value, utf8: bool) -> Option<usize> 
     Some(off)
 }
 
+/// プロジェクトのルートに、その言語の印（サーバーを先に起動する目安）があるか
+fn has_marker(root: &Path, server: &str) -> bool {
+    let names: &[&str] = match server {
+        "rust" => &["Cargo.toml"],
+        "typescript" => &["package.json", "tsconfig.json", "jsconfig.json"],
+        "python" => &["pyproject.toml", "setup.py", "requirements.txt"],
+        "php" => &["composer.json"],
+        "csharp" => {
+            return std::fs::read_dir(root).into_iter().flatten().flatten().any(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                n.ends_with(".sln") || n.ends_with(".slnx") || n.ends_with(".csproj")
+            });
+        }
+        _ => return false,
+    };
+    names.iter().any(|n| root.join(n).is_file())
+}
+
 fn initialize_params(root: &Path) -> Value {
     let uri = lsp::path_to_uri(root);
     let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -226,7 +261,17 @@ fn initialize_params(root: &Path) -> Value {
                 "diagnostic": { "dynamicRegistration": false, "relatedDocumentSupport": false },
                 "hover": { "contentFormat": ["markdown", "plaintext"] },
                 "definition": { "linkSupport": true },
+                "typeDefinition": { "linkSupport": true },
+                "implementation": { "linkSupport": true },
                 "references": {},
+                "rename": { "prepareSupport": false },
+                "signatureHelp": {
+                    "signatureInformation": {
+                        "parameterInformation": { "labelOffsetSupport": true },
+                        "activeParameterSupport": true
+                    },
+                    "contextSupport": true
+                },
                 "completion": {
                     "completionItem": {
                         "snippetSupport": true,
@@ -242,7 +287,12 @@ fn initialize_params(root: &Path) -> Value {
                 }
             },
             "window": { "workDoneProgress": true, "showMessage": {} },
-            "workspace": { "workspaceFolders": true, "configuration": true, "diagnostics": { "refreshSupport": true } }
+            "workspace": {
+                "workspaceFolders": true,
+                "configuration": true,
+                "diagnostics": { "refreshSupport": true },
+                "workspaceEdit": { "documentChanges": true }
+            }
         }
     })
 }
@@ -261,6 +311,8 @@ impl Editor {
             "toml" => g.lsp_toml.clone(),
             "json" => g.lsp_json.clone(),
             "typescript" => g.lsp_typescript.clone(),
+            "php" => g.lsp_php.clone(),
+            "csharp" => g.lsp_csharp.clone(),
             _ => Vec::new(),
         }
     }
@@ -312,6 +364,29 @@ impl Editor {
         e.lsp_foreign = foreign;
         e.lsp = Some(LspDoc::new(key, lsp::path_to_uri(&path), lang.name));
         self.lsp_open(b);
+    }
+
+    /// バックエンドを起動したら（最初の描画を送った後に 1 度だけ）: 設定の `lsp.prestart` の言語のサーバーを、
+    /// プロジェクトのルートにその言語の印があれば起動しておく（rust-analyzer の索引づくりを先に進めるため）
+    pub fn lsp_prestart(&mut self) {
+        if std::mem::replace(&mut self.lsp_prestarted, true) || !self.global.lsp_enabled || !self.lsp.enabled() {
+            return;
+        }
+        let Some(root) = self.project.clone() else { return };
+        for name in self.global.lsp_prestart.clone() {
+            let Some(lang) = crate::syntax::LANGS.iter().find(|l| l.server == name) else {
+                self.log_message(&format!("lsp.prestart: {name} という言語のサーバーは無い"));
+                continue;
+            };
+            let key = ServerKey { root: root.clone(), lang: lang.server };
+            let cmd = self.lsp_command(lang.server);
+            if cmd.is_empty() || self.servers.contains_key(&key) || !has_marker(&root, lang.server) {
+                continue;
+            }
+            if self.lsp_start(&key, &cmd, lang.label) {
+                log!("LSP を先に起動した: {}（{}）", cmd.join(" "), root.display());
+            }
+        }
     }
 
     fn lsp_start(&mut self, key: &ServerKey, cmd: &[String], label: &str) -> bool {
@@ -504,6 +579,7 @@ impl Editor {
                 doc.history.pop_front();
             }
             doc.sent = Some(new);
+            doc.pull_cancels = 0;
             sent.push(*b);
         }
         for b in sent {
@@ -544,11 +620,19 @@ impl Editor {
         let uri = doc.uri.clone();
         match result {
             Ok(r) if r.get("kind").and_then(Value::as_str) == Some("full") => {
+                doc.pull_cancels = 0;
                 let items = r.get("items").cloned().unwrap_or_else(|| json!([]));
                 self.lsp_diagnostics(key, &json!({ "uri": uri, "version": version, "diagnostics": items }), PULL);
             }
             // unchanged（前の結果のまま。previousResultId は送っていないので、ふつうは来ない）
             Ok(_) => {}
+            // サーバーが取り消した（rust-analyzer は、続けて打つと取り消す）: 問い合わせ直す（LSP の取り決め）
+            Err(e) if e.starts_with(lsp::CANCELLED) && doc.pull_cancels < MAX_CANCELS => {
+                doc.pull_cancels += 1;
+                log!("診断の問い合わせが取り消されたので、問い合わせ直す（{uri}）");
+                self.lsp_pull(b);
+                return true;
+            }
             Err(e) => log!("診断を問い合わせられなかった（{uri}）: {e}"),
         }
         if again {
@@ -693,6 +777,8 @@ impl Editor {
             || self.capf_response(key, id, &result)
             || self.xref_response(key, id, &result)
             || self.hover_response(key, id, &result)
+            || self.rename_response(key, id, &result)
+            || self.signature_response(key, id, &result)
         {
             return;
         }
@@ -942,6 +1028,10 @@ impl Editor {
 
     /// ポイントの所の診断を、エコー領域に出す（コマンドの後で、エコー領域が空のとき）
     pub(super) fn echo_diagnostic_at_point(&mut self, id: u32) {
+        // 引数のヒントを出している間は、ヒントを先にする（引数を打っている途中の式は、たいてい診断が付く）
+        if self.signature_shown(id) {
+            return;
+        }
         let Some(v) = self.views.get(&id) else { return };
         if !v.echo.is_empty() || v.mini.is_some() || v.isearch.is_some() {
             return;

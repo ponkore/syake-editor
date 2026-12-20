@@ -1,0 +1,20 @@
+[package]
+name = "syake-grammar-c-sharp"
+description = "The tree-sitter grammar for C#, built as a library that syake loads at run time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# cdylib はバックエンドが実行時に読み込む。rlib はテストが直接リンクする
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+syake-grammar.workspace = true
+tree-sitter-c-sharp.workspace = true
+
+[dev-dependencies]
+# 問い合わせが文法で読めるかのテスト
+tree-sitter.workspace = true

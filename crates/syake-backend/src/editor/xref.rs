@@ -6,6 +6,9 @@
 //! - M-,: 移る前の場所へ戻る（xref-go-back。ビューごとに 16 か所まで覚える）
 //! - 移った先がサーバーのルートの外（Rust の標準ライブラリ、依存クレート）なら、読み取り専用で開き、飛んできた元の
 //!   サーバーにつなぐ（そこからさらに定義へ移れる。helix と同じ）
+//! - 型の定義へ（`lsp-find-type-definition`。textDocument/typeDefinition）と、実装へ（`lsp-find-implementation`。
+//!   textDocument/implementation）も、定義と同じく 1 つならすぐに移り、いくつかあればミニバッファで選ぶ
+//! - C-u M-? は、参照を `*xref*` バッファに出す（[`super::loclist`]）。ミニバッファで選んでいる途中なら C-c C-o で出す
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +38,19 @@ pub struct Loc {
 pub(super) enum XrefKind {
     Definition,
     References,
+    TypeDefinition,
+    Implementation,
+}
+
+impl XrefKind {
+    fn what(self) -> &'static str {
+        match self {
+            XrefKind::Definition => "定義",
+            XrefKind::References => "参照",
+            XrefKind::TypeDefinition => "型の定義",
+            XrefKind::Implementation => "実装",
+        }
+    }
 }
 
 /// 返事を待っている頼み
@@ -44,6 +60,8 @@ pub(super) struct XrefReq {
     kind: XrefKind,
     buf: u32,
     utf8: bool,
+    /// `*xref*` バッファに出す（C-u M-?）
+    list: bool,
 }
 
 /// ミニバッファで場所を選んでいる（[`Read::Xref`]）
@@ -60,6 +78,8 @@ pub struct XrefPick {
     opened: Vec<u32>,
     /// 下見しているもの
     shown: Option<usize>,
+    /// 何を選んでいるか（`*xref*` の見出し）
+    what: String,
 }
 
 /// LSP の Location / LocationLink（またはその並び）を読む
@@ -84,7 +104,7 @@ fn parse_locations(v: &Value) -> Vec<Loc> {
 }
 
 /// パスを短く見せる（ルートの中なら相対、ホームの中なら `~/…`）
-fn short_path(p: &Path, root: &Path, sep: char) -> String {
+pub(super) fn short_path(p: &Path, root: &Path, sep: char) -> String {
     if let Ok(r) = p.strip_prefix(root) {
         return path_text(r, sep);
     }
@@ -101,17 +121,19 @@ fn canon(p: &Path) -> PathBuf {
 }
 
 impl Editor {
-    /// M-. / M-?
-    pub(super) fn xref_find(&mut self, id: u32, kind: XrefKind) -> Result<(), String> {
+    /// M-. / M-? など（`list` なら `*xref*` バッファに出す）
+    pub(super) fn xref_find(&mut self, id: u32, kind: XrefKind, list: bool) -> Result<(), String> {
         let (method, cap, extra) = match kind {
             XrefKind::Definition => ("textDocument/definition", "definitionProvider", json!({})),
             XrefKind::References => {
                 ("textDocument/references", "referencesProvider", json!({ "context": { "includeDeclaration": true } }))
             }
+            XrefKind::TypeDefinition => ("textDocument/typeDefinition", "typeDefinitionProvider", json!({})),
+            XrefKind::Implementation => ("textDocument/implementation", "implementationProvider", json!({})),
         };
         let (rid, key, utf8) = self.lsp_point_request(id, method, cap, extra)?;
         let b = self.views[&id].buf;
-        self.views.get_mut(&id).expect("ある").xref_req = Some(XrefReq { id: rid, key, kind, buf: b, utf8 });
+        self.views.get_mut(&id).expect("ある").xref_req = Some(XrefReq { id: rid, key, kind, buf: b, utf8, list });
         Ok(())
     }
 
@@ -130,10 +152,7 @@ impl Editor {
         if self.views[&id].buf != req.buf || self.views[&id].mini.is_some() {
             return true;
         }
-        let what = match req.kind {
-            XrefKind::Definition => "定義",
-            XrefKind::References => "参照",
-        };
+        let what = req.kind.what();
         let locs = match result {
             Ok(v) => parse_locations(v),
             Err(e) => {
@@ -143,10 +162,14 @@ impl Editor {
         };
         match (req.kind, locs.len()) {
             (_, 0) => self.echo(id, format!("{what}が見つからない")),
-            (XrefKind::Definition, 1) => {
+            _ if req.list => {
+                let pick = self.xref_labels(id, &req, locs, what);
+                self.xref_list(id, pick);
+            }
+            (XrefKind::Definition | XrefKind::TypeDefinition | XrefKind::Implementation, 1) => {
                 let p = self.point(id);
                 self.xref_push(id, req.buf, p);
-                if let Err(e) = self.xref_goto(id, &req.key, req.utf8, &locs[0]) {
+                if let Err(e) = self.goto_loc(id, Some(&req.key), req.utf8, &locs[0]) {
                     self.xref_pop(id);
                     self.echo(id, e);
                 }
@@ -157,7 +180,15 @@ impl Editor {
     }
 
     /// 場所をミニバッファで選ぶ
-    fn xref_pick(&mut self, id: u32, req: XrefReq, mut locs: Vec<Loc>, what: &str) {
+    fn xref_pick(&mut self, id: u32, req: XrefReq, locs: Vec<Loc>, what: &str) {
+        let pick = self.xref_labels(id, &req, locs, what);
+        let n = pick.locs.len();
+        self.read(id, format!("{what}（{n} 件）: "), "", None, Read::Xref(Box::new(pick)));
+        self.xref_preview(id);
+    }
+
+    /// 場所を並べ、候補の表示を作る
+    fn xref_labels(&self, id: u32, req: &XrefReq, mut locs: Vec<Loc>, what: &str) -> XrefPick {
         // いまのファイルを先に、ファイルと位置の順に
         let cur = self.bufs[&req.buf].file.as_ref().map(|f| canon(&f.path));
         locs.sort_by_key(|l| (Some(canon(&l.path)) != cur, l.path.clone(), l.line, l.character));
@@ -177,10 +208,38 @@ impl Editor {
             })
             .collect();
         let origin = (req.buf, self.point(id));
-        let pick = XrefPick { locs, labels, key: req.key, utf8: req.utf8, origin, opened: Vec::new(), shown: None };
-        let n = pick.locs.len();
-        self.read(id, format!("{what}（{n} 件）: "), "", None, Read::Xref(Box::new(pick)));
-        self.xref_preview(id);
+        XrefPick {
+            locs,
+            labels,
+            key: req.key.clone(),
+            utf8: req.utf8,
+            origin,
+            opened: Vec::new(),
+            shown: None,
+            what: what.to_string(),
+        }
+    }
+
+    /// `*xref*` バッファに出す
+    fn xref_list(&mut self, id: u32, pick: XrefPick) {
+        let entries = pick
+            .locs
+            .iter()
+            .zip(&pick.labels)
+            .map(|(l, label)| {
+                // `ファイル:行:桁: その行` を、見出しのファイルと `行:桁: その行` に分ける
+                let (file, rest) = split_label(label);
+                super::loclist::Entry { loc: l.clone(), file: file.to_string(), text: rest.to_string() }
+            })
+            .collect();
+        let title = format!("{}（{} 件）", pick.what, pick.locs.len());
+        self.show_loclist(id, "*xref*", &title, entries, Some(pick.key), pick.utf8, super::loclist::Source::Xref);
+    }
+
+    /// C-c C-o: 選んでいる途中の場所を `*xref*` バッファに出す
+    pub(super) fn xref_export(&mut self, id: u32, pick: XrefPick) {
+        self.xref_restore(id, &pick, None);
+        self.xref_list(id, pick);
     }
 
     /// 選んでいる場所を本文に見せる（ミニバッファのキーの後で呼ぶ）
@@ -197,7 +256,7 @@ impl Editor {
         let (loc, key, utf8) = (pick.locs[i].clone(), pick.key.clone(), pick.utf8);
         let was_open = self.buffer_of_path(&loc.path).is_some();
         let echo = std::mem::take(&mut self.views.get_mut(&id).expect("ある").echo);
-        let r = self.xref_goto(id, &key, utf8, &loc);
+        let r = self.goto_loc(id, Some(&key), utf8, &loc);
         let v = self.views.get_mut(&id).expect("ある");
         v.echo = echo;
         let cur = v.buf;
@@ -227,7 +286,7 @@ impl Editor {
         self.xref_restore(id, &pick, target);
         let (b, p) = pick.origin;
         self.xref_push(id, b, p);
-        if let Err(e) = self.xref_goto(id, &pick.key, pick.utf8, &loc) {
+        if let Err(e) = self.goto_loc(id, Some(&pick.key), pick.utf8, &loc) {
             self.xref_pop(id);
             self.echo(id, e);
         }
@@ -253,13 +312,13 @@ impl Editor {
         }
     }
 
-    /// 場所へ移る（ファイルを開き、ルートの外なら読み取り専用にして元のサーバーにつなぐ）
-    fn xref_goto(&mut self, id: u32, key: &ServerKey, utf8: bool, loc: &Loc) -> Result<(), String> {
+    /// 場所へ移る（ファイルを開き、サーバーのルートの外なら読み取り専用にして元のサーバーにつなぐ）
+    pub(super) fn goto_loc(&mut self, id: u32, key: Option<&ServerKey>, utf8: bool, loc: &Loc) -> Result<(), String> {
         let b = match self.buffer_of_path(&loc.path) {
             Some(b) => b,
             None => {
-                let outside = !canon(&loc.path).starts_with(canon(&key.root));
-                self.lsp_foreign = outside.then(|| key.clone());
+                let outside = key.is_some_and(|k| !canon(&loc.path).starts_with(canon(&k.root)));
+                self.lsp_foreign = key.filter(|_| outside).cloned();
                 let r = self.open_quietly(&loc.path);
                 self.lsp_foreign = None;
                 let b = r?;
@@ -276,6 +335,11 @@ impl Editor {
         let off = super::lsp::offset(&snap, &pos, utf8).unwrap_or(0);
         self.set_point(id, off);
         Ok(())
+    }
+
+    /// 戻る場所を覚える（M-, で戻る）
+    pub(super) fn xref_push_at(&mut self, id: u32, b: u32, p: usize) {
+        self.xref_push(id, b, p);
     }
 
     fn xref_push(&mut self, id: u32, b: u32, p: usize) {
@@ -317,9 +381,28 @@ impl Editor {
     }
 }
 
+/// 候補の表示を、ファイルとその後ろに分ける（`a.rs:3:5: text` → `a.rs`、`3:5: text`）
+fn split_label(label: &str) -> (&str, &str) {
+    // パスに `:` が入ることがある（Windows のドライブ）ので、`:数字:数字:` の所を探す
+    let digits = |s: &str| s.split(':').next().is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()));
+    for (i, _) in label.match_indices(':') {
+        let rest = &label[i + 1..];
+        if digits(rest) && rest.split_once(':').is_some_and(|(_, r)| digits(r)) {
+            return (&label[..i], rest);
+        }
+    }
+    (label, "")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 候補の表示をファイルと残りに分ける() {
+        assert_eq!(split_label("src/a.rs:3:5: let x"), ("src/a.rs", "3:5: let x"));
+        assert_eq!(split_label("C:/x/a.rs:10:1: f(a:b)"), ("C:/x/a.rs", "10:1: f(a:b)"));
+    }
 
     #[test]
     fn 場所を読む() {
