@@ -46,6 +46,8 @@ fn modifies(c: Cmd) -> bool {
             | JustOneSpace
             | DeleteIndentation
             | TransposeChars
+            | KillSexp
+            | TransposeSexps
             | UpcaseWord
             | DowncaseWord
             | CapitalizeWord
@@ -413,11 +415,16 @@ impl Editor {
             // --- 編集 ---
             SelfInsert => {
                 let c = ch.ok_or("入れる文字が無い")?;
+                // 括弧と引用符の自動補完（数引数を付けたときは、そのまま入れる）
+                if times == 1 && self.sp_insert(id, c) {
+                    return Ok(());
+                }
                 self.insert(id, &c.to_string().repeat(times));
                 if matches!(c, ')' | ']' | '}') && self.electric_indent(id) {
                     self.electric_close(id);
                 }
             }
+            Newline if times == 1 && self.sp_newline(id) => {}
             Newline if self.electric_indent(id) => {
                 for _ in 0..times {
                     self.newline_and_indent(id);
@@ -434,6 +441,8 @@ impl Editor {
                 v.quoted = true;
                 v.echo = "C-q-".into();
             }
+            // 空の対（`()` の間）の DEL は、両方を消す
+            DeleteBackwardChar if !raw && self.sp_delete_pair(id) => {}
             DeleteChar | DeleteBackwardChar => {
                 let fwd = (cmd == DeleteChar) == (n >= 0);
                 let mut q = p;
@@ -491,6 +500,10 @@ impl Editor {
                 self.edit(id, a..c, &swapped);
                 self.set_point(id, c);
             }
+            // --- S 式（括弧の組、文字列、記号） ---
+            ForwardSexp | BackwardSexp | ForwardList | BackwardList | DownList | BackwardUpList | KillSexp
+            | MarkSexp | TransposeSexps => self.sexp_command(id, cmd, n)?,
+            GotoMatchingParen => self.goto_matching_paren(id)?,
             UpcaseWord | DowncaseWord | CapitalizeWord => {
                 let mut end = p;
                 for _ in 0..times {

@@ -1093,6 +1093,13 @@ fn opened(t: &Tmp, name: &str, text: &str) -> (Editor, PathBuf) {
     (e, p)
 }
 
+/// 括弧の自動補完（smartparens）を切って開く（字下げだけを試すテスト用）
+fn opened_no_sp(t: &Tmp, name: &str, text: &str) -> (Editor, PathBuf) {
+    let (mut e, p) = opened(t, name, text);
+    e.views.get_mut(&1).expect("ある").settings.smartparens = false;
+    (e, p)
+}
+
 // ---------------------------------------------------------------------------
 // MCP（syake mcp の道具の中身）
 // ---------------------------------------------------------------------------
@@ -5045,7 +5052,7 @@ fn comint_で_pwsh_を動かす() {
 #[test]
 fn ret_と_tab_で字下げする() {
     let t = Tmp::new("indent-rs");
-    let (mut e, _) = opened(&t, "a.rs", "");
+    let (mut e, _) = opened_no_sp(&t, "a.rs", "");
     typing(&mut e, 1, "fn main() {");
     keys(&mut e, "RET");
     typing(&mut e, 1, "let v = vec![");
@@ -5060,14 +5067,14 @@ fn ret_と_tab_で字下げする() {
     keys(&mut e, "M-< C-e RET RET");
     assert_eq!(text(&e), "fn main() {\n\n    \n    let v = vec![\n        1,\n    ];\n}");
     // TAB: 崩れた行を直す（ポイントは字下げの後ろへ）
-    let (mut e, _) = opened(&t, "b.rs", "fn f() {\nx();\n      }\n");
+    let (mut e, _) = opened_no_sp(&t, "b.rs", "fn f() {\nx();\n      }\n");
     keys(&mut e, "C-n TAB");
     assert_eq!(text(&e), "fn f() {\n    x();\n      }\n");
     assert_eq!(e.point(1), "fn f() {\n    ".len());
     keys(&mut e, "C-n TAB");
     assert_eq!(text(&e), "fn f() {\n    x();\n}\n", "閉じ括弧は開いた行にそろえる");
     // リージョンの行すべて
-    let (mut e, _) = opened(&t, "c.rs", "fn f() {\nif x {\ny();\n}\n}\n");
+    let (mut e, _) = opened_no_sp(&t, "c.rs", "fn f() {\nif x {\ny();\n}\n}\n");
     keys(&mut e, "C-x h TAB");
     assert_eq!(text(&e), "fn f() {\n    if x {\n        y();\n    }\n}\n");
     // 数引数を付けた TAB はタブ（C-u なら 4 つ）
@@ -5078,27 +5085,27 @@ fn ret_と_tab_で字下げする() {
 #[test]
 fn 字下げの幅は言語と_editorconfig_で決める() {
     let t = Tmp::new("indent-py");
-    let (mut e, _) = opened(&t, "a.py", "");
+    let (mut e, _) = opened_no_sp(&t, "a.py", "");
     typing(&mut e, 1, "def f(x):");
     keys(&mut e, "RET");
     typing(&mut e, 1, "return x");
     assert_eq!(text(&e), "def f(x):\n    return x", "Python は : の次を深くする");
-    let (mut e, _) = opened(&t, "a.js", "");
+    let (mut e, _) = opened_no_sp(&t, "a.js", "");
     typing(&mut e, 1, "if (a) {");
     keys(&mut e, "RET");
     assert_eq!(text(&e), "if (a) {\n  ", "JavaScript は 2");
     std::fs::write(t.path(".editorconfig"), "root = true\n[*.ts]\nindent_style = tab\n").unwrap();
-    let (mut e, _) = opened(&t, "a.ts", "");
+    let (mut e, _) = opened_no_sp(&t, "a.ts", "");
     typing(&mut e, 1, "{");
     keys(&mut e, "RET");
     assert_eq!(text(&e), "{\n\t", "editorconfig でタブ");
     // 言語の無いバッファは、これまでどおり
-    let (mut e, _) = opened(&t, "a.txt", "");
+    let (mut e, _) = opened_no_sp(&t, "a.txt", "");
     typing(&mut e, 1, "  {");
     keys(&mut e, "RET TAB");
     assert_eq!(text(&e), "  {\n\t");
     // 設定で切る
-    let (mut e, _) = opened(&t, "b.rs", "");
+    let (mut e, _) = opened_no_sp(&t, "b.rs", "");
     e.views.get_mut(&1).unwrap().settings.electric_indent = false;
     typing(&mut e, 1, "{");
     keys(&mut e, "RET");
@@ -5138,6 +5145,175 @@ fn ファイル名で決まらなければ_先頭の_shebang_で言語を決め�
     typing(&mut e, 1, "#!/bin/sh");
     keys(&mut e, "C-x C-s");
     assert_eq!(e.cur(1).lang.map(|l| l.name), Some("shellscript"));
+}
+
+// ---------------------------------------------------------------------------
+// 括弧の自動補完（smartparens）と S 式の移動
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 開き括弧と引用符を打つと対を入れ_閉じ括弧は飛び越える() {
+    let t = Tmp::new("sp-insert");
+    let (mut e, _) = opened(&t, "a.rs", "");
+    typing(&mut e, 1, "f(");
+    assert_eq!((text(&e), e.point(1)), ("f()".into(), 2), "対を入れて、ポイントは間に");
+    typing(&mut e, 1, "x");
+    typing(&mut e, 1, ")");
+    assert_eq!((text(&e), e.point(1)), ("f(x)".into(), 4), "直後が同じ閉じ括弧なら飛び越える");
+    typing(&mut e, 1, "\"");
+    assert_eq!((text(&e), e.point(1)), ("f(x)\"\"".into(), 5), "引用符も対にする");
+    typing(&mut e, 1, "a\"");
+    assert_eq!((text(&e), e.point(1)), ("f(x)\"a\"".into(), 7), "引用符も飛び越える");
+    // 空の対の中の DEL は、両方を消す
+    typing(&mut e, 1, "[");
+    assert_eq!(text(&e), "f(x)\"a\"[]");
+    keys(&mut e, "DEL");
+    assert_eq!((text(&e), e.point(1)), ("f(x)\"a\"".into(), 7), "空の対は両方消す");
+    keys(&mut e, "DEL");
+    assert_eq!(text(&e), "f(x)\"a", "ふつうの DEL は 1 文字");
+}
+
+#[test]
+fn 対を入れないとき() {
+    let t = Tmp::new("sp-inhibit");
+    // 直後が語の文字
+    let (mut e, _) = opened(&t, "a.rs", "abc\n");
+    typing(&mut e, 1, "(");
+    assert_eq!(text(&e), "(abc\n", "直後が語の文字なら対にしない");
+    // Rust の ' はライフタイムなので対にしない。エスケープの直後も
+    let (mut e, _) = opened(&t, "b.rs", "");
+    typing(&mut e, 1, "'a");
+    assert_eq!(text(&e), "'a");
+    typing(&mut e, 1, " \\\"");
+    assert_eq!(text(&e), "'a \\\"", "エスケープ（\\）の直後は対にしない");
+    // 文字列の中の引用符（構文木が無ければ、行の先頭からの走査で見分ける）
+    let (mut e, _) = opened(&t, "c.rs", "let s = \" a\n");
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, "\"");
+    assert_eq!(text(&e), "let s = \" a\"\n", "文字列の中では対にしない");
+    // Markdown は ` だけを対にする（" と ' はふつうの引用符）
+    let (mut e, _) = opened(&t, "a.md", "");
+    typing(&mut e, 1, "\"a\" `");
+    assert_eq!(text(&e), "\"a\" ``");
+    // 数引数を付けたときは、そのまま入れる
+    let (mut e, _) = opened(&t, "e.rs", "");
+    keys(&mut e, "C-u 3");
+    typing(&mut e, 1, "(");
+    assert_eq!(text(&e), "(((");
+    // 設定で切る
+    let (mut e, _) = opened(&t, "d.rs", "");
+    e.views.get_mut(&1).unwrap().settings.smartparens = false;
+    typing(&mut e, 1, "(");
+    assert_eq!(text(&e), "(");
+}
+
+#[test]
+fn 構文木があれば_コメントの中かどうかを構文木で見分ける() {
+    let t = Tmp::new("sp-syntax");
+    let mut e = ed("");
+    e.highlighter.insert("rust", crate::syntax::tests::rust_grammar());
+    let p = t.path("a.rs");
+    // 行をまたぐコメントは、行の走査では分からない（構文木で分かる）
+    std::fs::write(&p, "fn f() {\n    /* a\n    b */\n}\n").unwrap();
+    open(&mut e, &p);
+    e.wait_syntax();
+    keys(&mut e, "C-n C-n C-e C-b C-b");
+    typing(&mut e, 1, "\"");
+    assert_eq!(text(&e), "fn f() {\n    /* a\n    b \"*/\n}\n", "コメントの中では対にしない");
+}
+
+#[test]
+fn リージョンがあれば囲み_対の中の_ret_は行を開く() {
+    let t = Tmp::new("sp-wrap");
+    let (mut e, _) = opened(&t, "a.rs", "abc\n");
+    keys(&mut e, "C-SPC C-f C-f C-f");
+    typing(&mut e, 1, "(");
+    assert_eq!((text(&e), e.point(1)), ("(abc)\n".into(), 4), "リージョンを囲み、ポイントは中身の端");
+    assert!(!e.cur(1).mark_active, "リージョンは解く");
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "abc\n", "囲んだのを 1 回の undo で戻す");
+    // 対の中の RET は、間に行を開いて字下げする
+    let (mut e, _) = opened(&t, "b.rs", "");
+    typing(&mut e, 1, "fn f() {");
+    assert_eq!(text(&e), "fn f() {}", "丸括弧は飛び越え、波括弧は対にする");
+    keys(&mut e, "RET");
+    assert_eq!((text(&e), lc(&e)), ("fn f() {\n    \n}".into(), (1, 4)), "間に行を開く");
+}
+
+#[test]
+fn 括弧の上で_パーセントを打つと対になる括弧へ飛ぶ() {
+    let mut e = ed("f(a, [b]) x\n");
+    keys(&mut e, "C-f");
+    typing(&mut e, 1, "%");
+    assert_eq!((text(&e), e.point(1)), ("f(a, [b]) x\n".into(), 8), "開き括弧から閉じ括弧へ");
+    typing(&mut e, 1, "%");
+    assert_eq!(e.point(1), 1, "もう一度打つと戻る");
+    assert_eq!(e.mark(1), Some(8), "飛ぶ前にマークを置く（C-u C-SPC で戻れる）");
+    keys(&mut e, "C-f C-f C-f C-f");
+    typing(&mut e, 1, "%");
+    assert_eq!(e.point(1), 7, "[ から ] へ");
+    // 括弧の上でなければ、ふつうに入れる
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, "%");
+    assert_eq!(text(&e), "f(a, [b]) x%\n");
+    // 数引数を付けた % と C-q % は、いつも入れる
+    keys(&mut e, "M-< C-f C-u 2");
+    typing(&mut e, 1, "%");
+    assert_eq!(text(&e), "f%%(a, [b]) x%\n");
+    keys(&mut e, "C-q");
+    typing(&mut e, 1, "%");
+    assert_eq!(text(&e), "f%%%(a, [b]) x%\n", "C-q % はそのまま入れる");
+    // 対にならなければ、知らせるだけ（文字は入れない）
+    let mut e = ed("a(b\n");
+    keys(&mut e, "C-f");
+    typing(&mut e, 1, "%");
+    assert_eq!((text(&e), echo(&e)), ("a(b\n".into(), "対になる括弧が無い".into()));
+    // M-x でも飛べる
+    let mut e = ed("(a)\n");
+    mx(&mut e, "goto-matching-paren");
+    assert_eq!(e.point(1), 2);
+    // 設定で切る
+    let mut e = ed("(a)\n");
+    e.views.get_mut(&1).unwrap().settings.percent_match = false;
+    typing(&mut e, 1, "%");
+    assert_eq!(text(&e), "%(a)\n");
+}
+
+#[test]
+fn s_式を移動して_kill_して_入れ替える() {
+    let t = Tmp::new("sexp");
+    let src = "(define (f x)\n  (+ x 1))\n";
+    let (mut e, _) = opened(&t, "a.scm", src);
+    keys(&mut e, "M-< C-M-f");
+    assert_eq!(e.point(1), 24, "いちばん外の括弧の組を飛び越える");
+    keys(&mut e, "C-M-b");
+    assert_eq!(e.point(1), 0);
+    keys(&mut e, "C-M-d");
+    assert_eq!(e.point(1), 1, "括弧の中へ");
+    keys(&mut e, "C-M-f");
+    assert_eq!(e.point(1), 7, "記号（define）");
+    keys(&mut e, "C-M-n");
+    assert_eq!(e.point(1), 13, "次の括弧の組（f x）");
+    keys(&mut e, "C-M-n");
+    assert_eq!(e.point(1), 23, "次の括弧の組（+ x 1）");
+    keys(&mut e, "C-M-u");
+    assert_eq!(e.point(1), 0, "外の括弧へ");
+    keys(&mut e, "C-M-p");
+    assert_eq!(echo(&e), "前の括弧が無い");
+    // kill と mark
+    keys(&mut e, "M-< C-M-d C-M-f C-M-f C-f C-M-k");
+    assert_eq!(text(&e), "(define (f x)\n)\n", "ポイントから S 式の末尾まで（前の空白も）");
+    keys(&mut e, "C-y M-< C-M-SPC");
+    assert_eq!((e.mark(1), e.point(1)), (Some(24), 0), "次の S 式をリージョンに");
+    assert!(e.cur(1).mark_active);
+    // 入れ替える
+    let (mut e, _) = opened(&t, "b.scm", "(a b)\n");
+    keys(&mut e, "M-< C-f C-f C-M-t");
+    assert_eq!((text(&e), e.point(1)), ("(b a)\n".into(), 4));
+    keys(&mut e, "C-M-t");
+    assert_eq!(text(&e), "(a b)\n", "後ろに S 式が無ければ、前の 2 つを入れ替える");
+    keys(&mut e, "M-< C-M-t");
+    assert_eq!(echo(&e), "これ以上 S 式が無い", "前に S 式が無い");
 }
 
 // ---------------------------------------------------------------------------

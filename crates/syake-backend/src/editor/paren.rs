@@ -6,6 +6,9 @@
 //!   数えない）。構文木で決まらなければ、文字を数えて探す（同じ種類の括弧の入れ子を数え、違う種類の閉じ括弧に
 //!   当たれば対にならない）。探すのは前後 64 KiB まで
 //! - 対にならなければ（違う種類の括弧に当たるか、バッファの端まで無ければ）、ポイントの括弧だけを別の色にする
+//!
+//! `%`（設定の editor.percent_match。vim の `%`）も、同じ決め方で対になる括弧を探して飛ぶ。ポイントの直後
+//! （カーソルの下）が括弧のときだけで、括弧の上でなければ `%` の文字を入れる。
 
 use super::Editor;
 
@@ -75,6 +78,49 @@ pub(super) fn open_before(b: &syake_buffer::Buffer, at: usize) -> Option<usize> 
 }
 
 impl Editor {
+    /// `at` の括弧（開きでも閉じでも）と対になる括弧の位置。括弧でないか、対にならなければ None。
+    /// 構文木があればそれで、無ければ文字を数えて探す（強調と同じ決め方。`%` と字下げが使う）
+    pub(super) fn matching_paren(&self, id: u32, at: usize) -> Option<usize> {
+        let e = self.cur(id);
+        let b = &e.buf;
+        let len = b.len_bytes();
+        let c = b.slice(at..b.next_char(at).min(len)).chars().next()?;
+        if let Some(want) = closer_of(c) {
+            if let Some(q) = e.syntax.as_ref().and_then(|s| s.bracket_pair(at)).filter(|q| *q > at) {
+                return b.slice(q..q + 1).starts_with(want).then_some(q);
+            }
+            let end = (at + SCAN_LIMIT).min(len);
+            let end = (end..=len).find(|&i| b.is_char_boundary(i)).unwrap_or(len);
+            scan_forward(&b.slice(at..end), c)?.map(|i| at + i)
+        } else if let Some(want) = opener_of(c) {
+            if let Some(q) = e.syntax.as_ref().and_then(|s| s.bracket_pair(at)).filter(|q| *q < at) {
+                return b.slice(q..q + 1).starts_with(want).then_some(q);
+            }
+            open_before(b, at)
+        } else {
+            None
+        }
+    }
+
+    /// `%` で飛べるか（設定が有効で、ポイントの直後（カーソルの下）が括弧）
+    pub(super) fn at_matching_paren(&self, id: u32) -> bool {
+        if !self.views[&id].settings.percent_match {
+            return false;
+        }
+        let b = self.buf(id);
+        let p = self.point(id);
+        b.slice(p..b.next_char(p)).chars().next().is_some_and(|c| closer_of(c).is_some() || opener_of(c).is_some())
+    }
+
+    /// 対になる括弧へ飛ぶ（vim の `%`。飛ぶ前にマークを置く）
+    pub(super) fn goto_matching_paren(&mut self, id: u32) -> Result<(), String> {
+        let p = self.point(id);
+        let q = self.matching_paren(id, p).ok_or("対になる括弧が無い")?;
+        self.set_mark(id, p, false);
+        self.set_point(id, q);
+        Ok(())
+    }
+
     /// ウィンドウ `id` の、強調する括弧（設定で切っていれば、括弧が無ければ None）
     pub(super) fn paren_hit(&self, id: u32) -> Option<ParenHit> {
         let v = &self.views[&id];

@@ -831,6 +831,27 @@ impl Syntax {
         (other.byte_range().len() == 1).then_some(other.start_byte())
     }
 
+    /// `pos` が文字列（文字リテラルも）やコメントの中か（引用符やコメントの印そのものは外と見る）。
+    /// 構文木が無いか、その辺りが構文木で読めていなければ（書きかけの文字列など）None
+    pub fn in_string_or_comment(&self, pos: usize) -> Option<bool> {
+        let State::Ready { tree, .. } = &self.state else { return None };
+        let mut node = Some(tree.root_node().descendant_for_byte_range(pos, pos)?);
+        while let Some(n) = node {
+            if n.is_error() || n.is_missing() {
+                return None;
+            }
+            let kind = n.kind();
+            if (kind.contains("string") || kind.contains("comment") || kind.contains("char"))
+                && n.start_byte() < pos
+                && pos < n.end_byte()
+            {
+                return Some(true);
+            }
+            node = n.parent();
+        }
+        Some(false)
+    }
+
     /// 構文木がある（テスト用）
     #[cfg(test)]
     pub fn is_ready(&self) -> bool {

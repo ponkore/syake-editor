@@ -469,6 +469,28 @@
   - **`(word-at-point)`**: ポイントの所の単語（無ければ `#f`）。ミニバッファに入れるときに使う
   - **同梱の拡張 `syake/minibuffer`**（利用者の答え（7-4））: `M-x minibuffer-setup-keys` で `M-i`（ポイントの単語を入れる）、`C-c C-f`（ファイルの名前）、`C-c C-w`（バッファの名前）、`M-x minibuffer-annotate-buffers` で `C-x b` の候補にファイルのパスを出す。`init.scm` から `(require "syake/minibuffer")` して使う
   - 確かめたこと: テスト（注記、注記の関数のエラーで外す、キー（先に引く、プレフィックス、カテゴリごと）、覗き見、`select!`、`exit!` / `exit-input!` / `quit!`、フックの順、細かい指定、履歴の名前、同梱の拡張）
+- **作った内容（括弧の自動補完と S 式の移動）**（2026-12-21。利用者の要望。どれも【案】）
+  - **括弧の自動補完**（設定の `editor.smartparens`。既定は true。emacs の electric-pair-mode と、smartparens の基本の部分）。言語の決まったバッファで:
+    - 開き括弧（`(` `[` `{`）や引用符を打つと、対の閉じ括弧を入れて、ポイントは間に置く
+    - 閉じ括弧や引用符を打ったとき、ポイントの直後が同じ文字なら、入れずに飛び越える（emacs の electric-pair-skip-self）
+    - 空の対（`()` の間）の `DEL` は、両方を消す（emacs の electric-pair-delete-pair）
+    - リージョンがあるときに開き括弧や引用符を打つと、**リージョンを囲む**。ポイントはもとの側の中身の端に置き、リージョンは解く（emacs はリージョンを残すが、syake はテキストを変えたら解く作りなので。1 回の undo で戻る）
+    - 空の対の間の `RET` は、**間に行を開いて**字下げする（`editor.electric_indent` が有効なとき。emacs の electric-pair-open-newline-between-pairs）
+    - 対を入れないのは: 直後が語の文字（`(foo` の前）、直後が同じ文字、エスケープ（`\`）の直後（emacs の electric-pair-conservative-inhibit に合わせた）。引用符ではさらに、直前が語の文字（`don't`、Rust の `'a`）か、文字列やコメントの中のとき
+    - 対にする引用符は言語ごと: Rust は `"` だけ（`'` はライフタイム）、Scheme と Emacs Lisp も `"` だけ（`'` は quote、`` ` `` は quasiquote）、Markdown は `` ` `` だけ（`"` と `'` はふつうの引用符）、JSON は `"` だけ、JavaScript / TypeScript / シェルは `"` `'` `` ` ``、ほかは `"` と `'`。括弧はどの言語でも同じ
+    - 文字列やコメントの中かは、構文木があればその位置のノードの種類で（`/* */` や行をまたぐ文字列も分かる）、無ければ行の先頭からの軽い走査で見分ける
+    - 数引数を付けて打ったとき（`C-u 3 (`）は、そのまま 3 つ入れる。ミニバッファ、シェル（comint）、読み取り専用のバッファ、言語の決まっていないバッファでは働かない
+  - **S 式の移動と編集**（emacs と同じキーと名前。設定では切らない）: `C-M-f` / `C-M-b`（forward-sexp / backward-sexp）、`C-M-n` / `C-M-p`（forward-list / backward-list。括弧の組だけを飛び越える）、`C-M-d`（down-list。次の括弧の中へ）、`C-M-u`（backward-up-list。いまの括弧の外へ）、`C-M-k`（kill-sexp）、`C-M-SPC`（mark-sexp。続けて押すと伸ばす）、`C-M-t`（transpose-sexps）
+    - S 式は、括弧の組（入れ子を数える）、文字列、記号（語の文字と、言語ごとの記号の文字。Lisp は `-+*/<>=!?.:$%&~^`、CSS と HTML は `-`）のどれか。空白、コメント、区切りの記号（`,` `;` `=` など）は飛ばす
+    - 数引数の回数だけ繰り返し、負なら向きを変える（`C-u -1 C-M-k` は前の S 式を kill する）。動けなければ、動けた所まで動いてエコー領域で知らせる（「これ以上 S 式が無い」「ここで式が終わっている」「括弧が閉じていない」など）
+    - `C-M-t` は、ポイントの後ろに S 式が無ければ（行や式の終わり）、前の 2 つを入れ替える（`C-t` と同じ考え方）。1 回の undo で戻る
+    - 文字列とコメントは、ポイントの前後 64 KiB を行の先頭から走査して見分ける（軽い方法。括弧の対応の強調や字下げと同じ考え方）
+  - **`%` で対になる括弧へ飛ぶ**（設定の `editor.percent_match`。既定は true。vim の `%`。利用者の要望。smartparens の機能ではないが、括弧の対を使うので一緒に作った）: ポイントの直後（カーソルの下）が括弧（`(` `)` `[` `]` `{` `}`）のときに `%` を打つと、対になる括弧の上へ飛ぶ。もう一度打つと戻る。飛ぶ前にマークを置くので、`C-u C-SPC` で元の場所へ戻れる
+    - 括弧の上でなければ、ふつうに `%` を入れる。数引数を付けた `%`（`C-u %`）と `C-q %` は、いつも `%` を入れる。対にならなければ、何も入れずに「対になる括弧が無い」と知らせる
+    - 対の探し方は括弧の対応の強調（`editor.show_paren`）と同じ（構文木があればそれで、無ければ文字を数えて前後 64 KiB まで）。コマンドの名前は `goto-matching-paren`（`M-x` から呼べる。ほかのキーにも割り当てられる）。読み取り専用のバッファ（差分、`*xref*` など）でも飛べる
+    - ミニバッファ、インクリメンタルサーチ、置き換えの中では、これまでどおり `%` の文字として扱う
+  - まだ: smartparens 固有の構造編集（slurp / barf、unwrap、rewrap、splice）、構文木が無いときに `/* */` のブロックのコメントと行をまたぐ文字列（Rust の生文字列、Python の `"""`）を見分けること、対を言語ごとに設定や Scheme から足すこと、`backward-kill-sexp`（負の数引数の `C-M-k` で代わりになる）
+  - 確かめたこと: テスト（対を入れる・飛び越える・`DEL` で両方消す、入れないとき（語の隣、エスケープ、文字列の中、言語ごとの引用符）、構文木で `/* */` の中を見分ける、リージョンを囲んで undo で戻す、対の中の `RET`、S 式の移動・kill・mark・入れ替え、`%` で飛ぶ・戻る・マークを置く・括弧の上でなければ入れる・数引数と `C-q`・対にならないとき・`M-x`、設定で切る）
 
 ### 5-2. キー入力
 - **【決定】** 従来のキー入力方式（kitty keyboard protocol なし）で完全に使えることを前提にする。WezTerm のデフォルト設定（`enable_kitty_keyboard = false`）で運用して問題が出ていないため。
@@ -480,6 +502,8 @@
   - 段落の詰め直し: M-q（2026-12-20）
   - ウィンドウ: C-x 2、C-x 3、C-x o、C-x 0、C-x 1、大きさは C-x ^、C-x }、C-x {、C-x +、ほかのウィンドウで C-x 4 f（C-x 4 C-f）、C-x 4 b、C-x 4 C-o、C-x 4 0（2026-12-20）
   - 編集: RET、C-o、TAB、C-q、C-d、DEL、M-\\、M-SPC、M-^、C-t、M-u / M-l / M-c
+  - S 式（2026-12-21。§5-1 の「作った内容（括弧の自動補完と S 式の移動）」）: C-M-f / C-M-b（forward-sexp / backward-sexp）、C-M-n / C-M-p（forward-list / backward-list）、C-M-d（down-list）、C-M-u（backward-up-list）、C-M-k（kill-sexp）、C-M-SPC（mark-sexp）、C-M-t（transpose-sexps）。どれも emacs と同じキー
+  - % （2026-12-21。vim の %。`editor.percent_match`）: カーソルの下が括弧なら、対になる括弧へ飛ぶ（goto-matching-paren）。括弧の上でなければ、ふつうに % を入れる
   - kill と yank: C-k、M-d、M-DEL、C-w、M-w、C-y、M-y。マーク: C-SPC、C-x C-x、C-x h
   - undo: C-/（C-_、C-x u）、redo: C-M-_（C-M-/）
   - ファイルとバッファ: C-x C-f、C-x C-s、C-x C-w、C-x s、C-x b、C-x k、C-x C-b、C-x x g（revert-buffer）、C-x RET r（revert-buffer-with-coding-system）
@@ -1616,3 +1640,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 51） | 2026-12-21 | ミニバッファの入力の履歴を、種類ごとにファイルに残すようにした（設定 `minibuffer.history_size`。状態のフォルダの `minibuffer-history/<種類>`。§5-1 の「作った内容（ミニバッファの履歴をファイルに残す）」）。`M-x shell` の履歴と読み書きを共通化した（`editor/history.rs`） |
 | r4（追記 52） | 2026-12-21 | ミニバッファを Scheme から変えられるようにした（注記 `set-annotation-function!`、キー `set-minibuffer-keymap!`、覗く／変える API、フック `minibuffer-setup` / `minibuffer-exit`、`read-string` / `completing-read` の細かい指定、同梱の `syake/minibuffer`。§5-1 の「作った内容（ミニバッファを Scheme から変える）」） |
 | r4（追記 53） | 2026-12-21 | `M-x shell`（comint）を Scheme から変えられるようにした（フック `comint-start` / `comint-input` / `comint-output` / `comint-exit` / `comint-directory`、ホスト関数、シェルのバッファのモード、同梱の `syake/shell`。§5-6 の「作った内容（シェルを Scheme から変える）」） |
+| r4（追記 54） | 2026-12-21 | 括弧の自動補完（smartparens。設定 `editor.smartparens`。対を入れる、飛び越える、空の対の DEL で両方消す、リージョンを囲む、対の中の RET で行を開く）と、S 式の移動と編集（C-M-f / C-M-b / C-M-n / C-M-p / C-M-d / C-M-u / C-M-k / C-M-SPC / C-M-t）を作った（§5-1 の「作った内容（括弧の自動補完と S 式の移動）」、§5-2）。`%` でカーソルの下の括弧と対になる括弧へ飛ぶようにした（設定 `editor.percent_match`。vim の `%`。`goto-matching-paren`） |
