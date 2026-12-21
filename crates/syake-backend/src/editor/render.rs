@@ -624,6 +624,8 @@ impl Editor {
                 splice(&mut out[r.y + i], r.x, row, r.w + sep as usize, mt);
             }
         }
+        // 拡張が候補に付ける注記（見えている候補のぶんだけ。§5-1）
+        let annots = self.ext_annotations(id, cand_rows);
         let tcols = self.term_cols_full(id);
         let sig = self.signature_spans(id);
         // エコー領域かミニバッファ
@@ -652,7 +654,7 @@ impl Editor {
                 }
                 out.push(row);
                 if let Some(c) = &m.comp {
-                    out.extend(candidate_rows(c, cand_rows, tcols, mt));
+                    out.extend(candidate_rows(c, cand_rows, tcols, mt, annots.as_deref()));
                 }
             }
             None if v.replace.is_some() && v.echo.is_empty() => {
@@ -1089,11 +1091,22 @@ fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, _mt: Metrics) -> R
 }
 
 /// completion の候補の行。候補の右に説明を薄く出す（名前の幅をそろえる）
-fn candidate_rows(c: &super::complete::Comp, h: usize, cols: usize, mt: Metrics) -> Vec<Row> {
+fn candidate_rows(
+    c: &super::complete::Comp,
+    h: usize,
+    cols: usize,
+    mt: Metrics,
+    annots: Option<&[String]>,
+) -> Vec<Row> {
     let range = c.scroll..(c.scroll + h).min(c.shown.len());
     let name = |i: usize| {
         let cand = c.cand(i);
         if cand.is_dir { format!("{}/", cand.text) } else { cand.text.clone() }
+    };
+    // 拡張の注記（set-annotation-function!）があれば、組み込みの注記の代わりに出す
+    let annot = |i: usize| match annots.and_then(|a| a.get(i - c.scroll)) {
+        Some(a) => a.clone(),
+        None => c.cand(i).annot.clone(),
     };
     let name_w = range.clone().map(|i| width_of(&name(i), mt)).max().unwrap_or(0).min(cols / 2);
     let mut rows = Vec::with_capacity(h);
@@ -1118,10 +1131,11 @@ fn candidate_rows(c: &super::complete::Comp, h: usize, cols: usize, mt: Metrics)
         if cand.is_dir {
             segs.push(("/".into(), plain));
         }
-        if !cand.annot.is_empty() {
+        let a = annot(i);
+        if !a.is_empty() {
             let pad = name_w.saturating_sub(width_of(&name(i), mt)) + 2;
             segs.push((" ".repeat(pad), plain));
-            segs.push((cand.annot.clone(), if selected { style::SELECTED } else { style::DIM }));
+            segs.push((a, if selected { style::SELECTED } else { style::DIM }));
         }
         let refs: Vec<(&str, u8)> = segs.iter().map(|(t, s)| (t.as_str(), *s)).collect();
         let (mut row, w) = fit_spans(&refs, cols, mt);

@@ -233,7 +233,7 @@
     - `before-save`（バッファ）: 保存の直前に、その場で動かす。ここでの編集も保存する（行末の空白を消す、など）。拡張のコマンドの中から保存したときは動かさない
     - `after-save`（バッファ）、`after-open`（バッファ。C-x C-f などで開いた後）、`after-mode-change`（バッファ、言語の名前か #f）: 積んでおき、コマンドの後（と編集スレッドのループ）で動かす。フックの中の保存で、フックが限りなく続くときは打ち切る
   - **非同期**（手順 4-2。§8 の C18。コールバックで書く）
-    - ミニバッファ: `(read-string "名前: " (lambda (s) ...))`、`(completing-read "色: " '("赤" "青") (lambda (s) ...))`（候補から選ぶ）、`(y-or-n-p "消す？" (lambda (yes) ...))`。コマンドの中でだけ使える。コールバックは答えたビューで動き、その編集は 1 回の undo で戻る。C-g で取りやめれば、呼ばない
+    - ミニバッファ: `(read-string "名前: " (lambda (s) ...))`、`(completing-read "色: " '("赤" "青") (lambda (s) ...))`（候補から選ぶ）、`(y-or-n-p "消す？" (lambda (yes) ...))`。コマンドの中でだけ使える。コールバックは答えたビューで動き、その編集は 1 回の undo で戻る。C-g で取りやめれば、呼ばない（細かい指定と、ミニバッファの差し込み口は §5-1 の「作った内容（ミニバッファを Scheme から変える）」）
     - プロセス: `(run-process '("git" "status") (lambda (out code) ...))`。裏のスレッドで動かし（シェルを通さない。いまのバッファのディレクトリで）、標準出力と標準エラーを続けた文字列と、終了コードを渡す。文字コードは `shell.coding` に従う（M-! と同じ）。起動できなければエコー領域に出す
     - タイマー: `(run-at-time 秒 (lambda () ...))` は番号を返す。`(cancel-timer! 番号)` で取り消す。繰り返しは、コールバックの中でまた `run-at-time` を呼ぶ
     - コールバック、フック、タイマーは、作った Engine の世代を持つ。読み直して Engine を差し替えたら、古い世代のものは動かさない（答えを待つミニバッファには「拡張を読み直したので、取りやめた」と出す）。エラーは「拡張の（フックの名前）のエラー: …」として、エコー領域（ビューが無ければ `*Messages*`）に出す
@@ -458,6 +458,17 @@
   - そのときの候補から選ぶだけで、次に起動したときには意味が無い種類（場所（xref）、外部の変更の衝突、シェルの入力の履歴（M-r）、送り先とペイン、文字コード）は残さない
   - 入力には秘密が入ることがある（`M-!` のコマンド、`M-:` の式）ので、状態のフォルダは本人だけが読めるようにする（§7-2。シェルの履歴と同じ）
   - 拡張（§4-5）が履歴の名前を決められるように、履歴の鍵を `&'static str` から `String` にした。ファイルの名前にできない文字は落とす
+- **作った内容（ミニバッファを Scheme から変える）**（2026-12-21。利用者の要望。調査メモ `docs/notes/steel-minibuffer-and-shell.md` の §4 の段 1〜3。どれも【案】）
+  - 方針: 読み書き、絞り込み、描画は Rust のまま（§7-1 の目標を守るため）。拡張は**差し込み口**から変える。利用者の答え（7-1）どおり、「何でも Scheme で書ける」ようにはしない
+  - **カテゴリ**: どのミニバッファかを表す名前。組み込みは `file`、`buffer`、`command`、`line`、`coding`、`replace`、`shell`、`eval`、`rename`、`xref`、`conflict`、`shell-history`、`send-target`、`pane`。拡張のミニバッファは `'(category . "名前")` で決める（既定は `ext`）
+  - **候補の注記**（marginalia に当たる）: `(set-annotation-function! 'buffer (lambda (名前) "注記"))`。描くたびに、**見えている候補のぶんだけ**呼ぶ（10 行なら 10 回。モードラインの関数と同じ格好）。バッファとポイントは変えられない（読むだけ）。`#f` を返せば注記を出さない。エラーになったら、そのカテゴリの注記を外して知らせる（描けなくならない）
+  - **ミニバッファのキー**: `(set-minibuffer-keymap! 'file "モードの名前")`（`#f` なら、どのミニバッファにも）。`define-mode!` で作ったモードのキーを使う。利用者の答え（7-2）どおり**組み込みのキーより先に引く**ので、RET や TAB も奪える（自己責任）。`C-c s` のようなプレフィックスも引ける（`C-c-` と出す）。割り当てが無いキーの続きは「… はミニバッファでは使えない」と知らせ、組み込みのキーは動かさない（ただし、場所を選んでいるときの `C-c C-o` は、拡張が `C-c` をプレフィックスにしていても組み込みのものが効く。2026-12-21 のレビューで直した）。組み込みのコマンド（`save-buffer` など）は割り当てても動かさない（バッファに効いてしまうため）
+  - **ミニバッファを覗く／変える**: `(minibuffer-active?)`、`(minibuffer-prompt)`、`(minibuffer-category)`、`(minibuffer-contents)`、`(set-minibuffer-contents! "…")`、`(minibuffer-candidates)`（絞り込んだ後。多いときは `completion.max_rows` の 10 倍まで）、`(minibuffer-selected)`、`(minibuffer-select! 0)`（`#f` なら入力そのもの）、`(minibuffer-exit!)`（RET）、`(minibuffer-exit-input!)`（M-RET）、`(minibuffer-quit!)`（C-g）。終わらせる 3 つは、ホスト関数の中からコールバックを呼べないので、**コマンドから戻ってから**行う（フックやコールバックの中で呼んだときは、その関数から戻ってから行う。`minibuffer-setup` のフックで選んで決めることもできる）
+  - **フック**: `minibuffer-setup`（カテゴリ、プロンプト）と `minibuffer-exit`（カテゴリ、決めた文字列。C-g なら `#f`）
+  - **`read-string` / `completing-read` の細かい指定**（連想リスト。`(key . 値)` でも `(key 値)` でもよい）: `initial`（初めの入力）、`default`（空のまま RET）、`history`（履歴の名前。`ext-<名前>` のファイルに残る）、`category`、`require-match`（`completing-read` だけ。既定は `#t`）。候補は `"名前"` でも `("名前" . "注記")` でもよい。ホスト関数は `read-string*` / `completing-read*` で、既定値を付ける包みを PRELUDE に置いた（いままでの呼び方はそのまま動く）
+  - **`(word-at-point)`**: ポイントの所の単語（無ければ `#f`）。ミニバッファに入れるときに使う
+  - **同梱の拡張 `syake/minibuffer`**（利用者の答え（7-4））: `M-x minibuffer-setup-keys` で `M-i`（ポイントの単語を入れる）、`C-c C-f`（ファイルの名前）、`C-c C-w`（バッファの名前）、`M-x minibuffer-annotate-buffers` で `C-x b` の候補にファイルのパスを出す。`init.scm` から `(require "syake/minibuffer")` して使う
+  - 確かめたこと: テスト（注記、注記の関数のエラーで外す、キー（先に引く、プレフィックス、カテゴリごと）、覗き見、`select!`、`exit!` / `exit-input!` / `quit!`、フックの順、細かい指定、履歴の名前、同梱の拡張）
 
 ### 5-2. キー入力
 - **【決定】** 従来のキー入力方式（kitty keyboard protocol なし）で完全に使えることを前提にする。WezTerm のデフォルト設定（`enable_kitty_keyboard = false`）で運用して問題が出ていないため。
@@ -1594,3 +1605,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 49） | 2026-12-20 | 利用者の要望で 5 つを作った。モードラインにプロジェクトの名前（§5-16）。C-x C-b のバッファの一覧を Steel の同梱の拡張にした（§5-18）。`M-x htnblog`（はてなブログへの投稿）を Steel の同梱の拡張として作った（§5-19）。そのために拡張の API に HTTP（`http-request`。HTTPS は ureq、rustls、ring、OS の証明書の検証）、XML、base64、ファイルの読み込み、kill ring などを加えた（§4-5 の「作った内容（HTTP と、同梱の拡張のための API）」、§4-7）。マウス: 押してポイントを置きウィンドウを選ぶ、引いてリージョン、モードラインと区切りの線を引いてウィンドウの大きさを変える、ホイール（§5-17）。設定 `editor.mouse` を加えた。プロトコルの版を 21 にした |
 | r4（追記 50） | 2026-12-21 | ミニバッファと `M-x shell` の部分的な Steel 化を調べ、調査メモ `docs/notes/steel-minibuffer-and-shell.md` に残した（計測つき）。その「段 0」として、バッファのキーを引く順を「拡張のモード → 組み込みのそのバッファだけのキー（差分、履歴、comint、xref） → 全体」にそろえ、どのバッファにも拡張のモードのキーを足せるようにした（§4-5 の「作った内容（バッファのキーを引く順）」） |
 | r4（追記 51） | 2026-12-21 | ミニバッファの入力の履歴を、種類ごとにファイルに残すようにした（設定 `minibuffer.history_size`。状態のフォルダの `minibuffer-history/<種類>`。§5-1 の「作った内容（ミニバッファの履歴をファイルに残す）」）。`M-x shell` の履歴と読み書きを共通化した（`editor/history.rs`） |
+| r4（追記 52） | 2026-12-21 | ミニバッファを Scheme から変えられるようにした（注記 `set-annotation-function!`、キー `set-minibuffer-keymap!`、覗く／変える API、フック `minibuffer-setup` / `minibuffer-exit`、`read-string` / `completing-read` の細かい指定、同梱の `syake/minibuffer`。§5-1 の「作った内容（ミニバッファを Scheme から変える）」） |

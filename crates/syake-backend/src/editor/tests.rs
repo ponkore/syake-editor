@@ -5295,6 +5295,230 @@ fn 拡張のフック_保存の前と後_開いた後_言語() {
 }
 
 #[test]
+fn 拡張のミニバッファの_候補と既定値と履歴の名前() {
+    let (mut e, t) = ext_ed(
+        "",
+        r#"
+(define-command! "pick-fruit" ""
+  (lambda ()
+    (completing-read "果物: " '(("りんご" . "赤い") ("みかん" "黄色い") "ぶどう")
+                     (lambda (s) (insert! (string-append "[" s "]")))
+                     '(history . "fruit")
+                     '(category . "fruit"))))
+(define-command! "ask-free" ""
+  (lambda ()
+    (read-string "好きに: " (lambda (s) (insert! s))
+                 '(initial . "あ") '(default . "既定") '(history . "free"))))
+(define-command! "ask-any" ""
+  (lambda ()
+    (completing-read "どれでも: " '("あ" "い") (lambda (s) (insert! s)) '(require-match . #f))))
+"#,
+    );
+    e.minibuffer_history_dir = Some(t.0.clone());
+    // 候補の注記（("名前" . "注記") も ("名前" "注記") も）
+    mx(&mut e, "pick-fruit");
+    let rows = screen_trim(&mut e);
+    assert!(rows.iter().any(|r| r.contains("りんご") && r.contains("赤い")), "{rows:?}");
+    typing(&mut e, 1, "みかん");
+    let rows = screen_trim(&mut e);
+    assert!(rows.iter().any(|r| r.contains("みかん") && r.contains("黄色い")), "{rows:?}");
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, "ぶ");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "[ぶどう]");
+    // 初めの入力と、空のまま RET の既定値
+    mx(&mut e, "ask-free");
+    assert!(screen_trim(&mut e).iter().any(|r| r.contains("好きに: あ")), "{:?}", screen_trim(&mut e));
+    keys(&mut e, "C-a C-k RET");
+    assert_eq!(text(&e), "[ぶどう]既定");
+    // require-match を外せば、候補に無い入力も通る
+    mx(&mut e, "ask-any");
+    typing(&mut e, 1, "う");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "[ぶどう]既定う");
+    // 履歴は種類ごとのファイルに残る（組み込みの種類と混ざらないように ext- を付ける）
+    assert_eq!(std::fs::read_to_string(t.path("ext-fruit")).unwrap(), "ぶどう\n");
+    assert_eq!(std::fs::read_to_string(t.path("ext-free")).unwrap(), "既定\n");
+    assert_eq!(std::fs::read_to_string(t.path("ext")).unwrap(), "う\n");
+}
+
+#[test]
+fn 拡張がミニバッファの候補に注記を付ける() {
+    let (mut e, _t) = ext_ed(
+        "",
+        r#"
+(set-annotation-function! 'buffer (lambda (name) (string-append "<" name ">")))
+(define-command! "boom" "" (lambda () (set-annotation-function! 'command (lambda (n) (car '())))))
+"#,
+    );
+    keys(&mut e, "C-x b");
+    let rows = screen_trim(&mut e);
+    assert!(rows.iter().any(|r| r.contains("*scratch*") && r.contains("<*scratch")), "{rows:?}");
+    keys(&mut e, "C-g");
+    // 注記の関数がエラーになったら、そのカテゴリの注記を外して知らせる（描けなくならない）
+    mx(&mut e, "boom");
+    keys(&mut e, "M-x");
+    let rows = screen_trim(&mut e);
+    assert!(echo(&e).contains("注記の関数のエラー"), "{}", echo(&e));
+    assert!(rows.iter().any(|r| r.contains("boom")), "{rows:?}");
+    keys(&mut e, "C-g");
+    // バッファの注記は、そのまま使える
+    keys(&mut e, "C-x b");
+    assert!(screen_trim(&mut e).iter().any(|r| r.contains("<*scratch")), "{:?}", screen_trim(&mut e));
+}
+
+#[test]
+fn 拡張のミニバッファのキーとフック() {
+    let (mut e, _t) = ext_ed(
+        "あいう かきく\n",
+        r#"
+(define-command! "mb-word" ""
+  (lambda () (set-minibuffer-contents! (string-append (minibuffer-contents) (or (word-at-point) "")))))
+(define-command! "mb-second" ""
+  (lambda ()
+    (minibuffer-select! 1)
+    (message (string-append "選んだ: " (or (minibuffer-selected) "なし")))))
+(define-command! "mb-done" "" (lambda () (minibuffer-exit!)))
+(define-command! "mb-raw" "" (lambda () (minibuffer-exit-input!)))
+(define-command! "mb-stop" "" (lambda () (minibuffer-quit!)))
+(define-command! "pick3" ""
+  (lambda () (completing-read "三つ: " '("あ" "い" "う") (lambda (s) (insert! s))
+                              '(category . "three") '(require-match . #f))))
+(define-command! "mb-where" ""
+  (lambda ()
+    (message (string-append (or (minibuffer-category) "-") " / " (or (minibuffer-prompt) "-")
+                            " / " (number->string (length (or (minibuffer-candidates) '())))))))
+(define-mode! "mb-mode" "" '(("M-i" "mb-word") ("C-c s" "mb-second") ("C-c d" "mb-done")
+                             ("C-c r" "mb-raw") ("C-c q" "mb-stop") ("M-?" "mb-where")))
+(define-mode! "mb-buffer-mode" "" '(("RET" "mb-stop")))
+(set-minibuffer-keymap! #f "mb-mode")
+(set-minibuffer-keymap! 'buffer "mb-buffer-mode")
+(define hooks '())
+(add-hook! 'minibuffer-setup (lambda (cat prompt) (set! hooks (cons (string-append "in:" cat) hooks))))
+(add-hook! 'minibuffer-exit (lambda (cat r) (set! hooks (cons (string-append "out:" cat ":" (if r r "なし")) hooks))))
+(define-command! "mb-hooks" ""
+  (lambda () (message (apply string-append (map (lambda (h) (string-append h " ")) (reverse hooks))))))
+"#,
+    );
+    // M-i: ポイントの所の単語を、入力に足す（組み込みのキーより先に引く）
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "s");
+    keys(&mut e, "M-i");
+    assert!(
+        screen_trim(&mut e).iter().any(|r| r.contains("M-x") && r.contains("sあいう")),
+        "{:?}",
+        screen_trim(&mut e)
+    );
+    keys(&mut e, "C-g");
+    // 打ちかけのキー（プレフィックス）と、ミニバッファの覗き見と、候補を選ぶこと
+    mx(&mut e, "pick3");
+    keys(&mut e, "M-?");
+    assert_eq!(echo(&e), "three / 三つ:  / 3");
+    keys(&mut e, "C-c");
+    assert_eq!(echo(&e), "C-c-");
+    keys(&mut e, "s");
+    assert_eq!(echo(&e), "選んだ: い");
+    keys(&mut e, "C-c d");
+    assert_eq!(text(&e), "いあいう かきく\n");
+    // M-RET と C-g に当たるもの
+    mx(&mut e, "pick3");
+    typing(&mut e, 1, "え");
+    keys(&mut e, "C-c r");
+    assert_eq!(text(&e), "いえあいう かきく\n");
+    mx(&mut e, "pick3");
+    keys(&mut e, "C-c q");
+    assert_eq!(echo(&e), "Quit（ミニバッファ）");
+    // カテゴリごとのキーは、全体のキーより先。RET も奪える（自己責任）
+    keys(&mut e, "C-x b RET");
+    assert_eq!(echo(&e), "Quit（ミニバッファ）");
+    // 割り当てが無いキーの続きは、ミニバッファでは使えないと知らせる（組み込みのキーも動かさない）
+    keys(&mut e, "M-x");
+    keys(&mut e, "C-c z");
+    assert_eq!(echo(&e), "C-c z はミニバッファでは使えない");
+    keys(&mut e, "C-g");
+    // フック（開いたとき、決めたとき、取りやめたとき）
+    mx(&mut e, "mb-hooks");
+    let want = "in:command out:command:なし in:command out:command:pick3 in:three out:three:い \
+                in:command out:command:pick3 in:three out:three:え in:command out:command:pick3 \
+                in:three out:three:なし in:buffer out:buffer:なし in:command out:command:なし in:command ";
+    assert_eq!(echo(&e), want.split_whitespace().collect::<Vec<_>>().join(" ") + " ");
+}
+
+#[test]
+fn 拡張のミニバッファのキーが_c_c_を使っても_場所を選ぶ_c_c_c_o_は効く() {
+    let t = Tmp::new("xref-mini-ext");
+    let (mut e, _sh) = lsp_opened(&t, NAV, true);
+    e.resize(1, 80, 20);
+    std::fs::write(
+        t.path("init.scm"),
+        r#"(define-command! "mb-f" "" (lambda () (message "mb-f")))
+(define-mode! "mb-mode" "" '(("C-c C-f" "mb-f")))
+(set-minibuffer-keymap! #f "mb-mode")"#,
+    )
+    .unwrap();
+    e.ext_start_now(vec![t.path("init.scm")]);
+    keys(&mut e, "C-n C-a M-f M-b M-?");
+    assert!(lsp_wait(&mut e, |e| e.views[&1].mini.is_some()));
+    // 拡張の C-c C-f は効く
+    keys(&mut e, "C-c C-f");
+    assert_eq!(echo(&e), "mb-f");
+    // 拡張に無い C-c C-o は、組み込みの「*xref* バッファに出す」
+    keys(&mut e, "C-c C-o");
+    assert!(e.views[&1].mini.is_none(), "{}", echo(&e));
+    assert_eq!(e.cur(1).name, "*xref*");
+}
+
+#[test]
+fn ミニバッファのフックの中から_選んで決められる() {
+    let (mut e, _t) = ext_ed(
+        "",
+        r#"
+(add-hook! 'minibuffer-setup
+  (lambda (cat prompt)
+    (when (equal? cat "auto") (minibuffer-select! 1) (minibuffer-exit!))))
+(define-command! "pick-auto" ""
+  (lambda () (completing-read "選ぶ: " '("a" "b") (lambda (s) (insert! s)) '(category . "auto"))))
+(define-command! "pick-manual" ""
+  (lambda () (completing-read "選ぶ: " '("x" "y") (lambda (s) (insert! s)))))
+"#,
+    );
+    mx(&mut e, "pick-auto");
+    assert!(e.views[&1].mini.is_none(), "フックの中の minibuffer-exit! で閉じる");
+    assert_eq!(text(&e), "b");
+    // 頼んだことは、その場で片付けてある（次のミニバッファを閉じたりしない）
+    mx(&mut e, "pick-manual");
+    assert!(e.views[&1].mini.is_some());
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "bx");
+}
+
+#[test]
+fn 同梱のミニバッファの拡張で_注記とキーが付く() {
+    let (mut e, t) = ext_ed("あいう かきく\n", "");
+    eval(&mut e, r#"(require "syake/minibuffer") (minibuffer-setup-keys!) (minibuffer-annotate-buffers!)"#);
+    // M-i: ポイントの所の単語
+    keys(&mut e, "M-< M-x");
+    keys(&mut e, "M-i");
+    assert!(screen_trim(&mut e).iter().any(|r| r.contains("M-x") && r.contains("あいう")), "{:?}", screen_trim(&mut e));
+    keys(&mut e, "C-g");
+    let f = t.path("mb.txt");
+    std::fs::write(&f, "x").unwrap();
+    e.find_file(1, &f, false);
+    // C-x b の候補に、ファイルのパスを出す
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "mb.txt");
+    let rows = screen_trim(&mut e);
+    assert!(rows.iter().any(|r| r.contains("mb.txt") && r.contains(&t.0.display().to_string()[..6])), "{rows:?}");
+    keys(&mut e, "C-g");
+    // C-c C-f: いまのバッファのファイルの名前を、ミニバッファに入れる
+    keys(&mut e, "M-x");
+    keys(&mut e, "C-c C-f");
+    let rows = screen_trim(&mut e);
+    assert!(rows.iter().any(|r| r.contains("mb.txt")), "{rows:?}");
+    keys(&mut e, "C-g");
+}
+
+#[test]
 fn 拡張のミニバッファとタイマーとプロセス() {
     let (mut e, _t) = ext_ed(
         "",

@@ -58,6 +58,10 @@ const HOOKS: &[&str] = &[
     "after-open",
     // バッファの言語（major mode）が変わった後（バッファ、言語の名前か #f）
     "after-mode-change",
+    // ミニバッファを開いた後（カテゴリ、プロンプト）
+    "minibuffer-setup",
+    // ミニバッファを閉じた後（カテゴリ、決めた文字列か #f）
+    "minibuffer-exit",
 ];
 
 /// 待たせたフック
@@ -132,6 +136,24 @@ struct ExtCmd {
     /// 関数。無ければ autoload（初めて呼ばれたときに `module` を require する）
     func: Option<SteelVal>,
     module: Option<&'static str>,
+}
+
+/// ミニバッファの差し込み口（いまの Engine のもの。§5-1）
+#[derive(Default)]
+struct MiniExt {
+    /// カテゴリ → 候補の注記を作る関数（`set-annotation-function!`）
+    annotate: HashMap<String, SteelVal>,
+    /// カテゴリ（全体は空の文字列） → モードの名前（`set-minibuffer-keymap!`）
+    keymaps: HashMap<String, String>,
+}
+
+/// 拡張がミニバッファのコマンドの中で頼んだこと（Steel から戻ってから行う。ホスト関数の中からは
+/// コールバックを動かせないため）
+pub(super) enum MiniAct {
+    /// RET（`as_input` なら M-RET。入力そのもので決める）
+    Exit { as_input: bool },
+    /// C-g
+    Quit,
 }
 
 /// 拡張のモード（`define-mode!`）。そのバッファだけのキーと、モードラインの名前
@@ -245,6 +267,10 @@ pub struct Ext {
     pub(super) untrusted: Option<(PathBuf, String)>,
     /// モード（名前 → モード。いまの Engine のもの）
     modes: HashMap<String, Mode>,
+    /// ミニバッファの差し込み口（いまの Engine のもの）
+    mini: MiniExt,
+    /// ミニバッファのコマンドが頼んだこと（Steel から戻ってから行う）
+    mini_act: Option<MiniAct>,
     /// autoload で読んだ同梱の拡張（Engine を作り直したら、また読む）
     required: BTreeSet<&'static str>,
     /// いまの Engine の世代（差し替えるたびに増やす）
@@ -276,6 +302,17 @@ impl Ext {
     /// モードのキー（そのバッファだけのキー）
     pub(super) fn mode_keymap(&self, mode: &str) -> Option<&Keymap> {
         self.modes.get(mode).map(|m| &m.keymap)
+    }
+
+    /// ミニバッファのキー（`category` が None なら全体のもの）
+    pub(super) fn mini_keymap(&self, category: Option<&str>) -> Option<&Keymap> {
+        let m = self.mini.keymaps.get(category.unwrap_or(""))?;
+        self.mode_keymap(m)
+    }
+
+    /// ミニバッファのコマンドが頼んだことを受け取る
+    pub(super) fn take_mini_action(&mut self) -> Option<MiniAct> {
+        self.mini_act.take()
     }
 
     /// モードラインに出すモードの名前
@@ -476,6 +513,7 @@ impl Editor {
         let old_cmds = std::mem::take(&mut self.ext.cmds);
         let old_hooks = std::mem::take(&mut self.ext.hooks);
         let old_modes = std::mem::take(&mut self.ext.modes);
+        let old_mini = std::mem::take(&mut self.ext.mini);
         let old_lang_modes = std::mem::take(&mut self.ext.lang_modes);
         let old_mode_hooks = std::mem::take(&mut self.ext.mode_hooks);
         let old_faces = std::mem::take(&mut self.ext.ui_faces);
@@ -517,6 +555,7 @@ impl Editor {
             self.ext_drop_era(old_era);
             drop(old_hooks);
             drop(old_modes);
+            drop(old_mini);
             drop(old_lang_modes);
             drop(old_mode_hooks);
             drop(old_faces);
@@ -547,6 +586,7 @@ impl Editor {
             self.ext.cmds = old_cmds;
             self.ext.hooks = old_hooks;
             self.ext.modes = old_modes;
+            self.ext.mini = old_mini;
             self.ext.lang_modes = old_lang_modes;
             self.ext.mode_hooks = old_mode_hooks;
             self.ext.ui_faces = old_faces;
@@ -1015,6 +1055,34 @@ const PRELUDE: &str = r#"
          (goto-char! (anchor-pos %a))
          (delete-anchor! %a)
          %r))]))
+
+;; 連想リストの値（(key . 値) でも (key 値) でもよい）。無ければ default
+(define (minibuffer-option opts key default)
+  (cond
+    [(null? opts) default]
+    [(not (pair? (car opts))) default]
+    [(equal? (car (car opts)) key)
+     (let ([v (cdr (car opts))])
+       (if (and (pair? v) (null? (cdr v))) (car v) v))]
+    [else (minibuffer-option (cdr opts) key default)]))
+
+;; (read-string "プロンプト: " f '(initial . "") '(default . #f) '(history . "名前") '(category . "名前"))
+(define (read-string prompt f . opts)
+  (read-string* prompt f
+                (minibuffer-option opts 'initial "")
+                (minibuffer-option opts 'default #f)
+                (minibuffer-option opts 'history "")
+                (minibuffer-option opts 'category "")))
+
+;; (completing-read "プロンプト: " 候補 f '(require-match . #f) ...)
+;; 候補は "名前" でも ("名前" . "注記") でもよい
+(define (completing-read prompt cands f . opts)
+  (completing-read* prompt cands f
+                    (minibuffer-option opts 'initial "")
+                    (minibuffer-option opts 'default #f)
+                    (if (minibuffer-option opts 'require-match #t) #t #f)
+                    (minibuffer-option opts 'history "")
+                    (minibuffer-option opts 'category "")))
 "#;
 
 /// Engine にホスト API を登録する（Engine を作るスレッドで）
@@ -1554,6 +1622,10 @@ impl Editor {
             }
             self.ext_report(view, format!("拡張の{what}のエラー: {}", e.short));
         }
+        // フックやコールバックの中で頼まれた minibuffer-exit! など（Steel から戻ってから行う）
+        if let Some(v) = view {
+            self.mini_take_action(v);
+        }
     }
 
     fn ext_report(&mut self, view: Option<u32>, msg: String) {
@@ -1591,11 +1663,6 @@ impl Editor {
             Some((era, f)) if era == self.ext.era => self.ext_call(Some(id), None, f, vec![v], "コールバック"),
             _ => self.echo(id, "拡張を読み直したので、取りやめた"),
         }
-    }
-
-    /// completing-read の候補
-    pub(super) fn ext_choices(cands: &[String]) -> Vec<super::complete::Cand> {
-        cands.iter().map(|c| super::complete::Cand::new(c, "")).collect()
     }
 }
 
@@ -1638,28 +1705,155 @@ fn install_async(e: &mut Engine) {
             Ok(())
         })
     });
-    e.register_fn("read-string", |prompt: String, f: SteelVal| {
-        with_ed(|ed, ctx| {
-            writable(ctx)?;
-            let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
-            if !is_function(&f) {
-                return Err("read-string の 2 つ目の引数は関数".into());
+    // read-string / completing-read は、PRELUDE が既定値を付けて包む（引数が多いので）
+    e.register_fn(
+        "read-string*",
+        |prompt: String, f: SteelVal, initial: String, default: SteelVal, history: String, category: String| {
+            with_ed(|ed, ctx| {
+                let (id, cb) = mini_start(ed, ctx, "read-string", f)?;
+                let kind = super::minibuf::Read::Ext(Box::new(super::minibuf::ExtRead {
+                    cb,
+                    cands: Vec::new(),
+                    require_match: false,
+                    history: mini_history(&history),
+                    category: mini_category(&category),
+                }));
+                ed.read(id, prompt, &initial, text_opt(&default), kind);
+                Ok(())
+            })
+        },
+    );
+    #[allow(clippy::too_many_arguments)]
+    e.register_fn(
+        "completing-read*",
+        |prompt: String,
+         cands: Vec<SteelVal>,
+         f: SteelVal,
+         initial: String,
+         default: SteelVal,
+         require_match: bool,
+         history: String,
+         category: String| {
+            with_ed(|ed, ctx| {
+                let cands = cands_of(&cands)?;
+                let (id, cb) = mini_start(ed, ctx, "completing-read", f)?;
+                let kind = super::minibuf::Read::Ext(Box::new(super::minibuf::ExtRead {
+                    cb,
+                    cands,
+                    require_match,
+                    history: mini_history(&history),
+                    category: mini_category(&category),
+                }));
+                ed.read(id, prompt, &initial, text_opt(&default), kind);
+                Ok(())
+            })
+        },
+    );
+    // 候補の注記（marginalia 相当）。描くときに、見えている候補のぶんだけ呼ぶ（バッファは変えられない）
+    e.register_fn("set-annotation-function!", |category: SteelVal, f: SteelVal| {
+        with_ed(|ed, _| {
+            let cat = name_of(&category).ok_or("カテゴリは、記号か文字列")?;
+            match f {
+                SteelVal::BoolV(false) => {
+                    ed.ext.mini.annotate.remove(&cat);
+                }
+                f if is_function(&f) => {
+                    ed.ext.mini.annotate.insert(cat, f);
+                }
+                _ => return Err("set-annotation-function! の 2 つ目の引数は、関数か #f".into()),
             }
-            let n = ed.ext_keep_callback(f);
-            ed.read(id, prompt, "", None, super::minibuf::Read::Ext(n));
             Ok(())
         })
     });
-    e.register_fn("completing-read", |prompt: String, cands: Vec<String>, f: SteelVal| {
-        with_ed(|ed, ctx| {
-            writable(ctx)?;
-            let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
-            if !is_function(&f) {
-                return Err("completing-read の 3 つ目の引数は関数".into());
+    // ミニバッファのキー（カテゴリごと。#f なら全体）。define-mode! で作ったモードの名前を渡す
+    e.register_fn("set-minibuffer-keymap!", |category: SteelVal, mode: SteelVal| {
+        with_ed(|ed, _| {
+            let cat = if matches!(category, SteelVal::BoolV(false)) {
+                String::new()
+            } else {
+                name_of(&category).ok_or("カテゴリは、記号か文字列")?
+            };
+            match &mode {
+                SteelVal::BoolV(false) => {
+                    ed.ext.mini.keymaps.remove(&cat);
+                }
+                _ => {
+                    let m = name_of(&mode).ok_or("モードの名前は、記号か文字列")?;
+                    if !ed.ext.modes.contains_key(&m) {
+                        return Err(format!("モード {m} が無い（先に define-mode! で作る）"));
+                    }
+                    ed.ext.mini.keymaps.insert(cat, m);
+                }
             }
-            let n = ed.ext_keep_callback(f);
-            ed.read(id, prompt, "", None, super::minibuf::Read::ExtChoice(n, cands));
             Ok(())
+        })
+    });
+    // いま開いているミニバッファ（§5-1）
+    e.register_fn("minibuffer-active?", || with_ed(|ed, ctx| Ok(mini_read(ed, ctx).is_some())));
+    e.register_fn("minibuffer-prompt", || {
+        with_ed(|ed, ctx| Ok(mini(ed, ctx).map(|m| m.prompt.clone()).filter(|_| mini_read(ed, ctx).is_some())))
+    });
+    e.register_fn("minibuffer-category", || {
+        with_ed(|ed, ctx| Ok(mini_read(ed, ctx).map(|r| r.category().to_string())))
+    });
+    e.register_fn("minibuffer-contents", || with_ed(|ed, ctx| Ok(mini(ed, ctx).map(|m| m.text.clone()))));
+    e.register_fn("set-minibuffer-contents!", |text: String| {
+        with_ed(|ed, ctx| {
+            let id = mini_view(ed, ctx)?;
+            ed.mini_set_contents(id, &text);
+            Ok(())
+        })
+    });
+    // 絞り込んだ後の候補（見えている順。多いときは max_rows の 10 倍まで）
+    e.register_fn("minibuffer-candidates", || with_ed(|ed, ctx| Ok(mini_cands(ed, ctx))));
+    e.register_fn("minibuffer-selected", || {
+        with_ed(|ed, ctx| Ok(mini(ed, ctx).and_then(|m| m.comp.as_ref()).and_then(|c| c.selected()).map(|(t, _)| t)))
+    });
+    e.register_fn("minibuffer-select!", |n: SteelVal| {
+        with_ed(|ed, ctx| {
+            let id = mini_view(ed, ctx)?;
+            let n = match n {
+                SteelVal::BoolV(false) => None,
+                SteelVal::IntV(i) if i >= 0 => Some(i as usize),
+                _ => return Err("minibuffer-select! の引数は、0 以上の整数か #f".into()),
+            };
+            ed.mini_select(id, n)
+        })
+    });
+    // RET / M-RET / C-g（コマンドから戻ってから行う）
+    e.register_fn("minibuffer-exit!", || {
+        with_ed(|ed, ctx| {
+            mini_view(ed, ctx)?;
+            ed.ext.mini_act = Some(MiniAct::Exit { as_input: false });
+            Ok(())
+        })
+    });
+    e.register_fn("minibuffer-exit-input!", || {
+        with_ed(|ed, ctx| {
+            mini_view(ed, ctx)?;
+            ed.ext.mini_act = Some(MiniAct::Exit { as_input: true });
+            Ok(())
+        })
+    });
+    e.register_fn("minibuffer-quit!", || {
+        with_ed(|ed, ctx| {
+            mini_view(ed, ctx)?;
+            ed.ext.mini_act = Some(MiniAct::Quit);
+            Ok(())
+        })
+    });
+    // ポイントの所の単語（ミニバッファに入れるときに使う。無ければ #f）
+    e.register_fn("word-at-point", || {
+        with_ed(|ed, ctx| {
+            let p = ed.ext_point(ctx, ctx.buf);
+            let buf = &ed.bufs[&ctx.buf].buf;
+            let s = buf.chars_before(p).take_while(|(_, c)| super::capf::is_word(*c)).last().map_or(p, |(o, _)| o);
+            let t = buf
+                .chars_from(p)
+                .take_while(|(_, c)| super::capf::is_word(*c))
+                .last()
+                .map_or(p, |(o, c)| o + c.len_utf8());
+            Ok(if s < t { Some(buf.slice(s..t)) } else { None })
         })
     });
     e.register_fn("y-or-n-p", |prompt: String, f: SteelVal| {
@@ -2276,6 +2470,50 @@ impl Ext {
 }
 
 impl Editor {
+    /// 候補の注記（`set-annotation-function!`）。見えている候補のぶんだけ呼ぶ。関数がエラーになったら外す。
+    /// 返すのは、ミニバッファの候補の `scroll` から `rows` 行ぶん（§5-1）
+    pub(super) fn ext_annotations(&mut self, id: u32, rows: usize) -> Option<Vec<String>> {
+        // Steel を使っている間（描くのがコマンドの中なら）は、組み込みの注記のまま
+        self.ext.engine.as_ref()?;
+        if self.ext.mini.annotate.is_empty() {
+            return None;
+        }
+        let (cat, names) = {
+            let m = self.views.get(&id)?.mini.as_ref()?;
+            let super::minibuf::Kind::Read(r) = &m.kind else { return None };
+            let c = m.comp.as_ref()?;
+            let last = (c.scroll + rows).min(c.shown.len());
+            (r.category().to_string(), (c.scroll..last).map(|i| c.cand(i).text.clone()).collect::<Vec<_>>())
+        };
+        let f = self.ext.mini.annotate.get(&cat)?.clone();
+        self.ext.pure = true;
+        let r = self.ext_run_in(Some(id), None, move |e| {
+            names
+                .into_iter()
+                .map(|n| e.call_function_with_args(f.clone(), vec![SteelVal::StringV(n.into())]))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        self.ext.pure = false;
+        match r {
+            Ok(vs) => Some(
+                vs.iter()
+                    .map(|v| if matches!(v, SteelVal::BoolV(false)) { String::new() } else { display(v) })
+                    .collect(),
+            ),
+            Err(e) => {
+                self.ext.mini.annotate.remove(&cat);
+                if e.full != e.short {
+                    self.log_message(&e.full);
+                }
+                let msg = format!("注記の関数のエラー（{cat} の注記を外した）: {}", e.short);
+                log!("{msg}");
+                self.log_message(&msg);
+                self.echo_all(msg);
+                None
+            }
+        }
+    }
+
     /// 拡張のモードラインを作る（`set-mode-line!` が無いか、Engine が使えなければ None で、組み込みのもの）。
     /// 関数がエラーになったら、知らせて組み込みのものに戻す
     pub(super) fn ext_mode_line(
@@ -2468,6 +2706,83 @@ fn headers_of(v: &SteelVal) -> Result<Vec<(String, String)>, String> {
             _ => Err(bad()),
         })
         .collect()
+}
+
+/// `completing-read` の候補（`"名前"`、`("名前" . "注記")`、`("名前" "注記")`）
+fn cands_of(v: &[SteelVal]) -> Result<Vec<(String, String)>, String> {
+    let bad = || "候補は、文字列か (\"名前\" . \"注記\") の並び".to_string();
+    let s = |v: &SteelVal| match v {
+        SteelVal::StringV(s) => Ok(s.to_string()),
+        _ => Err(bad()),
+    };
+    v.iter()
+        .map(|c| match c {
+            SteelVal::StringV(t) => Ok((t.to_string(), String::new())),
+            SteelVal::Pair(p) => Ok((s(p.car_ref())?, s(p.cdr_ref())?)),
+            SteelVal::ListV(x) if x.len() == 2 => {
+                let mut it = x.iter();
+                Ok((s(it.next().expect("2 つ"))?, s(it.next().expect("2 つ"))?))
+            }
+            _ => Err(bad()),
+        })
+        .collect()
+}
+
+/// 既定値（#f なら無し）
+fn text_opt(v: &SteelVal) -> Option<String> {
+    match v {
+        SteelVal::StringV(s) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+/// 拡張が使う履歴の名前（空なら `ext`。組み込みの種類と混ざらないように `ext-` を付ける）
+fn mini_history(name: &str) -> String {
+    if name.is_empty() || name == "ext" { "ext".to_string() } else { format!("ext-{name}") }
+}
+
+/// 拡張が使うカテゴリの名前（空なら `ext`）
+fn mini_category(name: &str) -> String {
+    if name.is_empty() { "ext".to_string() } else { name.to_string() }
+}
+
+/// ミニバッファを開く前の確かめ（コマンドの中か、関数か）
+fn mini_start(ed: &mut Editor, ctx: &Ctx, who: &str, f: SteelVal) -> Result<(u32, u64), String> {
+    writable(ctx)?;
+    let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
+    if !is_function(&f) {
+        return Err(format!("{who} に渡すのは関数"));
+    }
+    Ok((id, ed.ext_keep_callback(f)))
+}
+
+/// いま開いているミニバッファ
+fn mini<'a>(ed: &'a Editor, ctx: &Ctx) -> Option<&'a super::minibuf::Mini> {
+    ed.views.get(&ctx.view?)?.mini.as_ref()
+}
+
+/// いま開いているミニバッファの入力の種類（y / n を尋ねているときは None）
+fn mini_read<'a>(ed: &'a Editor, ctx: &Ctx) -> Option<&'a super::minibuf::Read> {
+    match &mini(ed, ctx)?.kind {
+        super::minibuf::Kind::Read(r) => Some(r),
+        super::minibuf::Kind::YesNo(_) => None,
+    }
+}
+
+/// ミニバッファを変えるホスト関数の、ビューの番号
+fn mini_view(ed: &Editor, ctx: &Ctx) -> Result<u32, String> {
+    let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
+    if mini_read(ed, ctx).is_none() {
+        return Err("ミニバッファが開いていない（minibuffer-active? で確かめる）".into());
+    }
+    Ok(id)
+}
+
+/// 絞り込んだ後の候補（見えている順。多すぎないように上限を付ける）
+fn mini_cands(ed: &Editor, ctx: &Ctx) -> Option<Vec<String>> {
+    let c = mini(ed, ctx)?.comp.as_ref()?;
+    let max = c.max_rows * 10;
+    Some((0..c.shown.len().min(max)).map(|i| c.cand(i).text.clone()).collect())
 }
 
 impl Editor {

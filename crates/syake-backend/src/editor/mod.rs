@@ -1344,6 +1344,11 @@ impl Editor {
         if let Some(minibuf::Mini { kind: minibuf::Kind::YesNo(minibuf::YesNo::McpSave(a)), .. }) = &mini {
             self.mcp_answer(id, *a, false);
         }
+        // 拡張のフック（取りやめたので #f を渡す）
+        if let Some(minibuf::Mini { kind: minibuf::Kind::Read(r), .. }) = &mini {
+            let cat = r.category().to_string();
+            self.mini_exit_hook(id, &cat, None);
+        }
         self.capf_close(id);
         self.snippet_end(id);
         self.cur_mut(id).mark_active = false;

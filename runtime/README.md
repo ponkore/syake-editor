@@ -10,6 +10,7 @@
 | `scheme/syake/mode-line.scm` | `syake/mode-line` | モードラインを作る道具と、見本の形（starship 風、絵文字。§5-16） |
 | `scheme/syake/buffer-list.scm` | `syake/buffer-list` | バッファの一覧（`C-x C-b`。§5-18） |
 | `scheme/syake/htnblog.scm` | `syake/htnblog` | はてなブログへの投稿（`M-x htnblog`。§5-19） |
+| `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
 
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く
 - バックエンドのビルド（`crates/syake-backend/build.rs`）が、ここの `.scm` をすべて実行ファイルに埋め込む。配布するときに、このフォルダを一緒に置く必要は無い。足したら、ビルドし直せば入る

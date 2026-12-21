@@ -16,7 +16,8 @@ use std::path::PathBuf;
 use syake_protocol::msg::{Key, KeyEv};
 
 use super::complete::{self, Cand, Comp, Source};
-use super::keymap::Cmd;
+use super::ext::MiniAct;
+use super::keymap::{Cmd, Keymap, Lookup};
 use super::{Editor, MESSAGES};
 use crate::file::{self, Coding};
 
@@ -58,10 +59,23 @@ pub enum Read {
     Conflict(u32),
     /// シェルの入力の履歴（バッファ。M-r）
     ShellHistory(u32),
-    /// 拡張の read-string（コールバックの番号）
-    Ext(u64),
-    /// 拡張の completing-read（コールバックの番号、候補）
-    ExtChoice(u64, Vec<String>),
+    /// 拡張の read-string / completing-read（§4-5）
+    Ext(Box<ExtRead>),
+}
+
+/// 拡張が開いたミニバッファ（`read-string`、`completing-read`）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtRead {
+    /// 答えを渡すコールバックの番号
+    pub cb: u64,
+    /// 候補（名前と注記）。空なら候補を出さない（read-string）
+    pub cands: Vec<(String, String)>,
+    /// 候補から選ばなければならない
+    pub require_match: bool,
+    /// 履歴の名前（`minibuffer.history_size` のファイルの名前にもなる）
+    pub history: String,
+    /// 注記の関数とミニバッファのキーを引く名前（`set-annotation-function!` など）
+    pub category: String,
 }
 
 /// バッファを切り替える先
@@ -76,7 +90,7 @@ pub enum Switch {
 }
 
 impl Read {
-    fn history_key(&self) -> &'static str {
+    pub(super) fn history_key(&self) -> &str {
         match self {
             Read::FindFile(_) | Read::WriteFile => "file",
             Read::SwitchBuffer(_) | Read::KillBuffer => "buffer",
@@ -95,7 +109,28 @@ impl Read {
             Read::Rename(_) => "rename",
             Read::Conflict(_) => "conflict",
             Read::ShellHistory(_) => "shell-history",
-            Read::Ext(_) | Read::ExtChoice(..) => "ext",
+            Read::Ext(r) => &r.history,
+        }
+    }
+
+    /// 注記の関数とミニバッファのキーを引く名前（拡張が使う。§4-5）
+    pub(super) fn category(&self) -> &str {
+        match self {
+            Read::FindFile(_) | Read::WriteFile => "file",
+            Read::SwitchBuffer(_) | Read::KillBuffer => "buffer",
+            Read::GotoLine => "line",
+            Read::Command => "command",
+            Read::Coding(_) => "coding",
+            Read::SendTarget => "send-target",
+            Read::SendPane(_) => "pane",
+            Read::Xref(_) => "xref",
+            Read::ReplaceFrom(_) | Read::ReplaceTo(..) => "replace",
+            Read::Shell(_) => "shell",
+            Read::Eval => "eval",
+            Read::Rename(_) => "rename",
+            Read::Conflict(_) => "conflict",
+            Read::ShellHistory(_) => "shell-history",
+            Read::Ext(r) => &r.category,
         }
     }
 }
@@ -149,6 +184,8 @@ pub struct Mini {
     pub comp: Option<Comp>,
     /// C-c を押した（場所を選んでいるときの C-c C-o）
     cc: bool,
+    /// 打ちかけのキー（拡張のミニバッファのキーマップ。§4-5）
+    pending: Vec<KeyEv>,
 }
 
 impl Mini {
@@ -223,6 +260,7 @@ impl Editor {
         let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
         v.mini = Some(Mini {
             cc: false,
+            pending: Vec::new(),
             prompt: prompt.into(),
             text: initial.to_string(),
             cursor: initial.len(),
@@ -233,6 +271,7 @@ impl Editor {
         });
         v.echo.clear();
         self.mini_refresh(id);
+        self.mini_hook(id, "minibuffer-setup");
     }
 
     /// 入力の種類ごとの completion
@@ -293,7 +332,10 @@ impl Editor {
             Read::SendPane(p) => Comp::new(Source::Choices, Self::send_pane_cands(p), true, hist),
             // 場所は並べた順（いまのファイルが先）のまま見せる
             Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
-            Read::ExtChoice(_, c) => Comp::new(Source::Choices, Self::ext_choices(c), true, hist),
+            Read::Ext(r) if !r.cands.is_empty() => {
+                let cands = r.cands.iter().map(|(t, a)| Cand::new(t, a)).collect();
+                Comp::new(Source::Choices, cands, r.require_match, hist)
+            }
             Read::Conflict(_) => Comp::new(Source::Choices, super::files::conflict_cands(), true, &[]),
             // 履歴は新しい順のまま見せる
             Read::ShellHistory(b) => Comp::new(
@@ -317,6 +359,141 @@ impl Editor {
         Some(comp)
     }
 
+    /// 拡張がミニバッファに割り当てたキー（カテゴリごと → 全体）を引く。引けたら true（組み込みのキーは見ない）
+    fn mini_ext_key(&mut self, id: u32, ev: KeyEv) -> bool {
+        let Some(Kind::Read(r)) = self.views[&id].mini.as_ref().map(|m| &m.kind) else { return false };
+        let cat = r.category().to_string();
+        let xref = matches!(r, Read::Xref(_));
+        let mut keys = self.views[&id].mini.as_ref().map(|m| m.pending.clone()).unwrap_or_default();
+        keys.push(ev);
+        let found = {
+            let maps: Vec<&Keymap> =
+                [Some(cat.as_str()), None].into_iter().filter_map(|c| self.ext.mini_keymap(c)).collect();
+            if maps.is_empty() && keys.len() == 1 {
+                return false;
+            }
+            maps.iter().find_map(|m| match m.lookup(&keys) {
+                Lookup::None => None,
+                r => Some(r),
+            })
+        };
+        let set_pending = |ed: &mut Self, keys: Vec<KeyEv>| {
+            if let Some(m) = ed.views.get_mut(&id).and_then(|v| v.mini.as_mut()) {
+                m.pending = keys;
+            }
+        };
+        match found {
+            Some(Lookup::Prefix) => {
+                let name = super::keymap::keys_name(&keys);
+                set_pending(self, keys);
+                self.echo(id, format!("{name}-"));
+                true
+            }
+            Some(Lookup::Ext(name)) => {
+                set_pending(self, Vec::new());
+                self.mini_run_ext(id, &name);
+                true
+            }
+            // ミニバッファの中では、組み込みのコマンドは動かさない（バッファに効いてしまうため）
+            Some(Lookup::Command(c)) => {
+                set_pending(self, Vec::new());
+                self.echo(
+                    id,
+                    format!("{} は、ミニバッファのキーマップでは使えない（拡張のコマンドを割り当てる）", c.name()),
+                );
+                true
+            }
+            _ => {
+                let many = keys.len() > 1;
+                set_pending(self, Vec::new());
+                // 組み込みにも続きのあるキー（場所を選んでいるときの C-c C-o）は、拡張のプレフィックスと
+                // 重なっても組み込みに渡す（拡張が C-c を飲み込んだので、組み込みの C-c の続きにする）
+                if xref && keys.len() == 2 && keys[0] == KeyEv::ctrl('c') {
+                    if let Some(m) = self.views.get_mut(&id).and_then(|v| v.mini.as_mut()) {
+                        m.cc = true;
+                    }
+                    return false;
+                }
+                if many {
+                    self.echo(id, format!("{} はミニバッファでは使えない", super::keymap::keys_name(&keys)));
+                }
+                many
+            }
+        }
+    }
+
+    /// 拡張がミニバッファの入力を書き換える（`set-minibuffer-contents!`）
+    pub(super) fn mini_set_contents(&mut self, id: u32, text: &str) {
+        if let Some(m) = self.views.get_mut(&id).and_then(|v| v.mini.as_mut()) {
+            m.text = text.to_string();
+            m.cursor = m.text.len();
+            m.hist = None;
+        }
+        self.mini_refresh(id);
+    }
+
+    /// 拡張が候補を選ぶ（`minibuffer-select!`。`None` なら入力そのもの）
+    pub(super) fn mini_select(&mut self, id: u32, n: Option<usize>) -> Result<(), String> {
+        let Some(c) = self.views.get_mut(&id).and_then(|v| v.mini.as_mut()).and_then(|m| m.comp.as_mut()) else {
+            return Err("候補を出していないミニバッファ".into());
+        };
+        match n {
+            Some(i) if i >= c.shown.len() => return Err(format!("候補は {} 個しか無い", c.shown.len())),
+            Some(i) => c.sel = Some(i),
+            None if c.require_match => return Err("候補から選ばなければならないミニバッファ".into()),
+            None => c.sel = None,
+        }
+        Ok(())
+    }
+
+    /// ミニバッファのフックを積む（`minibuffer-setup`。カテゴリとプロンプトを渡す）。拡張のホスト関数の
+    /// 中からも呼ばれるので、その場では動かさない（§4-5）
+    pub(super) fn mini_hook(&mut self, id: u32, name: &'static str) {
+        let Some(v) = self.views.get(&id) else { return };
+        let Some(m) = v.mini.as_ref() else { return };
+        let Kind::Read(r) = &m.kind else { return };
+        let args =
+            vec![steel::SteelVal::StringV(r.category().into()), steel::SteelVal::StringV(m.prompt.clone().into())];
+        let b = v.buf;
+        self.ext_hook(Some(id), b, name, args);
+    }
+
+    /// `minibuffer-exit` のフックを積む（カテゴリと、決めた文字列。C-g なら #f）
+    pub(super) fn mini_exit_hook(&mut self, id: u32, category: &str, result: Option<&str>) {
+        let Some(b) = self.views.get(&id).map(|v| v.buf) else { return };
+        let args = vec![
+            steel::SteelVal::StringV(category.into()),
+            match result {
+                Some(t) => steel::SteelVal::StringV(t.into()),
+                None => steel::SteelVal::BoolV(false),
+            },
+        ];
+        self.ext_hook(Some(id), b, "minibuffer-exit", args);
+    }
+
+    /// ミニバッファのキーに割り当てた拡張のコマンドを動かす（§4-5）
+    fn mini_run_ext(&mut self, id: u32, name: &str) {
+        self.ext.next = Some(name.to_string());
+        self.before_command(id, Cmd::ExtCommand);
+        if let Err(e) = self.ext_command(id, None) {
+            self.echo(id, e);
+        }
+        // コマンドの中で頼まれたこと（minibuffer-exit! など）は、Steel から戻ってから行う
+        self.mini_take_action(id);
+        self.ext_flush();
+    }
+
+    /// 拡張が頼んだミニバッファの操作を行う
+    pub(super) fn mini_take_action(&mut self, id: u32) {
+        match self.ext.take_mini_action() {
+            Some(MiniAct::Exit { as_input }) if self.views.get(&id).is_some_and(|v| v.mini.is_some()) => {
+                self.mini_accept(id, as_input);
+            }
+            Some(MiniAct::Quit) if self.views.get(&id).is_some_and(|v| v.mini.is_some()) => self.keyboard_quit(id),
+            _ => {}
+        }
+    }
+
     /// 入力に合わせて候補を絞り込み直す
     fn mini_refresh(&mut self, id: u32) {
         let dir = self.default_directory(id);
@@ -334,6 +511,7 @@ impl Editor {
         let Some(v) = self.views.get_mut(&id) else { return };
         v.mini = Some(Mini {
             cc: false,
+            pending: Vec::new(),
             prompt: prompt.into(),
             text: String::new(),
             cursor: 0,
@@ -370,6 +548,12 @@ impl Editor {
             return;
         }
         v.echo.clear();
+        // 拡張のミニバッファのキー（カテゴリごと → 全体。組み込みのキーより先に引く。§4-5）
+        if self.mini_ext_key(id, ev) {
+            return;
+        }
+        let Some(v) = self.views.get_mut(&id) else { return };
+        let Some(m) = v.mini.as_mut() else { return };
         // 場所を選んでいるときの C-c C-o: `*xref*` バッファに出す
         if matches!(m.kind, Kind::Read(Read::Xref(_))) {
             if std::mem::take(&mut m.cc) {
@@ -561,6 +745,7 @@ impl Editor {
         if !text.is_empty() {
             self.push_history(r.history_key(), &text);
         }
+        self.mini_exit_hook(id, r.category(), Some(&text));
         match r {
             Read::FindFile(other) => {
                 if text.is_empty() {
@@ -637,7 +822,7 @@ impl Editor {
                     self.echo(id, e);
                 }
             }
-            Read::Ext(n) | Read::ExtChoice(n, _) => self.ext_answer(id, n, steel::SteelVal::StringV(text.into())),
+            Read::Ext(r) => self.ext_answer(id, r.cb, steel::SteelVal::StringV(text.into())),
             Read::ReplaceTo(from, regex) => self.replace_start(id, from, text, regex),
             Read::Shell(k) => {
                 if let Err(e) = self.shell_command_start(id, k, text) {
