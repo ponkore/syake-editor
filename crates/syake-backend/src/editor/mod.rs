@@ -20,6 +20,8 @@
 //! - [`vc`] … git の差分マーカー、ファイルの履歴、blame（§5-7）
 //! - [`marks`] … 基準といまの内容の差分の塊を Anchor に載せたもの（git の差分マーカーと、重ねる差分が使う）
 //! - [`overlay`] … 差分をファイルの中に重ねる表示（§5-3 の 2）
+//! - [`pair`] … 括弧と引用符の自動補完（smartparens。§5-1）
+//! - [`sexp`] … S 式の移動と編集（C-M-f など。§5-1）
 //! - [`filer`] … ファイラー（yazi）で選んだファイルを開く（§5-8）
 //! - [`lsp`] … LSP をバッファにつなぐ（起動、同期、診断。§10-3 の 7）
 //! - [`capf`] … ポイントの所の補完（LSP の補完を小窓に出す。§10-3 の 7-2）
@@ -52,6 +54,7 @@ mod mcp;
 mod minibuf;
 mod mouse;
 mod overlay;
+mod pair;
 mod paren;
 mod rename;
 mod render;
@@ -59,6 +62,7 @@ mod replace;
 mod search;
 mod send;
 mod server;
+mod sexp;
 mod shell;
 mod signature;
 mod snippet;
@@ -1230,7 +1234,12 @@ impl Editor {
                 let keys = std::mem::take(&mut v.keys);
                 match ev {
                     KeyEv { key: Key::Char(c), ctrl: false, alt: false } if keys.len() == 1 => {
-                        self.run_with(id, Cmd::SelfInsert, Some(c));
+                        // % は、カーソルの下が括弧なら対になる括弧へ飛ぶ（vim の %。数引数を付ければ文字を入れる）
+                        if c == '%' && self.views[&id].arg.is_none() && self.at_matching_paren(id) {
+                            self.run_with(id, Cmd::GotoMatchingParen, None);
+                        } else {
+                            self.run_with(id, Cmd::SelfInsert, Some(c));
+                        }
                     }
                     _ => {
                         v.arg = None;

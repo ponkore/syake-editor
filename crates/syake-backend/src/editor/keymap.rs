@@ -112,6 +112,18 @@ commands! {
     JustOneSpace = "just-one-space", "ポイントの前後の空白を 1 つにする";
     DeleteIndentation = "delete-indentation", "前の行とつなげる";
     TransposeChars = "transpose-chars", "前後の文字を入れ替える";
+    // S 式（括弧の組、文字列、記号）
+    ForwardSexp = "forward-sexp", "次の S 式の後ろへ（括弧の組、文字列、記号を 1 つ飛び越える）";
+    BackwardSexp = "backward-sexp", "前の S 式の先頭へ";
+    ForwardList = "forward-list", "次の括弧の組の後ろへ（記号や文字列は飛ばす）";
+    BackwardList = "backward-list", "前の括弧の組の先頭へ";
+    DownList = "down-list", "次の括弧の中へ入る";
+    BackwardUpList = "backward-up-list", "いまの括弧の外（開き括弧の前）へ出る";
+    KillSexp = "kill-sexp", "次の S 式を kill する（数引数が負なら前の S 式）";
+    MarkSexp = "mark-sexp", "次の S 式をリージョンにする（続けて押すと伸ばす）";
+    TransposeSexps = "transpose-sexps", "前後の S 式を入れ替える";
+    GotoMatchingParen = "goto-matching-paren",
+        "ポイントの直後（カーソルの下）の括弧と対になる括弧へ飛ぶ（vim の %。マークを置く）。括弧の上で % を打っても呼ばれる";
     UpcaseWord = "upcase-word", "単語を大文字にする";
     DowncaseWord = "downcase-word", "単語を小文字にする";
     CapitalizeWord = "capitalize-word", "単語の先頭を大文字にする";
@@ -292,6 +304,16 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("M-SPC", Cmd::JustOneSpace),
     ("M-^", Cmd::DeleteIndentation),
     ("C-t", Cmd::TransposeChars),
+    // S 式（emacs と同じキー）
+    ("C-M-f", Cmd::ForwardSexp),
+    ("C-M-b", Cmd::BackwardSexp),
+    ("C-M-n", Cmd::ForwardList),
+    ("C-M-p", Cmd::BackwardList),
+    ("C-M-d", Cmd::DownList),
+    ("C-M-u", Cmd::BackwardUpList),
+    ("C-M-k", Cmd::KillSexp),
+    ("C-M-SPC", Cmd::MarkSexp),
+    ("C-M-t", Cmd::TransposeSexps),
     ("M-u", Cmd::UpcaseWord),
     ("M-l", Cmd::DowncaseWord),
     ("M-c", Cmd::CapitalizeWord),

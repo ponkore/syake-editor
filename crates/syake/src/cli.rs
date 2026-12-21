@@ -32,7 +32,7 @@ pub const USAGE: &str = "\
   syake --wait ファイル...     $EDITOR として、編集が終わる（C-x #）まで待つ。
                                取りやめる（M-x server-edit-abort）と終了コードは 1
   syake start                  このプロジェクトのバックエンドを起動しておく
-  syake list                   動いているバックエンドの一覧
+  syake list                   動いているバックエンドの一覧（自身とバックエンドのプロトコルの版も）
   syake kill                   このプロジェクトのバックエンドを止める
   syake kill-all               すべてのバックエンドを止める
   syake mcp                    標準入出力の MCP サーバー

@@ -23,7 +23,7 @@ fn default_width(lang: &str) -> usize {
 }
 
 /// 行の末尾のコメントの印
-fn line_comment(lang: &str) -> &'static [&'static str] {
+pub(super) fn line_comment(lang: &str) -> &'static [&'static str] {
     match lang {
         "python" | "shellscript" | "yaml" | "toml" => &["#"],
         "scheme" | "emacs-lisp" => &[";"],
@@ -138,7 +138,7 @@ impl Editor {
         let trimmed = cur.trim_start();
         if trimmed.starts_with([')', ']', '}']) {
             let at = b.line_start(line) + (cur.len() - trimmed.len());
-            if let Some(open) = self.matching_open(id, at) {
+            if let Some(open) = self.matching_paren(id, at) {
                 return indent_cols(&text(b.line_of(open)), tab);
             }
         }
@@ -151,21 +151,12 @@ impl Editor {
         let mut base = indent_cols(&ptext, tab);
         if let Some(fc) = c.first_close {
             // 前の行で閉じた括弧を開いた行の字下げに戻す
-            if let Some(open) = self.matching_open(id, b.line_start(prev) + fc) {
+            if let Some(open) = self.matching_paren(id, b.line_start(prev) + fc) {
                 base = indent_cols(&text(b.line_of(open)), tab);
             }
         }
         let colon = matches!(lang, "python" | "yaml") && c.last == Some(':');
         if c.open > 0 || colon { base + width } else { base }
-    }
-
-    /// `at` の閉じ括弧と対になる開き括弧（文字を数えて探す。構文木があれば、それで）
-    fn matching_open(&self, id: u32, at: usize) -> Option<usize> {
-        let e = self.cur(id);
-        if let Some(q) = e.syntax.as_ref().and_then(|s| s.bracket_pair(at)).filter(|q| *q < at) {
-            return Some(q);
-        }
-        super::paren::open_before(&e.buf, at)
     }
 
     /// 行の字下げを `col` 桁にする（ポイントが字下げの中なら、字下げの後ろへ）

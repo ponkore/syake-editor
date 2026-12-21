@@ -192,8 +192,12 @@ settings! {
         "タブの幅（桁）";
     electric_indent: bool = true, "editor.electric_indent", View, Check::Any,
         "言語の決まったバッファ（Markdown を除く）で、RET で次の行を字下げし、TAB で今の行を字下げする（emacs の electric-indent-mode と indent-for-tab-command）。閉じ括弧を打ったときも字下げし直す。1 段の幅は editorconfig の indent_size、無ければ言語ごとの既定（多くは 2、Rust、Python、C#、PHP、SQL、シェルは 4）";
+    smartparens: bool = true, "editor.smartparens", View, Check::Any,
+        "言語の決まったバッファで、開き括弧や引用符を打つと対の閉じ括弧を入れ、閉じ括弧を打つと飛び越え、空の対の中の DEL で両方を消し、リージョンがあれば囲む（emacs の electric-pair-mode、smartparens）。対の中の RET は、間に行を開く";
     show_paren: bool = true, "editor.show_paren", View, Check::Any,
         "ポイントの括弧（直後の開き括弧か、直前の閉じ括弧）と、対になる括弧に色を付ける（emacs の show-paren-mode）。対にならなければ別の色";
+    percent_match: bool = true, "editor.percent_match", View, Check::Any,
+        "ポイントの直後（カーソルの下）が括弧（( ) [ ] { }）のときに % を打つと、対になる括弧へ飛ぶ（vim の %。飛ぶ前にマークを置くので、C-u C-SPC で戻れる）。括弧の上でなければ、ふつうに % を入れる。数引数を付けた % と C-q % は、いつも % を入れる";
     mouse: bool = true, "editor.mouse", View, Check::Any,
         "マウスを使う（クリックでポイントを置いてウィンドウを選ぶ、ドラッグでリージョン、モードラインと区切りの線のドラッグでウィンドウの大きさを変える、ホイールでスクロール）。使うと、端末の文字の選択は Shift を押しながらになる";
     fill_column: usize = 70, "editor.fill_column", View, Check::Range(10, 1000),
