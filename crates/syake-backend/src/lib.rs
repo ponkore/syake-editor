@@ -26,6 +26,7 @@ mod config;
 mod editor;
 mod ext;
 mod file;
+mod filer;
 mod git;
 mod http;
 mod log;
@@ -139,6 +140,8 @@ enum Ev {
     Lsp,
     /// シェルのコマンドの出力が届いたか、終わった
     Shell,
+    /// 端末のペインのファイラー（§5-8）が終わった
+    Filer,
     /// comint（M-x shell）のシェルの出力が届いたか、終わった
     Comint,
     /// 拡張（Steel）の Engine ができた
@@ -342,6 +345,11 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     ed.shell.set_wake(Arc::new(move || {
         let _ = w.send(Ev::Shell);
     }));
+    // ファイラー（端末のペインで動かす形。§5-8。専用のスレッドが起こす）
+    let w = etx.clone();
+    ed.filer_jobs.set_wake(Arc::new(move || {
+        let _ = w.send(Ev::Filer);
+    }));
     // comint（M-x shell。シェルごとの PTY の読みのスレッドが起こす）
     let w = etx.clone();
     ed.set_comint_wake(Arc::new(move || {
@@ -426,6 +434,11 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Git => ed.poll_git(),
                 Ev::Lsp => ed.poll_lsp(),
                 Ev::Shell => ed.poll_shell(),
+                // ファイラーがファイルを動かしたかもしれないので、外部変更も確かめる
+                Ev::Filer => {
+                    check(&mut ed);
+                    ed.poll_filer();
+                }
                 Ev::Comint => ed.poll_comint(),
                 Ev::Ext => ed.poll_ext(),
                 Ev::Mcp { tx, req, tool, args } => {
@@ -443,6 +456,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     );
                 }
                 Ev::Shutdown => {
+                    ed.filer_jobs.stop_all();
                     ed.lsp_shutdown_all();
                     ed.shell_shutdown();
                     ed.ext_shutdown();

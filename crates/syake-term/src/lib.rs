@@ -24,7 +24,7 @@ mod wezterm;
 use std::collections::BTreeMap;
 
 pub use adapter::{Caps, Delivery, Dir, Lines, PaneInfo, SplitReq, TermAdapter};
-pub use cli::{CliError, Result};
+pub use cli::{CliError, Result, sh_quote};
 pub use detect::{Candidate, Kind};
 
 /// 端末の環境変数（クライアントのもの。`syake_protocol::msg::TERM_ENV_VARS` のうち、設定されているもの）

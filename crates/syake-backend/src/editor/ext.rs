@@ -31,9 +31,12 @@ use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use syake_buffer::{AnchorId, AnchorSetId, Bias};
 
+use syake_term::detect;
+
 use super::keymap::{self, Bound, Cmd, Keymap};
 use super::{Arg, Buffer, Editor, SCRATCH};
 use crate::ext::Ctl;
+use crate::filer::Wait;
 use syake_protocol::msg::{Attr, Rgb, Row, Span, attr, face, style};
 
 /// 拡張のファイルの名前
@@ -47,6 +50,9 @@ pub use bundled::BUNDLED;
 
 /// 同梱の拡張を差し替えるファイルを置くフォルダ（設定のフォルダの下。`scheme/syake/calendar.scm` など）
 pub const SCHEME_DIR: &str = "scheme";
+
+/// 起動のたびに読む同梱の拡張（ファイラーの出し方。§5-8）
+const FILER_MODULE: &str = "syake/filer";
 
 /// フックの名前（引数）
 const HOOKS: &[&str] = &[
@@ -275,6 +281,12 @@ pub struct Ext {
     ui_faces: HashMap<String, Attr>,
     /// モードラインを作る関数（`set-mode-line!`。無ければ組み込みのモードライン）
     mode_line: Option<SteelVal>,
+    /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す。§5-8）
+    filer_launcher: Option<SteelVal>,
+    /// その関数が `filer-run` / `filer-run-pane` で頼んだ起動（Steel から戻ってから動かす）
+    filer_launch: Option<super::filer::FilerLaunch>,
+    /// いま `filer_launcher` の関数を動かしている（`filer-run` はその中でだけ使える）
+    in_filer_launcher: bool,
     /// モードラインの関数を呼んでいる間の、いまのウィンドウの要素
     ml: Option<ModeLineInfo>,
     /// 次の ext_run のいまのバッファ（フック。無ければビューのバッファ）
@@ -534,6 +546,7 @@ impl Editor {
         let old_mode_hooks = std::mem::take(&mut self.ext.mode_hooks);
         let old_faces = std::mem::take(&mut self.ext.ui_faces);
         let old_mode_line = self.ext.mode_line.take();
+        let old_filer_launcher = self.ext.filer_launcher.take();
         let old_era = self.ext.era;
         self.ext.era += 1;
         let first_anchor = self.ext.next_anchor;
@@ -543,6 +556,8 @@ impl Editor {
         let mut loaded = Vec::new();
         // 同梱の拡張（init.scm より先。init.scm から require して設定できる）
         self.ext_register_bundled();
+        // ファイラーの出し方は同梱の拡張が決める（init.scm の set-filer-launcher! で上書きできる。§5-8）
+        self.ext.required.insert(FILER_MODULE);
         for m in std::mem::take(&mut self.ext.required) {
             if let Err(e) = self.ext_require(None, m) {
                 errors.push(e);
@@ -576,6 +591,7 @@ impl Editor {
             drop(old_mode_hooks);
             drop(old_faces);
             drop(old_mode_line);
+            drop(old_filer_launcher);
             drop(old_cmds);
             drop(old_engine);
             // 言語につないだモードのフック（起動の後で拡張を読んだときの、開いているバッファにも）
@@ -607,6 +623,7 @@ impl Editor {
             self.ext.mode_hooks = old_mode_hooks;
             self.ext.ui_faces = old_faces;
             self.ext.mode_line = old_mode_line;
+            self.ext.filer_launcher = old_filer_launcher;
         }
         if let Some(first) = errors.first() {
             let keep = if keep_old { "（前の拡張のまま）" } else { "" };
@@ -1383,6 +1400,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     install_modes(e);
     install_windows(e);
     install_mode_line(e);
+    install_filer(e);
     install_more(e);
     e.compile_and_run_raw_program(PRELUDE).map_err(|e| format!("拡張の準備（prelude）に失敗した: {e}"))?;
     Ok(())
@@ -2663,6 +2681,115 @@ fn install_mode_line(e: &mut Engine) {
             ed.ext.ml.as_ref().ok_or("mode-line-element は、モードラインの関数の中で使う")?.get(&n)
         })
     });
+}
+
+/// ファイラーの出し方（§5-8）と、クライアントの端末（§5-5）
+fn install_filer(e: &mut Engine) {
+    e.register_fn("set-filer-launcher!", |f: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.ext.filer_launcher = match f {
+                SteelVal::BoolV(false) => None,
+                f if is_function(&f) => Some(f),
+                _ => {
+                    return Err(
+                        "set-filer-launcher! の引数は、(program start chooser dir) を取る関数か #f（端末を明け渡す）"
+                            .into(),
+                    );
+                }
+            };
+            Ok(())
+        })
+    });
+    e.register_fn("filer-run", |command: Vec<String>| filer_run(command, Wait::Exit));
+    e.register_fn("filer-run-pane", |command: Vec<String>| filer_run(command, Wait::Pane));
+    e.register_fn("term-kind", || {
+        with_ed(|ed, ctx| {
+            let Some(id) = ctx.view.filter(|v| ed.views.contains_key(v)) else {
+                return Ok(SteelVal::BoolV(false));
+            };
+            Ok(match detect::candidates(&ed.term_env(id)).first() {
+                Some(c) => SteelVal::StringV(c.kind.id().into()),
+                None => SteelVal::BoolV(false),
+            })
+        })
+    });
+    e.register_fn("term-pane", || {
+        with_ed(|ed, ctx| {
+            let Some(id) = ctx.view.filter(|v| ed.views.contains_key(v)) else {
+                return Ok(SteelVal::BoolV(false));
+            };
+            Ok(match detect::candidates(&ed.term_env(id)).first() {
+                Some(c) => SteelVal::StringV(c.pane.clone().into()),
+                None => SteelVal::BoolV(false),
+            })
+        })
+    });
+    e.register_fn("term-env", |name: String| {
+        with_ed(|ed, ctx| {
+            let Some(id) = ctx.view.filter(|v| ed.views.contains_key(v)) else {
+                return Ok(SteelVal::BoolV(false));
+            };
+            Ok(match ed.term_env(id).get(&name).filter(|v| !v.is_empty()) {
+                Some(v) => SteelVal::StringV(v.clone().into()),
+                None => SteelVal::BoolV(false),
+            })
+        })
+    });
+    e.register_fn("shell-quote", |text: String| syake_term::sh_quote(&text));
+    // JSON の文字列にする（`rex api call` に渡す JSON を組み立てるため。Windows のパスの `\` も囲める）
+    e.register_fn("json-quote", |text: String| serde_json::Value::String(text).to_string());
+}
+
+/// `filer-run` / `filer-run-pane`（ファイラーの出し方を決める関数の中でだけ使える）
+fn filer_run(command: Vec<String>, wait: Wait) -> Result<(), SteelErr> {
+    with_ed(|ed, _| {
+        if !ed.ext.in_filer_launcher {
+            return Err("filer-run は、set-filer-launcher! に渡した関数の中でだけ使える".into());
+        }
+        if command.is_empty() {
+            return Err("filer-run に渡すのは、プログラムと引数のリスト（例: '(\"yazi\" \"--chooser-file\" f)）".into());
+        }
+        ed.ext.filer_launch = Some(super::filer::FilerLaunch { command, wait });
+        Ok(())
+    })
+}
+
+impl Editor {
+    /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す）
+    pub(super) fn ext_filer_launcher(&self) -> Option<&SteelVal> {
+        self.ext.engine.as_ref()?;
+        self.ext.filer_launcher.as_ref()
+    }
+
+    /// その関数を呼び、`filer-run` で頼まれた起動を返す（何も頼まなければ None）
+    pub(super) fn ext_filer_launch(
+        &mut self,
+        id: u32,
+        program: &str,
+        start: &Path,
+        chooser: &Path,
+        dir: &Path,
+    ) -> Option<super::filer::FilerLaunch> {
+        let f = self.ext.filer_launcher.clone()?;
+        let args = vec![
+            SteelVal::StringV(program.into()),
+            SteelVal::StringV(start.display().to_string().into()),
+            SteelVal::StringV(chooser.display().to_string().into()),
+            SteelVal::StringV(dir.display().to_string().into()),
+        ];
+        self.ext.filer_launch = None;
+        self.ext.in_filer_launcher = true;
+        let r = self.ext_run_in(Some(id), None, move |e| e.call_function_with_args(f, args).map(|_| ()));
+        self.ext.in_filer_launcher = false;
+        if let Err(e) = r {
+            if e.full != e.short {
+                self.log_message(&e.full);
+            }
+            self.echo(id, format!("ファイラーの出し方の関数のエラー（端末を明け渡す）: {}", e.short));
+        }
+        self.ext.filer_launch.take()
+    }
 }
 
 /// 文字列の base64（標準の表、`=` で埋める）

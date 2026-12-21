@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::Env;
 use crate::adapter::*;
-use crate::cli::{Cli, args};
+use crate::cli::{Cli, args, sh_quote};
 use crate::detect::Kind;
 
 pub struct Tmux {
@@ -46,10 +46,6 @@ fn chunks(s: &str, max: usize) -> Vec<&str> {
         rest = &rest[end..];
     }
     out
-}
-
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 impl TermAdapter for Tmux {

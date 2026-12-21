@@ -97,6 +97,11 @@ pub fn args(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
+/// sh に渡す 1 つの語として囲む（tmux はコマンドを `sh -c` で実行する。拡張の `shell-quote` も使う）
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 pub(crate) fn json(op: &str, out: &str) -> Result<serde_json::Value> {
     serde_json::from_str(out).map_err(|e| error(op, format!("JSON を解釈できない: {e}")))
 }

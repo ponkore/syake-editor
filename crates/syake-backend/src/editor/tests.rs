@@ -3461,6 +3461,164 @@ fn ファイラーをクライアントに頼み_選んだファイルを開く(
     assert!(e.filer_requests.pop().unwrap().1.start.is_dir());
 }
 
+/// クライアントが入っている端末（ビュー 1 の環境変数）を差し替える
+fn in_terminal(e: &mut Editor, env: &[(&str, &str)]) {
+    e.views.get_mut(&1).expect("ある").term.env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+}
+
+#[test]
+fn ファイラーを端末のペインに出す() {
+    // 同梱の拡張（syake/filer）が、端末ごとに出し方を決める（init.scm は空）
+    let (mut e, _t) = ext_ed("x\n", "");
+    e.filer_jobs.record();
+    // 端末の中にいなければ、これまでどおりクライアントに端末を明け渡してもらう
+    keys(&mut e, "C-x d");
+    assert_eq!(e.filer_requests.len(), 1, "クライアントに頼む");
+    assert!(e.filer_jobs.recorded().is_empty());
+    e.filer_requests.clear();
+    e.filer_done(1, vec![], None);
+    // tmux: フローティングのポップアップ。コマンドが終わるまで待つ
+    in_terminal(&mut e, &[("TERM_PROGRAM", "tmux"), ("TMUX", "/tmp/tmux-1/default,7,0"), ("TMUX_PANE", "%3")]);
+    keys(&mut e, "C-x d");
+    assert!(e.filer_requests.is_empty(), "端末のペインに出すので、クライアントには頼まない");
+    let reqs = e.filer_jobs.recorded();
+    assert_eq!(reqs.len(), 1);
+    let req = &reqs[0].1;
+    assert_eq!(reqs[0].0, 1);
+    assert_eq!(req.wait, crate::filer::Wait::Exit);
+    assert_eq!(&req.command[..3], ["tmux", "display-popup", "-E"]);
+    assert_eq!(req.kind, Some(syake_term::Kind::Tmux));
+    assert_eq!(req.env.get("TMUX_PANE").map(String::as_str), Some("%3"), "クライアントの端末の環境変数を渡す");
+    // ポップアップのコマンドは sh が読むので、語ごとに囲む
+    let line = req.command.last().expect("コマンドの行");
+    assert!(line.starts_with("'yazi' '--chooser-file' "), "{line}");
+    assert!(line.contains(&syake_term::sh_quote(&req.chooser.display().to_string())), "{line}");
+    assert!(!req.chooser.exists(), "動かさないので、一時ファイルは残さない");
+    e.filer_done(1, vec![], None);
+    // WezTerm: 上のペイン（エディタのペインを縦長にして使うので）。split-pane はすぐ終わるので、そのペインが閉じるまで待つ
+    in_terminal(&mut e, &[("TERM_PROGRAM", "WezTerm"), ("WEZTERM_PANE", "3")]);
+    keys(&mut e, "C-x d");
+    let reqs = e.filer_jobs.recorded();
+    let req = &reqs[0].1;
+    assert_eq!(req.wait, crate::filer::Wait::Pane);
+    assert_eq!(req.kind, Some(syake_term::Kind::WezTerm));
+    assert_eq!(&req.command[..4], ["wezterm", "cli", "split-pane", "--top"]);
+    let tail = &req.command[req.command.len() - 4..];
+    assert_eq!(tail[0], "yazi");
+    assert_eq!(tail[1], "--chooser-file");
+    assert_eq!(tail[2], req.chooser.display().to_string());
+    e.filer_done(1, vec![], None);
+    // Rex: フローティングのレイヤー（rex api call session.new_layer）。結果の JSON のブロックが閉じるまで待つ
+    in_terminal(&mut e, &[("TERM_PROGRAM", "Rex"), ("REX_BLOCK", "b1"), ("REX_SERVER", "local")]);
+    keys(&mut e, "C-x d");
+    let reqs = e.filer_jobs.recorded();
+    let req = &reqs[0].1;
+    assert_eq!(req.wait, crate::filer::Wait::Pane);
+    assert_eq!(req.kind, Some(syake_term::Kind::Rex));
+    assert_eq!(&req.command[..6], ["rex", "api", "call", "-s", "b1", "session.new_layer"]);
+    let v: serde_json::Value = serde_json::from_str(&req.command[6]).expect("JSON");
+    let bounds: Vec<f64> = v["bounds"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+    assert_eq!(bounds.len(), 4);
+    assert!((bounds[2] - 0.9).abs() < 1e-9 && (bounds[0] - 0.05).abs() < 1e-9, "真ん中に 90%: {bounds:?}");
+    assert_eq!(v["focus"], true);
+    let block = &v["layout"]["block"];
+    assert_eq!(block["flavor"], "com.superlogical.terminal.shell");
+    let opts = &block["options"];
+    assert_eq!(opts["shell"], "none");
+    let cmd: Vec<&str> = opts["command"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+    assert_eq!(&cmd[..3], ["yazi", "--chooser-file", &req.chooser.display().to_string()]);
+    assert_eq!(opts["cwd"].as_str(), Some(req.cwd.to_str().unwrap()));
+    // Rex のサーバーの PATH は短いことがあるので、バックエンドの PATH を写す
+    assert_eq!(opts["env"]["PATH"].as_str(), std::env::var("PATH").ok().as_deref());
+    e.filer_done(1, vec![], None);
+    // 大きさは set-filer-float-size! で変えられる（割合でなければ 90%）
+    e.ext_eval(1, r#"(require "syake/filer") (set-filer-float-size! "60%" "80")"#.into());
+    keys(&mut e, "C-x d");
+    let reqs = e.filer_jobs.recorded();
+    let v: serde_json::Value = serde_json::from_str(&reqs[0].1.command[6]).expect("JSON");
+    let bounds: Vec<f64> = v["bounds"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+    assert!((bounds[2] - 0.6).abs() < 1e-9 && (bounds[3] - 0.9).abs() < 1e-9, "{bounds:?}");
+    assert!((bounds[0] - 0.2).abs() < 1e-9 && (bounds[1] - 0.05).abs() < 1e-9, "{bounds:?}");
+    e.filer_done(1, vec![], None);
+    // (set-filer-rex-float! #f) なら、上に分けたブロック。自分のブロックを起点にする（-b は --split と一緒でないと使えない）
+    e.ext_eval(1, r#"(set-filer-rex-float! #f)"#.into());
+    keys(&mut e, "C-x d");
+    let reqs = e.filer_jobs.recorded();
+    let req = &reqs[0].1;
+    assert_eq!(req.wait, crate::filer::Wait::Exit);
+    assert_eq!(&req.command[..3], ["rex", "run", "--wait"]);
+    let pos = |a: &str| req.command.iter().position(|x| x == a);
+    assert_eq!(pos("--split").map(|i| req.command[i + 1].clone()), Some("above".to_string()), "{:?}", req.command);
+    assert!(pos("--ratio").is_some(), "{:?}", req.command);
+    assert_eq!(pos("-b").map(|i| req.command[i + 1].clone()), Some("b1".to_string()), "{:?}", req.command);
+    // Rex のサーバーの PATH は短いことがあるので、バックエンドの PATH を写す
+    assert_eq!(pos("--env").map(|i| req.command[i + 1].clone()), Some("PATH".to_string()), "{:?}", req.command);
+    e.filer_done(1, vec![], None);
+    // 分ける向きは set-filer-split-direction! で変えられる
+    e.ext_eval(1, r#"(require "syake/filer") (set-filer-split-direction! "right")"#.into());
+    keys(&mut e, "C-x d");
+    let reqs = e.filer_jobs.recorded();
+    let req = &reqs[0].1;
+    let pos = |a: &str| req.command.iter().position(|x| x == a);
+    assert_eq!(pos("--split").map(|i| req.command[i + 1].clone()), Some("right".to_string()), "{:?}", req.command);
+    e.filer_done(1, vec![], None);
+    in_terminal(&mut e, &[("TERM_PROGRAM", "WezTerm"), ("WEZTERM_PANE", "3")]);
+    keys(&mut e, "C-x d");
+    let reqs = e.filer_jobs.recorded();
+    assert_eq!(&reqs[0].1.command[..4], ["wezterm", "cli", "split-pane", "--right"]);
+    e.filer_done(1, vec![], None);
+    // 知らない向きはエラーにして、変えない
+    e.ext_eval(1, r#"(set-filer-split-direction! "up")"#.into());
+    keys(&mut e, "C-x d");
+    let reqs = e.filer_jobs.recorded();
+    assert_eq!(&reqs[0].1.command[..4], ["wezterm", "cli", "split-pane", "--right"]);
+    e.filer_done(1, vec![], None);
+}
+
+#[test]
+fn ファイラーの出し方を拡張で変えられる() {
+    // 自分の端末（ここでは kitty）の出し方を init.scm で書く
+    let scm = r#"
+      (set-filer-launcher!
+        (lambda (program start chooser dir)
+          (if (equal? (term-env "KITTY_WINDOW_ID") "7")
+              (filer-run (list "kitty" "@" "launch" "--type=overlay" "--cwd" dir program "--chooser-file" chooser start))
+              #f)))
+    "#;
+    let (mut e, _t) = ext_ed("x\n", scm);
+    e.filer_jobs.record();
+    in_terminal(&mut e, &[("KITTY_WINDOW_ID", "7")]);
+    keys(&mut e, "C-x d");
+    assert!(e.filer_requests.is_empty());
+    let reqs = e.filer_jobs.recorded();
+    assert_eq!(&reqs[0].1.command[..4], ["kitty", "@", "launch", "--type=overlay"]);
+    assert_eq!(reqs[0].1.kind, None, "知らない端末なので、ペインは待てない");
+    e.filer_done(1, vec![], None);
+    // 何も頼まなければ、端末を明け渡す形になる
+    in_terminal(&mut e, &[]);
+    keys(&mut e, "C-x d");
+    assert_eq!(e.filer_requests.len(), 1);
+    assert!(e.filer_jobs.recorded().is_empty());
+    e.filer_requests.clear();
+    e.filer_done(1, vec![], None);
+    // #f にすれば、端末の中にいても明け渡す
+    e.ext_eval(1, "(set-filer-launcher! #f)".into());
+    in_terminal(&mut e, &[("TERM_PROGRAM", "tmux"), ("TMUX", "/tmp/s,1,0"), ("TMUX_PANE", "%1")]);
+    keys(&mut e, "C-x d");
+    assert_eq!(e.filer_requests.len(), 1, "組み込みの出し方に戻る");
+    assert!(e.filer_jobs.recorded().is_empty());
+    e.filer_requests.clear();
+    e.filer_done(1, vec![], None);
+    // filer-run は、出し方を決める関数の中でだけ使える
+    e.ext_eval(1, "(filer-run (list \"yazi\"))".into());
+    assert!(echo(&e).contains("set-filer-launcher!"), "{}", echo(&e));
+    // 関数がエラーになったら、知らせて明け渡す
+    e.ext_eval(1, "(set-filer-launcher! (lambda (p s c d) (car '())))".into());
+    keys(&mut e, "C-x d");
+    assert!(echo(&e).starts_with("ファイラーの出し方の関数のエラー"), "{}", echo(&e));
+    assert_eq!(e.filer_requests.len(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // LSP（§10-3 の 7）と信頼（§5-10）
 // ---------------------------------------------------------------------------

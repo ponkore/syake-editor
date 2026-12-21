@@ -154,9 +154,12 @@ fn 落ちたバックエンドを検知して起動し直す() {
     let env = Env::new();
     let pid = pid_of(&env.stdout(&["start"]));
     kill_hard(pid);
-    wait_until("プロセスが無くなる", || !env.stdout(&["list"]).contains("クライアント"));
-    // 一覧は、落ちたバックエンドの情報ファイルを消す
-    assert!(env.infos().is_empty(), "情報ファイルが残っている");
+    // 一覧は、落ちたバックエンドの情報ファイルを消す。強制終了の直後は、つながらないのにプロセスがまだ
+    // 残っていることがあり、そのときは（落ちたとは言い切れないので）消さないため、消えるまで何度か呼ぶ
+    wait_until("落ちたバックエンドの情報ファイルが消える", || {
+        env.stdout(&["list"]);
+        env.infos().is_empty()
+    });
     let out = env.stdout(&["start"]);
     assert!(out.contains("起動した"), "{out}");
     assert_ne!(pid_of(&out), pid);

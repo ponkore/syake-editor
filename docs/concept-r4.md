@@ -259,6 +259,16 @@
   - **読み込み（autoload）**: Engine を作るたびに、同梱の拡張をモジュールとして登録する（中身はまだコンパイルしない）。`;;;###autoload` を付けた `define-command!`（emacs の autoload の印と同じ書き方）だけを名前で並べ、初めて呼ばれたときに `(require "syake/calendar")` してから実行する。起動の時間は、同梱の拡張の数に依らない。一度読んだ同梱の拡張は、Engine を作り直したとき（init.scm を読み直したとき）にも読む（emacs の feature と同じく、読んだものは残る）。init.scm から `(require "syake/calendar")` すれば、provide した関数で設定できる
   - モジュールの中の名前は外から見えない（provide したものだけ）。組み込みの `steel/time` などは、モジュールの中では `(require-builtin steel/time)` が要る。ホスト API と prelude の構文は使える
   - エラーは、モジュールの名前つき（`syake/calendar:3:5: …`）で出す
+- **作った内容（ファイラーの出し方と、端末の問い合わせ）**（2026-12-21。利用者の要望。§5-8。どれも【案】）
+  - `(set-filer-launcher! 関数)` … `C-x d` の出し方を決める関数を置く（`(program start chooser dir)` を取る）。`#f` で組み込み（端末の明け渡し）に戻す
+  - `(filer-run '("prog" "arg"…))` … その関数の中で呼ぶ。コマンドを動かし、終わるまで待つ
+  - `(filer-run-pane '("prog" "arg"…))` … 同じく。コマンドの標準出力をペインの ID とみなし、そのペインが閉じるまで待つ
+  - `(term-kind)` … クライアントが入っている端末（`"tmux"` / `"rex"` / `"wezterm"` / `#f`。入れ子は内側。§5-5 の判定と同じ）
+  - `(term-pane)` … 自分のペイン（ブロック）の ID か `#f`
+  - `(term-env "TMUX")` … クライアントの端末の環境変数（`TERM_ENV_VARS` のもの）か `#f`。バックエンド自身のものではない
+  - `(shell-quote 文字列)` … sh に渡す 1 つの語として囲む（tmux の `display-popup` に渡すコマンドの行を作るため）
+  - `(json-quote 文字列)` … JSON の文字列にする（Rex の `rex api call` に渡す JSON を組み立てるため。2026-12-22）
+  - 端末に関わる 4 つは、コマンドを実行したビューのもの（フックやタイマーの中では `#f`）
 - **ホスト API の追加**（2026-12-20。カレンダーのために足した。どれも【案】）
   - バッファ: `get-buffer-create`、`kill-buffer!`（未保存のファイルとシェルのバッファは断る）、`other-buffer`（C-x b の既定と同じ）、`buffer-read-only?`、`set-buffer-read-only!`、`buffer-disable-undo!`
   - **モード**: `(define-mode! "calendar-mode" "Calendar" '(("C-f" "calendar-forward-day") ("g d" "calendar-goto-date") ...))` で、そのバッファだけのキー（組み込みのコマンドも、拡張のコマンドも書ける）と、モードラインに出す名前を決める。`(set-buffer-mode! b "calendar-mode")` で付ける（#f で外す）、`(buffer-mode b)`。キーを引く順は、**拡張のモード → 組み込みのそのバッファだけのキー（差分、履歴、comint、xref） → 全体**（2026-12-21 に利用者が決めた。先に引くので、モードを付けた側の責任で `RET` などの組み込みのキーも奪える。下の「作った内容（バッファのキーを引く順）」）。そのバッファだけのキーの途中（`g`）も、全体より先に引く。設定の `[keys]` でモードのキーを変えることは、まだできない。major mode（§5-9）の簡単な形で、言語の major mode とは 2026-12-20 につないだ（上の「作った内容（Steel の続き）」の `set-language-mode!`）
@@ -617,7 +627,7 @@
 - **【案】** 出力を読み取れる端末では、結果をバッファに取り込めるようにする（sql-mode 風）。ただし **WezTerm の `get-text` は折り返した行を画面の行ごとに分けて返し、折り返しかどうかの情報も無い**。元の行を復元できない。tmux（`-J`）と Rex（`--unwrap`）は繋いで返す（§8 の C9）。
   - 読み取りは 1 回 10〜35 ms かかる。出力を待つために繰り返し読む方式は、頻度を抑える
 - **作った内容**（Phase 2 の手順 3。2026-12-17。どれも【案】）
-  - スパイクを `crates/syake-term` に移した（WezTerm、tmux、Rex。ペインの一覧、送信、フォーカス、分割、出力の読み取り）。分割と読み取りは、まだエディタから使っていない
+  - スパイクを `crates/syake-term` に移した（WezTerm、tmux、Rex。ペインの一覧、送信、フォーカス、分割、出力の読み取り）。~~分割と読み取りは、まだエディタから使っていない~~（2026-12-21 に、ファイラーを端末のペインに出すとき（§5-8）、ペインの一覧で「閉じたか」を確かめるようにした。分割そのものは、Steel が端末の CLI を呼ぶ形にしたので、アダプタの `split` はまだ使っていない）
   - **端末の環境変数はクライアントから受け取る**。バックエンドは端末を持たず、クライアントごとに入っている端末が違う（バックエンドを起動した端末とも違う）ため。クライアントは `TERM_PROGRAM`、`WEZTERM_PANE`、`WEZTERM_UNIX_SOCKET`、`TMUX`、`TMUX_PANE`、`REX_BLOCK`、`REX_SERVER` などを接続のときに送り（プロトコルの版を 8 にした）、バックエンドは端末の CLI を呼ぶときに、自分の環境変数のこれらを消して、クライアントのものを渡す
   - 端末の CLI は、編集スレッドとは別の専用のスレッドで 1 つずつ順に呼ぶ（送る順を保つ）。済んだら編集スレッドを起こす。Windows では、コンソールのウィンドウが開かないように呼ぶ
   - 入れ子のときは、`TERM_PROGRAM` で内側の端末から試し、ペインの一覧に自分のペインがある端末を使う
@@ -751,6 +761,19 @@
   - キーを読むスレッドは、止めてほしいかを確かめるために、キーを待つ時間を区切るようにした（キーの直後の 3 秒は 20 ms、その後は 500 ms ごと）。キー入力の遅れは変わらない（計測で確かめた）
   - 設定: `filer.program`（既定は `yazi`）。yazi と同じく `--chooser-file` を受け付けるもの。見つからなければエコー領域に知らせる
   - yazi の設定（`~/.config/yazi`）はそのまま使う。yazi の中からシェルを開くなど、yazi の機能はそのまま使える
+- **作った内容（端末のペインに出す。出し方は Steel で決める）**（2026-12-21。利用者の要望。細部は【案】）
+  - **【決定】** `C-x d` の出し方を、端末ごとに変える。**tmux はフローティングのポップアップ、Rex はフローティングのレイヤー、WezTerm は上に分けたペイン**（2026-12-22 に、WezTerm と Rex を右から上に変え、さらに Rex はフローティングにした。どれも利用者が決めた。利用者はエディタのペインを縦長にして使うので、右に分けると狭くなる。向きは `set-filer-split-direction!` で、Rex を分けたブロックに戻すのは `(set-filer-rex-float! #f)`）。端末の種類が分からなければ、これまでどおり端末を明け渡す（2026-12-17 の「隣のペインに yazi を開いたままにする形は作らない」を、利用者の要望で見直した）
+  - **【決定】** 端末の種類は多く、増えるたびにビルドし直すのは避けたいので、**出し方は Steel で書く**。本体は「コマンドを動かして、選んだファイルを受け取る」ところだけを持つ
+  - 同梱の拡張 `syake/filer`（`runtime/scheme/syake/filer.scm`）が、起動のたびに読まれて出し方を決める。`<設定のフォルダ>/scheme/syake/filer.scm` を置けば差し替えられ（ビルドし直さなくてよい）、init.scm の `(set-filer-launcher! 関数)` でも上書きできる。`(set-filer-launcher! #f)` で、端末を明け渡す形に戻る
+  - 出し方を決める関数は `(program start chooser dir)` を受け取る（設定の `filer.program`、始める場所、選んだファイルを書かせる一時ファイル、コマンドを動かすフォルダ）。その中で次のどちらかを呼ぶ。どちらも呼ばなければ、端末を明け渡す形になる:
+    - `(filer-run '("tmux" "display-popup" "-E" …))` … コマンドが**終わるまで**待つ
+    - `(filer-run-pane '("wezterm" "cli" "split-pane" …))` … コマンドが出した**ペインの ID のペインが閉じるまで**待つ（WezTerm の `split-pane` は、ペインを作るとすぐ終わるため。500 ms ごとにペインの一覧で確かめる。2 時間で打ち切る）。出力が JSON のオブジェクトなら、その `block_ids` の最初のものをペインの ID とする（Rex の `rex api call session.new_layer`）
+  - 同梱の拡張が出すコマンド: tmux は `display-popup -E -w 90% -h 90% -d <dir> "<program> --chooser-file <chooser> <start>"`（大きさは `set-filer-float-size!`）、Rex は `rex api call -s <自分のブロック> session.new_layer <JSON>`（フローティングのレイヤー。`rex run` には指定が無いので API を呼ぶ。JSON は、ウィンドウの真ん中に `set-filer-float-size!` の大きさ（割合だけ。既定は 90%）、`focus: true`、端末のブロック（`com.superlogical.terminal.shell`）に `shell: "none"`、`command`、`cwd`、`env` の `PATH`（バックエンドのもの。下の `--env PATH` と同じ理由）。コマンドが終わると、レイヤーごと閉じる。2026-12-22 に Rex の実機で確かめた）。`(set-filer-rex-float! #f)` のときは `rex run --wait --shell=none --env PATH -c <dir> --split above --ratio 50 -b <自分のブロック> -- <program> …`（`-b`（分割の起点）は `--split` と一緒でないと `--block requires --split` で失敗する。2026-12-22 に Rex の実機で直した。`--shell=none` のコマンドは Rex のサーバーの環境で動き、macOS で launchd から起動した Rex のサーバーの PATH は `/usr/bin:/bin:/usr/sbin:/sbin` だけで Homebrew の yazi が見つからないので、`--env PATH` でバックエンドの PATH を写す。2026-12-22 に macOS の Rex で直した）、WezTerm は `wezterm cli split-pane --top --percent 50 --cwd <dir> -- <program> …`（Rex と WezTerm の割合は `set-filer-split-percent!`、向きは `set-filer-split-direction!`（`"above"`（既定）/ `"below"` / `"left"` / `"right"`。WezTerm では `--top` / `--bottom` / `--left` / `--right` にする））
+  - コマンドは**バックエンドが専用のスレッドで動かす**（`crate::filer`）。クライアントの端末の環境変数（`TMUX`、`WEZTERM_PANE` など。§5-5）を渡し、自分のものは消す。終わったら一時ファイルを読んで消し、選んだファイルを開く経路（`filer_done`）は端末を明け渡す形と同じ。ファイラーがファイルを動かしたかもしれないので、外部変更も確かめる。プロトコルは変えていない（端末を明け渡す形はこれまでどおりクライアントが動かす）
+  - ファイラーが終わったら、**syake のペインにフォーカスを戻す**（本体が、端末のアダプタの `focus` で自分のペインを選ぶ。tmux / Rex / WezTerm のどれでも）。Rex は、分けたブロックが閉じたあと、フォーカスが syake のブロックに戻らなかった（2026-12-22。利用者が確かめた）
+  - 端末を調べる関数も足した（§4-5 の「作った内容（ファイラーの出し方と、端末の問い合わせ）」）
+  - 確かめたこと: Rex の実機（macOS。フローティングのレイヤーに yazi が出て、選んだファイルを開き、レイヤーが閉じて、フォーカスが syake のブロックに戻る）。テスト（tmux / Rex / WezTerm のコマンドの形と待ち方、Rex の JSON（大きさ、コマンド、PATH）、出力の JSON からペインの ID を取ること、知らない端末では明け渡すこと、init.scm で出し方を変えられること、`#f` で戻せること、関数のエラーのときは明け渡すこと、コマンドを動かして一時ファイルを読むこと、起動できないときと失敗したときの知らせ）
+  - まだ: ファイラーのペインを C-g で閉じること、ペインを閉じずに開いたままにしておく形（開いたままだと、選んだファイルを受け取る合図が無い）
 
 ### 5-9. major mode
 - 対象:
@@ -1214,6 +1237,8 @@
   - 計測: `tools/bench/` の道具（`spikes/editor-baseline/` から移した。手順 11）で §7-1 の目標を確かめる。CI で毎回ではなく、節目（Phase の終わり、依存の更新）で macOS と Windows の両方で手動で行う
   - ライセンス: `cargo-deny` を CI で毎回行う（§7-4）
 - **【案】** CI では macOS、Windows、Linux（2026-12-19 に加えた。§10-5 の 0）でビルドとテストを行う。libghostty-vt は、各 OS で Zig を入れてソースからビルドし（`cargo xtask ghostty-vt`）、版ごとにキャッシュする（2026-12-20 に加えた。§8 の C1）。BSD はまだ。
+  - **macOS と Windows は、PR と手動（`workflow_dispatch`）のときだけ動かす**（2026-12-22。利用者の要望）。`main` への push は Linux だけ。リポジトリが private なので、Actions の時間は無料枠（Free は月 2,000 分）から引かれ、**倍率は macOS が 10 倍、Windows が 2 倍、Linux が 1 倍**。3 つとも動かすと 1 回で 35 分ほど使う（macOS 20 ＋ Windows 10〜14 ＋ Linux 4〜5）。マージは必ず PR を通すので、PR で 3 つとも通してから `main` に入る（push で測り直さない）。1 つの変更にかかる時間が、PR ＋ push の 70 分ほどから 40 分ほどになる
+  - 手で 3 つとも動かしたいときは、Actions のページから `workflow_dispatch` で動かす
 
 ---
 
@@ -1682,3 +1707,5 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 55） | 2026-12-21 | `syake list` に、呼び出した `syake` 自身の版（1 行目。`syake --version` と同じ `syake 0.1.0（プロトコル 21）`）と、バックエンドのプロトコルの版（pid の次。つながれば `Stats.proto`、つながらなければ情報ファイルの `proto=`。自身と違えば「（この syake とは違う）」）を出すようにした（§4-8） |
 | r4（追記 56） | 2026-12-21 | §7-1 の目標を測り直した。Windows はハイライトが付くまでが 153〜154 ms で、150 ms を超えたので、目標を 160 ms にずらした（利用者が決めた。超えるのは少しで問題が無さそうなこと、静かな Windows の環境を用意できないことによる。§8 の A4）。Linux は、macOS の Docker の VM（aarch64）で測り、すべての目標を満たした（参考の値。§7-1 の「測り直しと Linux」、§10-5）。`M-x htnblog` で本物のブログへ投稿できることを、利用者が確かめた（§5-19） |
 | r4（追記 57） | 2026-12-21 | Phase 3 を締めた（§10-5 の「Phase 3 を締めた」。利用者が決めた）。完了条件はふだんの使用で確かめたことにし、§7-1 の目標は macOS、Windows（ハイライトの目標を 160 ms にずらした）、Linux（参考）で満たした。§8 の C14 を閉じ、C17 は配布の段に回した。作ったものには、別のマシンで作った括弧の自動補完と S 式の移動（追記 54）と `syake list` のプロトコルの版（追記 55）も入れた。持ち越したものを並べ、Phase 4 で最初に取りかかるもの（Markdown のプレビュー、編集の機能）を §10-6 に書いた |
+| r4（追記 58） | 2026-12-21 | ファイラー（`C-x d`）を端末のペインに出すようにした（tmux はフローティングのポップアップ、Rex はフローティングのレイヤー、WezTerm は上のペイン。端末が分からなければ、これまでどおり端末を明け渡す。終わったら syake のペインにフォーカスを戻す）。出し方は Steel で書く（同梱の拡張 `syake/filer`、`set-filer-launcher!`、`filer-run`、`filer-run-pane`、`term-kind`、`term-pane`、`term-env`、`shell-quote`、`json-quote`）。端末が増えてもビルドし直さなくてよい（§5-8、§4-5 の「作った内容（ファイラーの出し方と、端末の問い合わせ）」。利用者の要望） |
+| r4（追記 59） | 2026-12-22 | CI の macOS と Windows を、PR と手動のときだけにした（`main` への push は Linux だけ。§7-5）。リポジトリが private で、Actions の無料枠の倍率が macOS 10 倍・Windows 2 倍のため（利用者の要望） |

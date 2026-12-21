@@ -1,5 +1,8 @@
 # CI（docs/concept-r4.md §7-5）
 # - macOS、Windows、Linux でビルドとテスト（Linux は 2026-12-19 に加えた。§8 の C1、§10-5）
+# - macOS と Windows は、PR と手動（workflow_dispatch）のときだけ。main への push は Linux だけにする
+#   （2026-12-22。private のリポジトリなので、Actions の時間は無料枠から引かれ、倍率は macOS が 10 倍、
+#   Windows が 2 倍、Linux が 1 倍。PR で 3 つとも通してからマージするので、push で測り直さない）
 # - libghostty-vt（crates/syake-vt がリンクする）は、各 OS で Zig を入れてソースからビルドする（cargo xtask ghostty-vt）。
 #   できたものは版（xtask/src/main.rs）ごとにキャッシュし、あればビルドしない（2026-12-20 に加えた。BSD はまだ）
 # - cargo deny check（依存の情報だけで全 OS 分を検査するので、1 つの OS で行う。§7-4）
@@ -29,7 +32,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        # main への push は Linux だけ（上の説明）。PR と手動のときは 3 つとも
+        os: >-
+          ${{ github.event_name == 'push'
+              && fromJSON('["ubuntu-latest"]')
+              || fromJSON('["macos-latest", "windows-latest", "ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

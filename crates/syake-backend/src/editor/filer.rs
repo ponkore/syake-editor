@@ -1,21 +1,35 @@
 //! ファイラー（yazi）との連携（docs/concept-r4.md §5-8）。
 //!
-//! - `C-x d`（filer）で、クライアントの端末を一時的に yazi に明け渡す。始める場所は、いまのファイル
-//!   （そのフォルダで、そのファイルにカーソルを置く）。`C-u C-x d` ならプロジェクトのルート
+//! - `C-x d`（filer）でファイラーを出す。始める場所は、いまのファイル（そのフォルダで、そのファイルに
+//!   カーソルを置く）。`C-u C-x d` ならプロジェクトのルート
 //! - yazi で開いた（`--chooser-file` に書いた）ファイルを、すべて開く。最後のものを表示する
 //! - フォルダを 1 つだけ選んだら（yazi はフォルダの上の Enter でも書く）、そのフォルダで yazi を開き直す
-//! - yazi はクライアントが動かす（バックエンドは端末を持たないので）。編集スレッドは頼みを
-//!   [`Editor::filer_requests`] に積み、終わったら [`Editor::filer_done`] で受け取る
+//! - **出し方は 2 つ**。どちらも終わったら [`Editor::filer_done`] で受け取る
+//!   - 端末のペイン（`set-filer-launcher!` で拡張が決める。tmux の popup、WezTerm の別ペインなど）。
+//!     バックエンドが専用のスレッドでコマンドを動かす（[`crate::filer`]）
+//!   - 端末の明け渡し（拡張が決めていないときの組み込み。クライアントが端末を一時的に yazi に渡す）。
+//!     バックエンドは端末を持たないので、編集スレッドは頼みを [`Editor::filer_requests`] に積む
 
 use std::path::{Path, PathBuf};
 
+use syake_term::detect;
+
 use super::Editor;
+use crate::filer::{FilerReq, Wait};
 
 /// クライアントに頼む、ファイラーの起動
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilerRequest {
     pub program: String,
     pub start: PathBuf,
+}
+
+/// 拡張が `filer-run` / `filer-run-pane` で頼んだ起動（ホスト関数の中では動かせないので、
+/// [`Editor::filer_launch`] が Steel から戻ってから動かす）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FilerLaunch {
+    pub command: Vec<String>,
+    pub wait: Wait,
 }
 
 impl Editor {
@@ -25,7 +39,7 @@ impl Editor {
         if program.is_empty() {
             return Err("ファイラーが設定されていない（設定の filer.program）".into());
         }
-        if self.views[&id].filer_pending {
+        if self.views[&id].filer_pending.is_some() {
             return Err("ファイラーはもう動いている".into());
         }
         let start = match (&self.project, root) {
@@ -36,9 +50,51 @@ impl Editor {
         Ok(())
     }
 
+    /// 拡張が決めた出し方（端末のペイン）があればそれで、無ければクライアントに端末を明け渡してもらう
     fn request_filer(&mut self, id: u32, program: String, start: PathBuf) {
-        self.views.get_mut(&id).expect("ある").filer_pending = true;
+        self.views.get_mut(&id).expect("ある").filer_pending = Some(start.clone());
+        if self.filer_launch(id, &program, &start) {
+            return;
+        }
         self.filer_requests.push((id, FilerRequest { program, start }));
+    }
+
+    /// 拡張の launcher（`set-filer-launcher!`）を呼び、頼まれたコマンドを動かし始める。
+    /// launcher が無い、エラーになった、何も頼まなかったときは false（組み込みの出し方に落とす）。
+    /// 起動の直後で Engine をまだ作っている間も false（そのときだけは、端末を明け渡す形になる）
+    fn filer_launch(&mut self, id: u32, program: &str, start: &Path) -> bool {
+        if self.ext_filer_launcher().is_none() {
+            return false;
+        }
+        let chooser = match crate::filer::chooser_file() {
+            Ok(p) => p,
+            Err(e) => {
+                self.log_message(&format!("ファイラーの一時ファイルを作れない: {e}"));
+                return false;
+            }
+        };
+        let dir = if start.is_dir() { start.to_path_buf() } else { start.parent().unwrap_or(start).to_path_buf() };
+        let launch = self.ext_filer_launch(id, program, start, &chooser, &dir);
+        let Some(launch) = launch else {
+            // 組み込みの出し方に落とすので、一時ファイルは要らない
+            let _ = std::fs::remove_file(&chooser);
+            return false;
+        };
+        let env = self.term_env(id);
+        let kind = detect::candidates(&env).first().map(|c| c.kind);
+        let req = FilerReq { command: launch.command, cwd: dir, env, kind, wait: launch.wait, chooser };
+        self.filer_jobs.start(id, req);
+        true
+    }
+
+    /// 端末のペインのファイラーが終わった（編集スレッドのループが呼ぶ）
+    pub fn poll_filer(&mut self) {
+        for done in self.filer_jobs.take() {
+            match done.result {
+                Ok(paths) => self.filer_done(done.view, paths, None),
+                Err(e) => self.filer_done(done.view, Vec::new(), Some(e)),
+            }
+        }
     }
 
     /// ファイラーを始める場所（いまのファイルがあれば、そのファイル。無ければ既定のディレクトリ）
@@ -53,17 +109,22 @@ impl Editor {
         }
     }
 
-    /// ファイラーが終わった（クライアントから）
+    /// ファイラーが終わった（クライアントから、または端末のペインから）
     pub fn filer_done(&mut self, id: u32, paths: Vec<String>, error: Option<String>) {
         let Some(v) = self.views.get_mut(&id) else { return };
-        v.filer_pending = false;
+        let start = v.filer_pending.take();
         if let Some(e) = error {
-            let msg = format!("ファイラーを起動できない: {e}（設定の filer.program で変えられる）");
+            let msg = format!(
+                "ファイラーを起動できない: {e}（設定の filer.program と、出し方の set-filer-launcher! で変えられる）"
+            );
             self.log_message(&msg);
             self.echo(id, msg);
             return;
         }
-        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).collect();
+        // 相対パスなら、始めた場所から見たパスにする（yazi は絶対パスを書くが、ほかのファイラーのため。
+        // クライアントが動かす形では、クライアントが絶対パスにしてから送ってくる）
+        let base = start.unwrap_or_default();
+        let paths: Vec<PathBuf> = paths.iter().map(|p| absolute(p, &base)).filter(|p| p.is_absolute()).collect();
         if paths.is_empty() {
             self.echo(id, "ファイルを選ばなかった");
             return;
@@ -89,4 +150,14 @@ impl Editor {
             self.echo(id, format!("{opened} 個のファイルを開いた（C-x b で切り替える）{skipped}"));
         }
     }
+}
+
+/// 相対パスなら、始めた場所から見たパスにする
+fn absolute(p: &str, start: &Path) -> PathBuf {
+    let path = Path::new(p);
+    if path.is_absolute() || start.as_os_str().is_empty() {
+        return path.to_path_buf();
+    }
+    let base = if start.is_dir() { start } else { start.parent().unwrap_or(start) };
+    base.join(path)
 }

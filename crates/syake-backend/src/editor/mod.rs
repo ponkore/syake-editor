@@ -249,8 +249,8 @@ pub struct View {
     palette: Palette,
     /// `--wait` で開いて、編集が終わるのを待っているファイル
     wait: Vec<server::WaitFile>,
-    /// クライアントにファイラーを頼んで、終わるのを待っている
-    filer_pending: bool,
+    /// ファイラーを動かして、終わるのを待っている（始めた場所。選んだパスが相対のときに使う）
+    filer_pending: Option<PathBuf>,
     /// 補完の小窓
     popup: Option<capf::Popup>,
     /// 返事を待っている補完の頼み
@@ -361,6 +361,8 @@ pub struct Editor {
     pub finished: Vec<(u32, bool)>,
     /// クライアントに頼むファイラーの起動（ビューと頼み。編集スレッドがクライアントに送る）
     pub filer_requests: Vec<(u32, filer::FilerRequest)>,
+    /// 端末のペインで動かすファイラー（拡張の `filer-run`。専用のスレッドで動かす。§5-8）
+    pub filer_jobs: crate::filer::FilerJobs,
     /// OS のクリップボード（kill ring とつなぐ）
     pub clipboard: crate::clipboard::Clipboard,
     /// 端末のクリップボードに書いてもらう内容（OSC 52。クライアントごとに最後のものだけ）
@@ -430,6 +432,7 @@ impl Editor {
             highlighter: Highlighter::new(Vec::new()),
             finished: Vec::new(),
             filer_requests: Vec::new(),
+            filer_jobs: Default::default(),
             clipboard: Default::default(),
             osc52: Vec::new(),
             shell: Default::default(),
@@ -642,7 +645,7 @@ impl Editor {
             prev_buf: None,
             settings,
             wait: Vec::new(),
-            filer_pending: false,
+            filer_pending: None,
             popup: None,
             comp_req: None,
             comp_resolve: None,

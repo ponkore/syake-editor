@@ -195,7 +195,8 @@ impl Editor {
     // 送る
     // -----------------------------------------------------------------------
 
-    fn term_env(&self, id: u32) -> Env {
+    /// クライアントの端末の環境変数（ファイラーの出し方（§5-8）と、拡張の `term-kind` なども使う）
+    pub(super) fn term_env(&self, id: u32) -> Env {
         self.views[&id].term.env.iter().cloned().collect()
     }
 
