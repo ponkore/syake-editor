@@ -673,6 +673,15 @@
   - **C-c C-o**（comint-delete-output）: 直前のコマンドの出力（前の入力の行の次の行から、いまのプロンプトの最初の行の前まで）を「*** 出力を消した ***」の 1 行にする。C-u なら kill ring に入れる。**C-c C-r**（comint-show-output）: 直前の出力の始まりを、ウィンドウの先頭に出す。**C-c M-o**（comint-clear-buffer）: いまのプロンプトより前をすべて消す。どれも、画面に残っている行（まだ写し直しうる行）を先に確定させてから行う。何行かにわたるプロンプト（starship など）は、最初の行（OSC 133 の A）から数える
   - **nyagos の統合**（§8 の C12）: `nyagos -k "lua_f <統合のフォルダ>/integration.lua"` で起動し、ふだんの設定（`~/.nyagos`）を読んだ後に統合の Lua を読む。Lua は、いまの `nyagos.prompt`（利用者のもの）を包み、プロンプトを出す直前に、前のコマンドの終わり（OSC 133;D と `%ERRORLEVEL%`）と、いまのフォルダ（OSC 7）を `nyagos.write` で直に書く。A / B はプロンプトの文字列に入れると、nyagos の行編集が幅に数えてプロンプトが崩れるので入れず、プロンプトの形で区切る。nyagos は `\` を逃がしの文字として読むので、パスは `/` で区切って渡す
   - 確かめたこと: テスト（色、プロンプトの形、C-c C-o / C-c C-r / C-c M-o と 2 行のプロンプト、履歴のファイルと M-r）。nyagos の実機（Windows の PC）での確かめはまだ
+- **作った内容（シェルを Scheme から変える）**（2026-12-21。利用者の要望。調査メモ `docs/notes/steel-minibuffer-and-shell.md` の §5 の段 0〜3。どれも【案】）
+  - 方針: PTY、出力を写すこと、プロンプトの印は Rust のまま。拡張は**フックとホスト関数とキー**から変える（ミニバッファと同じ考え方。§5-1）
+  - **キー**: シェルのバッファにも `set-buffer-mode!` でモードを付けられるようにした（§4-5 の「バッファのキーを引く順」。これが無いと、comint のバッファでは拡張のモードのキーが 1 つも引かれなかった）。利用者の答え（7-2）どおり、拡張のモードのキーを組み込みの comint のキーより先に引く
+  - **フック**: `comint-start`（バッファ、プログラムの名前。起動し直したときも。ここで `set-buffer-mode!` する）、`comint-input`（バッファ、送った文字列。送る前に止めることはできない）、`comint-output`（バッファ、バッファに書いた分。画面を書き換えたときは、変わった所から後ろ）、`comint-exit`（バッファ、終了コードか #f）、`comint-directory`（バッファ、ディレクトリ。OSC 7 を出すシェルだけ）
+  - **ホスト関数**: `(shell-buffer? b)`、`(comint-running? b)`、`(comint-program b)`、`(comint-directory b)`、`(comint-exit-code b)`、`(comint-history b)`（古い順）、`(comint-input)`、`(set-comint-input! "…")`、`(comint-send-input)`（RET と同じ）、`(comint-send-string b "…")`（そのまま書く）、`(comint-send-control b #\c)`（Ctrl-C など。a〜z と `@ [ \ ] ^ _`。Unix の `Ctrl-\`（SIGQUIT）も送れる）、`(start-shell! #f)`（M-x shell と同じ。バッファを返し、いまのバッファもシェルにするので、続けて `set-comint-input!` を使える）
+  - 入力をいじる 3 つは、いまのバッファがそのウィンドウに出ているシェルのときだけ（ポイントと `pmark` を使うため）。送るだけの 2 つは、フックやタイマーの中からも使える。終わったシェルに送るとエラー（「シェルは動いていない」）
+  - **同梱の拡張 `syake/shell`**（利用者の答え（7-4））: `M-x shell-setup-keys` で、これから起動するシェルに `shell-mode`（`C-c C-l` で入力の履歴を新しい順に並べて選ぶ）を付ける。`M-x shell-cd-here` で、いまのバッファのフォルダへシェルで `cd` する（パスは、シェルに合わせてくくる。zsh、bash などは `' '` でくくって `$` や `"` もそのまま渡す、pwsh は `' '`、cmd は空白があれば `" "` で `cd /d`。2026-12-21 のレビューで、macOS の zsh / bash で確かめた）
+  - `Cmd::Comint*`（組み込みのコマンド）はそのまま残す。拡張は「足す」もので、組み込みを置き換えはしない
+  - 確かめたこと: テスト（フック 4 つの順、モードのキーから入力を書いて送る、Ctrl-C、終わったシェルでのエラー、同梱の拡張の `C-c C-l` とパスの切り出し）。PTY を使わない Session でのテストなので、実機のシェルでの確かめは macOS 側でも要る
 - **【案】** 全画面のアプリ（`less`、`vim` など）は、代替画面への切り替えを検出して別ペインを勧める（未検証）。
 - 将来、VT エンジンという基盤がすでにあるので、完全な埋め込みターミナルが欲しくなっても UI を追加するだけで対応できる。
 
@@ -1606,3 +1615,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 50） | 2026-12-21 | ミニバッファと `M-x shell` の部分的な Steel 化を調べ、調査メモ `docs/notes/steel-minibuffer-and-shell.md` に残した（計測つき）。その「段 0」として、バッファのキーを引く順を「拡張のモード → 組み込みのそのバッファだけのキー（差分、履歴、comint、xref） → 全体」にそろえ、どのバッファにも拡張のモードのキーを足せるようにした（§4-5 の「作った内容（バッファのキーを引く順）」） |
 | r4（追記 51） | 2026-12-21 | ミニバッファの入力の履歴を、種類ごとにファイルに残すようにした（設定 `minibuffer.history_size`。状態のフォルダの `minibuffer-history/<種類>`。§5-1 の「作った内容（ミニバッファの履歴をファイルに残す）」）。`M-x shell` の履歴と読み書きを共通化した（`editor/history.rs`） |
 | r4（追記 52） | 2026-12-21 | ミニバッファを Scheme から変えられるようにした（注記 `set-annotation-function!`、キー `set-minibuffer-keymap!`、覗く／変える API、フック `minibuffer-setup` / `minibuffer-exit`、`read-string` / `completing-read` の細かい指定、同梱の `syake/minibuffer`。§5-1 の「作った内容（ミニバッファを Scheme から変える）」） |
+| r4（追記 53） | 2026-12-21 | `M-x shell`（comint）を Scheme から変えられるようにした（フック `comint-start` / `comint-input` / `comint-output` / `comint-exit` / `comint-directory`、ホスト関数、シェルのバッファのモード、同梱の `syake/shell`。§5-6 の「作った内容（シェルを Scheme から変える）」） |

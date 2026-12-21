@@ -20,6 +20,7 @@ use std::sync::atomic::Ordering;
 
 use std::ops::Range;
 
+use steel::SteelVal;
 use syake_buffer::{AnchorId, AnchorSetId, Bias, Buffer};
 use syake_protocol::msg::Attr;
 
@@ -271,6 +272,10 @@ impl Editor {
         }
         // 最初のプロンプトが来る前に、もう出力が溜まっているかもしれない
         self.comint_refresh(b);
+        // 拡張のフック（起動し直したときも）。ここで set-buffer-mode! すると、キーを足せる
+        let program = self.bufs[&b].comint.as_ref().expect("ある").program.clone();
+        let args = vec![super::ext::buffer_value(b), SteelVal::StringV(program.into())];
+        self.ext_hook(None, b, "comint-start", args);
     }
 
     /// テスト: PTY を使わないシェルの *shell* を作って表示する
@@ -312,7 +317,14 @@ impl Editor {
         };
         let snap = s.vt.lock().expect("毒されない").snapshot();
         if let Some(p) = pwd.and_then(|u| comint::pwd_path(&u)) {
-            self.bufs.get_mut(&b).expect("ある").comint.as_mut().expect("ある").dir = Some(p);
+            let c = self.bufs.get_mut(&b).expect("ある").comint.as_mut().expect("ある");
+            let changed = c.dir.as_ref() != Some(&p);
+            c.dir = Some(p.clone());
+            if changed {
+                // 拡張のフック（cd したとき。シェル統合の印が無いシェルでは来ない）
+                let args = vec![super::ext::buffer_value(b), SteelVal::StringV(p.display().to_string().into())];
+                self.ext_hook(None, b, "comint-directory", args);
+            }
         }
         if let Some(snap) = snap {
             self.comint_apply(b, snap);
@@ -361,6 +373,8 @@ impl Editor {
         c.live_prompts = live_prompts;
         c.live_starts = live_starts;
         c.live_colors = live_colors;
+        // 拡張のフックに渡す、新しく書いた分（§4-5。画面の書き換えでは、変わった所から後ろ）
+        let mut added = None;
         if old != new {
             // 入力の始まりにあるポイントは、出力の後ろへ動かす（Anchor は前に寄るので、編集の後で動かす）
             let ids: Vec<u32> = self.views.keys().copied().collect();
@@ -371,6 +385,9 @@ impl Editor {
             let e = self.bufs.get_mut(&b).expect("ある");
             let own_point = e.buf.anchor(Buffer::MARKS, e.point) == pm;
             let p = common_prefix(&old, &new);
+            if p < new.len() {
+                added = Some(new[p..].to_string());
+            }
             e.buf.edit(ls + p..pm, &new[p..]);
             e.buf.clear_undo();
             e.buf.set_base();
@@ -406,6 +423,11 @@ impl Editor {
         c.prompts.extend(anchors);
         c.prompt_starts.extend(starts);
         c.colors.extend(colors);
+        // 拡張のフック（バッファに書いた分。書き換えたときは、変わった所から後ろを渡す）
+        if let Some(added) = added {
+            let args = vec![super::ext::buffer_value(b), SteelVal::StringV(added.into())];
+            self.ext_hook(None, b, "comint-output", args);
+        }
     }
 
     /// 見えている範囲 `range` の、シェルの出力の色（バイトの範囲と色）
@@ -458,6 +480,9 @@ impl Editor {
         e.buf.move_anchor(set, pm, end);
         let name = e.name.clone();
         self.log_message(&format!("{name}: {msg}"));
+        // 拡張のフック（終了コード。分からなければ #f）
+        let code = code.map_or(SteelVal::BoolV(false), |n| SteelVal::IntV(n as isize));
+        self.ext_hook(None, b, "comint-exit", vec![super::ext::buffer_value(b), code]);
     }
 
     /// ウィンドウの大きさが変わったら、端末の大きさを合わせる（lib.rs が、イベントを処理するたびに呼ぶ）。
@@ -612,6 +637,55 @@ impl Editor {
         if added {
             self.comint_save_history(&program, &input);
         }
+        // 拡張のフック（送った入力。送る前に止めることはできない）
+        let b = self.views[&id].buf;
+        let args = vec![super::ext::buffer_value(b), SteelVal::StringV(input.into())];
+        self.ext_hook(Some(id), b, "comint-input", args);
+        Ok(())
+    }
+
+    /// 拡張が読む、シェルのプログラムの名前
+    pub(super) fn comint_program(&self, b: u32) -> Option<String> {
+        Some(self.bufs.get(&b)?.comint.as_ref()?.program.clone())
+    }
+
+    /// 拡張が読む、入力の履歴（古い順）
+    pub(super) fn comint_history_list(&self, b: u32) -> Option<Vec<String>> {
+        Some(self.bufs.get(&b)?.comint.as_ref()?.history.clone())
+    }
+
+    /// 拡張から見た終了コード（動いていれば #f、分からなければ #f）
+    pub(super) fn comint_exit_code(&self, b: u32) -> Option<isize> {
+        match self.bufs.get(&b)?.comint.as_ref()?.status {
+            Status::Exit(code) => code.map(|n| n as isize),
+            Status::Run => None,
+        }
+    }
+
+    /// 拡張が読む、入力中の文字列（プロンプトの後ろ）
+    pub(super) fn comint_ext_input(&mut self, id: u32) -> Result<String, String> {
+        let (_, _, pm) = self.comint_marks(id)?;
+        let b = &self.cur(id).buf;
+        Ok(b.slice(pm..b.len_bytes()))
+    }
+
+    /// 拡張が入力中の文字列を書き換える（M-p と同じ所をいじる）
+    pub(super) fn comint_ext_set_input(&mut self, id: u32, text: &str) -> R {
+        let (_, _, pm) = self.comint_marks(id)?;
+        let e = self.cur_mut(id);
+        let end = e.buf.len_bytes();
+        e.buf.edit(pm..end, text);
+        let end = e.buf.len_bytes();
+        self.set_point(id, end);
+        Ok(())
+    }
+
+    /// 拡張が、シェルにそのまま書く（フックやタイマーの中からも使える）
+    pub(super) fn comint_ext_send(&mut self, b: u32, bytes: &[u8]) -> R {
+        let Some(s) = self.bufs.get(&b).and_then(|e| e.comint.as_ref()).and_then(|c| c.session.as_ref()) else {
+            return Err("シェルは動いていない".into());
+        };
+        s.write(bytes);
         Ok(())
     }
 

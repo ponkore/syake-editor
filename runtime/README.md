@@ -11,6 +11,7 @@
 | `scheme/syake/buffer-list.scm` | `syake/buffer-list` | バッファの一覧（`C-x C-b`。§5-18） |
 | `scheme/syake/htnblog.scm` | `syake/htnblog` | はてなブログへの投稿（`M-x htnblog`。§5-19） |
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
+| `scheme/syake/shell.scm` | `syake/shell` | シェルのモードと履歴（`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |
 
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く
 - バックエンドのビルド（`crates/syake-backend/build.rs`）が、ここの `.scm` をすべて実行ファイルに埋め込む。配布するときに、このフォルダを一緒に置く必要は無い。足したら、ビルドし直せば入る

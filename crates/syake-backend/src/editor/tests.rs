@@ -4832,7 +4832,11 @@ fn comint_wait(e: &mut Editor, what: &str, cond: impl Fn(&Editor) -> bool) {
 
 /// 本物のシェルを M-x shell で起動する。ふだんの設定は読ませない（HOME と ZDOTDIR を一時フォルダにする）
 fn comint_real(t: &Tmp, program: &str) -> Editor {
-    let mut e = ed("");
+    comint_real_in(ed(""), t, program)
+}
+
+/// [`comint_real`] と同じ。エディタを渡す（拡張を先に読んでおくとき）
+fn comint_real_in(mut e: Editor, t: &Tmp, program: &str) -> Editor {
     e.resize(1, 80, 20);
     e.default_dir = t.0.clone();
     e.comint_files = t.path("integration");
@@ -4914,6 +4918,78 @@ fn comint_で_zsh_を動かす() {
         return;
     }
     comint_real_unix("zsh", "% ");
+}
+
+/// 本物のシェルで、拡張のフック（comint-start / -output / -directory / -exit）と shell-cd-here を確かめる
+#[cfg(unix)]
+fn comint_hooks_unix(program: &str, prompt_end: &'static str) {
+    let t = Tmp::new(&format!("comint-hooks-{program}"));
+    // ' と $ を含むフォルダ（sh 系では ' ' でくくって渡す）
+    let dir = t.path("it's $dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "x\n").unwrap();
+    std::fs::write(
+        t.path("init.scm"),
+        r#"(require "syake/shell")
+(define notes '())
+(define (note! s) (set! notes (cons s notes)))
+(add-hook! 'comint-start (lambda (b program) (note! (string-append "start:" program))))
+(add-hook! 'comint-output (lambda (b s) (when (string-contains? s "hook-out") (note! "out"))))
+(add-hook! 'comint-directory (lambda (b d) (note! (string-append "dir:" d))))
+(add-hook! 'comint-exit (lambda (b code) (note! (string-append "exit:" (if code (number->string code) "-")))))
+(define (shell-notes) (apply string-append (map (lambda (x) (string-append x "|")) (reverse notes))))"#,
+    )
+    .unwrap();
+    let mut e = ed("");
+    e.ext_start_now(vec![t.path("init.scm")]);
+    let mut e = comint_real_in(e, &t, program);
+    comint_wait(&mut e, "プロンプト", |e| text(e).ends_with(prompt_end));
+    let notes_until = |e: &mut Editor, what: &str, want: &dyn Fn(&str) -> bool| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            e.poll_comint();
+            e.ext_flush();
+            let n = eval(e, "(shell-notes)");
+            if want(&n) {
+                return n;
+            }
+            assert!(std::time::Instant::now() < until, "{what} を待ったが来ない: {n}\n{}", text(e));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let n = notes_until(&mut e, "comint-start", &|n| n.starts_with(&format!("start:{program}|")));
+    assert!(!n.contains("exit:"), "{n}");
+    typing(&mut e, 1, "echo hook-out");
+    keys(&mut e, "RET");
+    notes_until(&mut e, "comint-output", &|n| n.contains("|out|"));
+    // shell-cd-here: ファイルのバッファから、シェルで cd する（' や $ があっても）
+    let shell_buf = e.views[&1].buf;
+    open(&mut e, &dir.join("a.txt"));
+    mx(&mut e, "shell-cd-here");
+    assert_eq!(e.views[&1].buf, shell_buf, "{}", echo(&e));
+    let want = format!("dir:{}", dir.display());
+    notes_until(&mut e, "comint-directory", &|n| n.contains(&want));
+    comint_wait(&mut e, "ディレクトリ", |e| e.default_directory(1).ends_with("it's $dir"));
+    keys(&mut e, "M->");
+    typing(&mut e, 1, "exit 4");
+    keys(&mut e, "RET");
+    notes_until(&mut e, "comint-exit", &|n| n.ends_with("exit:4|"));
+}
+
+#[cfg(unix)]
+#[test]
+fn 拡張のシェルのフックが_bash_で来る() {
+    comint_hooks_unix("bash", "$ ");
+}
+
+#[cfg(unix)]
+#[test]
+fn 拡張のシェルのフックが_zsh_で来る() {
+    if !std::path::Path::new("/bin/zsh").exists() && !std::path::Path::new("/usr/bin/zsh").exists() {
+        eprintln!("zsh が無いので飛ばす");
+        return;
+    }
+    comint_hooks_unix("zsh", "% ");
 }
 
 #[cfg(windows)]
@@ -5292,6 +5368,107 @@ fn 拡張のフック_保存の前と後_開いた後_言語() {
     mx(&mut e, "show-log");
     assert_eq!(echo(&e), "rustopened a.rssaved a.rs");
     assert!(eval(&mut e, "(add-hook! 'no-such (lambda () 1))").contains("no-such というフックは無い"));
+}
+
+#[test]
+fn 拡張がシェルのフックとキーとホスト関数を使う() {
+    let (mut e, _t) = ext_ed(
+        "",
+        r#"
+(define notes '())
+(define (note! s) (set! notes (cons s notes)))
+(add-hook! 'comint-start
+  (lambda (b program)
+    (note! (string-append "start:" program))
+    (set-buffer-mode! b "my-shell")))
+(add-hook! 'comint-input (lambda (b s) (note! (string-append "in:" s))))
+(add-hook! 'comint-output (lambda (b s) (note! "out")))
+(add-hook! 'comint-exit
+  (lambda (b code) (note! (string-append "exit:" (if code (number->string code) "-")))))
+(define-command! "shell-notes" ""
+  (lambda () (message (apply string-append (map (lambda (x) (string-append x " ")) (reverse notes))))))
+(define-command! "shell-peek" ""
+  (lambda ()
+    (message (string-append (if (shell-buffer? (current-buffer)) "shell" "-")
+                            " " (or (comint-program (current-buffer)) "-")
+                            " " (if (comint-running? (current-buffer)) "run" "stop")
+                            " [" (comint-input) "]"
+                            " " (number->string (length (or (comint-history (current-buffer)) '())))))))
+(define-command! "shell-run-echo" ""
+  (lambda () (set-comint-input! "echo x") (comint-send-input)))
+(define-command! "shell-ctrl-c" "" (lambda () (comint-send-control (current-buffer) #\c)))
+(define-mode! "my-shell" "" '(("C-c e" "shell-run-echo") ("C-c b" "shell-ctrl-c")))
+"#,
+    );
+    e.resize(1, 40, 10);
+    let b = e.comint_test_open(1, crate::comint::Session::detached(30, 6));
+    comint_feed(&mut e, b, PROMPT);
+    e.ext_flush();
+    // API: シェルのバッファを覗く
+    mx(&mut e, "shell-peek");
+    assert_eq!(echo(&e), "shell test run [] 0");
+    // 拡張のモードのキー（組み込みの comint のキーより先に引く）から、入力を書いて送る
+    keys(&mut e, "C-c e");
+    assert_eq!(comint_sent(&e, b), "echo x\r");
+    assert_eq!(text(&e), "$ echo x");
+    comint_feed(&mut e, b, "echo x\r\n\x1b]133;C\x07x\r\n\x1b]133;D;0\x07$ ");
+    // Ctrl-C を送る
+    keys(&mut e, "C-c b");
+    assert_eq!(comint_sent(&e, b), "\x03");
+    // Ctrl-\（Unix の SIGQUIT）なども送れる
+    eval(&mut e, r#"(comint-send-control (current-buffer) #\\)"#);
+    assert_eq!(comint_sent(&e, b), "\x1c");
+    // 終わったら、終了コードを渡す
+    e.comint_session(b).unwrap().info.lock().unwrap().exited =
+        Some(syake_pty::ExitStatus { code: Some(3), closed_by_us: false });
+    e.poll_comint();
+    e.ext_flush();
+    mx(&mut e, "shell-notes");
+    assert_eq!(echo(&e), "start:test out in:echo x out exit:3 ");
+    // 終わったシェルでは、送るものはエラーになる（履歴には残っている）
+    mx(&mut e, "shell-peek");
+    assert_eq!(echo(&e), "shell test stop [] 1");
+    mx(&mut e, "shell-ctrl-c");
+    assert!(echo(&e).contains("シェルは動いていない"), "{}", echo(&e));
+}
+
+#[test]
+fn 同梱のシェルの拡張で_履歴を選べる() {
+    let (mut e, _t) = ext_ed("", "");
+    e.resize(1, 40, 10);
+    eval(&mut e, r#"(require "syake/shell") (shell-setup-keys!)"#);
+    let b = e.comint_test_open(1, crate::comint::Session::detached(30, 6));
+    comint_feed(&mut e, b, PROMPT);
+    e.ext_flush();
+    typing(&mut e, 1, "echo hi");
+    keys(&mut e, "RET");
+    comint_feed(&mut e, b, "echo hi\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07$ ");
+    // C-c C-l（shell-mode）: 履歴を選んで入力にする
+    keys(&mut e, "C-c C-l");
+    assert!(screen_trim(&mut e).iter().any(|r| r.contains("履歴:")), "{:?}", screen_trim(&mut e));
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "$ echo hi\nhi\n$ echo hi");
+    // パスの切り出し
+    assert_eq!(eval(&mut e, r#"(shell-dirname "/a/b/c.txt")"#), "/a/b");
+    assert_eq!(eval(&mut e, r#"(shell-dirname "C:\\a\\b.txt")"#), "C:\\a");
+    assert_eq!(eval(&mut e, r#"(shell-dirname "c.txt")"#), "#false");
+    // cd に渡すパスのくくり方（シェルごと）
+    assert_eq!(eval(&mut e, r#"(shell-cd-command "/a/it's $x" "/bin/zsh")"#), r#"cd '/a/it'\''s $x'"#);
+    assert_eq!(
+        eval(&mut e, r#"(shell-cd-command "C:\\a b\\it's" "C:\\Program Files\\PowerShell\\7\\pwsh.exe")"#),
+        r#"cd 'C:\a b\it''s'"#
+    );
+    assert_eq!(eval(&mut e, r#"(shell-cd-command "D:\\a b" "C:\\Windows\\System32\\CMD.EXE")"#), r#"cd /d "D:\a b""#);
+    assert_eq!(eval(&mut e, r#"(shell-cd-command "D:\\ab" "nyagos")"#), r#"cd D:\ab"#);
+    // shell-cd-here: ファイルのバッファから、シェルに切り替えて cd を送る
+    let d = _t.path("sub dir");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("a.txt"), "x\n").unwrap();
+    open(&mut e, &d.join("a.txt"));
+    comint_sent(&e, b);
+    mx(&mut e, "shell-cd-here");
+    assert_eq!(e.views[&1].buf, b, "{}", echo(&e));
+    assert_eq!(comint_sent(&e, b), format!("cd '{}'\r", d.display()));
 }
 
 #[test]

@@ -62,6 +62,16 @@ const HOOKS: &[&str] = &[
     "minibuffer-setup",
     // ミニバッファを閉じた後（カテゴリ、決めた文字列か #f）
     "minibuffer-exit",
+    // シェル（M-x shell）を起動した後（バッファ、プログラムの名前）
+    "comint-start",
+    // シェルに入力を送った後（バッファ、送った文字列）
+    "comint-input",
+    // シェルの出力が確定した後（バッファ、確定した文字列）
+    "comint-output",
+    // シェルが終わった後（バッファ、終了コードか #f）
+    "comint-exit",
+    // シェルのディレクトリが変わった後（バッファ、ディレクトリ）
+    "comint-directory",
 ];
 
 /// 待たせたフック
@@ -108,6 +118,12 @@ impl Custom for WinRef {
 /// バッファ（Steel の値）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufRef(u32);
+impl BufRef {
+    /// バッファの番号（消されたバッファのこともある）
+    fn id(&self) -> u32 {
+        self.0
+    }
+}
 impl Custom for BufRef {
     fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
         Some(Ok(format!("#<buffer {}>", self.0)))
@@ -2708,6 +2724,18 @@ fn headers_of(v: &SteelVal) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+/// シェルの入力をいじるホスト関数の、ビューの番号（いまのバッファが、そのビューのシェルのとき）
+fn comint_view(ed: &Editor, ctx: &Ctx) -> Result<u32, String> {
+    let id = ctx.view.ok_or("シェルの入力は、コマンドの中でだけいじれる")?;
+    if ed.views.get(&id).map(|v| v.buf) != Some(ctx.buf) {
+        return Err("いまのバッファは、そのウィンドウに出ていない（set-buffer! の後は使えない）".into());
+    }
+    if !ed.bufs.get(&ctx.buf).is_some_and(|e| e.comint.is_some()) {
+        return Err("シェルのバッファではない".into());
+    }
+    Ok(id)
+}
+
 /// `completing-read` の候補（`"名前"`、`("名前" . "注記")`、`("名前" "注記")`）
 fn cands_of(v: &[SteelVal]) -> Result<Vec<(String, String)>, String> {
     let bad = || "候補は、文字列か (\"名前\" . \"注記\") の並び".to_string();
@@ -2855,6 +2883,68 @@ fn install_more(e: &mut Engine) {
             }
             ed.bufs.get_mut(&b).expect("確かめた").buf.set_base();
             Ok(())
+        })
+    });
+    // --- シェル（M-x shell。§5-6。根っこは Rust のまま、操作とキーを拡張から）
+    e.register_fn("shell-buffer?", |b: BufRef| {
+        with_ed(|ed, _| Ok(ed.bufs.get(&b.id()).is_some_and(|e| e.comint.is_some())))
+    });
+    e.register_fn("comint-running?", |b: BufRef| with_ed(|ed, _| Ok(ed.comint_running(ed.ext_buffer(b)?))));
+    e.register_fn("comint-program", |b: BufRef| with_ed(|ed, _| Ok(ed.comint_program(ed.ext_buffer(b)?))));
+    e.register_fn("comint-directory", |b: BufRef| {
+        with_ed(|ed, _| Ok(ed.comint_dir(ed.ext_buffer(b)?).map(|d| d.display().to_string())))
+    });
+    // 終わっていれば終了コード（分からなければ #f）。動いていればエラーではなく #f
+    e.register_fn("comint-exit-code", |b: BufRef| with_ed(|ed, _| Ok(ed.comint_exit_code(ed.ext_buffer(b)?))));
+    // 入力中の文字列（プロンプトの後ろ）。いまのバッファのシェルに効く
+    e.register_fn("comint-input", || {
+        with_ed(|ed, ctx| {
+            let id = comint_view(ed, ctx)?;
+            ed.comint_ext_input(id)
+        })
+    });
+    e.register_fn("set-comint-input!", |text: String| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = comint_view(ed, ctx)?;
+            ed.comint_ext_set_input(id, &text)
+        })
+    });
+    // RET と同じ（入力を送る）
+    e.register_fn("comint-send-input", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = comint_view(ed, ctx)?;
+            ed.comint_send_input(id)
+        })
+    });
+    // そのまま書く（改行は付けない）。フックやタイマーの中からも使える
+    e.register_fn("comint-send-string", |b: BufRef, text: String| {
+        with_ed(|ed, _| ed.comint_ext_send(ed.ext_buffer(b)?, text.as_bytes()))
+    });
+    // Ctrl-<文字>（C-c C-c の Ctrl-C は (comint-send-control b #\c)）
+    e.register_fn("comint-send-control", |b: BufRef, c: char| {
+        with_ed(|ed, _| {
+            // a〜z は 1〜26。@ [ \ ] ^ _ も（Unix の Ctrl-\ は SIGQUIT）
+            let byte = match c.to_ascii_lowercase() {
+                c if c.is_ascii_lowercase() => c as u8 - b'a' + 1,
+                c @ ('@' | '[' | '\\' | ']' | '^' | '_') => c as u8 - b'@',
+                _ => return Err(format!("{c} は Ctrl と組み合わせられない（a〜z、@ [ \\ ] ^ _）")),
+            };
+            ed.comint_ext_send(ed.ext_buffer(b)?, &[byte])
+        })
+    });
+    // 入力の履歴（古い順。M-p / M-n と M-r が使うもの）
+    e.register_fn("comint-history", |b: BufRef| with_ed(|ed, _| Ok(ed.comint_history_list(ed.ext_buffer(b)?))));
+    // M-x shell と同じ（#t なら新しいシェル）。開いたバッファを返す
+    e.register_fn("start-shell!", |new: bool| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = ctx.view.ok_or("シェルは、コマンドの中でだけ開ける")?;
+            ed.shell(id, new)?;
+            // いまのバッファもシェルにする（続けて set-comint-input! などを使えるように。switch-to-buffer! と同じ）
+            ctx.buf = ed.views[&id].buf;
+            Ok(BufRef(ctx.buf))
         })
     });
     // kill ring の先頭に入れる（OS と端末のクリップボードにも書く。emacs の kill-new）
