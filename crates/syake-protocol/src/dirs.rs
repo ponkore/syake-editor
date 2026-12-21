@@ -57,6 +57,11 @@ pub fn shell_history_dir() -> PathBuf {
     state_dir().join("shell-history")
 }
 
+/// ミニバッファの入力の履歴のフォルダ（§5-1。入力の種類ごとのファイル）。
+pub fn minibuffer_history_dir() -> PathBuf {
+    state_dir().join("minibuffer-history")
+}
+
 /// 信頼したプロジェクトの設定（§5-10）。
 pub fn trust_file() -> PathBuf {
     state_dir().join("trust.toml")

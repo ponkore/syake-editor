@@ -450,6 +450,58 @@ fn m_x_で名前からコマンドを実行する() {
 }
 
 #[test]
+fn ミニバッファの履歴をファイルに残し_次に起動したときに使う() {
+    let t = Tmp::new("mini-hist");
+    // 前に動かしたときに残したもの（多すぎれば、古いものを捨てて書き直す）
+    std::fs::write(t.path("command"), "old-1\nold-2\nold-3\n").unwrap();
+    let mut e = ed("abc\nx\n");
+    e.minibuffer_history_dir = Some(t.0.clone());
+    e.global.minibuffer_history_size = 2;
+    keys(&mut e, "M-x M-p");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "old-3", "ファイルの履歴を新しい順に出す");
+    assert_eq!(std::fs::read_to_string(t.path("command")).unwrap(), "old-2\nold-3\n", "多すぎれば古いものを捨てる");
+    keys(&mut e, "M-p");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "old-2");
+    keys(&mut e, "C-g");
+    // 決めたものはファイルの末尾に足す
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "end-of-buffer");
+    keys(&mut e, "RET");
+    assert_eq!(std::fs::read_to_string(t.path("command")).unwrap(), "old-2\nold-3\nend-of-buffer\n");
+    // 種類ごとに分ける。改行を含む入力（C-y で入れた kill ring）も 1 行に収める
+    keys(&mut e, "M-< C-k C-k");
+    keys(&mut e, "M-%");
+    typing(&mut e, 1, "x");
+    keys(&mut e, "RET C-y RET q");
+    assert_eq!(std::fs::read_to_string(t.path("replace-from")).unwrap(), "x\n");
+    assert_eq!(std::fs::read_to_string(t.path("replace-to")).unwrap(), "abc\\n\n");
+    // そのときの候補から選ぶだけの種類（文字コード）は、ファイルに残さない
+    keys(&mut e, "C-x RET r");
+    typing(&mut e, 1, "utf-8");
+    keys(&mut e, "RET");
+    assert!(!t.path("coding").exists());
+    // 0 なら残さない（メモリには残る）
+    e.global.minibuffer_history_size = 0;
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "forward-char");
+    keys(&mut e, "RET M-x M-p");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "forward-char");
+    keys(&mut e, "C-g");
+    assert_eq!(std::fs::read_to_string(t.path("command")).unwrap(), "old-2\nold-3\nend-of-buffer\n");
+    // ファイルには同じものが重なる（追記するだけ）ので、読むときに新しい 1 つだけ残して書き直す
+    e.global.minibuffer_history_size = 100;
+    std::fs::write(t.path("eval"), "(+ 1 2)\n(foo)\n(+ 1 2)\n").unwrap();
+    keys(&mut e, "M-: M-p");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "(+ 1 2)");
+    keys(&mut e, "M-p");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "(foo)");
+    keys(&mut e, "M-p");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "(foo)", "同じものは 1 つ");
+    keys(&mut e, "C-g");
+    assert_eq!(std::fs::read_to_string(t.path("eval")).unwrap(), "(foo)\n(+ 1 2)\n");
+}
+
+#[test]
 fn ミニバッファの編集() {
     let mut e = ed("1\n2\n3\n4\n");
     keys(&mut e, "M-g g");

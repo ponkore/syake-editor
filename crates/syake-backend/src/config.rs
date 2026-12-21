@@ -242,6 +242,8 @@ settings! {
         "OS のクリップボードと kill ring をつなぐ（kill したら書き、C-y の前に読む。ほかのアプリでコピーしたものがあれば、kill ring の先頭に入れる）";
     clipboard_osc52: bool = true, "clipboard.osc52", View, Check::Any,
         "kill したら、端末のクリップボードにも書く（OSC 52。SSH 越しでも手元の端末に届く。tmux の中では set-clipboard を on にする）";
+    minibuffer_history_size: usize = 100, "minibuffer.history_size", Global, Check::Range(0, 100_000),
+        "ミニバッファの入力の履歴（M-p / M-n）を、種類ごとにいくつまでファイルに残すか（emacs の history-length と同じ 100。0 なら残さない。そのときの候補から選ぶだけの種類（場所、文字コードなど）は、もともと残さない）";
     completion_rows: usize = crate::editor::complete::MAX_ROWS, "completion.max_rows", View, Check::Range(1, 50),
         "completion の候補を並べる行の数の上限（端末の高さの 1/4 までに収める）";
     completion_auto: bool = true, "completion.auto", Global, Check::Any,

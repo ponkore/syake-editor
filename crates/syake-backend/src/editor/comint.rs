@@ -120,34 +120,10 @@ fn join_rows(rows: &[Row], terminate: bool) -> Joined {
     Joined { text, prompts, starts, colors }
 }
 
-/// 履歴のファイルの 1 行にする（`\` と改行を逃がす）
-fn hist_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\r', "").replace('\n', "\\n")
-}
-
-/// [`hist_escape`] の逆
-fn hist_unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match it.next() {
-            Some('n') => out.push('\n'),
-            Some(x) => out.push(x),
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
 /// 履歴のファイルの名前（シェルの種類ごと。`zsh`、`pwsh` など）
-fn history_name(program: &str) -> String {
+fn history_name(program: &str) -> Option<String> {
     let file = program.rsplit(['/', '\\']).next().unwrap_or(program).to_lowercase();
-    let name = file.strip_suffix(".exe").unwrap_or(&file);
-    name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).collect()
+    super::history::file_name(file.strip_suffix(".exe").unwrap_or(&file))
 }
 
 /// 行の頭がプロンプトの形に合えば、プロンプトとする（シェル統合の印の無いシェル）。折り返しの続きの行は見ない
@@ -641,41 +617,22 @@ impl Editor {
 
     /// 入力の履歴のファイル（残さない設定、テストでフォルダが無いときは None）
     fn comint_history_path(&self, program: &str) -> Option<PathBuf> {
-        let name = history_name(program);
-        (self.global.shell_history_size > 0 && !name.is_empty())
-            .then(|| self.comint_history_dir.as_ref().map(|d| d.join(name)))
-            .flatten()
+        let name = history_name(program)?;
+        (self.global.shell_history_size > 0).then(|| self.comint_history_dir.as_ref().map(|d| d.join(name))).flatten()
     }
 
     /// 入力の履歴を読む（多すぎれば、古いものを捨てて書き直す）
     fn comint_load_history(&self, program: &str) -> Vec<String> {
-        let Some(path) = self.comint_history_path(program) else { return Vec::new() };
-        let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
-        let mut v: Vec<String> = text.lines().filter(|l| !l.is_empty()).map(hist_unescape).collect();
-        let max = self.global.shell_history_size;
-        if v.len() > max {
-            v.drain(..v.len() - max);
-            let body: String = v.iter().map(|h| hist_escape(h) + "\n").collect();
-            if let Err(err) = std::fs::write(&path, body) {
-                log!("{} に書けない: {err}", path.display());
-            }
+        match self.comint_history_path(program) {
+            Some(path) => super::history::load(&path, self.global.shell_history_size, false),
+            None => Vec::new(),
         }
-        v
     }
 
     /// 入力の履歴の 1 つをファイルの末尾に足す
     fn comint_save_history(&self, program: &str, input: &str) {
-        let Some(path) = self.comint_history_path(program) else { return };
-        let res = (|| {
-            // 状態のフォルダは本人だけが読める（入力には秘密が入ることがある。§7-2）
-            syake_protocol::dirs::ensure_state_dir()?;
-            std::fs::create_dir_all(path.parent().expect("フォルダの下"))?;
-            use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
-            writeln!(f, "{}", hist_escape(input))
-        })();
-        if let Err(err) = res {
-            log!("入力の履歴を {} に書けない: {err}", path.display());
+        if let Some(path) = self.comint_history_path(program) {
+            super::history::append(&path, input);
         }
     }
 
@@ -924,10 +881,8 @@ mod tests {
         assert_eq!((j.text.as_str(), j.prompts, j.starts), ("$ \nabcdef\n", vec![2], vec![0]));
         let j = join_rows(&[r("a", false, 0), r("b", false, 0)], false);
         assert_eq!(j.text, "a\nb");
-        assert_eq!(hist_unescape(&hist_escape("a\\b\nc\r\n")), "a\\b\nc\n");
-        assert_eq!(hist_escape("a\\b\nc"), "a\\\\b\\nc");
-        assert_eq!(history_name(r"C:\Program Files\PowerShell\7\pwsh.exe"), "pwsh");
-        assert_eq!(history_name("/bin/zsh"), "zsh");
+        assert_eq!(history_name(r"C:\Program Files\PowerShell\7\pwsh.exe").as_deref(), Some("pwsh"));
+        assert_eq!(history_name("/bin/zsh").as_deref(), Some("zsh"));
         assert_eq!(common_prefix("あいう", "あいx"), "あい".len());
         assert_eq!(common_prefix("ab", "abc"), 2);
     }

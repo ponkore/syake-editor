@@ -40,6 +40,7 @@ pub mod filer;
 mod files;
 mod fill;
 mod highlight;
+mod history;
 mod hover;
 mod indent;
 mod isearch;
@@ -321,8 +322,12 @@ pub struct Editor {
     pub watcher: Option<DirWatcher>,
     /// ファイルを開くときの既定のディレクトリ（ファイルの無いバッファで使う。プロジェクトのルート）
     default_dir: PathBuf,
-    /// ミニバッファの履歴（入力の種類ごと）
-    history: HashMap<&'static str, Vec<String>>,
+    /// ミニバッファの履歴（入力の種類ごと。ファイルから読んだ種類は [`Editor::history_loaded`] に入れる）
+    history: HashMap<String, Vec<String>>,
+    /// 履歴をファイルから読んだ種類
+    history_loaded: std::collections::HashSet<String>,
+    /// ミニバッファの履歴のフォルダ（lib.rs が設定する。テストでは無いか、一時的なフォルダ）
+    pub(crate) minibuffer_history_dir: Option<PathBuf>,
     /// 自動保存（テストでは None のことが多い）
     pub autosave: Option<AutoSave>,
     /// バッファを表示するたびに増やす（BufEntry::shown_at）
@@ -405,6 +410,8 @@ impl Editor {
             watcher: None,
             default_dir,
             history: HashMap::new(),
+            history_loaded: std::collections::HashSet::new(),
+            minibuffer_history_dir: None,
             autosave: None,
             tick: 0,
             search_ring: [Vec::new(), Vec::new()],

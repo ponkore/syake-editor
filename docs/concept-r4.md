@@ -452,6 +452,12 @@
   - まだ作っていないもの: ~~正規表現の検索（C-M-s）と置き換え（C-M-%）~~（2026-12-20 に作った。下の「作った内容（Phase 2 から持ち越した編集の機能）」）、一致の数の表示（isearch-lazy-count）、日本語のローマ字での検索（migemo）
   - 文字コードを指定して読み直す: `revert-buffer-with-coding-system`（C-x RET r）。名前は emacs に合わせる（`utf-8`、`utf-8-with-signature`、`utf-16le`、`shift_jis`、`cp932`、`euc-jp`、`iso-2022-jp`、`windows-1252` など。`-unix` / `-dos` を付けると改行コードも決める。`sjis`、`latin-1` などの別名も受け付ける）。`revert-buffer`（C-x x g。emacs 28 と同じ）も作った。どちらも差分を編集として適用するので、ポイントが残り、undo できる。未保存の変更があれば尋ねる
   - プロトコルに表示の種類（いまの一致、ほかの一致、選んでいる候補、一致した文字、見つからない部分）を加え、版を 4 にした
+- **作った内容（ミニバッファの履歴をファイルに残す）**（2026-12-21。利用者の要望。調査メモ `docs/notes/steel-minibuffer-and-shell.md` の §7 の 5。どれも【案】）
+  - 設定の `minibuffer.history_size`（既定は emacs の history-length と同じ 100。0 なら残さない）。状態のフォルダの `minibuffer-history/<種類>`（`command`、`file`、`buffer`、`replace-from`、`shell`、`eval` など、入力の種類ごとのファイル）に、決めるたびに 1 行足す（改行と `\` は逃がす。`M-x shell` の入力の履歴（§5-6）と同じ形で、読み書きは `editor/history.rs` に共通化した）
+  - その種類を初めて使うときにファイルを読み、多すぎれば古いものを捨てて書き直す。メモリには、設定が小さくても 100 件までは残す
+  - そのときの候補から選ぶだけで、次に起動したときには意味が無い種類（場所（xref）、外部の変更の衝突、シェルの入力の履歴（M-r）、送り先とペイン、文字コード）は残さない
+  - 入力には秘密が入ることがある（`M-!` のコマンド、`M-:` の式）ので、状態のフォルダは本人だけが読めるようにする（§7-2。シェルの履歴と同じ）
+  - 拡張（§4-5）が履歴の名前を決められるように、履歴の鍵を `&'static str` から `String` にした。ファイルの名前にできない文字は落とす
 
 ### 5-2. キー入力
 - **【決定】** 従来のキー入力方式（kitty keyboard protocol なし）で完全に使えることを前提にする。WezTerm のデフォルト設定（`enable_kitty_keyboard = false`）で運用して問題が出ていないため。
@@ -1587,3 +1593,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 48） | 2026-12-20 | Phase 3 で作った機能の「まだ」のうち、利用者が選んだものを作った。シェル: 色を写す、プロンプトの形での区切り、入力の履歴のファイル、M-r、C-c C-o / C-c C-r / C-c M-o、nyagos の統合（§5-6 の「作った内容（シェルの続き）」。§8 の C12）。M-!: 標準エラーを別のバッファに、ファイル名の補完（§5-6）。Steel: ウィンドウの API、`start-process`（出力を少しずつ）、`kill-process!`、言語の major mode とのつなぎ（§4-5 の「作った内容（Steel の続き）」）。色付け: `#!` での判定、SCSS、YAML、SQL、字下げ（`editor.electric_indent`）、括弧の対応の強調（`editor.show_paren`）、カラーテーマ（`colors.theme`。§7-1、§5-13）。設定 `shell.color`、`shell.history_size`、`shell.prompt_regexp`、`shell.error_buffer` を加えた。プロトコルの版を 20 にした |
 | r4（追記 49） | 2026-12-20 | 利用者の要望で 5 つを作った。モードラインにプロジェクトの名前（§5-16）。C-x C-b のバッファの一覧を Steel の同梱の拡張にした（§5-18）。`M-x htnblog`（はてなブログへの投稿）を Steel の同梱の拡張として作った（§5-19）。そのために拡張の API に HTTP（`http-request`。HTTPS は ureq、rustls、ring、OS の証明書の検証）、XML、base64、ファイルの読み込み、kill ring などを加えた（§4-5 の「作った内容（HTTP と、同梱の拡張のための API）」、§4-7）。マウス: 押してポイントを置きウィンドウを選ぶ、引いてリージョン、モードラインと区切りの線を引いてウィンドウの大きさを変える、ホイール（§5-17）。設定 `editor.mouse` を加えた。プロトコルの版を 21 にした |
 | r4（追記 50） | 2026-12-21 | ミニバッファと `M-x shell` の部分的な Steel 化を調べ、調査メモ `docs/notes/steel-minibuffer-and-shell.md` に残した（計測つき）。その「段 0」として、バッファのキーを引く順を「拡張のモード → 組み込みのそのバッファだけのキー（差分、履歴、comint、xref） → 全体」にそろえ、どのバッファにも拡張のモードのキーを足せるようにした（§4-5 の「作った内容（バッファのキーを引く順）」） |
+| r4（追記 51） | 2026-12-21 | ミニバッファの入力の履歴を、種類ごとにファイルに残すようにした（設定 `minibuffer.history_size`。状態のフォルダの `minibuffer-history/<種類>`。§5-1 の「作った内容（ミニバッファの履歴をファイルに残す）」）。`M-x shell` の履歴と読み書きを共通化した（`editor/history.rs`） |

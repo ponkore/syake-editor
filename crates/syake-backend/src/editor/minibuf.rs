@@ -20,6 +20,12 @@ use super::keymap::Cmd;
 use super::{Editor, MESSAGES};
 use crate::file::{self, Coding};
 
+/// 履歴をファイルに残さない種類（そのときの候補から選ぶだけで、次に起動したときには意味が無いもの）
+const TRANSIENT: &[&str] = &["xref", "conflict", "shell-history", "pane", "send-target", "coding"];
+
+/// 履歴をメモリに残す数（`minibuffer.history_size` がこれより小さくても、メモリにはこれだけ残す）
+const MEM_MAX: usize = 100;
+
 /// 文字列を入力して何をするか
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Read {
@@ -161,6 +167,48 @@ impl Mini {
 }
 
 impl Editor {
+    /// 履歴をファイルから読む（その種類について初めてのときだけ。`minibuffer.history_size` が 0 なら読まない）
+    fn load_history(&mut self, key: &str) {
+        if self.history_loaded.contains(key) {
+            return;
+        }
+        self.history_loaded.insert(key.to_string());
+        let Some(path) = self.history_path(key) else { return };
+        let loaded = super::history::load(&path, self.global.minibuffer_history_size, true);
+        if !loaded.is_empty() {
+            // すでにこの種類を使っていれば、読んだものを前に置く（重なれば新しい方を残す）
+            let h = self.history.entry(key.to_string()).or_default();
+            let mut v = loaded;
+            v.append(h);
+            super::history::dedup_keep_last(&mut v);
+            *h = v;
+        }
+    }
+
+    /// 履歴のファイル（残さない設定、残さない種類、テストでフォルダが無いときは None）
+    fn history_path(&self, key: &str) -> Option<PathBuf> {
+        if self.global.minibuffer_history_size == 0 || TRANSIENT.contains(&key) {
+            return None;
+        }
+        let name = super::history::file_name(key)?;
+        self.minibuffer_history_dir.as_ref().map(|d| d.join(name))
+    }
+
+    /// 履歴に 1 つ足す（同じものは 1 つにまとめ、多すぎれば古いものを捨て、ファイルにも足す）
+    fn push_history(&mut self, key: &str, text: &str) {
+        let max = self.global.minibuffer_history_size.max(MEM_MAX);
+        let h = self.history.entry(key.to_string()).or_default();
+        h.retain(|x| x != text);
+        h.push(text.to_string());
+        if h.len() > max {
+            let n = h.len() - max;
+            h.drain(..n);
+        }
+        if let Some(path) = self.history_path(key) {
+            super::history::append(&path, text);
+        }
+    }
+
     /// 文字列を尋ねる
     pub(super) fn read(
         &mut self,
@@ -170,6 +218,7 @@ impl Editor {
         default: Option<String>,
         kind: Read,
     ) {
+        self.load_history(kind.history_key());
         let comp = self.completion_for(id, &kind);
         let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
         v.mini = Some(Mini {
@@ -510,9 +559,7 @@ impl Editor {
         let m = v.mini.take().expect("ある");
         let Kind::Read(r) = m.kind else { return };
         if !text.is_empty() {
-            let h = self.history.entry(r.history_key()).or_default();
-            h.retain(|x| *x != text);
-            h.push(text.clone());
+            self.push_history(r.history_key(), &text);
         }
         match r {
             Read::FindFile(other) => {
