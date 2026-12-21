@@ -261,7 +261,7 @@
   - エラーは、モジュールの名前つき（`syake/calendar:3:5: …`）で出す
 - **ホスト API の追加**（2026-12-20。カレンダーのために足した。どれも【案】）
   - バッファ: `get-buffer-create`、`kill-buffer!`（未保存のファイルとシェルのバッファは断る）、`other-buffer`（C-x b の既定と同じ）、`buffer-read-only?`、`set-buffer-read-only!`、`buffer-disable-undo!`
-  - **モード**: `(define-mode! "calendar-mode" "Calendar" '(("C-f" "calendar-forward-day") ("g d" "calendar-goto-date") ...))` で、そのバッファだけのキー（組み込みのコマンドも、拡張のコマンドも書ける）と、モードラインに出す名前を決める。`(set-buffer-mode! b "calendar-mode")` で付ける（#f で外す）、`(buffer-mode b)`。キーは、そのバッファだけのキーを先に引き、無ければ全体のキーを引く（差分や comint のバッファと同じ）。そのバッファだけのキーの途中（`g`）も、全体より先に引く。設定の `[keys]` でモードのキーを変えることは、まだできない。major mode（§5-9）の簡単な形で、言語の major mode とは 2026-12-20 につないだ（上の「作った内容（Steel の続き）」の `set-language-mode!`）
+  - **モード**: `(define-mode! "calendar-mode" "Calendar" '(("C-f" "calendar-forward-day") ("g d" "calendar-goto-date") ...))` で、そのバッファだけのキー（組み込みのコマンドも、拡張のコマンドも書ける）と、モードラインに出す名前を決める。`(set-buffer-mode! b "calendar-mode")` で付ける（#f で外す）、`(buffer-mode b)`。キーを引く順は、**拡張のモード → 組み込みのそのバッファだけのキー（差分、履歴、comint、xref） → 全体**（2026-12-21 に利用者が決めた。先に引くので、モードを付けた側の責任で `RET` などの組み込みのキーも奪える。下の「作った内容（バッファのキーを引く順）」）。そのバッファだけのキーの途中（`g`）も、全体より先に引く。設定の `[keys]` でモードのキーを変えることは、まだできない。major mode（§5-9）の簡単な形で、言語の major mode とは 2026-12-20 につないだ（上の「作った内容（Steel の続き）」の `set-language-mode!`）
   - **色**: `(put-face! 始め 終わり 'error)` で、いまのバッファの範囲に色を付ける（Anchor で編集に追従する）。`(clear-faces!)` で外す。名前は構文の色（`comment`、`string`、`keyword`、`function`、`type`、`constant`、`attribute`）、診断と差分の色（`error`、`warning`、`info`、`added`、`removed`）、文書の色（`heading`、`bold`、`italic`、`link`、`strike`、`markup`。2026-12-20 に Markdown のために足した）、スタイル（`underline`、`highlight`、`region`、`dim`）。後から付けたものが勝ち、構文の色にも勝つ（emacs のオーバーレイと同じ）。プロトコルは変えていない（今ある色の番号を使う）。テーマ（§5-13）ができたら、名前の色を決め直す
 - **モードライン**（2026-12-20。利用者の要望。§5-16。どれも【案】）
   - `(set-mode-line! 関数)` で、モードラインを関数の返す部品のリストで作る。`#f` で組み込みのものに戻す。init.scm に書かなければ、組み込みのまま。関数はウィンドウごと、描くたびに、そのウィンドウのバッファで呼ぶ（100 桁で 1 回 20 µs ほど）
@@ -271,6 +271,10 @@
   - 関数の中では、バッファやポイント、ほかの状態を変えられない（`insert!`、`goto-char!`、`message`、`run-at-time` などはエラー）。関数がエラーになったら、知らせて組み込みのモードラインに戻す（`set-mode-line!` は外す。直した init.scm を保存すれば、また使う）
   - プロトコル: `Span` に、色と飾りを直に決める `attr` を加えた（版 18）。拡張の色はこれで送る。ほかの所はまだ使わない
   - 同梱の `syake/mode-line`（§5-16）に、道具（`ml`、`powerline`）と見本の形（`mode-line-preset!`）を置いた
+- **作った内容（バッファのキーを引く順）**（2026-12-21。調査メモ `docs/notes/steel-minibuffer-and-shell.md` の「段 0」。利用者が引く順を決めた）
+  - これまでは、組み込みのそのバッファだけのキー（差分、履歴、comint、xref）があるバッファでは、**拡張のモードのキーを 1 つも引かなかった**（`set-buffer-mode!` を付けてもキーが効かなかった）。引く順を「**拡張のモード → 組み込みのそのバッファだけのキー → 全体**」にそろえ、どのバッファにも拡張のモードのキーを足せるようにした
+  - 拡張のモードが先なので、`M-x shell` の `RET` や差分の `n` も、モードを付けた側の責任で奪える（emacs でも minor mode が major mode より先に引かれるのと同じ考え）。モードのキーが途中（`C-c` まで）のときも、全体より先に待つ。モードに無いキーは、これまでどおり組み込みのものが効く
+  - モードラインに出すモードの名前も、拡張のモードのもの（`(MyShell)` など）が組み込みの名前（`Shell`、`Diff`）より先になる（これは前からの動き）
 
 ### 4-6. 設定（TOML）
 - **【決定】** 形式は TOML。コメントを書けて、toml_edit などでコメントを保ったまま編集・保存できるため。
@@ -1582,3 +1586,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 47） | 2026-12-20 | Phase 2 から持ち越した機能を作った（yazi のフローティングペインは、さらに後へ回した）。正規表現の検索と置き換え（C-M-s、C-M-r、C-M-%）、段落の詰め直し（M-q。`editor.fill_column`）、ウィンドウの大きさ（C-x ^ / } / { / +）、ほかのウィンドウで開く（C-x 4 f / b / C-o / 0）（§5-1）。LSP の続き: 型の定義と実装、`*xref*` バッファ、診断の一覧、名前の変更、引数のヒント（`signature.auto`）、PHP（intelephense）と C#（csharp-ls）のサーバー、サーバーを先に起動する `lsp.prestart`（§10-3 の 7）。C# の構文のハイライトを加えた（§7-1）。外部変更の衝突を片付けるコマンド（`M-x resolve-external-conflict`。§5-14、§8 の B3）。rust-analyzer が取り消した診断の問い合わせを、問い合わせ直すようにした。intelephense と csharp-ls を入れて実物で確かめた（§10-3 の 7 の「LSP の続き」）。intelephense の説明の 1 行と飾りを直し、q で、一覧のために分けたウィンドウを消すようにした |
 | r4（追記 48） | 2026-12-20 | Phase 3 で作った機能の「まだ」のうち、利用者が選んだものを作った。シェル: 色を写す、プロンプトの形での区切り、入力の履歴のファイル、M-r、C-c C-o / C-c C-r / C-c M-o、nyagos の統合（§5-6 の「作った内容（シェルの続き）」。§8 の C12）。M-!: 標準エラーを別のバッファに、ファイル名の補完（§5-6）。Steel: ウィンドウの API、`start-process`（出力を少しずつ）、`kill-process!`、言語の major mode とのつなぎ（§4-5 の「作った内容（Steel の続き）」）。色付け: `#!` での判定、SCSS、YAML、SQL、字下げ（`editor.electric_indent`）、括弧の対応の強調（`editor.show_paren`）、カラーテーマ（`colors.theme`。§7-1、§5-13）。設定 `shell.color`、`shell.history_size`、`shell.prompt_regexp`、`shell.error_buffer` を加えた。プロトコルの版を 20 にした |
 | r4（追記 49） | 2026-12-20 | 利用者の要望で 5 つを作った。モードラインにプロジェクトの名前（§5-16）。C-x C-b のバッファの一覧を Steel の同梱の拡張にした（§5-18）。`M-x htnblog`（はてなブログへの投稿）を Steel の同梱の拡張として作った（§5-19）。そのために拡張の API に HTTP（`http-request`。HTTPS は ureq、rustls、ring、OS の証明書の検証）、XML、base64、ファイルの読み込み、kill ring などを加えた（§4-5 の「作った内容（HTTP と、同梱の拡張のための API）」、§4-7）。マウス: 押してポイントを置きウィンドウを選ぶ、引いてリージョン、モードラインと区切りの線を引いてウィンドウの大きさを変える、ホイール（§5-17）。設定 `editor.mouse` を加えた。プロトコルの版を 21 にした |
+| r4（追記 50） | 2026-12-21 | ミニバッファと `M-x shell` の部分的な Steel 化を調べ、調査メモ `docs/notes/steel-minibuffer-and-shell.md` に残した（計測つき）。その「段 0」として、バッファのキーを引く順を「拡張のモード → 組み込みのそのバッファだけのキー（差分、履歴、comint、xref） → 全体」にそろえ、どのバッファにも拡張のモードのキーを足せるようにした（§4-5 の「作った内容（バッファのキーを引く順）」） |

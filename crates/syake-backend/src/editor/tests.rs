@@ -5429,6 +5429,40 @@ fn 拡張のモードを言語につなぐ() {
 }
 
 #[test]
+fn 拡張のモードのキーは_組み込みのバッファのキーより先に引く() {
+    let scm = r#"
+(define-command! "my-send" "印を付けてから送る"
+  (lambda () (insert! "!") (run-command "comint-send-input")))
+(define-command! "my-echo" "知らせる" (lambda () (message "my-echo")))
+(define-mode! "my-shell-mode" "MyShell" '(("RET" "my-send") ("C-c C-e" "my-echo")))
+"#;
+    let (mut e, _t) = ext_ed("", scm);
+    e.resize(1, 40, 10);
+    let b = e.comint_test_open(1, crate::comint::Session::detached(30, 6));
+    comint_feed(&mut e, b, PROMPT);
+    eval(&mut e, r#"(set-buffer-mode! (current-buffer) "my-shell-mode")"#);
+    assert_eq!(echo(&e), "");
+    // RET は拡張のモードのものが勝つ（組み込みの comint-send-input を奪える）
+    typing(&mut e, 1, "echo hi");
+    keys(&mut e, "RET");
+    assert_eq!(comint_sent(&e, b), "echo hi!\r");
+    // C-c は拡張のモードのプレフィックスだが、C-c C-c は拡張に無いので組み込みが効く
+    keys(&mut e, "C-c C-e");
+    assert_eq!(echo(&e), "my-echo");
+    keys(&mut e, "C-c C-c");
+    assert_eq!(comint_sent(&e, b), "\x03");
+    // モードに無いキーは、組み込み（M-p は comint-previous-input）のまま
+    keys(&mut e, "M-p");
+    assert!(text(&e).ends_with("echo hi!"), "{}", text(&e));
+    // モードラインのモードの名前も、拡張のモードのもの
+    assert!(screen(&mut e).iter().any(|l| l.contains("(MyShell)")), "{:?}", screen(&mut e));
+    // 外せば、組み込みのキーに戻る
+    eval(&mut e, "(set-buffer-mode! (current-buffer) #f)");
+    keys(&mut e, "C-c C-u RET");
+    assert_eq!(comint_sent(&e, b), "\r");
+}
+
+#[test]
 fn 拡張を読み直したら古いコールバックは動かさない() {
     let (mut e, t) =
         ext_ed("", r#"(define-command! "ask" "" (lambda () (read-string "?: " (lambda (s) (insert! s)))))"#);

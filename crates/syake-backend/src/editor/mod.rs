@@ -1160,9 +1160,10 @@ impl Editor {
             }
         }
         v.keys.push(ev);
-        // 差分と履歴のバッファでは、そのバッファだけのキーを先に引く
+        // そのバッファだけのキー: 拡張のモード（calendar-mode など）を先に、組み込み（差分、履歴、
+        // comint、xref）を後に引く。どちらにも無ければ全体のキー（§4-5 の「モード」）
         let e = &self.bufs[&v.buf];
-        let local = if e.diff.is_some() {
+        let builtin = if e.diff.is_some() {
             Some(&self.diff_keymap)
         } else if e.log.is_some() {
             Some(&self.log_keymap)
@@ -1171,15 +1172,21 @@ impl Editor {
         } else if e.locs.is_some() {
             Some(&self.locs_keymap)
         } else {
-            // 拡張のモード（calendar-mode など。言語につないだモードも）
-            self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).and_then(|m| self.ext.mode_keymap(m))
+            None
         };
-        let lookup = |keys: &[KeyEv]| match local.map(|m| m.lookup(keys)) {
-            Some(Lookup::Command(c)) => Lookup::Command(c),
-            Some(Lookup::Ext(n)) => Lookup::Ext(n),
-            // そのバッファだけのキーの途中（calendar-mode の `g d` など）
-            Some(Lookup::Prefix) => Lookup::Prefix,
-            _ => self.keymap.lookup(keys),
+        // 拡張のモード（言語につないだモードも）。組み込みのバッファ（comint など）にも付けられる
+        let ext_mode =
+            self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).and_then(|m| self.ext.mode_keymap(m));
+        let lookup = |keys: &[KeyEv]| {
+            [ext_mode, builtin]
+                .into_iter()
+                .flatten()
+                // そのバッファだけのキーの途中（calendar-mode の `g d` など）も、全体より先に引く
+                .find_map(|m| match m.lookup(keys) {
+                    Lookup::None => None,
+                    r => Some(r),
+                })
+                .unwrap_or_else(|| self.keymap.lookup(keys))
         };
         match lookup(&v.keys) {
             Lookup::Prefix => v.echo = prefix_echo(v),
