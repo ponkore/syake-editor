@@ -117,13 +117,19 @@ fn 起動して止める() {
     assert!(out2.contains("すでに動いている"), "{out2}");
     assert_eq!(pid_of(&out2), pid);
     assert_eq!(env.infos().len(), 1);
-    assert!(env.stdout(&["list"]).contains(&format!("pid={pid}")));
+    // 一覧には、呼び出した syake 自身と、バックエンドのプロトコルの版を出す
+    let list = env.stdout(&["list"]);
+    let proto = syake_protocol::PROTO_VERSION;
+    assert!(list.contains(&format!("syake {}（プロトコル {proto}）", syake_protocol::APP_VERSION)), "{list}");
+    assert!(list.contains(&format!("pid={pid} プロトコル {proto}  クライアント")), "{list}");
     // ログ
     wait_until("ログが書かれる", || log_text(&env).contains("起動した"));
     // 止める
     assert!(env.stdout(&["kill"]).contains("止めた"));
     assert!(env.infos().is_empty(), "情報ファイルが残っている");
-    assert!(env.stdout(&["list"]).contains("動いているバックエンドはありません"));
+    let list = env.stdout(&["list"]);
+    assert!(list.contains("動いているバックエンドはありません"), "{list}");
+    assert!(list.contains(&format!("プロトコル {proto}")), "バックエンドが無くても自身の版は出す: {list}");
     assert!(log_text(&env).contains("終了する"));
 }
 

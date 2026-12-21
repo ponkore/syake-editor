@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use syake_protocol::endpoint::{self, Endpoint};
 use syake_protocol::project::{Project, display_path, simplify};
 use syake_protocol::sys;
+use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use conn::{ConnectError, connect_or_spawn, request_shutdown, stats};
 
@@ -75,8 +76,20 @@ pub fn start(exe: &Path) -> io::Result<()> {
     })
 }
 
+/// バックエンドのプロトコルの版（この syake と違えばつながらないので、印を付ける）。
+/// つないで聞けたときはその版、聞けなければ情報ファイルに書いてある版
+fn proto_text(proto: u32) -> String {
+    if proto == PROTO_VERSION {
+        format!("プロトコル {proto}")
+    } else {
+        format!("プロトコル {proto}（この syake とは違う）")
+    }
+}
+
 /// 動いているバックエンドの一覧（`syake list`）。落ちたバックエンドの情報ファイルは消す。
+/// 1 行目は、呼び出した syake 自身の版（`syake --version` と同じ）。
 pub fn list() -> io::Result<()> {
+    println!("syake {APP_VERSION}（プロトコル {PROTO_VERSION}）");
     let infos = endpoint::list_infos();
     if infos.is_empty() {
         println!("動いているバックエンドはありません");
@@ -89,23 +102,26 @@ pub fn list() -> io::Result<()> {
             match connect_or_spawn(&ep, None).await {
                 Ok(mut c) => match stats(&mut c).await {
                     Ok(s) => println!(
-                        "pid={} クライアント {} 個  {} 行  {}  起動から {:.0} 秒  {name}",
+                        "pid={} {}  クライアント {} 個  {} 行  {}  起動から {:.0} 秒  {name}",
                         s.pid,
+                        proto_text(s.proto),
                         s.clients,
                         s.lines,
                         sys::mib(s.rss),
                         s.uptime_ms as f64 / 1000.0
                     ),
-                    Err(e) => println!("pid={} 応答なし（{e}）  {name}", info.pid),
+                    Err(e) => println!("pid={} {}  応答なし（{e}）  {name}", info.pid, proto_text(info.proto)),
                 },
                 Err(ConnectError::Mismatch { backend_proto, .. }) => {
-                    println!("pid={} 版が違う（プロトコル {backend_proto}）  {name}", info.pid)
+                    println!("pid={} {}  版が違う  {name}", info.pid, proto_text(backend_proto))
                 }
                 Err(ConnectError::Io(_)) if !sys::pid_alive(info.pid) => {
                     let _ = std::fs::remove_file(&info.path);
                     println!("pid={} 落ちていた（情報ファイルを消した）  {name}", info.pid);
                 }
-                Err(ConnectError::Io(e)) => println!("pid={} つながらない（{e}）  {name}", info.pid),
+                Err(ConnectError::Io(e)) => {
+                    println!("pid={} {}  つながらない（{e}）  {name}", info.pid, proto_text(info.proto))
+                }
             }
         }
         Ok(())
@@ -146,4 +162,15 @@ pub fn kill(all: bool) -> io::Result<()> {
 /// 標準入出力の MCP サーバー（`syake mcp`。§5-4）。
 pub fn mcp() -> io::Result<()> {
     mcp::serve()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 一覧のプロトコルの版は_違えば印を付ける() {
+        assert_eq!(proto_text(PROTO_VERSION), format!("プロトコル {PROTO_VERSION}"));
+        assert_eq!(proto_text(PROTO_VERSION - 1), format!("プロトコル {}（この syake とは違う）", PROTO_VERSION - 1));
+    }
 }
