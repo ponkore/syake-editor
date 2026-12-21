@@ -685,7 +685,8 @@ fn main() {
         let t = pick(20.0, 40.0);
         j.add("バックエンド有りで本文（small.rs）", format!("{t} ms 以下"), warm, " ms", |v| v <= t);
         j.add("バックエンド有りで本文（big.rs）", format!("{t} ms 以下"), bw.text.pct(0.5), " ms", |v| v <= t);
-        let t = pick(100.0, 150.0);
+        // Windows は 2026-12-21 に 150 ms から 160 ms にずらした（構想書 §7-1 の「測り直しと Linux」）
+        let t = pick(100.0, 160.0);
         j.add(
             "ハイライトが付くまで（big.rs、バックエンド無し）",
             format!("{t} ms 以下"),

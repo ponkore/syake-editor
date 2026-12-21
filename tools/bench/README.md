@@ -117,6 +117,20 @@ cargo run --release -- --compare   # vim / neovim / helix も測る
 | クライアントのメモリ（フットプリント） | 2.5 MiB | 0.95 MiB | 5 / 10 MiB 以下 |
 | バックエンドのメモリ（フットプリント。Steel を含む） | 37.8 MiB | 28.7 MiB | 50 / 55 MiB 以下 |
 
+### 2026-12-21、測り直し（Windows）と Linux
+
+`results/2026-12-21-windows-x86_64.txt`、`results/2026-12-21-linux-aarch64-docker.txt`（2bc8c45。rust-analyzer あり。どちらも 3 回測り、表は 1 回目）。Windows のハイライトは 153 / 269 / 154 ms で、150 ms を超えた（2 回目はほかの処理と重なった）。超えるのは少しで、静かな Windows の環境も用意できないので、目標を 160 ms にずらした（構想書の利用者の判断）。Linux は macOS の Docker Desktop の VM（aarch64、`rust:1-bookworm`。Zig 0.17.1 を入れて `cargo xtask ghostty-vt`、ソースはコンテナの中に写してビルド）で測った参考の値で、すべての目標を満たした（メモリは RSS）。構想書 §7-1 の「測り直しと Linux」。
+
+| 指標 | Windows | Linux（Docker） | 目標（Windows / Linux） |
+|---|---|---|---|
+| バックエンドが起動していない状態から本文が見えるまで（big.rs） | 91.5 ms | 9.95 ms | 100 / 50 ms 以下 |
+| 起動済みのバックエンドに接続して本文が見えるまで（big.rs） | 39.6 ms | 2.53 ms | 40 / 20 ms 以下 |
+| 1 万行の Rust ファイルのハイライトが付くまで | 153 ms | 80.5 ms | 160（2026-12-21 に 150 から）/ 100 ms 以下 |
+| キー入力（big.rs）の中央値 / p95 | 1.15 / 1.95 ms | 0.79 / 1.87 ms | 2 / 5 ms 以下 |
+| ページ送りの p95 | 2.21 ms | 1.71 ms | 10 ms 以下 |
+| クライアントのメモリ | 1.01 MiB（フットプリント） | 3.96 MiB（RSS） | 10 / 5 MiB 以下 |
+| バックエンドのメモリ（Steel を含む） | 29.0 MiB（フットプリント） | 39.8 MiB（RSS） | 55 / 50 MiB 以下 |
+
 ## 構成
 
 | ファイル | 中身 |
