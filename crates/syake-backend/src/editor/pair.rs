@@ -29,7 +29,9 @@ pub(super) fn quotes(lang: &str) -> &'static [char] {
         // ' は quote、` は quasiquote
         "scheme" | "emacs-lisp" => &['"'],
         // " と ' はふつうの引用符。` はインラインのコード
-        "markdown" => &['`'],
+        "markdown" | "asciidoc" => &['`'],
+        // " と ' はふつうの引用符（` と ' で囲む）。$ は数式だが、対にはしない（AUCTeX の既定と同じ）
+        "latex" => &[],
         "json" => &['"'],
         // ` はテンプレート文字列、コマンド置換
         "javascript" | "javascriptreact" | "typescript" | "typescriptreact" | "shellscript" => &['"', '\'', '`'],

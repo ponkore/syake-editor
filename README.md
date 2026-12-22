@@ -15,7 +15,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - Phase 2（LSP、git、差分、エージェントとの連携など）: 2026-12-19 に締めた（§10-3）
 - Phase 3（シェルのコマンド、MCP、comint、Steel の拡張）: 2026-12-21 に締めた（§10-5）
 - §7-1 の目標: macOS、Windows、Linux（Docker の VM。参考）で満たした（Windows のハイライトの目標は 160 ms にずらした）
-- 次の Phase 4: Markdown のプレビュー（asciidoc と tex のハイライトも）と、編集の機能を足す。AI プロバイダと翻訳、テーマの拡充などは Phase 5 に回した（§10-6）
+- Phase 4（いま）: AsciiDoc と LaTeX のハイライトを作った（2026-12-22）。次は Markdown のプレビュー、その後に編集の機能を足す。AI プロバイダと翻訳、テーマの拡充などは Phase 5 に回した（§10-6）
 
 ### できること
 
@@ -64,7 +64,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
   - `EDITOR="syake --wait"` にすれば、git のコミットメッセージや Claude Code の Ctrl-G から呼べる（`C-x #` で保存して戻る）
   - WezTerm、tmux、Rex の中では、`C-c C-a` でファイルとリージョンの行を `@path#L10-20` の形でエージェントのペインに送れる（`C-c C-r` はシェルのペインへ。送り先のペインは最初に選び、記憶する）
 - **色付け**
-  - tree-sitter で構文に色を付ける: Rust、TOML、JSON、Python、JavaScript、TypeScript（JSX、TSX も）、Scheme（Steel の init.scm も）、Emacs Lisp、Markdown（段落の中の強調やリンク、```rust などのコードブロックはその言語の色も）、シェル（bash、sh、zsh）、PHP（`<?php` の外の HTML も）、HTML（`<script>` の中の JavaScript、`<style>` の中の CSS も）、CSS、SCSS、C#、YAML（Markdown の front matter も）、SQL。拡張子の無いファイルは `#!` の行で言語を決める
+  - tree-sitter で構文に色を付ける: Rust、TOML、JSON、Python、JavaScript、TypeScript（JSX、TSX も）、Scheme（Steel の init.scm も）、Emacs Lisp、Markdown（段落の中の強調やリンク、```rust などのコードブロックはその言語の色も）、シェル（bash、sh、zsh）、PHP（`<?php` の外の HTML も）、HTML（`<script>` の中の JavaScript、`<style>` の中の CSS も）、CSS、SCSS、C#、YAML（Markdown の front matter も）、SQL、AsciiDoc（段落の中の強調やリンク、`[source,rust]` のブロックはその言語の色も）、LaTeX（数式、見出し、`\begin{minted}{python}` の中の Python も）。拡張子の無いファイルは `#!` の行で言語を決める
   - カラーテーマは設定の `colors.theme`（`default`、`dark`、`light`）で選び、`[colors]` で色を 1 つずつ変えられる
 - **設定**
   - TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）

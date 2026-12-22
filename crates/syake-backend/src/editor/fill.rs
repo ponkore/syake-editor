@@ -31,14 +31,15 @@ fn comment_marks(lang: Option<&str>) -> &'static [&'static str] {
         }
         Some("python" | "toml" | "shellscript") => &["#"],
         Some("scheme" | "emacs-lisp") => &[";"],
-        Some("markdown" | "html") => &[],
+        Some("markdown" | "html" | "asciidoc") => &[],
+        Some("latex") => &["%"],
         _ => &["//", "#", ";", "%", "--"],
     }
 }
 
 /// プログラムの言語（コメントの中だけを詰め直す）
 fn is_prog(lang: Option<&str>) -> bool {
-    !matches!(lang, None | Some("markdown" | "html"))
+    !matches!(lang, None | Some("markdown" | "html" | "asciidoc" | "latex"))
 }
 
 /// 1 行を、行の頭（空白、コメントの印、引用）と中身に分ける。中身の先頭のバイト位置を返す
@@ -80,6 +81,16 @@ fn bullet_len(body: &str) -> Option<usize> {
     };
     match c {
         '-' | '*' | '+' => after(1),
+        // LaTeX の `\item`（`\item[ラベル]` も）
+        '\\' if body.starts_with("\\item") => {
+            let rest = &body[5..];
+            match rest.chars().next() {
+                None => Some(5),
+                Some('[') => rest.find(']').map(|i| after(5 + i + 1).unwrap_or(5 + i + 1)),
+                Some(c) if c.is_ascii_alphabetic() => None,
+                Some(_) => Some(after(5).unwrap_or(5)),
+            }
+        }
         '・' | '•' | '●' | '○' | '■' | '□' | '◆' | '※' => {
             let n = c.len_utf8();
             Some(after(n).unwrap_or(n))
@@ -94,13 +105,69 @@ fn bullet_len(body: &str) -> Option<usize> {
 }
 
 /// 段落に入れない行（空、見出し、コードブロックの囲み、表）
-fn is_separator(body: &str, markdown: bool) -> bool {
+fn is_separator(body: &str, lang: Option<&str>) -> bool {
     let b = body.trim();
-    b.is_empty()
-        || b.starts_with("```")
-        || b.starts_with("~~~")
-        || b.starts_with('|')
-        || (markdown && b.starts_with('#'))
+    if b.is_empty() || b.starts_with("```") || b.starts_with("~~~") || b.starts_with('|') {
+        return true;
+    }
+    match lang {
+        Some("markdown") => b.starts_with('#'),
+        // 見出し（`==`）、属性の行（`:toc: left`、`[source,rust]`）、コメント、ブロックの区切り（`----`、`....` など）
+        Some("asciidoc") => {
+            b.starts_with('=')
+                || b.starts_with('[')
+                || b.starts_with("//")
+                || (b.starts_with(':') && b[1..].contains(':'))
+                || is_rule(b)
+        }
+        Some("latex") => is_latex_separator(b),
+        _ => false,
+    }
+}
+
+/// 同じ記号を 4 つ以上並べた行（AsciiDoc のブロックの区切り）
+fn is_rule(b: &str) -> bool {
+    let mut cs = b.chars();
+    let Some(c) = cs.next() else { return false };
+    "-.=*_+/".contains(c) && b.chars().count() >= 4 && cs.all(|x| x == c)
+}
+
+/// LaTeX の段落の区切り（emacs の latex-mode の paragraph-separate と同じ考え方）: 環境の始めと終わり、見出しなどの
+/// コマンドの行、別行立ての数式の区切り（`\[`、`\]`、`$$`）
+fn is_latex_separator(b: &str) -> bool {
+    const COMMANDS: &[&str] = &[
+        "begin",
+        "end",
+        "part",
+        "chapter",
+        "section",
+        "subsection",
+        "subsubsection",
+        "paragraph",
+        "subparagraph",
+        "documentclass",
+        "usepackage",
+        "title",
+        "author",
+        "date",
+        "maketitle",
+        "tableofcontents",
+        "label",
+        "caption",
+        "par",
+        "newpage",
+        "clearpage",
+        "input",
+        "include",
+        "bibliography",
+        "bibliographystyle",
+    ];
+    if b == "$$" || b.starts_with("\\[") || b.starts_with("\\]") {
+        return true;
+    }
+    let Some(rest) = b.strip_prefix('\\') else { return false };
+    let word: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    COMMANDS.contains(&word.as_str())
 }
 
 /// 全角の文字（空白が無くても、その前後で折り返せる）
@@ -256,7 +323,6 @@ impl Editor {
     fn paragraph_at(&self, id: u32, line: usize) -> Result<Range<usize>, String> {
         let lang = self.cur(id).lang.map(|l| l.name);
         let marks = comment_marks(lang);
-        let markdown = lang == Some("markdown");
         let b = self.buf(id);
         let get = |l: usize| {
             let s = b.line(l);
@@ -266,7 +332,7 @@ impl Editor {
             (s[i..].to_string(), marker)
         };
         let (body, marker) = get(line);
-        if is_separator(&body, markdown) {
+        if is_separator(&body, lang) {
             return Err("ここは段落の中ではない".into());
         }
         if is_prog(lang) && marker.is_empty() {
@@ -274,7 +340,7 @@ impl Editor {
         }
         let same = |l: usize| {
             let (bd, mk) = get(l);
-            !is_separator(&bd, markdown) && mk == marker
+            !is_separator(&bd, lang) && mk == marker
         };
         let mut start = line;
         while start > 0 && bullet_len(&get(start).0).is_none() && same(start - 1) {

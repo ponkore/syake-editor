@@ -2052,6 +2052,29 @@ fn m_q_はプログラムではコメントだけを詰め直し_リージョン
 }
 
 #[test]
+fn m_q_は_latex_と_asciidoc_の区切りの行をまたがない() {
+    // LaTeX: 環境の始めと終わり、見出しの行は段落に入れない。`\item` は項目ごと。`%` のコメントも詰め直す
+    let mut e = ed(
+        "\\section{Intro}\none two\nthree\n\\begin{itemize}\n\\item alpha beta gamma delta\n\\item b\n\\end{itemize}\n% c1\n% c2\n",
+    );
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.tex"));
+    e.views.get_mut(&1).unwrap().settings.fill_column = 18;
+    keys(&mut e, "C-n M-q");
+    assert_eq!(text(&e).lines().nth(1), Some("one two three"), "{}", text(&e));
+    assert!(text(&e).starts_with("\\section{Intro}\none two three\n\\begin{itemize}\n"), "{}", text(&e));
+    keys(&mut e, "C-n C-n M-q");
+    assert!(text(&e).contains("\\item alpha beta\n      gamma delta\n\\item b\n"), "{}", text(&e));
+    keys(&mut e, "M->");
+    keys(&mut e, "C-p M-q");
+    assert!(text(&e).ends_with("\\end{itemize}\n% c1 c2\n"), "{}", text(&e));
+    // AsciiDoc: 見出し、属性、ブロックの区切りの行は段落に入れない
+    let mut e = ed("== Title\n:toc: left\none\ntwo\n----\ncode\n----\n");
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.adoc"));
+    keys(&mut e, "C-n C-n M-q");
+    assert_eq!(text(&e), "== Title\n:toc: left\none two\n----\ncode\n----\n");
+}
+
+#[test]
 fn 読み取り専用のバッファは置き換えない() {
     let mut e = ed("foo\n");
     let b = e.views[&1].buf;

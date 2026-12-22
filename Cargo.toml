@@ -103,6 +103,13 @@ tree-sitter-c-sharp = "0.25"
 tree-sitter-scss = { git = "https://github.com/tree-sitter-grammars/tree-sitter-scss", rev = "d7154f38270e84ed90ab269a14168a1386af525b" }
 tree-sitter-yaml = "0.7"
 tree-sitter-sequel = "0.3"
+# AsciiDoc（ブロックの文法と、段落の中の文法の 2 つ。cathaysia の tree-sitter-asciidoc。Apache-2.0）と LaTeX
+# （latex-lsp の tree-sitter-latex。上流は生成した parser.c を置いていないので、crates.io には codebook が出版したものを
+# 使う。MIT）。どちらも問い合わせは grammars/asciidoc*、grammars/latex に自分で書いた（上流の問い合わせは nvim の
+# 述語（lua-match? など）を使うので）
+tree-sitter-asciidoc = "0.9"
+tree-sitter-asciidoc-inline = "0.9"
+codebook-tree-sitter-latex = "0.6"
 # OS
 libc = "0.2"
 windows = "0.62"

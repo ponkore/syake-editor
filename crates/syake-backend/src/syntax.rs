@@ -91,6 +91,11 @@ pub static LANGS: &[Lang] = &[
     // YAML。Markdown の front matter にも埋め込む
     lang("yaml", "YAML", "yaml", "yaml", &["yaml", "yml"], &[".clang-format", ".clang-tidy"]),
     lang("sql", "SQL", "sql", "sql", &["sql"], &[]),
+    // AsciiDoc。段落の中（強調、等幅、リンク）は asciidoc_inline の文法を、`[source,rust]` のブロックはその言語の
+    // 文法を埋め込む
+    lang("asciidoc", "AsciiDoc", "asciidoc", "asciidoc", &["adoc", "asciidoc"], &[]),
+    // LaTeX（tex）。LSP の languageId は latex。パッケージ（.sty）と文書クラス（.cls）も
+    lang("latex", "LaTeX", "latex", "latex", &["tex", "sty", "cls", "ltx"], &[]),
 ];
 
 /// 埋め込む言語の名前（```rust の `rust`、問い合わせの `markdown_inline` など）から、文法の名前を決める。
@@ -99,13 +104,23 @@ pub fn injection_grammar(name: &str) -> Option<&'static str> {
     let name = name.trim().to_ascii_lowercase();
     let name = match name.as_str() {
         "markdown_inline" => return Some("markdown_inline"),
+        "asciidoc_inline" => return Some("asciidoc_inline"),
         // コードブロックの PHP は `<?php` を書かないことが多いので、PHP だけの文法（`<?php` があっても読める）
         "php" | "php_only" => return Some("php_only"),
         "shell" => "bash",
         "jsonc" | "json5" => "json",
         "python3" | "py3" => "python",
         "node" => "javascript",
-        n => n,
+        "latexmath" => "latex",
+        // AsciiDoc の `[source,rust]`（`[source,rust,linenums]` も）は、2 つ目の項目が言語（`php`、`python3` などの
+        // 言い換えも同じく読む）
+        n => match n.strip_prefix("source,") {
+            Some(rest) => {
+                let lang = rest.split(',').next().unwrap_or("").trim();
+                return if lang.is_empty() { None } else { injection_grammar(lang) };
+            }
+            None => n,
+        },
     };
     LANGS
         .iter()
@@ -944,6 +959,9 @@ pub(crate) mod tests {
         assert_eq!(name("a.scss"), Some("scss"));
         assert_eq!(name(".github/workflows/ci.yml"), Some("yaml"));
         assert_eq!(name("q.SQL"), Some("sql"));
+        assert_eq!(name("README.adoc"), Some("asciidoc"));
+        assert_eq!(name("paper.tex"), Some("latex"));
+        assert_eq!(name("my.sty"), Some("latex"));
         // ファイル名で決まらなければ、先頭の #! から
         let sb = |line: &str| detect_shebang(line).map(|l| l.name);
         assert_eq!(sb("#!/bin/sh"), Some("shellscript"));
@@ -1039,6 +1057,16 @@ pub(crate) mod tests {
             ("yaml", Some("yaml")),
             ("yml", Some("yaml")),
             ("toml", Some("toml")),
+            ("asciidoc_inline", Some("asciidoc_inline")),
+            ("adoc", Some("asciidoc")),
+            ("latex", Some("latex")),
+            ("tex", Some("latex")),
+            ("latexmath", Some("latex")),
+            // AsciiDoc の `[source,rust]` の属性の値
+            ("source,rust", Some("rust")),
+            ("source, Python ,linenums", Some("python")),
+            ("source,php", Some("php_only")),
+            ("source,", None),
         ] {
             assert_eq!(injection_grammar(name), want, "{name}");
         }
@@ -1318,6 +1346,9 @@ fn f() {}
             ("a.scss", ".nav { &:hover { color: $c; } }\n", "$c", face::ATTRIBUTE),
             ("a.yaml", "name: ci # c\n", "name", face::TYPE),
             ("a.sql", "SELECT 1 FROM t;\n", "SELECT", face::KEYWORD),
+            // 段落の中（埋め込んだ asciidoc_inline）の太字
+            ("a.adoc", "= Title\n\nSome *bold* text.\n", "*bold*", face::STRONG),
+            ("a.tex", "\\section{Intro} % c\n", "% c", face::COMMENT),
         ];
         assert_eq!(samples.len(), LANGS.len(), "同梱するすべての言語を確かめる");
         for (file, text, word, want) in samples {
@@ -1378,6 +1409,15 @@ fn f() {}
                 "```css\n.box:hover { color: red; }\n```\n",
                 &[("box", face::FUNCTION), ("hover", face::ATTRIBUTE)],
             ),
+            // AsciiDoc の `[source,rust]` のブロックと、リストの項目の中の等幅。Markdown の中の LaTeX
+            (
+                "a.adoc",
+                "* item `code`\n\n[source,rust]\n----\nfn main() {}\n----\n",
+                &[("`code`", face::CONSTANT), ("fn", face::KEYWORD), ("main", face::FUNCTION)],
+            ),
+            ("a.md", "```latex\n\\section{Intro}\n```\n", &[("\\section", face::KEYWORD), ("{Intro}", face::HEADING)]),
+            // LaTeX の minted の中の Python
+            ("a.tex", "\\begin{minted}{python}\ndef f(): pass\n\\end{minted}\n", &[("def", face::KEYWORD)]),
         ];
         for (file, text, words) in samples {
             let faces = highlight_loaded(&mut h, file, text);

@@ -28,6 +28,7 @@ pub(super) fn line_comment(lang: &str) -> &'static [&'static str] {
         "python" | "shellscript" | "yaml" | "toml" => &["#"],
         "scheme" | "emacs-lisp" => &[";"],
         "sql" => &["--"],
+        "latex" => &["%"],
         "php" => &["//", "#"],
         "html" | "css" | "json" => &[],
         _ => &["//"],
@@ -111,7 +112,7 @@ impl Editor {
         self.views[&id].settings.electric_indent
             && e.comint.is_none()
             && !e.read_only
-            && e.lang.is_some_and(|l| l.name != "markdown")
+            && e.lang.is_some_and(|l| !matches!(l.name, "markdown" | "asciidoc"))
     }
 
     /// 1 段の幅と、タブを使うか
