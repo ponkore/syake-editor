@@ -29,12 +29,12 @@ use steel::rerrs::{ErrorKind, SteelErr};
 use steel::rvals::{Custom, IntoSteelVal};
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
-use syake_buffer::{AnchorId, AnchorSetId, Bias};
+use syake_buffer::{AnchorId, AnchorSetId, Bias, Sticky};
 
 use syake_term::detect;
 
 use super::keymap::{self, Bound, Cmd, Keymap};
-use super::{Arg, Buffer, Editor, SCRATCH};
+use super::{Arg, Buffer, Editor, READ_ONLY_TEXT, SCRATCH};
 use crate::ext::Ctl;
 use crate::filer::Wait;
 use syake_protocol::msg::{Attr, Rgb, Row, Span, attr, face, style};
@@ -387,6 +387,8 @@ struct Ctx {
     in_command: bool,
     /// モードラインの関数の中（編集やポイントの移動など、ものを変えることはできない）
     pure: bool,
+    /// 読み取り専用の範囲も変える（`with-inhibit-read-only`。emacs の `inhibit-read-only`。呼び出しごとに戻す）
+    inhibit_read_only: bool,
 }
 
 /// ものを変えるホスト関数の始めに確かめる
@@ -795,6 +797,7 @@ impl Editor {
             touched: Vec::new(),
             in_command,
             pure,
+            inhibit_read_only: false,
         };
         CTX.with(|c| *c.borrow_mut() = Some(ctx));
         ctl.begin(engine.get_thread_state_controller());
@@ -999,6 +1002,9 @@ impl Editor {
         if e.read_only {
             return Err(format!("{} は読み取り専用", e.name));
         }
+        if !ctx.inhibit_read_only && e.buf.blocks(&range, text) {
+            return Err(READ_ONLY_TEXT.into());
+        }
         let first = !ctx.touched.contains(&b);
         if first {
             ctx.touched.push(b);
@@ -1009,7 +1015,11 @@ impl Editor {
             }
         }
         let e = self.bufs.get_mut(&b).expect("上で確かめた");
-        e.buf.edit(range, text);
+        if ctx.inhibit_read_only {
+            e.buf.edit_unguarded(range, text);
+        } else {
+            e.buf.edit(range, text);
+        }
         Ok(())
     }
 
@@ -1100,6 +1110,15 @@ const PRELUDE: &str = r#"
          %r))]))
 
 ;; ポイントを動かしても、元に戻す
+(define-syntax with-inhibit-read-only
+  (syntax-rules ()
+    [(_ body ...)
+     (let ([%old (inhibit-read-only?)])
+       (set-inhibit-read-only! #t)
+       (let ([%r (begin body ...)])
+         (set-inhibit-read-only! %old)
+         %r))]))
+
 (define-syntax save-excursion
   (syntax-rules ()
     [(_ body ...)
@@ -2284,6 +2303,43 @@ fn install_modes(e: &mut Engine) {
             Ok(())
         })
     });
+    // --- 読み取り専用の範囲（いまのバッファ。emacs の text property の read-only）
+    e.register_fn("put-read-only!", |s: isize, t: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
+            ed.bufs.get_mut(&ctx.buf).expect("確かめた").buf.protect(a.min(b)..a.max(b), Sticky::default());
+            Ok(())
+        })
+    });
+    e.register_fn("remove-read-only!", |s: isize, t: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
+            ed.bufs.get_mut(&ctx.buf).expect("確かめた").buf.unprotect(a.min(b)..a.max(b));
+            Ok(())
+        })
+    });
+    e.register_fn("clear-read-only!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.bufs.get_mut(&ctx.buf).expect("確かめた").buf.clear_protected();
+            Ok(())
+        })
+    });
+    e.register_fn("read-only-at?", |s: isize| {
+        with_ed(|ed, ctx| {
+            let p = pos(ed, ctx.buf, s)?;
+            Ok(ed.bufs[&ctx.buf].buf.is_protected(p))
+        })
+    });
+    e.register_fn("set-inhibit-read-only!", |on: bool| {
+        with_ed(|_, ctx| {
+            ctx.inhibit_read_only = on;
+            Ok(())
+        })
+    });
+    e.register_fn("inhibit-read-only?", || with_ed(|_, ctx| Ok(ctx.inhibit_read_only)));
     e.register_fn("buffer-disable-undo!", |b: BufRef| {
         with_ed(|ed, ctx| {
             writable(ctx)?;

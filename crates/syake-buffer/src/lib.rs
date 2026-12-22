@@ -12,12 +12,14 @@
 //! - 確認済みの内容（利用者が最後に確認済みにした時点の内容。最初は読み込んだ時点）。「前回見た時点から」の
 //!   差分に使う（§5-3 の 2）
 //! - 行と桁つきの編集（[`PointEdit`]）。tree-sitter の構文木を編集に合わせるのに使う（§7-1）
+//! - 読み取り専用の範囲（[`guard`]。emacs の text property の `read-only` に当たる。§4-4-2）
 //!
 //! 位置の単位はバイトのオフセット。LSP とやりとりするときだけ UTF-16 に変換する。
 //! 行区切りは `\n` だけを想定する（改行コードの変換はファイルの読み書きで行う。§5-14）。
 
 pub mod anchor;
 pub mod edit;
+pub mod guard;
 mod undo;
 
 use std::cell::Cell;
@@ -28,6 +30,7 @@ use crop::Rope;
 
 pub use anchor::{AnchorId, AnchorSet};
 pub use edit::{Bias, Edit, EditLog, Version};
+pub use guard::Sticky;
 
 /// Anchor の集まりの番号。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -71,6 +74,10 @@ pub struct Buffer {
     reviewed: Rope,
     /// 行と桁つきの編集を溜めているなら、その列（[`Buffer::track_points`]）
     point_edits: Option<Vec<PointEdit>>,
+    /// 読み取り専用の範囲
+    guard: Option<guard::Guard>,
+    /// 編集を確かめている間の記録（[`Buffer::begin_guard`]）
+    txn: Option<guard::Txn>,
 }
 
 impl Default for Buffer {
@@ -99,6 +106,8 @@ impl Buffer {
             modified_at: Cell::new(None),
             reviewed: Rope::from(text),
             point_edits: None,
+            guard: None,
+            txn: None,
         }
     }
 
@@ -219,7 +228,14 @@ impl Buffer {
     /// # Panics
     /// `range` が範囲外、または文字境界にないとき。
     pub fn edit(&mut self, range: Range<usize>, text: &str) {
+        self.note_guard(&range, text);
+        self.edit_unguarded(range, text);
+    }
+
+    /// 読み取り専用の範囲を確かめずに、[`Buffer::edit`] と同じく置き換える（emacs の `inhibit-read-only`）。
+    pub fn edit_unguarded(&mut self, range: Range<usize>, text: &str) {
         if let Some(c) = self.apply(range, text) {
+            self.journal(&c);
             self.history.record(c);
         }
     }
@@ -332,7 +348,11 @@ impl Buffer {
     pub fn undo(&mut self) -> Option<usize> {
         let g = self.history.pop_undo()?;
         for c in g.changes.iter().rev() {
-            self.apply(c.start..c.start + c.new.len(), &c.old);
+            let r = c.start..c.start + c.new.len();
+            self.note_guard(&r, &c.old);
+            if let Some(x) = self.apply(r, &c.old) {
+                self.journal(&x);
+            }
         }
         let point = g.undo_point();
         self.history.push_redo(g);
@@ -343,7 +363,11 @@ impl Buffer {
     pub fn redo(&mut self) -> Option<usize> {
         let g = self.history.pop_redo()?;
         for c in &g.changes {
-            self.apply(c.start..c.start + c.old.len(), &c.new);
+            let r = c.start..c.start + c.old.len();
+            self.note_guard(&r, &c.new);
+            if let Some(x) = self.apply(r, &c.new) {
+                self.journal(&x);
+            }
         }
         let point = g.redo_point();
         self.history.push_undo(g);

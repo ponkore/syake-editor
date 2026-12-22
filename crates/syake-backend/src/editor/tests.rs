@@ -5583,6 +5583,71 @@ fn 拡張のコマンドを_m_x_とキーから呼び_1_回の_undo_で戻す() 
 }
 
 #[test]
+fn バッファの一部を読み取り専用にする() {
+    let (mut e, _t) = ext_ed("abc\nRO\nxyz\n", "");
+    let ro = "読み取り専用の所は変えられない";
+    // 「RO」の行（改行まで）を読み取り専用にする
+    eval(&mut e, "(put-read-only! 4 7)");
+    assert_eq!(
+        eval(&mut e, "(list (read-only-at? 3) (read-only-at? 4) (read-only-at? 6) (read-only-at? 7))"),
+        "(#false #true #true #false)"
+    );
+    // 中に入れる、消す、リージョンを切り取るのは断り、ポイントも動かさない
+    e.set_point(1, 5);
+    typing(&mut e, 1, "x");
+    assert_eq!((text(&e), echo(&e), e.point(1)), ("abc\nRO\nxyz\n".into(), ro.into(), 5));
+    keys(&mut e, "C-a C-k");
+    assert_eq!((text(&e).as_str(), echo(&e).as_str()), ("abc\nRO\nxyz\n", ro));
+    e.set_point(1, 0);
+    keys(&mut e, "C-SPC C-n C-n C-w");
+    assert_eq!((text(&e).as_str(), echo(&e).as_str()), ("abc\nRO\nxyz\n", ro));
+    // 前の端には入れられ、後ろの端（次の行の頭）は断る（emacs の既定の粘り）
+    e.set_point(1, 4);
+    typing(&mut e, 1, "y");
+    assert_eq!(text(&e), "abc\nyRO\nxyz\n");
+    e.set_point(1, 8);
+    typing(&mut e, 1, "z");
+    assert_eq!((text(&e).as_str(), echo(&e).as_str()), ("abc\nyRO\nxyz\n", ro));
+    // 外は変えられる
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, "!");
+    assert_eq!(text(&e), "abc\nyRO\nxyz!\n");
+    // undo が範囲を変えるなら、undo もしない（「y」を読み取り専用にしてから戻す）
+    eval(&mut e, "(put-read-only! 4 5)");
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "abc\nyRO\nxyz\n");
+    keys(&mut e, "C-/");
+    assert_eq!((text(&e).as_str(), echo(&e).as_str()), ("abc\nyRO\nxyz\n", ro));
+    // 拡張の編集も断る。with-inhibit-read-only の中なら変える（呼び出しの後は戻る）
+    assert_eq!(eval(&mut e, "(begin (goto-char! 6) (insert! \"e\"))"), ro);
+    eval(&mut e, "(with-inhibit-read-only (goto-char! 6) (insert! \"e\"))");
+    assert_eq!(text(&e), "abc\nyReO\nxyz\n");
+    assert_eq!(eval(&mut e, "(inhibit-read-only?)"), "#false");
+    // 一部を外す、すべて外す
+    eval(&mut e, "(remove-read-only! 5 7)");
+    assert_eq!(eval(&mut e, "(list (read-only-at? 4) (read-only-at? 5) (read-only-at? 7))"), "(#true #false #true)");
+    eval(&mut e, "(clear-read-only!)");
+    e.set_point(1, 5);
+    typing(&mut e, 1, "w");
+    assert_eq!(text(&e), "abc\nywReO\nxyz\n");
+}
+
+#[test]
+fn エージェントの編集も読み取り専用の所を断る() {
+    let t = Tmp::new("mcp-guard");
+    let mut e = mcp_ed(&t);
+    // 「two」（改行は含めない）
+    e.cur_mut(1).buf.protect(4..7, syake_buffer::Sticky::default());
+    let err =
+        mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "a.txt", "old_string": "two", "new_string": "2" }))
+            .unwrap_err();
+    assert!(err.contains("読み取り専用"), "{err}");
+    mcp(&mut e, "edit_buffer", serde_json::json!({ "file": "a.txt", "old_string": "three", "new_string": "3" }))
+        .unwrap();
+    assert_eq!(text(&e), "one\ntwo\n3\n");
+}
+
+#[test]
 fn 拡張の式を_m_colon_で評価する() {
     let (mut e, _t) = ext_ed("abc", "");
     assert_eq!(eval(&mut e, "(+ 1 2)"), "3");
@@ -6432,6 +6497,15 @@ fn はてなブログへ投稿する() {
     assert!(t.contains("--- 前日分 --- 2026-12-19 12月19日(土)の記録\n\n* 12月19日(土)\n前の日の <本文>\n"), "{t}");
     assert!(!t.contains("まだ"));
     assert!(!e.cur(1).buf.is_modified(), "貼っても変更の印は付けない");
+    // 前日分は読み取り専用（区切りの前の改行から）。本文の終わりには書ける
+    let q = t.find("前の日の").unwrap();
+    e.set_point(1, q);
+    typing(&mut e, 1, "x");
+    assert_eq!(echo(&e), "読み取り専用の所は変えられない");
+    e.set_point(1, t.find("\n--- 前日分").unwrap());
+    keys(&mut e, "C-d");
+    assert_eq!(echo(&e), "読み取り専用の所は変えられない");
+    assert_eq!(text(&e), t);
     // 本文を書いて C-c C-c、y で公開する
     let p = t.find("\n\n--- 前日分").unwrap();
     e.set_point(1, p);

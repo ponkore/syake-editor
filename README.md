@@ -143,7 +143,7 @@ syake kill           # このプロジェクトのバックエンドを止める
   (add-mode-hook! "my-rust-mode" (lambda (b) (message "Rust のファイル")))
   ```
 
-  関数の一覧は `docs/concept-r4.md` §4-5 の「作った内容」（HTTP / HTTPS の要求を送る `http-request`、`xml-parse` なども）。長く動き続ける拡張は `C-g` で止まる
+  関数の一覧は `docs/concept-r4.md` §4-5 の「作った内容」（HTTP / HTTPS の要求を送る `http-request`、`xml-parse`、バッファの一部を読み取り専用にする `put-read-only!` なども）。長く動き続ける拡張は `C-g` で止まる
 - 同梱の拡張（Steel で書いたもの。リポジトリの `runtime/scheme/`。実行ファイルに埋め込む）: `M-x calendar` で、前の月、今月、次の月のカレンダーを出す（日本の祝日に色を付ける。キーは emacs の calendar-mode と同じ。`q` で閉じる）。`C-x C-b` のバッファの一覧（キーは emacs の Buffer-menu-mode と同じ）。`M-x htnblog` で、はてなブログの記事を書いて `C-c C-c` で投稿する（認証は htnblog コマンドと同じ `~/.htnblog`。`docs/concept-r4.md` §5-19）。`M-x minibuffer-setup-keys` と `M-x minibuffer-annotate-buffers` で、ミニバッファにキー（`M-i` でポイントの単語を入れる、など）と注記（`C-x b` の候補にファイルのパス）を足す（`docs/concept-r4.md` §5-1）。`M-x shell-setup-keys` と `M-x shell-cd-here` で、シェルにキー（`C-c C-l` で入力の履歴を選ぶ）を足し、いまのバッファのフォルダへ `cd` する（§5-6）。`<設定のフォルダ>/scheme/syake/calendar.scm` を置けば、同梱のものの代わりに使う（`runtime/README.md`）
 - モードラインは init.scm から作り直せる（`set-mode-line!`。要素の並び、色、記号や絵文字）。見本の形は `(require "syake/mode-line")` してから `(mode-line-preset! 'starship)`（Nerd Font が要る）か `(mode-line-preset! 'emoji)`。書かなければ組み込みのまま（`docs/concept-r4.md` §5-16）
 - 環境変数 `SYAKE_CONFIG_DIR` があれば、ユーザーの設定は `$SYAKE_CONFIG_DIR/config.toml` にする。バックエンドは起動したときの環境変数を使うので、動いているバックエンドに変更を反映するには `syake kill` で止めてから開き直す

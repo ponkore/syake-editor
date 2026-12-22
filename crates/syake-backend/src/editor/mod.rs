@@ -112,6 +112,9 @@ syake-editor（Phase 1）
 /// 続けて入力した文字を、undo の 1 つのまとまりにする上限（emacs と同じ）
 const UNDO_RUN: usize = 20;
 
+/// 読み取り専用の範囲を変えようとしたときの知らせ（emacs の `Text is read-only`）
+const READ_ONLY_TEXT: &str = "読み取り専用の所は変えられない";
+
 /// kill ring に残す数の既定値（emacs の kill-ring-max。設定の editor.kill_ring_max）
 pub(crate) const KILL_RING_MAX: usize = 120;
 
@@ -1309,10 +1312,25 @@ impl Editor {
         let b = v.buf;
         let version = self.bufs[&b].buf.version();
         self.before_command(id, cmd);
+        let point = self.point(id);
+        // 読み取り専用の範囲（buffer の guard）: コマンドの編集を確かめ、範囲を変えたなら、そのコマンドの編集を
+        // すべて戻す（emacs の Text is read-only。途中までの編集も残さない）
+        for e in self.bufs.values_mut() {
+            e.buf.begin_guard();
+        }
         // スニペットの欄の既定の文字を、打った文字で置き換える
-        if !self.snippet_before(id, cmd)
-            && let Err(msg) = self.exec(id, cmd, arg, ch)
-        {
+        let result = if self.snippet_before(id, cmd) { Ok(()) } else { self.exec(id, cmd, arg, ch) };
+        let mut hit = false;
+        for e in self.bufs.values_mut() {
+            hit |= e.buf.end_guard();
+        }
+        if hit {
+            if self.views.get(&id).is_some_and(|v| v.buf == b) {
+                self.set_point(id, point);
+            }
+            self.kmacro_error();
+            self.echo(id, READ_ONLY_TEXT.to_string());
+        } else if let Err(msg) = result {
             self.kmacro_error();
             self.echo(id, msg);
         }

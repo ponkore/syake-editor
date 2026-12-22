@@ -303,6 +303,10 @@ impl Editor {
             }
             _ => {}
         }
+        // 読み取り専用の範囲（後ろから置き換えるので、前の所の位置は変わらない）
+        if hits.iter().any(|&i| e.buf.blocks(&(i..i + old.len()), new)) {
+            return Err(format!("old_string の所に、{rel} の読み取り専用の所がある"));
+        }
         let e = self.bufs.get_mut(&b).expect("ある");
         e.buf.undo_boundary();
         e.buf.set_undo_point(hits[0]);

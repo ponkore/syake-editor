@@ -186,6 +186,17 @@
 - **【案】** undo の記録の上限は 1 バッファあたり 16 MiB。超えたら古いまとまりから捨てる（最新のまとまりは捨てない）。続けて入力した文字と、続けて押した Backspace / `C-d` は、記録の上でも 1 つの置き換えにまとめて小さくする。
 - undo tree は後回し（§8 の C3）。
 
+### 4-4-2. 読み取り専用の範囲
+- **作った内容**（2026-12-22。`M-x htnblog` の前日分のため（§5-19）。emacs の text property の `read-only` に当たる。細部は【案】）
+  - バッファの層（`syake-buffer` の `guard.rs`）に、読み取り専用の範囲を持つ。範囲は Anchor で、編集に追従する（範囲の端に入れた文字は範囲の外になる。emacs の `insert` が文字の属性を受け継がないのと同じ）。text property の一般の仕組み（任意の属性を文字に付ける）は作らず、読み取り専用だけにした（色は `put-face!` がある）
+  - 断る編集: 範囲の文字を 1 つでも消すか置き換える編集と、範囲の中に入れる編集。範囲の端に入れる編集は端の粘りで決める。既定は emacs と同じく、前の端には入れられ、後ろの端は断る（読み取り専用の行の改行の後ろ、つまり次の行の頭にも入れられない）。粘りは Rust の側では決められるが、拡張からは既定だけ（要れば足す）
+  - コマンド（キー、M-x、拡張のコマンドも）: コマンド 1 回の編集はふつうに行い、どれかが範囲を変えたなら、終わりにそのコマンドの編集をすべて戻し（undo の記録も戻す）、ポイントを元に戻して `読み取り専用の所は変えられない` と出す。emacs はその所で止めて、途中までの編集を残すが、syake のコマンドは自分の編集を前提に位置を計算するので、途中で止めずに後から戻す（emacs の `atomic-change-group` と同じ結果）。切り取り（`C-w`、`C-k`）は emacs と同じく、kill ring には入る。undo と redo も、範囲を変えるなら戻す。キーボードマクロは、その所で止める
+  - 拡張の編集（`insert!` など）とエージェント（MCP）の編集は、前もって確かめて断る（拡張はエラーになる。それまでの編集は残る。emacs と同じ）。拡張は `with-inhibit-read-only` の中なら範囲も変えられる（emacs の `inhibit-read-only`）
+  - プログラムの編集（シェルの出力、ファイルの読み直し、プレビューなど）は確かめない（コマンドの外で行うため）
+  - 確かめる間、範囲のあるバッファは undo の記録を複製する（範囲の無いバッファは何もしない）。大きなバッファに範囲を付けると、コマンドごとに複製の分だけ遅くなる
+  - 確かめたこと: テスト（断る編集と端の粘り、範囲が編集に追従すること、コマンドの編集をすべて戻すことと undo の記録、undo を断ること、一部を外すこと。エディタで、打つ、`C-k`、`C-w`、`C-d`、undo、拡張の編集と `with-inhibit-read-only`、MCP、`M-x htnblog` の前日分）
+  - まだ: 読み取り専用の所を画面で見せること（emacs も見せない）、拡張から粘りを決めること、ほかの文字の属性（`invisible`、`intangible` など）
+
 ### 4-5. 拡張言語とホスト API
 - **【決定】** 拡張言語は **Steel**（steel-core 0.8.3）。組み込みのスパイク（`spikes/steel-embed/`、macOS と Windows）で、Lua に切り替える理由になる問題は見つからなかった。最大の懸念だった C-g による中断は要件を満たし、性能、エラー表示、契約も拡張言語として十分だった（A-4）。
 - **【決定】** インタフェースレイヤ（ホスト API）はきちんと定義する。
@@ -272,7 +283,8 @@
 - **ホスト API の追加**（2026-12-20。カレンダーのために足した。どれも【案】）
   - バッファ: `get-buffer-create`、`kill-buffer!`（未保存のファイルとシェルのバッファは断る）、`other-buffer`（C-x b の既定と同じ）、`buffer-read-only?`、`set-buffer-read-only!`、`buffer-disable-undo!`
   - **モード**: `(define-mode! "calendar-mode" "Calendar" '(("C-f" "calendar-forward-day") ("g d" "calendar-goto-date") ...))` で、そのバッファだけのキー（組み込みのコマンドも、拡張のコマンドも書ける）と、モードラインに出す名前を決める。`(set-buffer-mode! b "calendar-mode")` で付ける（#f で外す）、`(buffer-mode b)`。キーを引く順は、**拡張のモード → 組み込みのそのバッファだけのキー（差分、履歴、comint、xref） → 全体**（2026-12-21 に利用者が決めた。先に引くので、モードを付けた側の責任で `RET` などの組み込みのキーも奪える。下の「作った内容（バッファのキーを引く順）」）。そのバッファだけのキーの途中（`g`）も、全体より先に引く。設定の `[keys]` でモードのキーを変えることは、まだできない。major mode（§5-9）の簡単な形で、言語の major mode とは 2026-12-20 につないだ（上の「作った内容（Steel の続き）」の `set-language-mode!`）
-  - **色**: `(put-face! 始め 終わり 'error)` で、いまのバッファの範囲に色を付ける（Anchor で編集に追従する）。`(clear-faces!)` で外す。名前は構文の色（`comment`、`string`、`keyword`、`function`、`type`、`constant`、`attribute`）、診断と差分の色（`error`、`warning`、`info`、`added`、`removed`）、文書の色（`heading`、`bold`、`italic`、`link`、`strike`、`markup`。2026-12-20 に Markdown のために足した）、スタイル（`underline`、`highlight`、`region`、`dim`）。後から付けたものが勝ち、構文の色にも勝つ（emacs のオーバーレイと同じ）。プロトコルは変えていない（今ある色の番号を使う）。テーマ（§5-13）ができたら、名前の色を決め直す
+  - **色**: `(put-face! 始め 終わり 'error)` で、いまのバッファの範囲に色を付ける（Anchor で編集に追従する）。`(clear-faces!)` で外す。
+  - **読み取り専用の範囲**（2026-12-22。§4-4-2）: `(put-read-only! 始め 終わり)`、`(remove-read-only! 始め 終わり)`（重なる所だけ外す）、`(clear-read-only!)`、`(read-only-at? 位置)`（いまのバッファ）。`(with-inhibit-read-only 式 ...)` の中では、範囲も変えられる（`(inhibit-read-only?)`、`(set-inhibit-read-only! #t)`。拡張の呼び出しごとに #f に戻る）名前は構文の色（`comment`、`string`、`keyword`、`function`、`type`、`constant`、`attribute`）、診断と差分の色（`error`、`warning`、`info`、`added`、`removed`）、文書の色（`heading`、`bold`、`italic`、`link`、`strike`、`markup`。2026-12-20 に Markdown のために足した）、スタイル（`underline`、`highlight`、`region`、`dim`）。後から付けたものが勝ち、構文の色にも勝つ（emacs のオーバーレイと同じ）。プロトコルは変えていない（今ある色の番号を使う）。テーマ（§5-13）ができたら、名前の色を決め直す
 - **モードライン**（2026-12-20。利用者の要望。§5-16。どれも【案】）
   - `(set-mode-line! 関数)` で、モードラインを関数の返す部品のリストで作る。`#f` で組み込みのものに戻す。init.scm に書かなければ、組み込みのまま。関数はウィンドウごと、描くたびに、そのウィンドウのバッファで呼ぶ（100 桁で 1 回 20 µs ほど）
   - 要素は `(mode-line-element 'buffer-name)` で読む（関数の中でだけ）: `state`（`--` / `**` / `%%` / `%*`）、`modified?`、`read-only?`、`buffer-name`、`flags`（`外部の変更と衝突` など）、`position`（All / Top / Bot / NN%）、`line`、`column`、`coding`（`UTF-8 LF`）、`mode`（`Rust`、`Calendar`）、`lsp`（`rust-analyzer E1`）、`lsp-name`、`errors`、`warnings`、`overlay`、`shell`、`git-branch`、`git-added`、`git-changed`、`git-removed`（HEAD から加えた、変えた、消した行の数）、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）。無いものは `#f`。`modified?` は組み込みの `**` と同じく、ファイルの無いバッファでは `*scratch*` のほかは `#f`
@@ -1064,7 +1076,7 @@
   - 最新の公開記事（下書きは飛ばす）を裏で取り、区切りの行 `--- 前日分 --- 日付 タイトル` の後ろに薄い色で貼る。区切りから後ろは投稿に含めない。貼っても未保存の印は付けない。古い応答は、入れ直した後のバッファに貼らない
   - C-c C-c で、`[カテゴリー] 「タイトル」を公開します。よろしいですか?` と尋ねてから POST する（`Draft: yes` なら下書き保存）。送っている間はバッファを読み取り専用にし、モードラインを `(Htnblog 投稿中)` にする（二重に送らない）。うまくいけば記事の URL を kill ring とクリップボードに入れてバッファを閉じ、`htnblog: 公開しました: URL` と出す。失敗したら `*htnblog-error*` に状態の番号と応答を出す。C-c C-k は尋ねてから捨てる
   - 設定は init.scm で `(require "syake/htnblog")` してから `(htnblog-set! 'category "日記")` など（`config-file`、`category`、`title-format`、`body-format`、`header-start`、`header-end`、`buffer-name`、`timeout`、`draft`、`show-previous`、`previous-separator`）
-  - emacs 版と違うところ: 前日分の記事は読み取り専用にしていない（文字の範囲を読み取り専用にする仕組みが無い。直しても、区切りから後ろは送らない）
+  - ~~emacs 版と違うところ: 前日分の記事は読み取り専用にしていない（文字の範囲を読み取り専用にする仕組みが無い。直しても、区切りから後ろは送らない）~~ → 2026-12-22 に、前日分（区切りの前の改行から後ろ）を読み取り専用にした（§4-4-2）。本文の終わりには書き足せる
   - 確かめたこと: テスト（手元に立てた偽の AtomPub のサーバーで、ひな形、前日分を貼ること、送る XML、Basic 認証、URL を kill ring に入れること。ヘッダの読み分け、XML の逃がし）。2026-12-21 に、利用者が本物のブログへ投稿できることを確かめた
 
 ## 6. マルチプラットフォーム
@@ -1597,7 +1609,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 - 持ち越したもの（Phase 4 の合間に、日常の使用で要るものから）:
   - MCP: エディタの変化の通知、範囲で置き換える道具、バッファを閉じる道具、プロジェクトの外のファイル（§5-4）
   - シェル: M-& の出力の色（§5-6）
-  - Steel: 文字の範囲を読み取り専用にする仕組み（emacs の text property 相当。`M-x htnblog` の前日分）、ホスト API は使いながら足す
+  - Steel: ~~文字の範囲を読み取り専用にする仕組み（emacs の text property 相当。`M-x htnblog` の前日分）~~（2026-12-22 に作った。§4-4-2）、ホスト API は使いながら足す
   - 同梱の拡張とモードライン: カレンダーの日記と予定、モードラインの時刻とヘッダーライン、要素が変わったときだけ呼ぶこと（§5-15、§5-16）
   - マウス: ダブルクリック、中ボタンでの貼り付け、補完の候補を選ぶこと（§5-17）
   - 括弧: smartparens 固有の構造編集（slurp / barf など）、構文木が無いときのブロックのコメントと行をまたぐ文字列の見分け、対を言語ごとに足すこと（§5-1）
@@ -1851,3 +1863,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 67） | 2026-12-22 | Markdown のプレビューの画像の 2 段目を作った（§5-9 の「作った内容（② 置き場の文字で画像を出す）」）。Rex と kitty（とそれらの上の tmux）で、mermaid の図と手元の画像のファイルを、kitty graphics の Unicode の置き場の文字で出す。設定の `markdown.preview_images`。プロトコルに画像の命令を加え、版を 23 にした |
 | r4（追記 68） | 2026-12-22 | Markdown のプレビューの画像の 3 段目を作った（§5-9 の「作った内容（③ その場に置いて出す）」）。WezTerm（tmux の外）では、画像を行ごとの帯に切ってその場に置く。設定の `markdown.preview_images` に `"direct"` を加えた。プロトコルの版を 24 にした |
 | r4（追記 69） | 2026-12-22 | AsciiDoc と LaTeX の端末内のプレビューを作った（§5-9 の「作った内容（AsciiDoc と LaTeX のプレビュー）」、§10-7）。`M-x preview`、`asciidoc-preview`、`latex-preview`。AsciiDoc と LaTeX を自分で読み、Markdown のプレビューと同じイベントに直して同じ描き方で描く。数式は読める文字にする。設定は `markdown.preview_*` を共に使う |
+| r4（追記 70） | 2026-12-22 | 利用者の要望で、バッファの一部を読み取り専用にする仕組みを作った（§4-4-2。emacs の text property の `read-only` に当たる）。コマンドの編集が範囲を変えたら、そのコマンドの編集をすべて戻す。拡張と MCP の編集は前もって断る。拡張の API に `put-read-only!`、`remove-read-only!`、`clear-read-only!`、`read-only-at?`、`with-inhibit-read-only` を足した（§4-5）。`M-x htnblog` の前日分を読み取り専用にした（§5-19） |
