@@ -294,6 +294,8 @@ settings! {
         "M-x markdown-preview で、ウィンドウを分けてプレビューを出す向き（\"right\": 右に、\"below\": 下に）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。出した後は M-x markdown-preview-toggle-split で切り替えられる";
     markdown_preview_follow: bool = true, "markdown.preview_follow", Global, Check::Any,
         "Markdown のプレビューを、元のバッファのポイントに追従させる（ポイントのブロックが、元のウィンドウでのポイントの行と同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる";
+    markdown_preview_mermaid: bool = true, "markdown.preview_mermaid", Global, Check::Any,
+        "Markdown のプレビューで、mermaid のコードブロックを図にする（罫線の文字で描く。描けない図や、ウィンドウに収まらない図は、コードのまま出す）";
     markdown_preview_delay_ms: u64 = 300, "markdown.preview_delay_ms", Global, Check::Range(0, 10_000),
         "元のバッファの編集が止まってから、Markdown のプレビューを描き直すまでのミリ秒";
     shell_program: Vec<String> = Vec::new(), "shell.program", Global, Check::Program,

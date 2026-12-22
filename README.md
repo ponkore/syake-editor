@@ -15,7 +15,8 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - Phase 2（LSP、git、差分、エージェントとの連携など）: 2026-12-19 に締めた（§10-3）
 - Phase 3（シェルのコマンド、MCP、comint、Steel の拡張）: 2026-12-21 に締めた（§10-5）
 - §7-1 の目標: macOS、Windows、Linux（Docker の VM。参考）で満たした（Windows のハイライトの目標は 160 ms にずらした）
-- Phase 4（いま）: AsciiDoc と LaTeX のハイライト、Markdown のプレビュー、編集の機能（キーボードマクロ、矩形編集、`C-M-v`、検索の一致の数、migemo）を作った（2026-12-22）。AI プロバイダと翻訳、テーマの拡充などは Phase 5 に回した（§10-6）
+- Phase 4: AsciiDoc と LaTeX のハイライト、Markdown のプレビュー、編集の機能（キーボードマクロ、矩形編集、`C-M-v`、検索の一致の数、migemo）を作った（2026-12-22）。AI プロバイダと翻訳、テーマの拡充などは Phase 5 に回した（§10-6）。2026-12-22 に締めた
+- Phase 5（いま）: Markdown のプレビューの画像と mermaid の図から始めた（§10-7）。mermaid の図を罫線の文字で描くことを作った
 
 ### できること
 
@@ -69,7 +70,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
   - tree-sitter で構文に色を付ける: Rust、TOML、JSON、Python、JavaScript、TypeScript（JSX、TSX も）、Scheme（Steel の init.scm も）、Emacs Lisp、Markdown（段落の中の強調やリンク、```rust などのコードブロックはその言語の色も）、シェル（bash、sh、zsh）、PHP（`<?php` の外の HTML も）、HTML（`<script>` の中の JavaScript、`<style>` の中の CSS も）、CSS、SCSS、C#、YAML（Markdown の front matter も）、SQL、AsciiDoc（段落の中の強調やリンク、`[source,rust]` のブロックはその言語の色も）、LaTeX（数式、見出し、`\begin{minted}{python}` の中の Python も）。拡張子の無いファイルは `#!` の行で言語を決める
   - カラーテーマは設定の `colors.theme`（`default`、`dark`、`light`）で選び、`[colors]` で色を 1 つずつ変えられる
 - **Markdown のプレビュー**
-  - `M-x markdown-preview` で、端末の文字と色で描いたプレビューを隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`、`M-x markdown-preview-toggle-split` で切り替え）。打つたびに描き直し、元のポイントの所に追従する（`M-x markdown-preview-toggle-follow` で切り替え）。見出し、強調、リスト、タスク、引用、表（ウィンドウの幅に合わせる）、脚注に対応し、コードブロックはその言語の色。プレビューの `RET` で元の所へ移る
+  - `M-x markdown-preview` で、端末の文字と色で描いたプレビューを隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`、`M-x markdown-preview-toggle-split` で切り替え）。打つたびに描き直し、元のポイントの所に追従する（`M-x markdown-preview-toggle-follow` で切り替え）。見出し、強調、リスト、タスク、引用、表（ウィンドウの幅に合わせる）、脚注に対応し、コードブロックはその言語の色。mermaid のコードブロックは罫線の文字の図にする（設定の `markdown.preview_mermaid`）。プレビューの `RET` で元の所へ移る
 - **設定**
   - TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）
   - プロジェクトの設定（`.syake/config.toml`）のうち、プログラムを動かす設定は、`M-x trust-project` で内容を見て信頼するまで使わない

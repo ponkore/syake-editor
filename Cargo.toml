@@ -58,6 +58,8 @@ notify = "9.0.0"
 imara-diff = "0.2.0"
 # Markdown のプレビュー（§5-9）。HTML に書き出す機能は使わない
 pulldown-cmark = { version = "0.13", default-features = false }
+# Markdown のプレビューの mermaid の図（§5-9）。罫線の文字で描く。CLI は使わない
+mmdflux = { version = "2.6", default-features = false }
 # git（§5-7）。HEAD の内容、ファイルの履歴、blame を読む。git のコマンドは使わない
 gix = { version = "0.91", default-features = false, features = ["sha1", "blame"] }
 # 設定（TOML。コメントを保ったまま書き換えられる。§4-6）

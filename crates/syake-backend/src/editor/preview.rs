@@ -12,6 +12,9 @@
 //!   プレビューをスクロールする
 //! - 表の幅は、ウィンドウの中身の幅から左右の余白を除いた幅（収まらないセルは、セルの中で折り返す）
 //! - コードブロックは、その言語の文法で色を付ける（Markdown のハイライトの埋め込みと同じ文法）
+//! - mermaid のコードブロックは、mmdflux で罫線の文字の図にする（設定の `markdown.preview_mermaid`）。
+//!   描けない図（mmdflux が知らない種類、書き誤り）と、ウィンドウの幅に収まらない図は、コードのまま出し、
+//!   その前に理由を 1 行書く。幅が曖昧な文字を 2 桁にする端末では、罫線の代わりに ASCII で描く
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -351,6 +354,8 @@ struct Table {
 
 struct Code {
     lang: Option<&'static str>,
+    /// mermaid の図
+    mermaid: bool,
     text: String,
     /// 中身の中の位置 → 元の位置
     src: Vec<(usize, usize)>,
@@ -379,10 +384,25 @@ struct Writer {
     heading: Option<HeadingLevel>,
     /// front matter（読み飛ばす）
     skip: bool,
+    /// mermaid のコードブロックを図にする
+    mermaid: bool,
+}
+
+/// 描き方の選択
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Opts {
+    /// mermaid のコードブロックを図にする
+    pub mermaid: bool,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Self { mermaid: true }
+    }
 }
 
 /// Markdown の `text` を、幅 `width` で描く
-pub(super) fn render(text: &str, width: usize, m: Metrics) -> Rendered {
+pub(super) fn render(text: &str, width: usize, m: Metrics, how: Opts) -> Rendered {
     let mut opts = Options::empty();
     for o in [
         Options::ENABLE_TABLES,
@@ -415,12 +435,38 @@ pub(super) fn render(text: &str, width: usize, m: Metrics) -> Rendered {
         html: None,
         heading: None,
         skip: false,
+        mermaid: how.mermaid,
     };
     for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
         w.event(ev, range);
     }
     w.flush();
     w.out
+}
+
+/// mermaid の図を罫線の文字で描く（行ごと。後ろの空白は除く）。幅 `avail` に収まらなければ、描けない図と同じく Err
+fn draw_mermaid(src: &str, avail: usize, m: Metrics) -> Result<Vec<String>, String> {
+    // 罫線が 2 桁になる端末（幅が曖昧な文字を 2 桁にする）では、ASCII で描く
+    let format = if width_of("─", m) == 1 { mmdflux::OutputFormat::Text } else { mmdflux::OutputFormat::Ascii };
+    // 知らない入力でパニックしても、プレビューごと落ちないように
+    let drawn = std::panic::catch_unwind(|| mmdflux::render_diagram(src, format, &mmdflux::RenderConfig::default()))
+        .map_err(|_| "図を描けなかった（mmdflux が止まった）".to_string())?
+        .map_err(|e| format!("図を描けなかった（{}）", e.to_string().lines().next().unwrap_or("").trim()))?;
+    let mut lines: Vec<String> = drawn.lines().map(|l| l.trim_end().to_string()).collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    while lines.first().is_some_and(|l| l.is_empty()) {
+        lines.remove(0);
+    }
+    if lines.is_empty() {
+        return Err("図が空になった".into());
+    }
+    let wide = lines.iter().map(|l| width_of(l, m)).max().unwrap_or(0);
+    if wide > avail {
+        return Err(format!("図の幅が {wide} 桁で、ウィンドウ（{avail} 桁）に収まらない"));
+    }
+    Ok(lines)
 }
 
 impl Writer {
@@ -645,14 +691,16 @@ impl Writer {
             Tag::CodeBlock(kind) => {
                 self.flush();
                 self.mark_src(range.start);
-                let lang = match kind {
+                let name = match &kind {
                     CodeBlockKind::Fenced(info) => {
-                        let name = info.split(|c: char| c.is_whitespace() || c == ',' || c == '{').next().unwrap_or("");
-                        injection_grammar(name.trim_start_matches('.'))
+                        info.split(|c: char| c.is_whitespace() || c == ',' || c == '{').next().unwrap_or("")
                     }
-                    CodeBlockKind::Indented => None,
+                    CodeBlockKind::Indented => "",
                 };
-                self.code = Some(Code { lang, text: String::new(), src: Vec::new() });
+                let name = name.trim_start_matches('.');
+                let lang = if name.is_empty() { None } else { injection_grammar(name) };
+                let mermaid = name.eq_ignore_ascii_case("mermaid");
+                self.code = Some(Code { lang, mermaid, text: String::new(), src: Vec::new() });
             }
             Tag::HtmlBlock => {
                 self.flush();
@@ -803,6 +851,30 @@ impl Writer {
     /// コードブロックを書く（2 桁下げる。文法があれば、その色は描くときに付ける）
     fn end_code(&mut self) {
         let Some(c) = self.code.take() else { return };
+        if c.mermaid && self.mermaid {
+            // 中身に使える幅（2 桁下げる）
+            let avail = self.width.saturating_sub(self.prefix(true).1).max(10).saturating_sub(2);
+            match draw_mermaid(&c.text, avail, self.m) {
+                Ok(lines) => {
+                    self.src = c.src.first().map(|&(_, s)| s);
+                    for l in lines {
+                        self.begin_line();
+                        self.push("  ", face::NONE);
+                        self.push(&l, face::NONE);
+                        self.newline();
+                    }
+                    self.blank = true;
+                    return;
+                }
+                Err(why) => {
+                    // 理由を書いてから、コードのまま出す
+                    self.src = c.src.first().map(|&(_, s)| s);
+                    self.begin_line();
+                    self.push(&format!("[mermaid: {why}]"), face::COMMENT);
+                    self.newline();
+                }
+            }
+        }
         let mut text = c.text.as_str();
         if let Some(t) = text.strip_suffix('\n') {
             text = t;
@@ -1111,7 +1183,7 @@ impl Editor {
     fn preview_draw(&mut self, p: u32, source: u32, width: usize, m: Metrics) {
         let text = self.bufs[&source].buf.text();
         let ver = self.bufs[&source].buf.version();
-        let out = render(&text, width, m);
+        let out = render(&text, width, m, Opts { mermaid: self.global.markdown_preview_mermaid });
         let e = self.bufs.get_mut(&p).expect("ある");
         let ours = e.buf.text();
         set_text(e, &ours, &out.text);
@@ -1179,7 +1251,7 @@ mod tests {
     use super::*;
 
     fn r(md: &str) -> Rendered {
-        render(md, 40, Metrics::default())
+        render(md, 40, Metrics::default(), Opts::default())
     }
 
     /// `needle` の色
@@ -1207,14 +1279,14 @@ mod tests {
 
     #[test]
     fn 段落は幅で折り返し_日本語の改行には空白を入れない() {
-        let out = render("aaa bbb ccc ddd eee fff ggg hhh iii jjj\n", 20, Metrics::default());
+        let out = render("aaa bbb ccc ddd eee fff ggg hhh iii jjj\n", 20, Metrics::default(), Opts::default());
         assert_eq!(out.text, "aaa bbb ccc ddd eee\nfff ggg hhh iii jjj\n");
-        let out = render("これは日本語の\n文章です。\n", 40, Metrics::default());
+        let out = render("これは日本語の\n文章です。\n", 40, Metrics::default(), Opts::default());
         assert_eq!(out.text, "これは日本語の文章です。\n");
         // 全角の文字の前後で折り返し、句読点は行頭に置かない
-        let out = render("あいうえおかきくけこさしすせ。そたちつてと\n", 20, Metrics::default());
+        let out = render("あいうえおかきくけこさしすせ。そたちつてと\n", 20, Metrics::default(), Opts::default());
         assert_eq!(out.text, "あいうえおかきくけこ\nさしすせ。そたちつて\nと\n", "{}", out.text);
-        let out = render("あいうえおかきくけこ。さしすせ\n", 20, Metrics::default());
+        let out = render("あいうえおかきくけこ。さしすせ\n", 20, Metrics::default(), Opts::default());
         assert_eq!(out.text, "あいうえおかきくけ\nこ。さしすせ\n", "{}", out.text);
     }
 
@@ -1225,10 +1297,10 @@ mod tests {
         assert_eq!(face_of(&out, "[x]"), face::KEYWORD);
         assert_eq!(face_of(&out, "│"), face::MARKUP);
         // 長い項目は、印の後ろにそろえて折り返す
-        let out = render("- aaaa bbbb cccc dddd eeee ffff\n", 20, Metrics::default());
+        let out = render("- aaaa bbbb cccc dddd eeee ffff\n", 20, Metrics::default(), Opts::default());
         assert_eq!(out.text, "• aaaa bbbb cccc\n  dddd eeee ffff\n");
         // インラインのコードは途中で折り返さない
-        let out = render("aaaa bbbb cccc d `C-h k`\n", 20, Metrics::default());
+        let out = render("aaaa bbbb cccc d `C-h k`\n", 20, Metrics::default(), Opts::default());
         assert_eq!(out.text, "aaaa bbbb cccc d\nC-h k\n");
     }
 
@@ -1250,7 +1322,7 @@ mod tests {
     fn 表はウィンドウの幅に広げ_狭ければセルの中で折り返す() {
         // 幅 30: 左右に 2 桁ずつ空け、表は 26 桁。列は中身の幅に比べて広げる（1 : 2）
         let md = "| a | bb |\n|---|---:|\n| 1 | 2 |\n";
-        let out = render(md, 30, Metrics::default());
+        let out = render(md, 30, Metrics::default(), Opts::default());
         assert_eq!(
             out.text,
             "  ┌────────┬───────────────┐\n  │ a      │            bb │\n  ├────────┼───────────────┤\n  │ 1      │             2 │\n  └────────┴───────────────┘\n",
@@ -1260,7 +1332,7 @@ mod tests {
         assert!(out.text.lines().all(|l| width_of(l, Metrics::default()) == 28));
         assert_eq!(face_of(&out, "bb"), face::STRONG);
         // 狭ければ、長いセルを折り返す（語の途中では切らない）
-        let out = render("| aaaa bbbb cccc | x |\n|---|---|\n| 1 | 2 |\n", 21, Metrics::default());
+        let out = render("| aaaa bbbb cccc | x |\n|---|---|\n| 1 | 2 |\n", 21, Metrics::default(), Opts::default());
         assert_eq!(
             out.text,
             "  ┌───────────┬───┐\n  │ aaaa bbbb │ x │\n  │ cccc      │   │\n  ├───────────┼───┤\n  │ 1         │ 2 │\n  └───────────┴───┘\n",
@@ -1268,7 +1340,7 @@ mod tests {
             out.text
         );
         // 幅が曖昧な文字を 2 桁にする端末では、表は ASCII の罫線
-        let out = render("| a |\n|---|\n| 1 |\n", 20, Metrics { tab: 8, cjk: true });
+        let out = render("| a |\n|---|\n| 1 |\n", 20, Metrics { tab: 8, cjk: true }, Opts::default());
         assert!(out.text.starts_with("  +--------------+\n  | a            |\n  +--------------+\n"), "{}", out.text);
     }
 
@@ -1285,6 +1357,44 @@ mod tests {
         let md = "- a\n  - b\n  - c\n";
         let pv = PreviewBuf { out: r(md), ..PreviewBuf::new(0, true) };
         assert_eq!(pv.line_for(md.find("  - c").unwrap()), 2);
+    }
+
+    #[test]
+    fn mermaid_は罫線の文字の図にする() {
+        let md = "前\n\n```mermaid\nflowchart TD\n  A[エディタ] --> B[保存]\n```\n\n後\n";
+        let out = r(md);
+        assert!(
+            out.text.contains("│ エディタ │") && out.text.contains("│ 保存 │") && out.text.contains("▼"),
+            "{}",
+            out.text
+        );
+        assert!(!out.text.contains("flowchart"), "{}", out.text);
+        // 図の行は 2 桁下げ、前後に空の行
+        assert!(out.text.starts_with("前\n\n  "), "{}", out.text);
+        assert!(out.text.ends_with("\n\n後\n"), "{}", out.text);
+        // 図の行から元の位置（コードブロックの中身の始まり）を引ける
+        let at = md.find("flowchart").unwrap();
+        let line = out.text[..out.text.find("エディタ").unwrap()].matches('\n').count();
+        assert!(out.map.iter().any(|&(s, l)| s == at && l <= line), "{:?}", out.map);
+        // 幅が曖昧な文字を 2 桁にする端末では ASCII で描く
+        let cjk = render(md, 40, Metrics { tab: 8, cjk: true }, Opts::default());
+        assert!(cjk.text.contains("エディタ") && !cjk.text.contains('│') && cjk.text.contains('|'), "{}", cjk.text);
+        // 設定で切れば、コードのまま
+        let off = render(md, 40, Metrics::default(), Opts { mermaid: false });
+        assert!(off.text.contains("  flowchart TD"), "{}", off.text);
+    }
+
+    #[test]
+    fn 描けない_mermaid_と収まらない図はコードのまま出す() {
+        let out = r("```mermaid\nnot a diagram ((\n```\n");
+        assert!(out.text.starts_with("[mermaid: 図を描けなかった"), "{}", out.text);
+        assert!(out.text.contains("  not a diagram (("), "{}", out.text);
+        assert_eq!(face_of(&out, "[mermaid"), face::COMMENT);
+        let wide = "```mermaid\nflowchart LR\n  A[とても長い名前の箱] --> B[もうひとつの長い名前の箱] --> C[三つ目の長い名前の箱]\n```\n";
+        let out = r(wide);
+        assert!(out.text.starts_with("[mermaid: 図の幅が "), "{}", out.text);
+        assert!(out.text.contains("ウィンドウ（38 桁）に収まらない]"), "{}", out.text);
+        assert!(out.text.contains("  flowchart LR"), "{}", out.text);
     }
 
     #[test]
