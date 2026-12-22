@@ -98,6 +98,7 @@ impl Editor {
         e.buf.move_anchor(Buffer::MARKS, e.mark, offset);
         e.mark_set = true;
         e.mark_active = active;
+        e.rect_mark = false;
     }
 
     /// リージョン（マークとポイントの間）
@@ -651,6 +652,34 @@ impl Editor {
             RevertBuffer if self.cur(id).diff.is_some() => self.refresh_diff(id)?,
             RevertBuffer if self.cur(id).locs.is_some() => self.loc_refresh(id)?,
             RevertBuffer if self.cur(id).log.is_some() => self.vc_log_refresh(id)?,
+            ScrollOtherWindow | ScrollOtherWindowDown => {
+                let ws = self.window_ids(id);
+                if ws.len() < 2 {
+                    return Err("ほかのウィンドウが無い".into());
+                }
+                let sel = self.views[&id].wins.sel;
+                let i = ws.iter().position(|w| *w == sel).expect("ある");
+                let w = ws[(i + 1) % ws.len()];
+                let c = if cmd == ScrollOtherWindow { ScrollUp } else { ScrollDown };
+                self.in_window(id, w, |ed, id| ed.exec(id, c, arg, None))?;
+            }
+            RectangleMarkMode => {
+                let p = self.point(id);
+                let e = self.cur_mut(id);
+                if e.mark_active && e.rect_mark {
+                    e.rect_mark = false;
+                    self.echo(id, "矩形の選択をやめた（ふつうのリージョンに戻した）");
+                } else {
+                    if !e.mark_active {
+                        self.set_mark(id, p, true);
+                    }
+                    self.cur_mut(id).rect_mark = true;
+                    self.echo(id, "矩形を選ぶ（C-w で kill、M-w で覚える、C-x r t で置き換え。C-g でやめる）");
+                }
+            }
+            KmacroStartMacro => self.kmacro_start(id)?,
+            KmacroEndMacro => self.kmacro_end(id)?,
+            KmacroEndAndCallMacro => self.kmacro_end_and_call(id, arg.map_or(1, |a| a.count()))?,
             MarkdownPreview => self.markdown_preview(id)?,
             MarkdownPreviewToggleFollow => self.markdown_preview_toggle_follow(id)?,
             MarkdownPreviewToggleSplit => self.markdown_preview_toggle_split(id)?,

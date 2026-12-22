@@ -56,6 +56,8 @@ commands! {
     EndOfBuffer = "end-of-buffer", "バッファの末尾へ（マークを置く）";
     ScrollUp = "scroll-up-command", "1 画面先へ";
     ScrollDown = "scroll-down-command", "1 画面前へ";
+    ScrollOtherWindow = "scroll-other-window", "ほかのウィンドウを 1 画面先へ（数引数は行数）";
+    ScrollOtherWindowDown = "scroll-other-window-down", "ほかのウィンドウを 1 画面前へ（数引数は行数）";
     Recenter = "recenter-top-bottom", "ポイントの行を画面の中央、上、下へ";
     ShellCommand = "shell-command", "シェルのコマンドを動かし、出力を見せる（C-u なら出力をポイントに入れる。末尾が & なら非同期）";
     ShellCommandOnRegion = "shell-command-on-region", "リージョンを標準入力にしてシェルのコマンドを動かす（C-u ならリージョンを出力で置き換える）";
@@ -211,6 +213,10 @@ commands! {
     // その他
     ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
     KeyboardQuit = "keyboard-quit", "やめる（C-g）";
+    RectangleMarkMode = "rectangle-mark-mode", "リージョンを矩形として選ぶ（もう一度でやめる）。選んでいる間、C-w / M-w / DEL / C-t / C-o などは矩形に効く";
+    KmacroStartMacro = "kmacro-start-macro", "キーボードマクロの記録を始める";
+    KmacroEndMacro = "kmacro-end-macro", "キーボードマクロの記録を終える";
+    KmacroEndAndCallMacro = "kmacro-end-and-call-macro", "最後のキーボードマクロを動かす（記録の途中なら終えてから。続けて e でまた動かす。数引数は回数、0 ならエラーになるまで）";
     UniversalArgument = "universal-argument", "数引数（4 倍ずつ）";
     DigitArgument = "digit-argument", "数引数（数字）";
     NegativeArgument = "negative-argument", "数引数（負）";
@@ -361,6 +367,13 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("M-x", Cmd::ExecuteExtendedCommand),
     ("M-:", Cmd::EvalExpression),
     ("C-g", Cmd::KeyboardQuit),
+    ("C-M-v", Cmd::ScrollOtherWindow),
+    ("M-<next>", Cmd::ScrollOtherWindow),
+    ("M-<prior>", Cmd::ScrollOtherWindowDown),
+    ("C-x SPC", Cmd::RectangleMarkMode),
+    ("C-x (", Cmd::KmacroStartMacro),
+    ("C-x )", Cmd::KmacroEndMacro),
+    ("C-x e", Cmd::KmacroEndAndCallMacro),
     ("C-u", Cmd::UniversalArgument),
     ("M--", Cmd::NegativeArgument),
     ("C-x =", Cmd::WhatCursorPosition),
@@ -411,6 +424,18 @@ pub const DIFF_KEYS: &[(&str, Cmd)] = &[
     ("q", Cmd::QuitWindow),
     ("SPC", Cmd::ScrollUp),
     ("DEL", Cmd::ScrollDown),
+];
+
+/// 矩形の選択（rectangle-mark-mode）の間のキー。拡張のコマンド（同梱の syake/rect）に割り当てる（emacs の
+/// rectangle-mark-mode-map と、リージョンに効くコマンドを矩形にしたもの）
+pub const RECT_MARK_KEYS: &[(&str, &str)] = &[
+    ("C-w", "kill-rectangle"),
+    ("M-w", "copy-rectangle-as-kill"),
+    ("DEL", "delete-rectangle"),
+    ("C-d", "delete-rectangle"),
+    ("<delete>", "delete-rectangle"),
+    ("C-t", "string-rectangle"),
+    ("C-o", "open-rectangle"),
 ];
 
 /// Markdown のプレビューのバッファのキー（special-mode に合わせる）
@@ -564,6 +589,17 @@ pub struct Keymap {
 const DEFAULT_EXT: &[(&str, &str)] = &[
     // バッファの一覧（syake/buffer-list）
     ("C-x C-b", "list-buffers"),
+    // 矩形編集（syake/rect。emacs の rect.el と同じキー）
+    ("C-x r k", "kill-rectangle"),
+    ("C-x r d", "delete-rectangle"),
+    ("C-x r y", "yank-rectangle"),
+    ("C-x r M-w", "copy-rectangle-as-kill"),
+    ("C-x r o", "open-rectangle"),
+    ("C-x r c", "clear-rectangle"),
+    ("C-x r t", "string-rectangle"),
+    ("C-x r N", "rectangle-number-lines"),
+    // キーボードマクロに名前を付ける（syake/kmacro）
+    ("C-x C-k n", "kmacro-name-last-macro"),
 ];
 
 impl Default for Keymap {
@@ -578,6 +614,16 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    /// 拡張のコマンドの表から作る（矩形の選択のキー）
+    pub fn from_ext_table(table: &[(&str, &str)]) -> Self {
+        let mut m = Keymap { bindings: HashMap::new(), prefixes: HashMap::new() };
+        for (spec, name) in table {
+            let keys: Vec<KeyEv> = spec.split(' ').map(parse_key).collect();
+            m.set(&keys, Some(Bound::Ext((*name).into()))).expect("表の割り当ては重ならない");
+        }
+        m
+    }
+
     /// 表から作る（差分のバッファのキーなど）
     pub fn from_table(table: &[(&str, Cmd)]) -> Self {
         let mut m = Keymap { bindings: HashMap::new(), prefixes: HashMap::new() };

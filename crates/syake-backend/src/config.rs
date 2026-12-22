@@ -262,6 +262,8 @@ settings! {
         "ポイントが止まってから、説明を自動で頼むまでのミリ秒";
     signature_auto: bool = true, "signature.auto", Global, Check::Any,
         "LSP の引数のヒントを自動で出す（サーバーが決めた文字、`(` や `,` を打ったとき）。false なら M-x lsp-signature-activate で出す";
+    search_lazy_count: bool = true, "search.lazy_count", Global, Check::Any,
+        "インクリメンタルサーチのプロンプトに、いまの一致が何番目か、全部でいくつかを出す（3/10 I-search: のように。emacs の isearch-lazy-count。8 MiB より大きいバッファでは出さない）";
     case_fold: String = "smart".into(), "search.case_fold", Global, Check::OneOf(&["smart", "ignore", "respect"]),
         "インクリメンタルサーチで大文字と小文字を区別するか。smart は、大文字を打ったときだけ区別する";
     charset: String = String::new(), "files.charset", Global, Check::Coding { allow_empty: true },

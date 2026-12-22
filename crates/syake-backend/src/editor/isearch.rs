@@ -26,6 +26,8 @@ use super::search::{Pattern, smart_fold, smart_fold_regex};
 
 /// 検索の文字列の履歴に残す数（emacs の search-ring-max）
 const RING_MAX: usize = 16;
+/// これより大きいバッファでは、一致の数を数えない（キーを打つたびに全体を探すので）
+const LAZY_COUNT_MAX: usize = 8 << 20;
 
 #[derive(Clone, Debug)]
 struct State {
@@ -51,6 +53,8 @@ pub struct Isearch {
     case_sensitive: Option<bool>,
     /// 正規表現で探す（C-M-s、C-M-r、M-r）
     regex: bool,
+    /// 一致の数（いまの一致が何番目か、全部でいくつか。emacs の isearch-lazy-count。設定の search.lazy_count）
+    count: Option<(usize, usize)>,
 }
 
 impl Isearch {
@@ -77,6 +81,9 @@ impl Isearch {
     pub fn prompt(&self) -> (String, String, String) {
         let c = self.cur();
         let mut p = String::new();
+        if let Some((i, n)) = self.count.filter(|_| !c.pat.is_empty()) {
+            p.push_str(&format!("{i}/{n} "));
+        }
         if c.failing {
             p.push_str("Failing ");
         }
@@ -120,7 +127,7 @@ impl Editor {
             "respect" => Some(true),
             _ => None,
         };
-        v.isearch = Some(Isearch { buf: b, version, start: p, stack: vec![st], case_sensitive, regex });
+        v.isearch = Some(Isearch { buf: b, version, start: p, stack: vec![st], case_sensitive, regex, count: None });
         v.echo.clear();
     }
 
@@ -351,6 +358,10 @@ impl Editor {
             }
             None => st.failing = !st.pat.is_empty(),
         }
+        // 見つからなければ、動かしているキーボードマクロを止める（emacs と同じ）
+        if st.failing {
+            self.kmacro_error();
+        }
         let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
         is.stack.push(st);
         self.isearch_apply(id);
@@ -360,6 +371,31 @@ impl Editor {
     fn isearch_apply(&mut self, id: u32) {
         let p = self.views[&id].isearch.as_ref().expect("ある").cur().point;
         self.set_point(id, p);
+        self.isearch_count(id);
+    }
+
+    /// 一致の数を数え直す（設定の search.lazy_count。大きいバッファでは数えない）
+    fn isearch_count(&mut self, id: u32) {
+        let v = &self.views[&id];
+        let is = v.isearch.as_ref().expect("ある");
+        let b = &self.bufs[&v.buf].buf;
+        let (pat, found) = (is.highlight().1, is.cur().found.clone().filter(|_| !is.cur().failing));
+        let count = match pat {
+            Some(pat) if self.global.search_lazy_count && b.len_bytes() <= LAZY_COUNT_MAX => {
+                let text = b.text();
+                let mut total = 0;
+                let mut at = 0;
+                for r in pat.find_all_in(&text) {
+                    total += 1;
+                    if found.as_ref().is_some_and(|f| r.start <= f.start) {
+                        at = total;
+                    }
+                }
+                Some((at, total))
+            }
+            _ => None,
+        };
+        self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある").count = count;
     }
 
     /// RET（とほかのキー）: 検索を終える。動いたなら、始めた位置にマークを置く

@@ -30,6 +30,7 @@
 //! - [`hover`] … ポイントの記号の説明（LSP の hover。エコー領域と小窓）
 //! - [`trust`] … プロジェクトの設定を信頼する（§5-10）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
+//! - [`kmacro`] … キーボードマクロ（C-x (、C-x )、C-x e）
 //! - [`preview`] … Markdown のプレビュー（M-x markdown-preview。§5-9）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
@@ -48,6 +49,7 @@ mod hover;
 mod indent;
 mod isearch;
 pub mod keymap;
+mod kmacro;
 mod loclist;
 mod lsp;
 mod marks;
@@ -125,6 +127,8 @@ pub struct BufEntry {
     mark_set: bool,
     /// リージョンが有効（transient-mark-mode）
     pub mark_active: bool,
+    /// リージョンを矩形として扱う（rectangle-mark-mode。リージョンが有効な間だけ効く）
+    pub rect_mark: bool,
     pub read_only: bool,
     /// 自動保存: 最後に書き出した（または未保存の変更が無かった）ときの版
     as_version: Version,
@@ -227,6 +231,8 @@ pub struct View {
     meta: bool,
     /// C-q を押した（次のキーをそのまま入れる）
     quoted: bool,
+    /// キーボードマクロの記録
+    kmacro: kmacro::KmacroRec,
     /// C-h k を押した（次のキーのコマンドを見せる）
     describing: bool,
     arg: Option<Arg>,
@@ -310,6 +316,8 @@ pub struct Editor {
     /// 場所の一覧（`*xref*`、診断の一覧）のバッファの中だけで使うキー
     locs_keymap: Keymap,
     preview_keymap: Keymap,
+    /// 矩形の選択の間のキー
+    rect_keymap: Keymap,
     /// 拡張（Steel。§4-5）
     pub ext: ext::Ext,
     /// comint: 出力が届いたら起こしてもらう口（lib.rs が設定する）
@@ -323,6 +331,8 @@ pub struct Editor {
     /// comint: 入力の履歴のフォルダ（lib.rs が設定する。テストでは無いか、一時的なフォルダ）
     pub(crate) comint_history_dir: Option<PathBuf>,
     kill_ring: Vec<String>,
+    /// キーボードマクロ
+    kmacro: kmacro::Kmacro,
     /// yank-pop で次に使う kill ring の位置
     yank_idx: usize,
     /// 直前のコマンドが文字の入力なら、そのビューとバッファと、続けて入力した数
@@ -409,6 +419,7 @@ impl Editor {
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
             locs_keymap: Keymap::from_table(keymap::LOCS_KEYS),
             preview_keymap: Keymap::from_table(keymap::PREVIEW_KEYS),
+            rect_keymap: Keymap::from_ext_table(keymap::RECT_MARK_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
             ext: ext::Ext::default(),
             comint_wake: None,
@@ -417,6 +428,7 @@ impl Editor {
             comint_env: Vec::new(),
             comint_history_dir: None,
             kill_ring: Vec::new(),
+            kmacro: Default::default(),
             yank_idx: 0,
             typing: None,
             watcher: None,
@@ -480,6 +492,7 @@ impl Editor {
             mark,
             mark_set: false,
             mark_active: false,
+            rect_mark: false,
             read_only: false,
             as_version: version,
             seen: version,
@@ -639,6 +652,7 @@ impl Editor {
             keys: Vec::new(),
             meta: false,
             quoted: false,
+            kmacro: Default::default(),
             describing: false,
             arg: None,
             last_cmd: None,
@@ -686,7 +700,7 @@ impl Editor {
     }
 
     /// 描画の幅の決め方（ビューの設定から）
-    fn metrics(&self, id: u32) -> render::Metrics {
+    pub(super) fn metrics(&self, id: u32) -> render::Metrics {
         let s = &self.views[&id].settings;
         render::Metrics { tab: s.tab_width, cjk: s.ambiguous_width == 2 }
     }
@@ -1115,6 +1129,10 @@ impl Editor {
         self.tick += 1;
         self.views.get_mut(&id).expect("上で確かめた").last_input = self.tick;
         let ev = keymap::normalize(*ev);
+        // キーボードマクロ（直前に動かしたマクロの `e` と、記録）
+        if self.kmacro_key(id, ev) {
+            return;
+        }
         let v = self.views.get_mut(&id).expect("上で確かめた");
         if v.quoted {
             v.quoted = false;
@@ -1200,8 +1218,10 @@ impl Editor {
         // 拡張のモード（言語につないだモードも）。組み込みのバッファ（comint など）にも付けられる
         let ext_mode =
             self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).and_then(|m| self.ext.mode_keymap(m));
+        // 矩形の選択の間は、その間だけのキー（C-w で矩形を kill するなど）を先に引く
+        let rect = (e.mark_active && e.rect_mark).then_some(&self.rect_keymap);
         let lookup = |keys: &[KeyEv]| {
-            [ext_mode, builtin]
+            [rect, ext_mode, builtin]
                 .into_iter()
                 .flatten()
                 // そのバッファだけのキーの途中（calendar-mode の `g d` など）も、全体より先に引く
@@ -1256,6 +1276,7 @@ impl Editor {
                     _ => {
                         v.arg = None;
                         let name = keymap::keys_name(&keys);
+                        self.kmacro_error();
                         self.echo(id, format!("{name} は未定義"));
                     }
                 }
@@ -1278,6 +1299,7 @@ impl Editor {
         if !self.snippet_before(id, cmd)
             && let Err(msg) = self.exec(id, cmd, arg, ch)
         {
+            self.kmacro_error();
             self.echo(id, msg);
         }
         let Some(v) = self.views.get_mut(&id) else { return };
@@ -1306,6 +1328,8 @@ impl Editor {
         self.echo_diagnostic_at_point(id);
         // 拡張のフック（保存の後など）
         self.ext_flush();
+        // 拡張から頼まれたキーボードマクロ
+        self.kmacro_flush();
     }
 
     /// コマンドの前に undo を区切る。続けて入力した文字は UNDO_RUN 文字まで 1 つにまとめる

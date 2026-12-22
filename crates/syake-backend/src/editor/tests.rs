@@ -2087,8 +2087,13 @@ fn 読み取り専用のバッファは置き換えない() {
 // インクリメンタルサーチ（手順 8）
 // ---------------------------------------------------------------------------
 
+/// インクリメンタルサーチのプロンプト（先頭の一致の数 `1/3 ` は除く。数は別のテストで確かめる）
 fn isearch_prompt(e: &mut Editor) -> String {
-    echo_line(e)
+    let s = echo_line(e);
+    match s.split_once(' ') {
+        Some((n, rest)) if n.contains('/') && n.chars().all(|c| c.is_ascii_digit() || c == '/') => rest.to_string(),
+        _ => s,
+    }
 }
 
 #[test]
@@ -6985,4 +6990,201 @@ fn markdown_preview_のコードブロックは文法の色() {
     mx(&mut e, "markdown-preview");
     keys(&mut e, "C-x o C-x 1");
     assert_eq!(faces_now(&mut e, 0), [("abc".to_string(), face::CONSTANT)]);
+}
+
+// ---------------------------------------------------------------------------
+// キーボードマクロ（C-x (、C-x )、C-x e）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn キーボードマクロを記録して動かし_e_で繰り返す() {
+    let mut e = ed("");
+    keys(&mut e, "C-x ( a b C-x )");
+    assert_eq!(text(&e), "ab");
+    assert!(echo(&e).contains("記録した（2 キー"), "{}", echo(&e));
+    keys(&mut e, "C-x e");
+    assert_eq!(text(&e), "abab");
+    // 続けて e で、また動かす。ほかのキーを押すと、e はふつうの文字
+    keys(&mut e, "e e C-f e");
+    assert_eq!(text(&e), "ababababe");
+    // 数引数は回数
+    keys(&mut e, "C-u 2 C-x e");
+    assert_eq!(text(&e), "ababababeabab");
+    // 記録の途中の C-x e は、終えてから動かす
+    keys(&mut e, "C-x ( x C-x e");
+    assert!(text(&e).ends_with("xx"), "{}", text(&e));
+    // C-g で記録をやめる（前のマクロのまま）
+    keys(&mut e, "C-x ( y C-g C-x e");
+    assert!(text(&e).ends_with("xxyx"), "{}", text(&e));
+}
+
+#[test]
+fn キーボードマクロは検索が見つからなければ止まる() {
+    let mut e = ed("a-b-c-d\n");
+    // - を探して消すことを、エラーになるまで繰り返す
+    keys(&mut e, "C-x ( C-s - RET DEL C-x )");
+    assert_eq!(text(&e), "ab-c-d\n");
+    keys(&mut e, "C-u 0 C-x e");
+    assert_eq!(text(&e), "abcd\n");
+    // M-x で記録を終えても、M-x の分は記録しない
+    let mut e = ed("");
+    keys(&mut e, "C-x ( z");
+    mx(&mut e, "kmacro-end-macro");
+    assert_eq!(e.kmacro_last_spec().as_deref(), Some("z"));
+}
+
+#[test]
+fn 拡張からキーボードマクロを読み書きして動かす() {
+    let (mut e, _t) = ext_ed("", r#"(define-command! "my-macro" "" (lambda () (execute-kbd-macro "h i SPC" 2)))"#);
+    mx(&mut e, "my-macro");
+    assert_eq!(text(&e), "hi hi ");
+    assert_eq!(eval(&mut e, r#"(set-last-kbd-macro! "C-a o k")"#), "");
+    keys(&mut e, "C-x e");
+    assert_eq!(text(&e), "okhi hi ");
+    assert_eq!(eval(&mut e, "(last-kbd-macro)"), "C-a o k");
+}
+
+// ---------------------------------------------------------------------------
+// 矩形編集（同梱の syake/rect）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 矩形を消して貼り_空白にし_置き換える() {
+    let (mut e, _t) = ext_ed("abcde\nfghij\nkl\nmnopq\n", "");
+    // b から 4 行目の d の前まで（桁 1〜3）
+    keys(&mut e, "C-f C-SPC C-n C-n C-n C-f C-f C-x r k");
+    assert_eq!(text(&e), "ade\nfij\nk\nmpq\n", "{}", echo(&e));
+    assert_eq!(lc(&e), (0, 1), "左上の角へ");
+    // 覚えた矩形は、短い行の分を空白で埋める。kill ring にも入る
+    assert_eq!(eval(&mut e, "(require \"syake/rect\") (length (killed-rectangle))"), "4");
+    keys(&mut e, "M-> C-y");
+    assert!(text(&e).ends_with("mpq\nbc\ngh\nl \nno"), "{:?}", text(&e));
+    // 貼る: ポイントを左上の角にして、行ごとに入れる
+    let (mut e, _t) = ext_ed("12345\n12345\n", "");
+    keys(&mut e, "C-f C-SPC C-n C-f C-f C-x r M-w");
+    assert_eq!(text(&e), "12345\n12345\n", "M-w は消さない");
+    keys(&mut e, "M-< C-e C-x r y");
+    assert_eq!(text(&e), "1234523\n1234523\n");
+    // 空白にする、開く、置き換える、番号を付ける
+    let (mut e, _t) = ext_ed("abcd\nefgh\n", "");
+    keys(&mut e, "C-f C-SPC C-n C-f C-f C-x r c");
+    assert_eq!(text(&e), "a  d\ne  h\n");
+    keys(&mut e, "C-SPC C-n C-f C-x r o");
+    assert_eq!(text(&e), "a   d\ne   h\n");
+    keys(&mut e, "M-< C-f C-SPC C-n C-f C-f C-f C-x r t");
+    typing(&mut e, 1, "XY");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "aXYd\neXYh\n");
+    keys(&mut e, "M-< C-SPC C-n C-x r N");
+    assert_eq!(text(&e), "1 aXYd\n2 eXYh\n");
+}
+
+#[test]
+fn 矩形の桁は全角とタブの幅で数える() {
+    let (mut e, _t) = ext_ed("あいう\nabcdef\n", "");
+    // 1 行目の「い」の前（桁 2）から、2 行目の桁 5 まで（右の端をまたぐ「う」も消す。emacs と同じ）
+    keys(&mut e, "C-f C-SPC C-n C-f C-f C-f C-x r d");
+    assert_eq!(text(&e), "あ\nabf\n");
+    let (mut e, _t) = ext_ed("\tx\nabcdefghij\n", "");
+    assert_eq!(eval(&mut e, "(column-at 1)"), "8");
+    assert_eq!(eval(&mut e, "(pos-at-column 2 3)"), "6");
+    assert_eq!(eval(&mut e, "(pos-at-column 1 4)"), "1", "タブが桁 4 をまたぐので、次の文字");
+}
+
+#[test]
+fn キーボードマクロに名前を付けてコマンドにする() {
+    let (mut e, _t) = ext_ed("", "");
+    keys(&mut e, "C-x ( a \" C-x )");
+    keys(&mut e, "C-x C-k n");
+    typing(&mut e, 1, "my-quote");
+    keys(&mut e, "RET");
+    assert!(echo(&e).contains("M-x my-quote で動かせる"), "{}", echo(&e));
+    mx(&mut e, "my-quote");
+    assert_eq!(text(&e), "a\"a\"");
+    // init.scm に書く形（kill ring にも入れた）
+    keys(&mut e, "C-y");
+    assert!(
+        text(&e).ends_with(
+            "(define-command! \"my-quote\" \"キーボードマクロ: a \\\"\"\n  (lambda () (execute-kbd-macro \"a \\\"\" (or (prefix-arg) 1))))\n"
+        ),
+        "{}",
+        text(&e)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 一致の数（isearch-lazy-count）と、ほかのウィンドウのスクロール（C-M-v）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn インクリメンタルサーチのプロンプトに一致の数を出す() {
+    let mut e = ed("foo bar foo baz foo\n");
+    keys(&mut e, "C-s f o o");
+    assert!(echo_line(&mut e).starts_with("1/3 I-search: foo"), "{}", echo_line(&mut e));
+    keys(&mut e, "C-s C-s");
+    assert!(echo_line(&mut e).starts_with("3/3 I-search: foo"), "{}", echo_line(&mut e));
+    keys(&mut e, "x");
+    assert!(echo_line(&mut e).starts_with("0/0 Failing I-search: foox"), "{}", echo_line(&mut e));
+    keys(&mut e, "C-g C-g");
+    // 設定で切れる
+    e.global.search_lazy_count = false;
+    keys(&mut e, "M-> C-r b a");
+    assert!(echo_line(&mut e).starts_with("I-search backward: ba"), "{}", echo_line(&mut e));
+}
+
+#[test]
+fn ほかのウィンドウをスクロールする() {
+    let long: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let mut e = ed(&long);
+    e.resize(1, 40, 20);
+    assert!(keys_err(&mut e, "C-M-v").contains("ほかのウィンドウが無い"));
+    keys(&mut e, "C-x 2 C-M-v");
+    let other = |e: &mut Editor| {
+        let w = *e.views[&1].wins.others.keys().next().unwrap();
+        e.in_window(1, w, |ed, id| ed.views[&id].top.line)
+    };
+    let top = other(&mut e);
+    assert!(top > 0, "{top}");
+    assert_eq!(e.views[&1].top.line, 0, "選んでいるウィンドウは動かさない");
+    keys(&mut e, "M-<prior>");
+    assert_eq!(other(&mut e), 0);
+    // 数引数は行数
+    keys(&mut e, "C-u 3 C-M-v");
+    assert_eq!(other(&mut e), 3);
+}
+
+fn keys_err(e: &mut Editor, spec: &str) -> String {
+    keys(e, spec);
+    echo(e)
+}
+
+#[test]
+fn 矩形の選択を画面に見せ_その間のキーは矩形に効く() {
+    let (mut e, _t) = ext_ed("abcdef\nab\nabcdef\n", "");
+    e.resize(1, 40, 8);
+    // 1 行目の b から C-x SPC、3 行目の桁 4 まで（2 行目は短いが、上下に動いた桁を保つ）
+    keys(&mut e, "C-f C-x SPC C-n C-n C-f C-f C-f");
+    assert!(e.cur(1).rect_mark);
+    let styled = |e: &mut Editor, row: usize| -> Vec<(String, u8)> {
+        let (rows, _) = e.render(1).unwrap();
+        rows[row].iter().filter(|s| s.style == style::REGION).map(|s| (s.text.clone(), s.style)).collect()
+    };
+    assert_eq!(styled(&mut e, 0), [("bcd".to_string(), style::REGION)]);
+    // 短い行は、行の後ろまで色を伸ばす
+    assert_eq!(styled(&mut e, 1), [("b".to_string(), style::REGION), ("  ".to_string(), style::REGION)]);
+    assert_eq!(styled(&mut e, 2), [("bcd".to_string(), style::REGION)]);
+    // C-w で矩形を kill し、選択を解く
+    keys(&mut e, "C-w");
+    assert_eq!(text(&e), "aef\na\naef\n");
+    assert!(!e.cur(1).mark_active && !e.cur(1).rect_mark);
+    assert_eq!(styled(&mut e, 0), []);
+    // ふつうの C-SPC は矩形にしない。C-x SPC をもう一度で、ふつうのリージョンに戻す
+    keys(&mut e, "M-< C-SPC C-f C-x SPC C-x SPC");
+    assert!(e.cur(1).mark_active && !e.cur(1).rect_mark);
+    // M-w で覚えて C-x r y で貼る
+    keys(&mut e, "C-g M-< C-x SPC C-n C-f M-w");
+    assert!(!e.cur(1).mark_active);
+    keys(&mut e, "M-< C-e C-x r y");
+    // 短い 2 行目は、桁 3 まで空白で埋めてから貼る（emacs と同じ）
+    assert_eq!(text(&e), "aefa\na  a\naef\n");
 }

@@ -70,7 +70,7 @@ pub(super) struct Cell {
     pub(super) text: String,
     pub(super) width: usize,
     /// 行の中のバイトのオフセット
-    byte: usize,
+    pub(super) byte: usize,
     dim: bool,
 }
 
@@ -751,6 +751,19 @@ impl Editor {
             let m = b.anchor(Buffer::MARKS, e.mark);
             m.min(p)..m.max(p)
         });
+        // 矩形の選択（rectangle-mark-mode）: 行の範囲と、桁の範囲。ポイントの桁は、上下に動いて保っている桁
+        // （goal）も見る（短い行を通っても、矩形の幅を保つ。emacs と同じ）
+        let rect = region.as_ref().filter(|_| e.rect_mark).map(|_| {
+            let m = b.anchor(Buffer::MARKS, e.mark);
+            let col = |off: usize| {
+                let l = b.line_of(off);
+                display_col(&b.line(l), off - b.line_start(l), mt)
+            };
+            let (pc, mc) = (col(p).max(v.goal.unwrap_or(0)), col(m));
+            let (lp, lm) = (b.line_of(p), b.line_of(m));
+            (lp.min(lm)..=lp.max(lm), pc.min(mc), pc.max(mc))
+        });
+        let region = if rect.is_some() { None } else { region };
         let (found, lazy) = match (&v.replace, &v.isearch) {
             _ if !active => Default::default(),
             (Some(r), _) => r.highlight(),
@@ -799,6 +812,25 @@ impl Editor {
             let added = virt.as_ref().is_some_and(|v| v.is_added(line));
             // 加えた行は、背景に色を付ける（スタイルの番号を変える）
             let plain = if added { style::ADDED_LINE } else { style::TEXT };
+            // 矩形の選択の行なら、文字ごとの桁（バイトの位置、始まりの桁）と、行の幅
+            let rect_line = rect.as_ref().filter(|(ls, ..)| ls.contains(&line)).map(|(_, l, r)| {
+                let mut c = 0;
+                let map: Vec<(usize, usize)> = cells(&text, mt)
+                    .iter()
+                    .map(|cell| {
+                        let at = (cell.byte, c);
+                        c += cell.width;
+                        at
+                    })
+                    .collect();
+                (*l, *r, map, c)
+            });
+            let in_rect = |byte: usize| {
+                rect_line.as_ref().is_some_and(|(l, r, map, _)| {
+                    let i = map.partition_point(|(b, _)| *b <= byte);
+                    i.checked_sub(1).is_some_and(|i| map[i].1 >= *l && map[i].1 < *r)
+                })
+            };
             let lazy_hits: Vec<std::ops::Range<usize>> =
                 lazy.as_ref().map(|pat| pat.find_all_in(&text).collect()).unwrap_or_default();
             // 差分と履歴のバッファは、行ごとに色を付ける
@@ -882,7 +914,7 @@ impl Editor {
                         style::MATCH
                     } else if let Some(st) = paren_at(off) {
                         st
-                    } else if region.as_ref().is_some_and(|rg| rg.contains(&off)) {
+                    } else if region.as_ref().is_some_and(|rg| rg.contains(&off)) || in_rect(c.byte) {
                         style::REGION
                     } else if field.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::SNIPPET_FIELD
@@ -917,6 +949,13 @@ impl Editor {
                 if r + 1 < lay.rows.len() {
                     push(&" ".repeat(cols - 1 - w.min(cols - 1)), plain, face::NONE);
                     push("\\", style::DIM, face::NONE);
+                } else if let Some((left, right, _, end)) = rect_line.as_ref().filter(|x| x.3 < x.1) {
+                    // 矩形が行の後ろまで伸びていれば、その分も色を付ける（行の幅に収まる分だけ）
+                    let room = cols.saturating_sub(1 + w);
+                    let gap = left.saturating_sub(*end).min(room);
+                    push(&" ".repeat(gap), plain, face::NONE);
+                    let fill = (right - end.max(left)).min(room - gap);
+                    push(&" ".repeat(fill), style::REGION, face::NONE);
                 } else if added {
                     // 色を行の右端まで伸ばす
                     push(&" ".repeat(cols.saturating_sub(w)), plain, face::NONE);

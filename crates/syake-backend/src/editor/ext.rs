@@ -945,6 +945,11 @@ fn pos(ed: &Editor, b: u32, n: isize) -> Result<usize, String> {
     Ok(n as usize)
 }
 
+/// 拡張を動かしたビューの、幅の決め方（ビューが無ければ既定）
+fn ext_metrics(ed: &Editor, ctx: &Ctx) -> super::render::Metrics {
+    ctx.view.filter(|id| ed.views.contains_key(id)).map(|id| ed.metrics(id)).unwrap_or_default()
+}
+
 fn int(n: usize) -> isize {
     n as isize
 }
@@ -1099,6 +1104,13 @@ const PRELUDE: &str = r#"
        (if (and (pair? v) (null? (cdr v))) (car v) v))]
     [else (minibuffer-option (cdr opts) key default)]))
 
+;; ポイントの桁（表示の幅）
+(define (current-column) (column-at (point)))
+
+;; (execute-kbd-macro "C-a C-k" [回数]): キーを送る（拡張を動かし終えてから。回数が 0 なら、エラーになるまで）
+(define (execute-kbd-macro spec . n)
+  (execute-kbd-macro* spec (if (null? n) 1 (car n))))
+
 ;; (read-string "プロンプト: " f '(initial . "") '(default . #f) '(history . "名前") '(category . "名前"))
 (define (read-string prompt f . opts)
   (read-string* prompt f
@@ -1151,6 +1163,19 @@ fn install(e: &mut Engine) -> Result<(), String> {
         })
     });
     e.register_fn("prefix-arg", || with_ed(|_, ctx| Ok(ctx.arg.map(|n| n as isize))));
+    // キーボードマクロ（kmacro.rs）
+    e.register_fn("last-kbd-macro", || with_ed(|ed, _| Ok(ed.kmacro_last_spec())));
+    e.register_fn("set-last-kbd-macro!", |spec: String| with_ed(|ed, _| ed.kmacro_set_last(&spec)));
+    e.register_fn("kbd-macro-recording?", || {
+        with_ed(|ed, ctx| Ok(ctx.view.and_then(|id| ed.views.get(&id)).is_some_and(|v| v.kmacro.keys.is_some())))
+    });
+    e.register_fn("execute-kbd-macro*", |spec: String, count: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = ctx.view.filter(|id| ed.views.contains_key(id)).ok_or("キーを送るクライアントが無い")?;
+            ed.kmacro_request(id, &spec, count as i64)
+        })
+    });
     e.register_fn("message", |v: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
@@ -1240,6 +1265,25 @@ fn install(e: &mut Engine) -> Result<(), String> {
             Ok(e.mark_set.then(|| int(e.buf.anchor(syake_buffer::Buffer::MARKS, e.mark))))
         })
     });
+    e.register_fn("deactivate-mark!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let e = ed.bufs.get_mut(&ctx.buf).ok_or("バッファは消された")?;
+            e.mark_active = false;
+            e.rect_mark = false;
+            Ok(())
+        })
+    });
+    // 矩形の選択（rectangle-mark-mode。C-x SPC）をしているか
+    e.register_fn("rectangle-mark-active?", || {
+        with_ed(|ed, ctx| Ok(ed.bufs.get(&ctx.buf).is_some_and(|e| e.mark_active && e.rect_mark)))
+    });
+    // 上下に動いて保っている桁（C-n / C-p の goal。無ければ #f）
+    e.register_fn("goal-column", || {
+        with_ed(|ed, ctx| {
+            Ok(ctx.view.and_then(|id| ed.views.get(&id)).filter(|v| v.buf == ctx.buf).and_then(|v| v.goal).map(int))
+        })
+    });
     e.register_fn("set-mark!", |n: isize| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
@@ -1327,6 +1371,37 @@ fn install(e: &mut Engine) -> Result<(), String> {
             })
         });
     }
+    // 桁（表示の幅。タブと全角の文字も数える。矩形編集の syake/rect が使う）
+    e.register_fn("column-at", |n: isize| {
+        with_ed(|ed, ctx| {
+            let p = pos(ed, ctx.buf, n)?;
+            let m = ext_metrics(ed, ctx);
+            let buf = &ed.bufs[&ctx.buf].buf;
+            let l = buf.line_of(p);
+            Ok(int(super::render::display_col(&buf.line(l), p - buf.line_start(l), m)))
+        })
+    });
+    e.register_fn("pos-at-column", |line: isize, col: isize| {
+        with_ed(|ed, ctx| {
+            let m = ext_metrics(ed, ctx);
+            let buf = &ed.bufs[&ctx.buf].buf;
+            let n = buf.line_count();
+            if line < 1 || line as usize > n {
+                return Err(format!("行 {line} は無い（1〜{n}）"));
+            }
+            let l = line as usize - 1;
+            let (start, text) = (buf.line_start(l), buf.line(l));
+            // 桁 col から始まる（または col をまたぐ文字の次の）文字。行が短ければ行末
+            let mut c = 0;
+            for cell in super::render::cells(&text, m) {
+                if c >= col.max(0) as usize {
+                    return Ok(int(start + cell.byte));
+                }
+                c += cell.width;
+            }
+            Ok(int(start + text.len()))
+        })
+    });
     for (name, end) in [("line-beginning-position", false), ("line-end-position", true)] {
         e.register_fn(name, move || {
             with_ed(move |ed, ctx| {
@@ -1480,6 +1555,8 @@ impl Editor {
     /// 待たせたフックと、時刻の来たタイマーを動かす。次のタイマーの時刻を返す（編集スレッドのループが呼ぶ）
     pub fn ext_tick(&mut self, now: Instant) -> Option<Instant> {
         self.ext_flush();
+        // タイマーやフックから頼まれたキーボードマクロ
+        self.kmacro_flush();
         let due: Vec<u64> = self.ext.timers.iter().filter(|(_, t)| t.1 <= now).map(|(k, _)| *k).collect();
         for k in due {
             if let Some((era, _, view, f)) = self.ext.timers.remove(&k)
