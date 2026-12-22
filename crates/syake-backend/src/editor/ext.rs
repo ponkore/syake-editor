@@ -1423,9 +1423,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
         with_ed(|ed, ctx| {
             let p = pos(ed, ctx.buf, n)?;
             let m = ext_metrics(ed, ctx);
-            let buf = &ed.bufs[&ctx.buf].buf;
-            let l = buf.line_of(p);
-            Ok(int(super::render::display_col(&buf.line(l), p - buf.line_start(l), m)))
+            Ok(int(ed.column_at(ctx.buf, p, m)))
         })
     });
     e.register_fn("pos-at-column", |line: isize, col: isize| {
@@ -1440,7 +1438,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
             let (start, text) = (buf.line_start(l), buf.line(l));
             // 桁 col から始まる（または col をまたぐ文字の次の）文字。行が短ければ行末
             let mut c = 0;
-            for cell in super::render::cells(&text, m) {
+            for cell in ed.line_cells(ctx.buf, l, m) {
                 if c >= col.max(0) as usize {
                     return Ok(int(start + cell.byte));
                 }
@@ -3334,6 +3332,8 @@ impl Editor {
             "Xref"
         } else if e.preview.is_some() {
             "Preview"
+        } else if let Some(c) = &e.csv {
+            c.label
         } else {
             "Fundamental"
         };
@@ -3371,6 +3371,66 @@ fn install_more(e: &mut Engine) {
     e.register_fn("command-doc", |name: String| {
         with_ed(|ed, _| {
             Ok(Cmd::by_name(&name).map(|c| c.doc().to_string()).or_else(|| ed.ext_doc(&name).map(str::to_string)))
+        })
+    });
+    // --- CSV / TSV（syake/csv。§5-22）
+    e.register_fn("csv-align?", |b: BufRef| {
+        with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].csv.as_ref().is_some_and(|c| c.align)))
+    });
+    e.register_fn("csv-header?", |b: BufRef| {
+        with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].csv.as_ref().is_some_and(|c| c.header)))
+    });
+    e.register_fn("set-csv-align!", |b: BufRef, on: bool| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            ed.set_csv_align(b, on);
+            Ok(())
+        })
+    });
+    e.register_fn("set-csv-header!", |b: BufRef, on: bool| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            ed.csv_mut(b).expect("確かめた").header = on;
+            Ok(())
+        })
+    });
+    // 区切りの文字（CSV でなければ #f）
+    e.register_fn("csv-separator", |b: BufRef| {
+        with_ed(|ed, _| {
+            let b = ed.ext_buffer(b)?;
+            Ok(ed.csv_sep(b).map_or(SteelVal::BoolV(false), |c| SteelVal::StringV(c.to_string().into())))
+        })
+    });
+    e.register_fn("set-csv-separator!", |b: BufRef, sep: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            let sep = match &sep {
+                SteelVal::BoolV(false) => None,
+                SteelVal::StringV(s) => {
+                    let mut cs = s.chars();
+                    match (cs.next(), cs.next()) {
+                        (Some(c), None) if !matches!(c, '"' | '\n' | '\r') => Some(c),
+                        _ => return Err(format!("区切りは 1 文字（引用符と改行は使えない）: {s:?}")),
+                    }
+                }
+                _ => return Err("区切りは 1 文字の文字列か #f".into()),
+            };
+            ed.set_csv_separator(b, sep);
+            Ok(())
+        })
+    });
+    // いまのバッファの、行（1 から）の項目の (始め 終わり) のリスト
+    e.register_fn("csv-fields", |line: isize| {
+        with_ed(|ed, ctx| {
+            let n = ed.bufs[&ctx.buf].buf.line_count();
+            if line < 1 || line as usize > n {
+                return Err(format!("行 {line} は無い（1〜{n}）"));
+            }
+            let fields = ed.csv_fields(ctx.buf, line as usize - 1);
+            Ok(fields.into_iter().map(|r| vec![int(r.start), int(r.end)]).collect::<Vec<Vec<isize>>>())
         })
     });
     // --- アイコン（§5-20）: どれも (文字 色) か、出さないなら #f（色は put-face! に渡せる形。無ければ #f）

@@ -11,6 +11,7 @@ use crate::syntax::{self, Parsed};
 impl Editor {
     /// バッファの言語をファイル名から決め、変わったら構文の解析を始め直す
     pub(super) fn set_language(&mut self, b: u32) {
+        self.set_csv_by_name(b);
         let Some(e) = self.bufs.get_mut(&b) else { return };
         if let Some(f) = &e.file {
             let ec = crate::file::EditorConfig::for_path(&f.path);

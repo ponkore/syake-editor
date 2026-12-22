@@ -7904,3 +7904,176 @@ fn ミニバッファの入力が変わったら_minibuffer_change_のフック�
     let s = eval(&mut e, "(filter (lambda (x) (starts-with? x \"my:\")) (reverse seen))");
     assert_eq!(s, "(\"my:qa\" \"my:qab\" \"my:qb\")", "ポイントだけ動かしたときと、始めの入力では動かさない");
 }
+
+// ---------------------------------------------------------------------------
+// CSV / TSV（§5-22）
+// ---------------------------------------------------------------------------
+
+/// CSV のファイル `name` を開いた状態（60 桁 × 10 行）
+fn csv_ed(name: &str, text: &str) -> (Editor, Tmp) {
+    let (mut e, t) = ext_ed("", "");
+    e.resize(1, 60, 10);
+    let p = t.path(name);
+    std::fs::write(&p, text).unwrap();
+    keys(&mut e, "C-x C-f C-a C-k");
+    typing(&mut e, 1, &p.display().to_string());
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, name);
+    e.global.gutter_git = false;
+    (e, t)
+}
+
+/// 本文の行（見出しを含み、モードラインとエコー領域を除く）
+fn csv_rows(e: &mut Editor, n: usize) -> Vec<String> {
+    screen_trim(e).into_iter().take(n).collect()
+}
+
+fn cursor(e: &mut Editor) -> (u16, u16) {
+    e.render(1).unwrap().1
+}
+
+#[test]
+fn csv_の列をそろえて見せ_中身は変えない() {
+    let src = "id,name,qty\n1,\"りんご, 赤\",10\n200,b,3\n";
+    let (mut e, _t) = csv_ed("a.csv", src);
+    assert_eq!(
+        csv_rows(&mut e, 5),
+        [
+            "id  │ name         │ qty",
+            "id  │ name         │ qty",
+            "1   │ \"りんご, 赤\" │ 10",
+            "200 │ b            │ 3",
+            "",
+        ],
+        "上の 1 行は固定の見出し"
+    );
+    assert_eq!(text(&e), src);
+    assert!(!e.cur(1).buf.is_modified());
+    // カーソルとポイントの桁、上下の移動は、そろえた桁で（id の列から name の列へ）
+    assert_eq!(cursor(&mut e), (0, 1));
+    keys(&mut e, "TAB");
+    assert_eq!((lc(&e), cursor(&mut e)), ((0, 3), (6, 1)));
+    keys(&mut e, "C-n C-n");
+    assert_eq!((lc(&e), cursor(&mut e)), ((2, 4), (6, 3)));
+    // 打てば、列の幅も変わる
+    typing(&mut e, 1, "xxxxxxxxxxxxxxx");
+    assert_eq!(csv_rows(&mut e, 4)[2], "1   │ \"りんご, 赤\"     │ 10");
+    assert!(text(&e).ends_with("200,xxxxxxxxxxxxxxxb,3\n"));
+    assert!(mode_line(&mut e).contains("(CSV F2)"), "{}", mode_line(&mut e));
+}
+
+#[test]
+fn csv_の項目を_tab_で移る() {
+    let (mut e, _t) = csv_ed("a.tsv", "ab\tc\nd\te");
+    keys(&mut e, "C-f TAB");
+    assert_eq!(lc(&e), (0, 3));
+    keys(&mut e, "TAB");
+    assert_eq!(lc(&e), (1, 0), "行の終わりなら次の行");
+    keys(&mut e, "TAB TAB");
+    assert_eq!((lc(&e), echo(&e).contains("最後の項目")), ((1, 2), true), "{}", echo(&e));
+    keys(&mut e, "C-e S-TAB");
+    assert_eq!(lc(&e), (1, 2), "途中なら、その項目の始め");
+    keys(&mut e, "S-TAB S-TAB");
+    assert_eq!(lc(&e), (0, 3));
+    keys(&mut e, "C-u 2 TAB");
+    assert_eq!(lc(&e), (1, 2));
+    assert_eq!(text(&e), "ab\tc\nd\te");
+}
+
+#[test]
+fn csv_の長い項目を切り_ポイントが入ったら見せる() {
+    let (mut e, _t) = csv_ed("a.csv", "k,abcdefghijklmn,yyy,z\nk,b,yyy,z\n");
+    e.global.csv_max_width = 8;
+    e.global.csv_header_line = false;
+    mx(&mut e, "csv-header-line");
+    assert_eq!(csv_rows(&mut e, 2), ["k │ abcdefg… │ yyy │ z", "k │ b        │ yyy │ z"]);
+    // 見えている所では切ったまま。隠れた所に入ったら、その行だけ全部見せる
+    keys(&mut e, "TAB");
+    assert_eq!(csv_rows(&mut e, 1), ["k │ abcdefg… │ yyy │ z"]);
+    keys(&mut e, "C-u 9 C-f");
+    assert_eq!(csv_rows(&mut e, 2), ["k │ abcdefghijklmn │ yyy │ z", "k │ b        │ yyy │ z"]);
+    assert_eq!(cursor(&mut e), (13, 0));
+    keys(&mut e, "TAB");
+    assert_eq!((csv_rows(&mut e, 1)[0].as_str(), cursor(&mut e)), ("k │ abcdefg… │ yyy │ z", (15, 0)));
+}
+
+#[test]
+fn csv_は折り返さずに横へスクロールする() {
+    let cell = "x".repeat(18);
+    let row = |n: usize| format!("{n}{cell},{n}{cell},{n}{cell},{n}{cell}");
+    let (mut e, _t) = csv_ed("a.csv", &format!("a,b,c,d\n{}\n{}\n", row(1), row(2)));
+    let first = csv_rows(&mut e, 4);
+    assert!(first[2].starts_with("1xxx") && first[2].ends_with('$'), "{first:?}");
+    assert_eq!(first[2].chars().count(), 60);
+    // 右の列へ移ると、見出しも一緒にずれる
+    keys(&mut e, "TAB TAB TAB");
+    let s = csv_rows(&mut e, 4);
+    let (x, y) = cursor(&mut e);
+    assert_eq!((y, s[0].chars().nth(x as usize), s[1].chars().nth(x as usize)), (1, Some('d'), Some('d')), "{s:?}");
+    assert!(s[2].starts_with('$') && s[2].chars().nth(x as usize) == Some('1'), "{s:?}");
+    // マウスで指した所も、ずれた桁で数える
+    click(&mut e, syake_protocol::msg::MouseKind::Down, x, 3);
+    assert_eq!(e.cur(1).buf.slice(e.point(1)..e.point(1) + 2), "2x");
+    assert_eq!(lc(&e).0, 2);
+    // 先頭へ戻る
+    keys(&mut e, "C-a");
+    assert_eq!(csv_rows(&mut e, 4), first);
+}
+
+#[test]
+fn csv_の見出しは縦にスクロールしても残る() {
+    let body: String = (1..=30).map(|i| format!("{i},v{i}\n")).collect();
+    let (mut e, _t) = csv_ed("a.csv", &format!("no,val\n{body}"));
+    keys(&mut e, "M->");
+    let s = csv_rows(&mut e, 8);
+    assert_eq!(s[0], "no │ val");
+    let (_, y) = cursor(&mut e);
+    assert!((1..8).contains(&y) && s.contains(&"30 │ v30".to_string()), "{s:?}");
+    // 切り替え
+    mx(&mut e, "csv-header-line");
+    assert_ne!(csv_rows(&mut e, 1)[0], "no │ val");
+    mx(&mut e, "csv-align-mode");
+    keys(&mut e, "M-<");
+    assert_eq!(csv_rows(&mut e, 2), ["no,val", "1,v1"]);
+}
+
+#[test]
+fn csv_の区切りを推測し_変えられる() {
+    let (mut e, _t) = csv_ed("a.csv", "a;b,c\naaa;b\n");
+    assert_eq!(csv_rows(&mut e, 3)[1..], ["a;b │ c", "aaa;b"], "同じ数なら , を使う");
+    mx(&mut e, "csv-set-separator");
+    typing(&mut e, 1, ";\n");
+    assert_eq!(echo(&e), "区切り: ;");
+    assert_eq!(csv_rows(&mut e, 3)[1..], ["a   │ b,c", "aaa │ b"]);
+    // ほかの名前のファイルでも使える
+    let (mut e, _t) = csv_ed("a.txt", "a|b\nccc|d\n");
+    assert_eq!(csv_rows(&mut e, 1), ["a|b"]);
+    mx(&mut e, "csv-align-mode");
+    assert_eq!(csv_rows(&mut e, 3)[1..], ["a   │ b", "ccc │ d"]);
+}
+
+#[test]
+fn csv_の引用符の中の改行と_矩形() {
+    let (mut e, _t) = csv_ed("a.csv", "a,b,c\n1,\"x\ny,y\",2\nlong,z,3\n");
+    assert_eq!(csv_rows(&mut e, 5)[1..], ["a    │ b    │ c", "1    │ \"x", "y,y\"        │ 2", "long │ z    │ 3"]);
+    // 矩形は、そろえた桁で選ぶ（2 列目を消す）
+    let (mut e, _t) = csv_ed("b.csv", "a,bbb,c\nlong,z,3\n");
+    keys(&mut e, "TAB C-x SPC C-n TAB C-w");
+    assert_eq!(text(&e), "a,c\nlong,3\n");
+}
+
+#[test]
+fn 大きな_csv_は打つたびに見直さず_画面の行で列を広げる() {
+    let line = "1234567890,ab,xyz\n";
+    let (mut e, _t) = csv_ed("a.csv", &line.repeat((300 << 10) / line.len()));
+    assert_eq!(csv_rows(&mut e, 2)[1], "1234567890 │ ab │ xyz");
+    keys(&mut e, "TAB");
+    typing(&mut e, 1, "cd");
+    assert_eq!(csv_rows(&mut e, 3)[1..], ["1234567890 │ cdab │ xyz", "1234567890 │ ab   │ xyz"]);
+    // 狭めるのは、そろえ直したとき
+    keys(&mut e, "DEL DEL");
+    assert_eq!(csv_rows(&mut e, 2)[1], "1234567890 │ ab   │ xyz");
+    mx(&mut e, "csv-align-mode");
+    mx(&mut e, "csv-align-mode");
+    assert_eq!(csv_rows(&mut e, 2)[1], "1234567890 │ ab │ xyz");
+}

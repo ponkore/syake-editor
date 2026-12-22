@@ -108,7 +108,7 @@ impl Editor {
                 // 選んでいるウィンドウの中に収める（外へ出たら、端の行と桁）
                 let v = self.views.get_mut(&id).expect("ある");
                 let r = v.win_rect();
-                let row = y.saturating_sub(r.y).min(v.text_rows().saturating_sub(1));
+                let row = y.saturating_sub(r.y).min((v.header_rows() + v.text_rows()).saturating_sub(1));
                 let col = x.saturating_sub(r.x).min(r.w.saturating_sub(1));
                 v.mouse_at = Some((v.wins.sel, row, col));
                 self.run_with(id, Cmd::MouseDragRegion, None);

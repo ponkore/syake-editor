@@ -14,6 +14,7 @@
 | `scheme/syake/shell.scm` | `syake/shell` | シェルのモードと履歴（`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |
 | `scheme/syake/filer.scm` | `syake/filer` | ファイラー（`C-x d`）を端末のペインに出す形（§5-8） |
 | `scheme/syake/keyhelp.scm` | `syake/keyhelp` | キーバインドの一覧（`C-h b`、`M-x describe-bindings`。§5-21） |
+| `scheme/syake/csv.scm` | `syake/csv` | CSV / TSV のコマンド（`TAB`、`M-x csv-align-mode`、`M-x csv-set-separator`。§5-22） |
 | `scheme/syake/theme.scm` | `syake/theme` | テーマを選ぶ、作る（`M-x load-theme`、`M-x edit-theme`。§5-13） |
 
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く

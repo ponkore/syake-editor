@@ -39,6 +39,7 @@ mod capf;
 mod comint;
 mod commands;
 pub(crate) mod complete;
+mod csv;
 mod diff;
 pub mod ext;
 pub mod filer;
@@ -185,6 +186,8 @@ pub struct BufEntry {
     locs: Option<loclist::LocList>,
     /// Markdown のプレビューなら、その状態
     preview: Option<preview::PreviewBuf>,
+    /// CSV / TSV なら、その状態（列をそろえて見せる）
+    csv: Option<csv::Csv>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -222,6 +225,10 @@ pub struct View {
     /// C-n / C-p で保つ列（表示上の桁）
     goal: Option<usize>,
     top: Top,
+    /// 横のスクロール（左に隠れている桁の数。折り返さずに描くバッファ（CSV）だけ）
+    hscroll: usize,
+    /// ウィンドウの上に、固定の見出しの行を出している（CSV。描く前に決める）
+    header: bool,
     /// 前に送った画面。None なら次は全体を送る
     last: Option<Vec<Row>>,
     /// マウスでドラッグしているもの
@@ -303,8 +310,13 @@ pub struct View {
 
 impl View {
     fn text_rows(&self) -> usize {
-        // 描いている（選んでいる）ウィンドウの高さから、モードラインの 1 行を引く
-        self.win_rect().h.saturating_sub(1).max(1)
+        // 描いている（選んでいる）ウィンドウの高さから、モードラインの 1 行と、固定の見出しの行を引く
+        self.win_rect().h.saturating_sub(1 + self.header_rows()).max(1)
+    }
+
+    /// 本文の上の、固定の見出しの行の数
+    fn header_rows(&self) -> usize {
+        usize::from(self.header)
     }
 
     /// completion の候補に使う行の数
@@ -328,6 +340,8 @@ pub struct Editor {
     /// 場所の一覧（`*xref*`、診断の一覧）のバッファの中だけで使うキー
     locs_keymap: Keymap,
     preview_keymap: Keymap,
+    /// CSV / TSV のバッファのキー
+    csv_keymap: Keymap,
     /// 矩形の選択の間のキー
     rect_keymap: Keymap,
     /// 拡張（Steel。§4-5）
@@ -458,6 +472,7 @@ impl Editor {
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
             locs_keymap: Keymap::from_table(keymap::LOCS_KEYS),
             preview_keymap: Keymap::from_table(keymap::PREVIEW_KEYS),
+            csv_keymap: Keymap::from_ext_table(keymap::CSV_KEYS),
             rect_keymap: Keymap::from_ext_table(keymap::RECT_MARK_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
             ext: ext::Ext::default(),
@@ -565,6 +580,7 @@ impl Editor {
             indent_ec: (None, None),
             locs: None,
             preview: None,
+            csv: None,
             ext_faces: None,
         };
         self.bufs.insert(id, e);
@@ -612,12 +628,14 @@ impl Editor {
         v.buf = b;
         v.goal = None;
         v.top = Top::default();
+        v.hscroll = 0;
         v.isearch = None;
         v.replace = None;
         self.typing = None;
         self.tick += 1;
         e.shown_at = self.tick;
         let p = self.point(id);
+        self.csv_sync(id);
         self.recenter_if_needed(id, p);
     }
 
@@ -689,6 +707,8 @@ impl Editor {
             points: HashMap::from([(b, point)]),
             goal: None,
             top: Top::default(),
+            hscroll: 0,
+            header: false,
             last: None,
             drag: None,
             mouse_at: None,
@@ -1436,6 +1456,8 @@ impl Editor {
             maps.push(("xref-mode".into(), &self.locs_keymap));
         } else if e.preview.is_some() {
             maps.push(("preview-mode".into(), &self.preview_keymap));
+        } else if e.csv.is_some() {
+            maps.push(("csv-mode".into(), &self.csv_keymap));
         }
         maps.push(("global".into(), &self.keymap));
         maps

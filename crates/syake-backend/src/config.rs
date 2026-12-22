@@ -311,6 +311,14 @@ settings! {
         "文書のプレビューで、mermaid の図と手元の画像のファイルを画像にする（\"auto\": 端末に合わせる。kitty graphics の Unicode の置き場の文字が使えれば（Rex、kitty、それらの上の tmux）それで、WezTerm（tmux の外）ならその場に置く。\"placeholder\" と \"direct\": その出し方を使えるものとする。\"none\": 画像にしない）。tmux の中では allow-passthrough を on にする";
     markdown_preview_delay_ms: u64 = 300, "markdown.preview_delay_ms", Global, Check::Range(0, 10_000),
         "元のバッファの編集が止まってから、文書のプレビューを描き直すまでのミリ秒";
+    csv_align: bool = true, "csv.align", Global, Check::Any,
+        "CSV / TSV のファイルを開いたら、列をそろえて見せる（見た目だけ。中身は変えない）。M-x csv-align-mode で、バッファごとに切り替えられる";
+    csv_header_line: bool = true, "csv.header_line", Global, Check::Any,
+        "列をそろえている間、1 行目をウィンドウの上に固定して出す。M-x csv-header-line で、バッファごとに切り替えられる";
+    csv_max_width: usize = 60, "csv.max_width", Global, Check::Range(4, 1000),
+        "列の幅の上限（桁）。超えた分は … にして、ポイントが入ったら見せる。最後の列は切らない";
+    csv_separator: String = " │ ".into(), "csv.separator", Global, Check::Any,
+        "列をそろえている間、区切りの文字の代わりに描くもの。\"  \" なら、空白だけにする";
     shell_program: Vec<String> = Vec::new(), "shell.program", Global, Check::Program,
         "M-! などで使うシェルと、コマンドの前に付ける引数（[\"pwsh\", \"-NoProfile\", \"-Command\"] など）。空なら、Unix は $SHELL -c（無ければ /bin/sh -c）、Windows は cmd.exe /d /s /c";
     shell_interactive: String = String::new(), "shell.interactive", Global, Check::Program,

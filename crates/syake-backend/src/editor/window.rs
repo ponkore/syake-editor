@@ -243,6 +243,8 @@ pub(super) struct WinState {
     points: HashMap<u32, AnchorId>,
     goal: Option<usize>,
     top: Top,
+    hscroll: usize,
+    header: bool,
     prev_buf: Option<u32>,
     recenter_cycle: u8,
 }
@@ -307,6 +309,8 @@ impl View {
         std::mem::swap(&mut self.points, &mut st.points);
         std::mem::swap(&mut self.goal, &mut st.goal);
         std::mem::swap(&mut self.top, &mut st.top);
+        std::mem::swap(&mut self.hscroll, &mut st.hscroll);
+        std::mem::swap(&mut self.header, &mut st.header);
         std::mem::swap(&mut self.prev_buf, &mut st.prev_buf);
         std::mem::swap(&mut self.recenter_cycle, &mut st.recenter_cycle);
     }
@@ -365,6 +369,8 @@ impl Editor {
             points: HashMap::from([(b, a)]),
             goal: v.goal,
             top: v.top,
+            hscroll: v.hscroll,
+            header: v.header,
             prev_buf: v.prev_buf,
             recenter_cycle: 0,
         };

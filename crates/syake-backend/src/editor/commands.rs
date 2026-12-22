@@ -11,7 +11,7 @@ use super::diff::DiffKind;
 use super::keymap::Cmd;
 use super::minibuf::Read;
 use super::minibuf::Switch;
-use super::render::{byte_at_col, display_col};
+use super::render::byte_at_col;
 use super::shell::ShellKind;
 use super::{Arg, Editor};
 
@@ -170,8 +170,8 @@ impl Editor {
         let p = self.point(id);
         let b = self.buf(id);
         let line = b.line_of(p);
-        let text = b.line(line);
-        let col = display_col(&text, p - b.line_start(line), self.metrics(id));
+        let (bid, m) = (self.views[&id].buf, self.metrics(id));
+        let col = self.column_at(bid, p, m);
         let goal = self.views[&id].goal.unwrap_or(col);
         let last = b.line_count() - 1;
         let target = (line as i64 + delta).clamp(0, last as i64) as usize;
@@ -182,7 +182,7 @@ impl Editor {
             self.views.get_mut(&id).expect("ある").goal = Some(goal);
             return Err(if delta > 0 { "バッファの末尾".into() } else { "バッファの先頭".into() });
         } else {
-            b.line_start(target) + byte_at_col(&b.line(target), goal, self.metrics(id))
+            b.line_start(target) + byte_at_col(&self.line_cells(bid, target, m), goal, b.line(target).len())
         };
         self.set_point(id, off);
         self.views.get_mut(&id).expect("ある").goal = Some(goal);

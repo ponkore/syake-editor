@@ -456,6 +456,9 @@ pub const PREVIEW_KEYS: &[(&str, Cmd)] = &[
     ("DEL", Cmd::ScrollDown),
 ];
 
+/// CSV / TSV のバッファのキー（コマンドは同梱の拡張 `syake/csv`。emacs の csv-mode に合わせる）
+pub const CSV_KEYS: &[(&str, &str)] = &[("TAB", "csv-forward-field"), ("S-TAB", "csv-backward-field")];
+
 /// 場所の一覧（`*xref*`、診断の一覧）のバッファのキー（emacs の xref と flymake の一覧に合わせる）
 pub const LOCS_KEYS: &[(&str, Cmd)] = &[
     ("RET", Cmd::XrefGotoXref),

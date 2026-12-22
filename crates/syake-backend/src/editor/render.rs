@@ -72,7 +72,7 @@ pub(super) struct Cell {
     pub(super) width: usize,
     /// 行の中のバイトのオフセット
     pub(super) byte: usize,
-    dim: bool,
+    pub(super) dim: bool,
 }
 
 /// 行を表示の単位に分ける（タブの展開、制御文字、幅）
@@ -123,7 +123,22 @@ struct Layout {
     rows: Vec<std::ops::Range<usize>>,
 }
 
+/// 行の描き方: 幅で折り返すか、CSV の列をそろえて 1 行に描く（はみ出しは横のスクロールで見る）
+#[derive(Clone, Copy)]
+struct How<'a> {
+    cols: usize,
+    m: Metrics,
+    csv: Option<&'a super::csv::Fmt<'a>>,
+}
+
 impl Layout {
+    /// CSV の行（中身は `text`、行の番号は `line`）。`point` は行の中のポイント
+    fn aligned(text: &str, line: usize, f: &super::csv::Fmt, point: Option<usize>) -> Self {
+        let cells = f.cells(text, line, point);
+        let rows = std::iter::once(0..cells.len()).collect();
+        Self { cells, rows }
+    }
+
     fn new(line: &str, cols: usize, m: Metrics) -> Self {
         let cells = cells(line, m);
         let rows = wrap(&cells, cols.saturating_sub(1));
@@ -184,12 +199,19 @@ enum RowOf<'a> {
 }
 
 impl Disp {
-    /// 行 `line`（中身は `text`）の表示。`virt` は重ねる差分
-    fn new(text: &str, line: usize, last: bool, cols: usize, m: Metrics, virt: Option<&Virt>) -> Self {
-        let lay = |t: &String| Layout::new(t, cols, m);
+    /// 行 `line`（中身は `text`）の表示。`virt` は重ねる差分、`point` は行の中のポイント（この行にあれば）
+    fn new(text: &str, line: usize, last: bool, how: How, virt: Option<&Virt>, point: Option<usize>) -> Self {
+        let lay = |t: &String| match how.csv {
+            Some(f) => Layout::aligned(t, usize::MAX - 1, f, None),
+            None => Layout::new(t, how.cols, how.m),
+        };
         let pre = virt.and_then(|v| v.before.get(&line)).map_or_else(Vec::new, |ls| ls.iter().map(lay).collect());
         let post = virt.filter(|_| last).map_or_else(Vec::new, |v| v.after_last.iter().map(lay).collect());
-        Self { pre, main: Layout::new(text, cols, m), post }
+        let main = match how.csv {
+            Some(f) => Layout::aligned(text, line, f, point),
+            None => Layout::new(text, how.cols, how.m),
+        };
+        Self { pre, main, post }
     }
 
     fn pre_rows(&self) -> usize {
@@ -226,11 +248,6 @@ impl Disp {
         out.extend(virt(&self.post));
         out
     }
-}
-
-/// 行の中の表示上の桁（C-n / C-p の goal に使う。折り返しは考えない）
-pub fn display_col(line: &str, byte: usize, m: Metrics) -> usize {
-    width_of(&line[..byte], m)
 }
 
 /// 表示の幅
@@ -297,16 +314,16 @@ pub(super) fn splice(row: &mut Row, x: usize, ins: Row, w: usize, m: Metrics) {
     *row = out;
 }
 
-/// 表示上の桁 `col` にある文字のバイトのオフセット
-pub fn byte_at_col(line: &str, col: usize, m: Metrics) -> usize {
+/// 表示の単位の並びの、桁 `col` にある文字のバイトのオフセット（後ろなら行の長さ `len`）
+pub(super) fn byte_at_col(cells: &[Cell], col: usize, len: usize) -> usize {
     let mut w = 0;
-    for c in cells(line, m) {
+    for c in cells {
         if w + c.width > col {
             return c.byte;
         }
         w += c.width;
     }
-    line.len()
+    len
 }
 
 /// 文字列を表示幅 `cols` に収める（モードライン、エコー領域）
@@ -398,10 +415,20 @@ impl Editor {
         let b = &self.bufs[&v.buf].buf;
         let virt = self.virt(v.buf);
         let last = line + 1 == b.line_count();
-        Disp::new(&b.line(line), line, last, self.cols(id), self.metrics(id), virt.as_deref())
+        let m = self.metrics(id);
+        let csv = self.csv_fmt(v.buf, m);
+        let how = How { cols: self.cols(id), m, csv: csv.as_ref() };
+        let p = self.point(id);
+        let point = (b.line_of(p) == line).then(|| p - b.line_start(line));
+        Disp::new(&b.line(line), line, last, how, virt.as_deref(), point)
     }
 
     fn rows_of(&self, id: u32, line: usize) -> usize {
+        // 折り返さず、差分も重ねていなければ、いつも 1 行
+        let v = &self.views[&id];
+        if self.bufs[&v.buf].overlay.is_none() && self.csv_fmt(v.buf, self.metrics(id)).is_some() {
+            return 1;
+        }
         self.layout(id, line).rows()
     }
 
@@ -553,8 +580,8 @@ impl Editor {
     /// バッファの末尾、行の末尾より右なら行の末尾
     pub(super) fn pos_at(&self, id: u32, row: usize, col: usize) -> usize {
         let v = &self.views[&id];
-        let row = row.min(v.text_rows().saturating_sub(1));
-        let col = col.saturating_sub(self.gutter(id).width());
+        let row = row.saturating_sub(v.header_rows()).min(v.text_rows().saturating_sub(1));
+        let col = col.saturating_sub(self.gutter(id).width()) + v.hscroll;
         let top = v.top;
         let t = self.advance(id, top, row);
         let b = &self.cur(id).buf;
@@ -700,7 +727,12 @@ impl Editor {
     /// 小窓は出さず、モードラインを暗くする
     fn render_window(&mut self, id: u32, active: bool) -> (Vec<Row>, (u16, u16)) {
         let p = self.point(id);
+        self.csv_sync(id);
         self.recenter_if_needed(id, p);
+        if self.csv_fmt(self.views[&id].buf, self.metrics(id)).is_some() {
+            let (cols, (_, _, c)) = (self.cols(id), self.screen_pos(id, p));
+            self.hscroll_to(id, c, cols);
+        }
         // Markdown のプレビューの画像の行（行の文字の後ろに、置き場の文字を置く）
         let (img_direct, img_rows) = self.preview_image_rows(id);
         let img_style = if img_direct { style::IMAGE_DIRECT } else { style::IMAGE };
@@ -715,6 +747,10 @@ impl Editor {
         let tcols = self.term_cols(id);
         let mt = self.metrics(id);
         let h = v.text_rows();
+        // CSV の列をそろえる（折り返さず、横にスクロールする）
+        let csv = self.csv_fmt(v.buf, mt);
+        let how = How { cols, m: mt, csv: csv.as_ref() };
+        let hs = v.hscroll;
         // ガター。画面に入りうる行（折り返しが無ければ h 行）の印と blame を先に決める
         let gut = self.gutter(id);
         let gw = gut.width();
@@ -765,10 +801,7 @@ impl Editor {
         // （goal）も見る（短い行を通っても、矩形の幅を保つ。emacs と同じ）
         let rect = region.as_ref().filter(|_| e.rect_mark).map(|_| {
             let m = b.anchor(Buffer::MARKS, e.mark);
-            let col = |off: usize| {
-                let l = b.line_of(off);
-                display_col(&b.line(l), off - b.line_start(l), mt)
-            };
+            let col = |off: usize| self.column_at(v.buf, off, mt);
             let (pc, mc) = (col(p).max(v.goal.unwrap_or(0)), col(m));
             let (lp, lm) = (b.line_of(p), b.line_of(m));
             (lp.min(lm)..=lp.max(lm), pc.min(mc), pc.max(mc))
@@ -812,6 +845,15 @@ impl Editor {
         let mut cursor = (0u16, 0u16);
         let (mut line, mut row) = (v.top.line, v.top.row);
         let total = b.line_count();
+        // 固定の見出し（1 行目）。本文と同じ桁だけ横にずらす
+        if let Some(f) = csv.as_ref().filter(|_| v.header) {
+            let cs = super::csv::window(&f.cells(&b.line(0), 0, None), hs, cols, mt);
+            let w: usize = cs.iter().map(|c| c.width).sum();
+            let text: String = cs.iter().map(|c| c.text.as_str()).collect();
+            let text = format!("{}{text}{}", " ".repeat(gw), " ".repeat(cols.saturating_sub(w)));
+            out.push(vec![Span::with_face(text, style::GUTTER, face::HEADING)]);
+        }
+        let h = h + out.len();
         while out.len() < h {
             if line >= total {
                 out.push(vec![]);
@@ -819,7 +861,10 @@ impl Editor {
             }
             let text = b.line(line);
             let start = b.line_start(line);
-            let disp = Disp::new(&text, line, line + 1 == total, cols, mt, virt.as_deref());
+            let disp = {
+                let point = (point_line == line).then(|| p - start);
+                Disp::new(&text, line, line + 1 == total, how, virt.as_deref(), point)
+            };
             let lay = &disp.main;
             let added = virt.as_ref().is_some_and(|v| v.is_added(line));
             // 加えた行は、背景に色を付ける（スタイルの番号を変える）
@@ -827,7 +872,8 @@ impl Editor {
             // 矩形の選択の行なら、文字ごとの桁（バイトの位置、始まりの桁）と、行の幅
             let rect_line = rect.as_ref().filter(|(ls, ..)| ls.contains(&line)).map(|(_, l, r)| {
                 let mut c = 0;
-                let map: Vec<(usize, usize)> = cells(&text, mt)
+                let map: Vec<(usize, usize)> = self
+                    .line_cells(v.buf, line, mt)
                     .iter()
                     .map(|cell| {
                         let at = (cell.byte, c);
@@ -856,7 +902,7 @@ impl Editor {
             if point_line == line {
                 let (r, c) = disp.pos_of(p - start);
                 if r >= row {
-                    cursor = ((gw + c.min(cols - 1)) as u16, (out.len() + r - row) as u16);
+                    cursor = ((gw + c.saturating_sub(hs).min(cols - 1)) as u16, (out.len() + r - row) as u16);
                 }
             }
             // この行の blame（前の行と同じコミットなら出さない）
@@ -882,7 +928,7 @@ impl Editor {
                 let r = match ro {
                     RowOf::Main(r) => r,
                     RowOf::Virt(vl, vr) => {
-                        out.push(virt_row(vl, vr, gut, cols, mt));
+                        out.push(virt_row(vl, vr, gut, cols, how.csv.map(|_| hs), mt));
                         continue;
                     }
                 };
@@ -920,7 +966,10 @@ impl Editor {
                         Some(s) if s.style == st && s.face == f && s.attr == a => s.text.push_str(text),
                         _ => spans.push(Span { text: text.into(), style: st, face: f, attr: a }),
                     };
-                for c in &lay.cells[range.clone()] {
+                // 折り返さないなら、見えている桁だけ
+                let cut = how.csv.map(|_| super::csv::window(&lay.cells, hs, cols, mt));
+                let shown_cells = cut.as_deref().unwrap_or(&lay.cells[range.clone()]);
+                for c in shown_cells {
                     let off = start + c.byte;
                     let st = if found.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::MATCH
@@ -958,16 +1007,17 @@ impl Editor {
                     push_attr(&c.text, st, f, a);
                 }
                 let mut push = |text: &str, st: u8, f: u8| push_attr(text, st, f, None);
-                let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
+                let w: usize = shown_cells.iter().map(|c| c.width).sum();
                 if r + 1 < lay.rows.len() {
                     push(&" ".repeat(cols - 1 - w.min(cols - 1)), plain, face::NONE);
                     push("\\", style::DIM, face::NONE);
                 } else if let Some((left, right, _, end)) = rect_line.as_ref().filter(|x| x.3 < x.1) {
                     // 矩形が行の後ろまで伸びていれば、その分も色を付ける（行の幅に収まる分だけ）
                     let room = cols.saturating_sub(1 + w);
-                    let gap = left.saturating_sub(*end).min(room);
+                    let end = (*end).max(hs);
+                    let gap = left.saturating_sub(end).min(room);
                     push(&" ".repeat(gap), plain, face::NONE);
-                    let fill = (right - end.max(left)).min(room - gap);
+                    let fill = right.saturating_sub(end.max(*left)).min(room - gap);
                     push(&" ".repeat(fill), style::REGION, face::NONE);
                 } else if added {
                     // 色を行の右端まで伸ばす
@@ -993,7 +1043,7 @@ impl Editor {
         // （小窓の左端の 1 桁は空けるので、その分だけ左から）
         if active {
             let (cx, cy) = (cursor.0 as usize, cursor.1 as usize);
-            let (below, above) = (h.saturating_sub(cy + 1), cy);
+            let (below, above) = (h.saturating_sub(cy + 1), cy - v.header_rows().min(cy));
             let pv = self.capf_view(id, tcols.saturating_sub(gw), below.max(above), mt);
             // 説明の小窓（C-h .）はポイントの桁から
             let pv = pv.or_else(|| self.hover_view(id, tcols.saturating_sub(gw), below.max(above), mt));
@@ -1034,7 +1084,14 @@ impl Editor {
         let (line, col) = self.line_col(id, p);
         // 拡張のモードの名前（そのバッファだけ変えてあれば、それ）
         let ext_label = e.ext_label.as_deref().or_else(|| e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)));
-        let lang = e.lang.map(|l| l.label).or(ext_label).map(|l| format!("  ({l})")).unwrap_or_default();
+        let csv_label = self.csv_label(id);
+        let lang = e
+            .lang
+            .map(|l| l.label)
+            .or(ext_label)
+            .or(csv_label.as_deref())
+            .map(|l| format!("  ({l})"))
+            .unwrap_or_default();
         let lang = lang
             + &self.lsp_label(e.id).unwrap_or_default()
             + self.overlay_label(e.id).unwrap_or("")
@@ -1068,7 +1125,7 @@ impl Editor {
                 line: line + 1,
                 column: col,
                 coding: e.file.as_ref().map(|f| f.format.label().to_string()),
-                mode: e.lang.map(|l| l.label.to_string()).or_else(|| ext_label.map(str::to_string)),
+                mode: e.lang.map(|l| l.label).or(ext_label).or(csv_label.as_deref()).map(str::to_string),
                 lsp: self.lsp_label(bid).and_then(strip),
                 lsp_name: self.lsp_server_name(bid),
                 errors,
@@ -1121,7 +1178,7 @@ impl Editor {
 }
 
 /// 挟んだ行（消した行）の画面の行 `r`。ガターは印の列に `-` だけを出し、背景に色を付ける
-fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, _mt: Metrics) -> Row {
+fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, hscroll: Option<usize>, mt: Metrics) -> Row {
     let mut spans: Vec<Span> = Vec::new();
     let blank = gut.width() - if gut.mark { 2 } else { 0 };
     if blank > 0 {
@@ -1131,12 +1188,10 @@ fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, _mt: Metrics) -> R
         let g = if r == 0 { "- " } else { "  " };
         spans.push(Span::with_face(g, style::GUTTER, face::DIFF_REMOVED));
     }
-    let range = &lay.rows[r];
-    let mut text = String::new();
-    for c in &lay.cells[range.clone()] {
-        text.push_str(&c.text);
-    }
-    let w: usize = lay.cells[range.clone()].iter().map(|c| c.width).sum();
+    let cut = hscroll.map(|hs| super::csv::window(&lay.cells, hs, cols, mt));
+    let shown = cut.as_deref().unwrap_or(&lay.cells[lay.rows[r].clone()]);
+    let text: String = shown.iter().map(|c| c.text.as_str()).collect();
+    let w: usize = shown.iter().map(|c| c.width).sum();
     spans.push(Span::with_face(text, style::REMOVED_LINE, face::DIFF_REMOVED));
     if r + 1 < lay.rows.len() {
         spans.push(Span::new(" ".repeat(cols - 1 - w.min(cols - 1)), style::REMOVED_LINE));
@@ -1281,14 +1336,14 @@ mod tests {
         assert_eq!(fit("a\tb", 20, M), ("a       b".into(), 9));
         assert_eq!(fit("日本語", 5, M), ("日本".into(), 4));
         assert_eq!(fit("a\rb", 10, M), ("a^Mb".into(), 4));
-        assert_eq!(display_col("a\tb", 2, M), 8);
-        assert_eq!(byte_at_col("a\tb", 3, M), 1, "タブの途中はタブの位置");
-        assert_eq!(byte_at_col("日本", 1, M), 0);
-        assert_eq!(byte_at_col("日本", 2, M), 3);
+        assert_eq!(width_of("a\t", M), 8);
+        assert_eq!(byte_at_col(&cells("a\tb", M), 3, 3), 1, "タブの途中はタブの位置");
+        assert_eq!(byte_at_col(&cells("日本", M), 1, 6), 0);
+        assert_eq!(byte_at_col(&cells("日本", M), 2, 6), 3);
         assert_eq!(fit_tail("abcdef", 3, M), "def");
         // タブの幅と、幅が曖昧な文字（設定）
         let m4 = Metrics { tab: 4, cjk: true };
-        assert_eq!(display_col("a\tb", 2, m4), 4);
+        assert_eq!(width_of("a\t", m4), 4);
         assert_eq!(fit("○x", 10, M), ("○x".into(), 2));
         assert_eq!(fit("○x", 10, m4), ("○x".into(), 3));
     }
