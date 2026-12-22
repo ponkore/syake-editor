@@ -680,9 +680,12 @@ impl Editor {
             KmacroStartMacro => self.kmacro_start(id, arg.map(|a| a.count()))?,
             KmacroEndMacro => self.kmacro_end(id)?,
             KmacroEndAndCallMacro => self.kmacro_end_and_call(id, arg.map_or(1, |a| a.count()))?,
-            MarkdownPreview => self.markdown_preview(id)?,
-            MarkdownPreviewToggleFollow => self.markdown_preview_toggle_follow(id)?,
-            MarkdownPreviewToggleSplit => self.markdown_preview_toggle_split(id)?,
+            MarkdownPreview => self.doc_preview(id, Some(super::preview::Doc::Markdown))?,
+            AsciidocPreview => self.doc_preview(id, Some(super::preview::Doc::Asciidoc))?,
+            LatexPreview => self.doc_preview(id, Some(super::preview::Doc::Latex))?,
+            Preview => self.doc_preview(id, None)?,
+            MarkdownPreviewToggleFollow | PreviewToggleFollow => self.markdown_preview_toggle_follow(id)?,
+            MarkdownPreviewToggleSplit | PreviewToggleSplit => self.markdown_preview_toggle_split(id)?,
             MarkdownPreviewGotoSource => self.markdown_preview_goto_source(id)?,
             RevertBuffer if self.preview_refresh(id) => {}
             RevertBuffer => {

@@ -1,0 +1,1986 @@
+//! LaTeX のプレビュー（M-x latex-preview。docs/concept-r4.md §5-9）。LaTeX を、Markdown のプレビューと同じ描き方
+//! （pulldown-cmark のイベント）に直す。組版はせず、文章の形（見出し、段落、リスト、表、コード、数式、脚注）だけを見せる。
+//!
+//! 読むもの:
+//! - `\begin{document}` があれば、その前（プリアンブル）は `\title`、`\author`、`\date` だけを読み、`\maketitle` で出す
+//! - 見出し（`\part` 〜 `\subparagraph`）、段落（空の行、`\par`）、`\\`、強調（`\textbf`、`\emph`、`{\bfseries …}` など）、
+//!   `\texttt`、`\verb`、`\url`、`\href`、`\footnote`、`\cite`、`\ref`、`\includegraphics`、`\caption`、記号とアクセント、
+//!   `` `` `` と `''`、`--`、`---`、`~`
+//! - 環境: itemize、enumerate、description、quote、quotation、verse、abstract、verbatim、lstlisting、minted、
+//!   tabular（tabularx、longtable）、数式（equation、align など、`\[ \]`、`$$`）、thebibliography。知らない環境は中身を出す
+//! - 数式は組まず、読める文字にする（[`math_text`]。ギリシャ文字、記号、上付きと下付き、`\frac` など）
+//! - 知らないコマンドは、`{…}` の引数があれば中身を出す。設定のコマンド（`\usepackage` など）は出さない
+
+use std::ops::Range;
+
+use pulldown_cmark::{Alignment, CowStr, Event, Tag};
+
+use super::sink::{Ev, Sink, heading, image, link};
+
+/// LaTeX の文書を、描き方のイベントにする
+pub(in crate::editor) fn events(text: &str) -> Vec<Ev> {
+    let mut t = Tex::new(text);
+    t.quiet = has_document_env(text);
+    t.ctx.push(Ctx { kind: Kind::Block, depth: 0 });
+    t.run(&Stop::Eof);
+    t.close_para();
+    let end = text.len();
+    t.out.end_to(0, end..end);
+    t.footnotes();
+    t.out.evs
+}
+
+/// `\begin{document}` がある（コメントの行は除く）
+fn has_document_env(text: &str) -> bool {
+    text.lines().any(|l| l.split('%').next().unwrap_or("").contains("\\begin{document}"))
+}
+
+/// どこまで読むか
+enum Stop {
+    Eof,
+    /// `\end{名前}`
+    Env(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// 段落を作る所（文書、引用）
+    Block,
+    /// リスト（説明のリストか）
+    List { desc: bool },
+    /// リストの項目（段落を作らない）
+    Item,
+    /// 見出し、脚注、セルなど（段落を作らない）
+    Inline,
+}
+
+struct Ctx {
+    kind: Kind,
+    /// 始めたときの、開いているタグの数
+    depth: usize,
+}
+
+struct Tex<'a> {
+    s: &'a str,
+    pos: usize,
+    end: usize,
+    out: Sink,
+    ctx: Vec<Ctx>,
+    /// `{` ごとの、その中で切り替えた強調のタグの深さ
+    groups: Vec<Option<usize>>,
+    /// 開いている段落（開く前のタグの数）
+    para: Option<usize>,
+    buf: String,
+    /// `\begin{document}` の前（文字を出さない）
+    quiet: bool,
+    title: Option<Range<usize>>,
+    author: Option<Range<usize>>,
+    date: Option<Range<usize>>,
+    notes: Vec<Vec<Ev>>,
+    /// 囲んでいる figure、table（`\caption` の頭）
+    floats: Vec<&'static str>,
+    /// `\newtheorem{名前}{見出し}` の名前 → 見出し
+    theorems: std::collections::HashMap<String, String>,
+    /// リストの項目の中の空の行（次に文字が来たら改行する）
+    pending_break: bool,
+}
+
+impl<'a> Tex<'a> {
+    fn new(s: &'a str) -> Self {
+        Tex {
+            s,
+            pos: 0,
+            end: s.len(),
+            out: Sink::default(),
+            ctx: Vec::new(),
+            groups: Vec::new(),
+            para: None,
+            buf: String::new(),
+            quiet: false,
+            title: None,
+            author: None,
+            date: None,
+            notes: Vec::new(),
+            floats: Vec::new(),
+            theorems: std::collections::HashMap::new(),
+            pending_break: false,
+        }
+    }
+
+    fn here(&self) -> Range<usize> {
+        self.pos..self.pos
+    }
+
+    fn rest(&self) -> &'a str {
+        &self.s[self.pos.min(self.end)..self.end]
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn kind(&self) -> Kind {
+        self.ctx.last().map_or(Kind::Block, |c| c.kind)
+    }
+
+    fn flush(&mut self) {
+        if !self.buf.is_empty() {
+            let r = self.here();
+            self.out.text(std::mem::take(&mut self.buf), r);
+        }
+    }
+
+    /// 段落の中の物を出す前（段落を作る所なら、段落を始める。項目の中の空の行の後ろなら改行する）
+    fn ensure_inline(&mut self) {
+        if std::mem::take(&mut self.pending_break) && self.after_inline() {
+            let t = self.buf.trim_end().len();
+            self.buf.truncate(t);
+            self.flush();
+            let r = self.here();
+            self.out.ev(Event::HardBreak, r);
+        }
+        if self.para.is_none() && self.kind() == Kind::Block {
+            self.para = Some(self.out.depth());
+            let r = self.here();
+            self.out.start(Tag::Paragraph, r);
+        }
+    }
+
+    fn close_para(&mut self) {
+        self.flush();
+        if let Some(d) = self.para.take() {
+            let r = self.here();
+            self.out.end_to(d, r);
+        }
+    }
+
+    /// 文字
+    fn put(&mut self, s: &str) {
+        if self.quiet || s.is_empty() {
+            return;
+        }
+        self.ensure_inline();
+        self.buf.push_str(s);
+    }
+
+    fn space(&mut self) {
+        if self.quiet || (self.buf.is_empty() && self.para.is_none() && self.kind() == Kind::Block) {
+            return;
+        }
+        if !self.buf.ends_with(' ') && self.after_inline() {
+            self.buf.push(' ');
+        }
+    }
+
+    /// 段落の中で、何かを出した後か（空白と改行を入れてよいか）
+    fn after_inline(&self) -> bool {
+        !self.buf.is_empty()
+            || self
+                .out
+                .evs
+                .last()
+                .is_some_and(|(e, _)| !matches!(e, Event::Start(_) | Event::SoftBreak | Event::HardBreak))
+    }
+
+    /// イベント（段落の中の物）
+    fn inline_ev(&mut self, e: Event<'static>) {
+        if self.quiet {
+            return;
+        }
+        self.ensure_inline();
+        self.flush();
+        let r = self.here();
+        self.out.ev(e, r);
+    }
+
+    fn start_inline(&mut self, t: Tag<'static>) {
+        self.ensure_inline();
+        self.flush();
+        let r = self.here();
+        self.out.start(t, r);
+    }
+
+    fn par_break(&mut self) {
+        match self.kind() {
+            Kind::Block => self.close_para(),
+            _ => self.pending_break = true,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        let n = self.rest().len() - self.rest().trim_start_matches([' ', '\t']).len();
+        self.pos += n;
+        if self.rest().starts_with('\n') && !self.rest()[1..].trim_start_matches([' ', '\t']).starts_with('\n') {
+            self.pos += 1;
+            let n = self.rest().len() - self.rest().trim_start_matches([' ', '\t']).len();
+            self.pos += n;
+        }
+    }
+
+    /// `[…]` があれば読む（中身の範囲）
+    fn opt(&mut self) -> Option<Range<usize>> {
+        let save = self.pos;
+        self.skip_ws();
+        if self.peek() != Some('[') {
+            self.pos = save;
+            return None;
+        }
+        let r = balanced(self.s, self.pos, self.end, '[', ']');
+        self.pos = (r.end + 1).min(self.end);
+        Some((r.start + 1).min(r.end)..r.end)
+    }
+
+    /// 引数（`{…}` の中か、1 つの文字かコマンド）の範囲
+    fn arg(&mut self) -> Range<usize> {
+        self.skip_ws();
+        match self.peek() {
+            Some('{') => {
+                let r = balanced(self.s, self.pos, self.end, '{', '}');
+                self.pos = (r.end + 1).min(self.end);
+                (r.start + 1).min(r.end)..r.end
+            }
+            Some('\\') => {
+                let st = self.pos;
+                self.pos += 1;
+                let n = self.rest().chars().take_while(char::is_ascii_alphabetic).count().max(1);
+                self.pos += self.rest().chars().take(n).map(char::len_utf8).sum::<usize>();
+                st..self.pos
+            }
+            Some(c) => {
+                let st = self.pos;
+                self.pos += c.len_utf8();
+                st..self.pos
+            }
+            None => self.pos..self.pos,
+        }
+    }
+
+    fn arg_str(&mut self) -> &'a str {
+        let r = self.arg();
+        &self.s[r]
+    }
+
+    /// 範囲の中を、段落を作らずに読む
+    fn sub(&mut self, r: Range<usize>, kind: Kind) {
+        let (pos, end) = (self.pos, self.end);
+        self.pos = r.start;
+        self.end = r.end;
+        self.ctx.push(Ctx { kind, depth: self.out.depth() });
+        let groups = std::mem::take(&mut self.groups);
+        self.run(&Stop::Eof);
+        self.flush();
+        self.groups = groups;
+        self.ctx.pop();
+        self.pos = pos;
+        self.end = end;
+    }
+
+    /// 引数を、段落の中の物として読む
+    fn arg_inline(&mut self) {
+        let r = self.arg();
+        self.sub(r, Kind::Inline);
+    }
+
+    /// 段落の中のタグで包んだ引数
+    fn wrapped_arg(&mut self, t: Tag<'static>) {
+        if self.quiet {
+            self.arg();
+            return;
+        }
+        self.start_inline(t);
+        let d = self.out.depth();
+        self.arg_inline();
+        self.flush();
+        let r = self.here();
+        self.out.end_to(d - 1, r);
+    }
+
+    fn run(&mut self, stop: &Stop) {
+        while self.pos < self.end {
+            let c = self.peek().expect("ある");
+            match c {
+                '%' => {
+                    // 行末と、次の行の頭の空白まで
+                    let e = self.rest().find('\n').map_or(self.end, |e| self.pos + e + 1);
+                    self.pos = e;
+                    let n = self.rest().len() - self.rest().trim_start_matches([' ', '\t']).len();
+                    self.pos += n;
+                }
+                '\\' => {
+                    if self.command(stop) {
+                        return;
+                    }
+                }
+                '{' => {
+                    self.pos += 1;
+                    self.groups.push(None);
+                }
+                '}' => {
+                    self.pos += 1;
+                    if let Some(g) = self.groups.pop()
+                        && let Some(d) = g
+                    {
+                        self.flush();
+                        let r = self.here();
+                        self.out.end_to(d, r);
+                    }
+                }
+                '$' => self.math_dollar(),
+                '~' => {
+                    self.pos += 1;
+                    self.put(" ");
+                }
+                '&' => {
+                    self.pos += 1;
+                    self.space();
+                }
+                c if c.is_whitespace() => {
+                    let rest = self.rest();
+                    let n = rest.len() - rest.trim_start().len();
+                    let nl = rest[..n].matches('\n').count();
+                    self.pos += n;
+                    if nl >= 2 {
+                        self.par_break();
+                    } else if nl == 1 && !self.quiet && self.after_inline() {
+                        // 改行（日本語の間は詰める。描くときに決める）
+                        self.flush();
+                        let r = self.here();
+                        self.out.ev(Event::SoftBreak, r);
+                    } else {
+                        self.space();
+                    }
+                }
+                _ => {
+                    let rest = self.rest();
+                    for (from, to) in
+                        [("---", "—"), ("--", "–"), ("``", "“"), ("''", "”"), ("`", "‘"), ("!`", "¡"), ("?`", "¿")]
+                    {
+                        if rest.starts_with(from) {
+                            self.pos += from.len();
+                            self.put(to);
+                            break;
+                        }
+                    }
+                    if self.rest().as_ptr() == rest.as_ptr() {
+                        // 次の特別な文字まで
+                        let n = rest
+                            .find(|x: char| {
+                                matches!(x, '\\' | '{' | '}' | '$' | '%' | '~' | '&' | '-' | '`' | '\'' | '!' | '?')
+                                    || x.is_whitespace()
+                            })
+                            .unwrap_or(rest.len())
+                            .max(c.len_utf8());
+                        self.pos += n;
+                        self.put(&rest[..n]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// コマンド（`\` の所）。読むのを止めるなら true
+    fn command(&mut self, stop: &Stop) -> bool {
+        let start = self.pos;
+        self.pos += 1;
+        let Some(c) = self.peek() else { return false };
+        if !c.is_ascii_alphabetic() {
+            self.pos += c.len_utf8();
+            match c {
+                '\\' => {
+                    if self.peek() == Some('*') {
+                        self.pos += 1;
+                    }
+                    self.opt();
+                    if self.kind() == Kind::Block && self.para.is_none() {
+                        return false;
+                    }
+                    let t = self.buf.trim_end().len();
+                    self.buf.truncate(t);
+                    self.inline_ev(Event::HardBreak);
+                }
+                '[' => self.display_math_until("\\]", start),
+                '(' => {
+                    let e = self.rest().find("\\)").map_or(self.end, |e| self.pos + e);
+                    let m = math_text(&self.s[self.pos..e]);
+                    self.pos = (e + 2).min(self.end);
+                    self.inline_ev(Event::InlineMath(CowStr::from(m)));
+                }
+                ' ' | '\n' | ',' | ';' | ':' | '>' => self.put(" "),
+                '!' | '@' | '/' | '-' | ')' | ']' => {}
+                '%' | '&' | '$' | '#' | '_' | '{' | '}' => self.put(&c.to_string()),
+                '\'' | '`' | '^' | '"' | '~' | '=' | '.' => {
+                    let base = self.arg_str();
+                    self.put(&accent(c, base));
+                }
+                _ => self.put(&c.to_string()),
+            }
+            return false;
+        }
+        let n = self.rest().chars().take_while(char::is_ascii_alphabetic).count();
+        let mut name = self.rest()[..n].to_string();
+        self.pos += n;
+        if self.peek() == Some('*') {
+            self.pos += 1;
+            name.push('*');
+        }
+        let base = name.trim_end_matches('*');
+        // 文字を出すコマンドの後ろの空白は、TeX と同じく読み飛ばす
+        let after_ws = |t: &mut Self| {
+            let n = t.rest().len() - t.rest().trim_start_matches([' ', '\t']).len();
+            t.pos += n;
+        };
+        match base {
+            "begin" => {
+                let env = self.arg_str().trim().to_string();
+                self.begin_env(&env, start);
+            }
+            "end" => {
+                let env = self.arg_str().trim().to_string();
+                if env == "document" {
+                    self.pos = self.end;
+                    return true;
+                }
+                if matches!(stop, Stop::Env(e) if *e == env) {
+                    return true;
+                }
+            }
+            "item" => self.item(),
+            "bibitem" => {
+                self.opt();
+                let key = self.arg_str().to_string();
+                self.item();
+                self.inline_ev(Event::InlineHtml(CowStr::from(format!("[{key}] "))));
+            }
+            "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph" | "subparagraph" => {
+                let level = match base {
+                    "part" | "chapter" => 1,
+                    "section" => 2,
+                    "subsection" => 3,
+                    "subsubsection" => 4,
+                    "paragraph" => 5,
+                    _ => 6,
+                };
+                self.opt();
+                if self.quiet {
+                    self.arg();
+                    return false;
+                }
+                self.close_para();
+                let r = start..self.pos;
+                self.out.start(heading(level), r.clone());
+                self.arg_inline();
+                self.out.end(r);
+            }
+            "title" => self.title = Some(self.arg()),
+            "author" => self.author = Some(self.arg()),
+            "date" => self.date = Some(self.arg()),
+            "maketitle" => self.maketitle(start),
+            "textbf" | "mathbf" => self.wrapped_arg(Tag::Strong),
+            "textit" | "emph" | "textsl" | "underline" | "uline" | "mathit" => self.wrapped_arg(Tag::Emphasis),
+            "sout" | "st" | "xout" => self.wrapped_arg(Tag::Strikethrough),
+            "textsuperscript" => self.wrapped_arg(Tag::Superscript),
+            "textsubscript" => self.wrapped_arg(Tag::Subscript),
+            "texttt" | "path" => {
+                let t = plain(self.arg_str());
+                self.inline_ev(Event::Code(CowStr::from(t)));
+            }
+            "verb" => {
+                let Some(d) = self.peek() else { return false };
+                self.pos += d.len_utf8();
+                let e = self.rest().find(d).map_or(self.end, |e| self.pos + e);
+                let t = self.s[self.pos..e].to_string();
+                self.pos = (e + d.len_utf8()).min(self.end);
+                self.inline_ev(Event::Code(CowStr::from(t)));
+            }
+            "bfseries" | "bf" | "itshape" | "it" | "em" | "slshape" | "sl" => {
+                if self.quiet {
+                    return false;
+                }
+                self.start_inline(if matches!(base, "bfseries" | "bf") { Tag::Strong } else { Tag::Emphasis });
+                let d = self.out.depth() - 1;
+                if let Some(g) = self.groups.last_mut() {
+                    g.get_or_insert(d);
+                }
+                after_ws(self);
+            }
+            "footnote" | "thanks" | "footnotetext" => {
+                self.opt();
+                let r = self.arg();
+                if self.quiet && base != "thanks" {
+                    return false;
+                }
+                self.footnote(r);
+            }
+            "url" | "nolinkurl" => {
+                let u = self.arg_str().to_string();
+                self.start_inline(link(u.clone()));
+                let r = self.here();
+                self.out.text(u, r.clone());
+                self.out.end(r);
+            }
+            "href" => {
+                let u = self.arg_str().to_string();
+                self.wrapped_arg(link(u));
+            }
+            "cite" | "citep" | "citet" | "parencite" | "textcite" | "autocite" | "footcite" | "citeauthor"
+            | "citeyear" => {
+                self.opt();
+                self.opt();
+                let k = self.arg_str().trim().to_string();
+                self.ref_text(format!("[{k}]"));
+            }
+            "ref" | "pageref" | "autoref" | "cref" | "Cref" | "nameref" | "vref" => {
+                let k = self.arg_str().trim().to_string();
+                self.ref_text(format!("[{k}]"));
+            }
+            "eqref" => {
+                let k = self.arg_str().trim().to_string();
+                self.ref_text(format!("({k})"));
+            }
+            "includegraphics" => {
+                self.opt();
+                let p = self.arg_str().trim().to_string();
+                if self.quiet {
+                    return false;
+                }
+                let alt = p.rsplit('/').next().unwrap_or(&p).to_string();
+                self.start_inline(image(p));
+                let r = self.here();
+                self.out.text(alt, r.clone());
+                self.out.end(r);
+            }
+            "caption" => {
+                self.opt();
+                let r = self.arg();
+                if self.quiet || self.s[r.clone()].trim().is_empty() {
+                    return false;
+                }
+                self.close_para();
+                let label = match self.floats.last() {
+                    Some(&"table") => "表: ",
+                    _ => "図: ",
+                };
+                let at = start..self.pos;
+                self.out.start(Tag::Paragraph, at.clone());
+                self.out.start(Tag::Emphasis, at.clone());
+                self.out.text(label, at.clone());
+                self.sub(r, Kind::Inline);
+                self.out.end(at.clone());
+                self.out.end(at);
+            }
+            "par" => self.par_break(),
+            "newline" | "linebreak" => self.inline_ev(Event::HardBreak),
+            "input" | "include" | "subfile" | "import" => {
+                let p = self.arg_str().trim().to_string();
+                if !self.quiet {
+                    self.close_para();
+                    self.inline_ev(Event::InlineHtml(CowStr::from(format!("[input: {p}]"))));
+                    self.close_para();
+                }
+            }
+            "textcolor" | "colorbox" | "highlight" => {
+                self.arg();
+                self.arg_inline();
+            }
+            "multicolumn" | "multirow" => {
+                self.arg();
+                self.opt();
+                self.arg();
+                self.arg_inline();
+            }
+            "newcommand" | "renewcommand" | "providecommand" | "DeclareRobustCommand" => {
+                self.arg();
+                self.opt();
+                self.opt();
+                self.arg();
+            }
+            "newtheorem" => {
+                let name = self.arg_str().trim().to_string();
+                self.opt();
+                let title = plain(self.arg_str()).trim().to_string();
+                self.opt();
+                self.theorems.insert(name, title);
+            }
+            "newenvironment" | "renewenvironment" => {
+                self.arg();
+                self.opt();
+                self.opt();
+                self.arg();
+                self.arg();
+            }
+            "def" => {
+                // \def\name#1{…}
+                let e = self.rest().find('{').map_or(self.end, |e| self.pos + e);
+                self.pos = e;
+                self.arg();
+            }
+            "and" => {
+                let t = self.buf.trim_end().len();
+                self.buf.truncate(t);
+                self.put(", ");
+                after_ws(self);
+            }
+            _ => {
+                if let Some(t) = symbol(base) {
+                    self.put(t);
+                    after_ws(self);
+                } else if let Some(n) = skip_args(base) {
+                    self.opt();
+                    for _ in 0..n {
+                        self.arg();
+                    }
+                    self.opt();
+                    after_ws(self);
+                } else if let Some(t) = letter(base) {
+                    self.put(t);
+                    after_ws(self);
+                } else {
+                    // 知らないコマンド: {…} があれば中身を出す
+                    self.opt();
+                    let save = self.pos;
+                    self.skip_ws();
+                    if self.peek() == Some('{') {
+                        self.arg_inline();
+                    } else {
+                        self.pos = save;
+                        after_ws(self);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn ref_text(&mut self, t: String) {
+        if self.quiet {
+            return;
+        }
+        self.start_inline(link(""));
+        let r = self.here();
+        self.out.text(t, r.clone());
+        self.out.end(r);
+    }
+
+    fn footnote(&mut self, r: Range<usize>) {
+        if self.quiet {
+            return;
+        }
+        self.ensure_inline();
+        self.flush();
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_para = self.para.take();
+        self.sub(r, Kind::Inline);
+        let evs = std::mem::replace(&mut self.out, saved_out).evs;
+        self.para = saved_para;
+        self.notes.push(evs);
+        let n = self.notes.len();
+        let at = self.here();
+        self.out.ev(Event::FootnoteReference(CowStr::from(n.to_string())), at);
+    }
+
+    fn footnotes(&mut self) {
+        let end = self.s.len();
+        for (n, evs) in std::mem::take(&mut self.notes).into_iter().enumerate() {
+            self.out.start(Tag::FootnoteDefinition(CowStr::from((n + 1).to_string())), end..end);
+            self.out.evs.extend(evs);
+            self.out.end(end..end);
+        }
+    }
+
+    fn maketitle(&mut self, start: usize) {
+        let r = start..self.pos;
+        self.close_para();
+        if let Some(t) = self.title.clone() {
+            self.out.start(heading(1), r.clone());
+            self.sub(t, Kind::Inline);
+            self.out.end(r.clone());
+        }
+        for part in [self.author.clone(), self.date.clone()].into_iter().flatten() {
+            if self.s[part.clone()].trim().is_empty() {
+                continue;
+            }
+            self.out.start(Tag::Paragraph, r.clone());
+            self.out.start(Tag::Emphasis, r.clone());
+            self.sub(part, Kind::Inline);
+            self.out.end(r.clone());
+            self.out.end(r.clone());
+        }
+    }
+
+    /// リストの項目（前の項目を閉じる）
+    fn item(&mut self) {
+        let label = self.opt();
+        if self.quiet {
+            return;
+        }
+        self.pending_break = false;
+        // 前の項目を閉じる
+        if self.kind() == Kind::Item {
+            self.flush();
+            let c = self.ctx.pop().expect("ある");
+            let r = self.here();
+            self.out.end_to(c.depth, r);
+        }
+        self.close_para();
+        let r = self.here();
+        let desc = matches!(self.kind(), Kind::List { desc: true });
+        if !matches!(self.kind(), Kind::List { .. }) {
+            // リストの外の \item は、ふつうの段落にする
+            if let Some(l) = label {
+                self.put(&self.s[l]);
+                self.space();
+            }
+            return;
+        }
+        let depth = self.out.depth();
+        if desc {
+            self.out.start(Tag::DefinitionListTitle, r.clone());
+            if let Some(l) = label {
+                self.sub(l, Kind::Inline);
+            }
+            self.out.end(r.clone());
+            self.out.start(Tag::DefinitionListDefinition, r);
+        } else {
+            self.out.start(Tag::Item, r);
+            if let Some(l) = label {
+                self.sub(l, Kind::Inline);
+                self.buf.push(' ');
+            }
+        }
+        self.ctx.push(Ctx { kind: Kind::Item, depth });
+        self.skip_ws();
+    }
+
+    fn begin_env(&mut self, env: &str, start: usize) {
+        let name = env.trim_end_matches('*');
+        match name {
+            "document" => {
+                self.quiet = false;
+                self.close_para();
+            }
+            "itemize" | "enumerate" | "description" | "compactitem" | "compactenum" | "inparaenum" | "list"
+            | "thebibliography" => {
+                if name == "list" {
+                    self.arg();
+                    self.arg();
+                }
+                if name == "thebibliography" {
+                    self.arg();
+                    if !self.quiet {
+                        self.close_para();
+                        let r = start..self.pos;
+                        self.out.start(heading(2), r.clone());
+                        self.out.text("参考文献", r.clone());
+                        self.out.end(r);
+                    }
+                }
+                self.opt();
+                if self.quiet {
+                    self.run(&Stop::Env(env.to_string()));
+                    return;
+                }
+                self.close_para();
+                let desc = name == "description";
+                let r = start..self.pos;
+                let depth = self.out.depth();
+                self.out.start(
+                    if desc {
+                        Tag::DefinitionList
+                    } else {
+                        Tag::List(matches!(name, "enumerate" | "compactenum" | "inparaenum").then_some(1))
+                    },
+                    r,
+                );
+                self.ctx.push(Ctx { kind: Kind::List { desc }, depth });
+                self.run(&Stop::Env(env.to_string()));
+                self.flush();
+                // 開いている項目ごと閉じる
+                while self.ctx.last().is_some_and(|c| c.depth > depth || c.kind == Kind::Item) {
+                    self.ctx.pop();
+                }
+                self.ctx.pop();
+                let r = self.here();
+                self.para = None;
+                self.out.end_to(depth, r);
+            }
+            "quote" | "quotation" | "verse" | "abstract" | "shaded" | "framed" | "mdframed" | "tcolorbox" => {
+                self.opt();
+                if self.quiet {
+                    self.run(&Stop::Env(env.to_string()));
+                    return;
+                }
+                self.close_para();
+                let r = start..self.pos;
+                let depth = self.out.depth();
+                self.out.start(Tag::BlockQuote(None), r.clone());
+                if name == "abstract" {
+                    self.out.para_with("Abstract", Some(Tag::Strong), r);
+                }
+                self.ctx.push(Ctx { kind: Kind::Block, depth });
+                self.run(&Stop::Env(env.to_string()));
+                self.close_para();
+                self.ctx.pop();
+                let r = self.here();
+                self.out.end_to(depth, r);
+            }
+            "verbatim" | "Verbatim" | "lstlisting" | "minted" | "alltt" | "BVerbatim" | "comment" | "filecontents" => {
+                let mut lang = String::new();
+                if let Some(o) = self.opt() {
+                    // [language=Python]
+                    if let Some(l) = self.s[o].split(',').find_map(|kv| kv.trim().strip_prefix("language=")) {
+                        lang = l.trim().trim_matches(['{', '}']).to_string();
+                    }
+                }
+                if name == "minted" {
+                    lang = self.arg_str().trim().to_string();
+                }
+                if name == "filecontents" {
+                    self.arg();
+                }
+                let close = format!("\\end{{{env}}}");
+                let body_end = self.rest().find(&close).map_or(self.end, |e| self.pos + e);
+                let mut body_start = self.pos;
+                if let Some(nl) = self.s[body_start..body_end].find('\n')
+                    && self.s[body_start..body_start + nl].trim().is_empty()
+                {
+                    body_start += nl + 1;
+                }
+                self.pos = (body_end + close.len()).min(self.end);
+                if self.quiet || name == "comment" {
+                    return;
+                }
+                self.close_para();
+                let body = &self.s[body_start..body_end];
+                let body = body.strip_suffix('\n').unwrap_or(body);
+                let mut lines = Vec::new();
+                let mut at = body_start;
+                for l in body.split('\n') {
+                    lines.push((l.trim_end_matches('\r'), at));
+                    at += l.len() + 1;
+                }
+                let lang = lang.to_ascii_lowercase();
+                self.out.code(&lang, lines, start..self.pos);
+            }
+            "equation" | "align" | "gather" | "multline" | "flalign" | "alignat" | "eqnarray" | "displaymath"
+            | "math" | "dmath" => {
+                if name == "alignat" {
+                    self.arg();
+                }
+                let close = format!("\\end{{{env}}}");
+                self.display_math_until(&close, start);
+            }
+            "tabular" | "tabularx" | "tabulary" | "longtable" | "tabu" | "array" | "supertabular" => {
+                if matches!(name, "tabularx" | "tabulary") {
+                    self.arg();
+                }
+                self.opt();
+                let spec = self.arg_str().to_string();
+                self.table(env, &spec, start);
+            }
+            "figure" | "table" | "wrapfigure" | "subfigure" | "SCfigure" | "minipage" => {
+                self.opt();
+                if name == "wrapfigure" {
+                    self.arg();
+                }
+                if matches!(name, "minipage" | "subfigure") {
+                    self.opt();
+                    self.arg();
+                }
+                self.close_para();
+                self.floats.push(if name == "table" { "table" } else { "figure" });
+                self.run(&Stop::Env(env.to_string()));
+                self.floats.pop();
+                self.close_para();
+            }
+            _ => {
+                let title = self.theorems.get(env).cloned().or_else(|| theorem_title(name).map(str::to_string));
+                let Some(title) = title.filter(|_| !self.quiet) else {
+                    // 知らない環境: 中身を出す
+                    self.opt();
+                    self.run(&Stop::Env(env.to_string()));
+                    return;
+                };
+                // 定理など: 見出しを太字（証明は斜体）にして、同じ段落に続ける
+                let note = self.opt().map(|r| plain(&self.s[r]));
+                self.close_para();
+                let proof = name == "proof";
+                self.start_inline(if proof { Tag::Emphasis } else { Tag::Strong });
+                let label = match note {
+                    Some(n) if proof => format!("{n}."),
+                    Some(n) => format!("{title} ({n})."),
+                    None => format!("{title}."),
+                };
+                self.buf.push_str(&label);
+                self.flush();
+                let r = self.here();
+                self.out.end(r);
+                self.buf.push(' ');
+                self.skip_ws();
+                self.run(&Stop::Env(env.to_string()));
+                if proof {
+                    self.put(" ∎");
+                }
+                self.close_para();
+            }
+        }
+    }
+
+    /// `$…$` と `$$…$$`
+    fn math_dollar(&mut self) {
+        let start = self.pos;
+        if self.rest().starts_with("$$") {
+            self.pos += 2;
+            self.display_math_until("$$", start);
+            return;
+        }
+        self.pos += 1;
+        let mut e = self.pos;
+        let b = self.s.as_bytes();
+        while e < self.end && !(b[e] == b'$' && b[e - 1] != b'\\') {
+            e += 1;
+        }
+        let m = math_text(&self.s[self.pos..e]);
+        self.pos = (e + 1).min(self.end);
+        self.inline_ev(Event::InlineMath(CowStr::from(m)));
+    }
+
+    /// 別の行の数式（`close` まで）。コードブロックの形で出す
+    fn display_math_until(&mut self, close: &str, start: usize) {
+        let e = self.rest().find(close).map_or(self.end, |e| self.pos + e);
+        let src = &self.s[self.pos..e];
+        self.pos = (e + close.len()).min(self.end);
+        if self.quiet {
+            return;
+        }
+        let m = math_text(src);
+        if self.kind() != Kind::Block {
+            // リストの項目などの中: 段落の中の数式にする
+            self.inline_ev(Event::InlineMath(CowStr::from(m.replace('\n', "  "))));
+            return;
+        }
+        self.close_para();
+        let r = start..self.pos;
+        let lines: Vec<(&str, usize)> = m.lines().map(|l| (l, start)).collect();
+        self.out.code("", lines, r);
+    }
+
+    /// 表（`\\` で行、`&` でセルに分ける。罫線のコマンドは除く）
+    fn table(&mut self, env: &str, spec: &str, start: usize) {
+        let close = format!("\\end{{{env}}}");
+        let body_end = find_env_end(self.s, self.pos, self.end, env).unwrap_or(self.end);
+        let body = self.pos..body_end;
+        self.pos = (body_end + close.len()).min(self.end);
+        if self.quiet {
+            return;
+        }
+        self.close_para();
+        // 行（範囲）と、その後ろに罫線があるか
+        let mut rows: Vec<(Vec<Range<usize>>, bool)> = Vec::new();
+        let mut rule_after_first = false;
+        for (k, row) in split_top(self.s, body.clone(), "\\\\").into_iter().enumerate() {
+            let (row, rules) = strip_rules(self.s, row);
+            if k == 1 && rules.0 {
+                rule_after_first = true;
+            }
+            if k == 0 && rules.1 {
+                rule_after_first = true;
+            }
+            let cells = split_top(self.s, row, "&");
+            if cells.len() == 1 && self.s[cells[0].clone()].trim().is_empty() {
+                continue;
+            }
+            rows.push((cells, false));
+        }
+        let aligns = col_aligns(spec);
+        let ncols = rows.iter().map(|r| r.0.len()).max().unwrap_or(0).max(aligns.len()).max(1);
+        let mut aligns = aligns;
+        aligns.resize(ncols, Alignment::None);
+        let r = start..self.pos;
+        self.out.start(Tag::Table(aligns), r.clone());
+        for (k, (cells, _)) in rows.into_iter().enumerate() {
+            let rr = cells.first().map_or(r.clone(), |c| c.start..c.start);
+            let head = k == 0 && rule_after_first;
+            self.out.start(if head { Tag::TableHead } else { Tag::TableRow }, rr.clone());
+            for i in 0..ncols {
+                self.out.start(Tag::TableCell, rr.clone());
+                if let Some(c) = cells.get(i) {
+                    self.sub(c.clone(), Kind::Inline);
+                }
+                self.out.end(rr.clone());
+            }
+            self.out.end(rr);
+        }
+        self.out.end(r);
+    }
+}
+
+/// `open` から対の `close` まで（入れ子を見る。`\{` は数えない）。中身の範囲（`open` の位置から `close` の位置）
+fn balanced(s: &str, at: usize, end: usize, open: char, close: char) -> Range<usize> {
+    let b = s.as_bytes();
+    let mut depth = 0;
+    let mut i = at;
+    while i < end {
+        let c = b[i];
+        if c == b'\\' {
+            i += 2;
+            continue;
+        }
+        if c == open as u8 {
+            depth += 1;
+        } else if c == close as u8 {
+            depth -= 1;
+            if depth == 0 {
+                return at..i;
+            }
+        }
+        i += 1;
+    }
+    at..end
+}
+
+/// `\end{env}` の位置（同じ名前の入れ子を見る）
+fn find_env_end(s: &str, from: usize, end: usize, env: &str) -> Option<usize> {
+    let (open, close) = (format!("\\begin{{{env}}}"), format!("\\end{{{env}}}"));
+    let mut depth = 0;
+    let mut i = from;
+    while i < end {
+        let rest = &s[i..end];
+        let o = rest.find(&open);
+        let c = rest.find(&close)?;
+        match o {
+            Some(o) if o < c => {
+                depth += 1;
+                i += o + open.len();
+            }
+            _ => {
+                if depth == 0 {
+                    return Some(i + c);
+                }
+                depth -= 1;
+                i += c + close.len();
+            }
+        }
+    }
+    None
+}
+
+/// 中括弧の外の `sep` で分ける
+fn split_top(s: &str, r: Range<usize>, sep: &str) -> Vec<Range<usize>> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut i = r.start;
+    let mut from = r.start;
+    while i < r.end {
+        if b[i..r.end].starts_with(sep.as_bytes()) && depth == 0 {
+            out.push(from..i);
+            i += sep.len();
+            from = i;
+            continue;
+        }
+        match b[i] {
+            b'\\' if sep != "\\\\" || !b[i..].starts_with(b"\\\\") => {
+                i += 2;
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            b'%' => {
+                let e = b[i..r.end].iter().position(|&x| x == b'\n').map_or(r.end, |e| i + e);
+                i = e;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(from..r.end);
+    out
+}
+
+/// 行の前と後ろの罫線のコマンドを除く（前に罫線があったか、後ろにあったか）
+fn strip_rules(s: &str, mut r: Range<usize>) -> (Range<usize>, (bool, bool)) {
+    const RULES: [&str; 10] = [
+        "\\hline",
+        "\\toprule",
+        "\\midrule",
+        "\\bottomrule",
+        "\\cline",
+        "\\cmidrule",
+        "\\endhead",
+        "\\endfirsthead",
+        "\\endfoot",
+        "\\endlastfoot",
+    ];
+    let mut before = false;
+    loop {
+        let t = &s[r.clone()];
+        let lead = t.len() - t.trim_start().len();
+        r.start += lead;
+        let t = &s[r.clone()];
+        if t.starts_with('%') {
+            r.start += t.find('\n').map_or(t.len(), |e| e + 1);
+            continue;
+        }
+        // 行の頭の [2mm]（\\[2mm] の残り）
+        if t.starts_with('[')
+            && let Some(e) = t.find(']')
+        {
+            r.start += e + 1;
+            continue;
+        }
+        match RULES.iter().find(|x| t.starts_with(*x)) {
+            Some(x) => {
+                before = true;
+                r.start += x.len();
+                // \cline{2-3}、\cmidrule(lr){2-3}
+                let t = &s[r.clone()];
+                let skip = if t.starts_with('(') { t.find(')').map_or(0, |e| e + 1) } else { 0 };
+                r.start += skip;
+                if s[r.clone()].starts_with('{') {
+                    let b = balanced(s, r.start, r.end, '{', '}');
+                    r.start = (b.end + 1).min(r.end);
+                }
+            }
+            None => break,
+        }
+    }
+    let after = RULES.iter().any(|x| s[r.clone()].trim_end().ends_with(x));
+    (r, (before, after))
+}
+
+/// 列の書式（`|l|c|r|p{3cm}|`）のそろえ
+fn col_aligns(spec: &str) -> Vec<Alignment> {
+    let mut out = Vec::new();
+    let mut chars = spec.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            'l' => out.push(Alignment::Left),
+            'c' => out.push(Alignment::Center),
+            'r' => out.push(Alignment::Right),
+            'p' | 'm' | 'b' | 'X' | 'L' | 'C' | 'R' | 'S' => out.push(Alignment::None),
+            '{' => {
+                // 中括弧の中は読み飛ばす
+                let mut d = 1;
+                for x in chars.by_ref() {
+                    match x {
+                        '{' => d += 1,
+                        '}' => {
+                            d -= 1;
+                            if d == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// コマンドを除いた文字（`\texttt` の中身など）
+fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => match it.peek().copied() {
+                Some(n) if !n.is_ascii_alphabetic() => {
+                    it.next();
+                    out.push(n);
+                }
+                Some(_) => {
+                    let mut name = String::new();
+                    while let Some(&n) = it.peek().filter(|n| n.is_ascii_alphabetic()) {
+                        name.push(n);
+                        it.next();
+                    }
+                    if let Some(t) = symbol(&name).or_else(|| letter(&name)) {
+                        out.push_str(t);
+                    }
+                }
+                None => out.push('\\'),
+            },
+            '{' | '}' => {}
+            '~' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// よく使う定理などの環境の見出し（`\newtheorem` が無くても）
+fn theorem_title(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "theorem" | "thm" => "Theorem",
+        "lemma" | "lem" => "Lemma",
+        "corollary" | "cor" => "Corollary",
+        "proposition" | "prop" => "Proposition",
+        "definition" | "defn" | "dfn" => "Definition",
+        "remark" | "rem" => "Remark",
+        "example" | "exa" => "Example",
+        "conjecture" => "Conjecture",
+        "claim" => "Claim",
+        "fact" => "Fact",
+        "notation" => "Notation",
+        "exercise" => "Exercise",
+        "problem" => "Problem",
+        "assumption" => "Assumption",
+        "proof" => "Proof",
+        _ => return None,
+    })
+}
+
+/// 引数を取らない、文字を出すコマンド
+fn symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "LaTeX" => "LaTeX",
+        "TeX" => "TeX",
+        "LaTeXe" => "LaTeX2ε",
+        "BibTeX" => "BibTeX",
+        "XeTeX" => "XeTeX",
+        "LuaTeX" => "LuaTeX",
+        "pLaTeX" => "pLaTeX",
+        "ldots" | "dots" | "textellipsis" => "…",
+        "today" => "（今日）",
+        "textbackslash" => "\\",
+        "copyright" | "textcopyright" => "©",
+        "textregistered" => "®",
+        "texttrademark" => "™",
+        "S" | "textsection" => "§",
+        "P" | "textparagraph" => "¶",
+        "dag" | "textdagger" => "†",
+        "ddag" | "textdaggerdbl" => "‡",
+        "pounds" | "textsterling" => "£",
+        "euro" | "texteuro" => "€",
+        "yen" | "textyen" => "¥",
+        "textendash" => "–",
+        "textemdash" => "—",
+        "textbullet" => "•",
+        "textdegree" | "degree" => "°",
+        "textasciitilde" => "~",
+        "textasciicircum" => "^",
+        "textunderscore" => "_",
+        "textbar" => "|",
+        "textless" => "<",
+        "textgreater" => ">",
+        "textquotedblleft" => "“",
+        "textquotedblright" => "”",
+        "textquoteleft" => "‘",
+        "textquoteright" => "’",
+        "quad" | "qquad" | "enspace" | "thinspace" | "enskip" | "hfill" | "hfil" | "space" | "nobreakspace" => " ",
+        "checkmark" => "✓",
+        _ => return None,
+    })
+}
+
+/// 特別な文字（`\ss`、`\o` など）
+fn letter(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "ss" => "ß",
+        "o" => "ø",
+        "O" => "Ø",
+        "ae" => "æ",
+        "AE" => "Æ",
+        "oe" => "œ",
+        "OE" => "Œ",
+        "aa" => "å",
+        "AA" => "Å",
+        "l" => "ł",
+        "L" => "Ł",
+        "i" => "ı",
+        "j" => "ȷ",
+        _ => return None,
+    })
+}
+
+/// 読み飛ばすコマンドと、その引数の数（`[…]` は前後にあれば読む）
+fn skip_args(name: &str) -> Option<usize> {
+    Some(match name {
+        "documentclass"
+        | "usepackage"
+        | "RequirePackage"
+        | "label"
+        | "index"
+        | "glossary"
+        | "vspace"
+        | "hspace"
+        | "pagestyle"
+        | "thispagestyle"
+        | "pagenumbering"
+        | "bibliographystyle"
+        | "bibliography"
+        | "graphicspath"
+        | "hypersetup"
+        | "geometry"
+        | "lstset"
+        | "usetikzlibrary"
+        | "captionsetup"
+        | "theoremstyle"
+        | "setmainfont"
+        | "setsansfont"
+        | "setmonofont"
+        | "setCJKmainfont"
+        | "setCJKsansfont"
+        | "setCJKmonofont"
+        | "color"
+        | "linespread"
+        | "newcounter"
+        | "addbibresource"
+        | "ProvidesPackage"
+        | "NeedsTeXFormat"
+        | "usefont"
+        | "fontfamily"
+        | "pagecolor"
+        | "nocite"
+        | "enlargethispage"
+        | "addcontentsline"
+        | "settowidth"
+        | "includeonly"
+        | "vskip"
+        | "hskip"
+        | "rowcolor"
+        | "arrayrulecolor"
+        | "newpagestyle"
+        | "titleformat"
+        | "setuptoc"
+        | "urlstyle"
+        | "lstinputlisting"
+        | "inputminted"
+        | "DeclareGraphicsExtensions"
+        | "addtocontents"
+        | "tikz"
+        | "tikzset"
+        | "pgfplotsset"
+        | "special"
+        | "address"
+        | "curraddr"
+        | "email"
+        | "urladdr"
+        | "subjclass"
+        | "keywords"
+        | "dedicatory"
+        | "affiliation"
+        | "institute"
+        | "translator" => 1,
+        "setlength"
+        | "addtolength"
+        | "setcounter"
+        | "addtocounter"
+        | "DeclareMathOperator"
+        | "newtheorem"
+        | "colorlet"
+        | "fontsize"
+        | "numberwithin"
+        | "renewcommandx"
+        | "newlength" => 2,
+        "definecolor" => 3,
+        "centering" | "raggedright" | "raggedleft" | "noindent" | "indent" | "newpage" | "clearpage"
+        | "cleardoublepage" | "pagebreak" | "nopagebreak" | "bigskip" | "medskip" | "smallskip" | "hline"
+        | "toprule" | "midrule" | "bottomrule" | "tableofcontents" | "listoffigures" | "listoftables"
+        | "printbibliography" | "appendix" | "frontmatter" | "mainmatter" | "backmatter" | "makeatletter"
+        | "makeatother" | "normalsize" | "small" | "footnotesize" | "scriptsize" | "tiny" | "large" | "Large"
+        | "LARGE" | "huge" | "Huge" | "selectfont" | "rmfamily" | "sffamily" | "ttfamily" | "tt" | "rm" | "sf"
+        | "mdseries" | "upshape" | "normalfont" | "scshape" | "protect" | "relax" | "phantomsection"
+        | "maketitlepage" | "allowbreak" | "break" | "sloppy" | "fussy" | "vfill" | "null" | "strut" | "printindex"
+        | "makeindex" | "FloatBarrier" | "nolinebreak" | "displaystyle" | "textstyle" => 0,
+        _ => return None,
+    })
+}
+
+/// アクセント（`\'e` → é）
+fn accent(a: char, base: &str) -> String {
+    let base = base.trim_matches(['{', '}']).trim();
+    let ch = match base {
+        "\\i" => 'i',
+        "\\j" => 'j',
+        _ => match base.chars().next() {
+            Some(c) => c,
+            None => return String::new(),
+        },
+    };
+    let combining = match a {
+        '\'' => '\u{301}',
+        '`' => '\u{300}',
+        '^' => '\u{302}',
+        '"' => '\u{308}',
+        '~' => '\u{303}',
+        '=' => '\u{304}',
+        '.' => '\u{307}',
+        _ => return ch.to_string(),
+    };
+    // よく使うものは合成済みの文字にする
+    const PRE: &[(char, char, char)] = &[
+        ('a', '\u{301}', 'á'),
+        ('e', '\u{301}', 'é'),
+        ('i', '\u{301}', 'í'),
+        ('o', '\u{301}', 'ó'),
+        ('u', '\u{301}', 'ú'),
+        ('y', '\u{301}', 'ý'),
+        ('E', '\u{301}', 'É'),
+        ('A', '\u{301}', 'Á'),
+        ('a', '\u{300}', 'à'),
+        ('e', '\u{300}', 'è'),
+        ('i', '\u{300}', 'ì'),
+        ('o', '\u{300}', 'ò'),
+        ('u', '\u{300}', 'ù'),
+        ('E', '\u{300}', 'È'),
+        ('A', '\u{300}', 'À'),
+        ('a', '\u{302}', 'â'),
+        ('e', '\u{302}', 'ê'),
+        ('i', '\u{302}', 'î'),
+        ('o', '\u{302}', 'ô'),
+        ('u', '\u{302}', 'û'),
+        ('a', '\u{308}', 'ä'),
+        ('e', '\u{308}', 'ë'),
+        ('i', '\u{308}', 'ï'),
+        ('o', '\u{308}', 'ö'),
+        ('u', '\u{308}', 'ü'),
+        ('A', '\u{308}', 'Ä'),
+        ('O', '\u{308}', 'Ö'),
+        ('U', '\u{308}', 'Ü'),
+        ('n', '\u{303}', 'ñ'),
+        ('N', '\u{303}', 'Ñ'),
+        ('a', '\u{303}', 'ã'),
+        ('o', '\u{303}', 'õ'),
+    ];
+    match PRE.iter().find(|(c, m, _)| *c == ch && *m == combining) {
+        Some((_, _, p)) => p.to_string(),
+        None => format!("{ch}{combining}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 数式を読める文字にする
+// ---------------------------------------------------------------------------
+
+/// LaTeX の数式を、読める文字にする（組まない）。`\\` は改行。各行の空白は詰める
+pub(in crate::editor) fn math_text(src: &str) -> String {
+    let mut m = Math { s: src, pos: 0 };
+    let out = m.seq(false);
+    out.split('\n')
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct Math<'a> {
+    s: &'a str,
+    pos: usize,
+}
+
+impl Math<'_> {
+    fn peek(&self) -> Option<char> {
+        self.s[self.pos..].chars().next()
+    }
+
+    /// `}` か終わりまで
+    fn seq(&mut self, in_group: bool) -> String {
+        let mut out = String::new();
+        while let Some(c) = self.peek() {
+            match c {
+                '}' => {
+                    self.pos += 1;
+                    if in_group {
+                        return out;
+                    }
+                }
+                '^' | '_' => {
+                    self.pos += 1;
+                    let a = self.atom();
+                    out.push_str(&if c == '^' { sup(&a) } else { sub(&a) });
+                }
+                '%' => {
+                    let e = self.s[self.pos..].find('\n').map_or(self.s.len(), |e| self.pos + e);
+                    self.pos = e;
+                }
+                '&' | '~' => {
+                    self.pos += 1;
+                    out.push(' ');
+                }
+                ' ' | '\t' | '\n' | '\r' => {
+                    self.pos += 1;
+                    out.push(' ');
+                }
+                '\'' => {
+                    self.pos += 1;
+                    out.push('′');
+                }
+                _ => out.push_str(&self.atom()),
+            }
+        }
+        out
+    }
+
+    /// 1 つの物（`{…}`、コマンド、文字）
+    fn atom(&mut self) -> String {
+        while self.peek().is_some_and(|c| c == ' ' || c == '\n' || c == '\t') {
+            self.pos += 1;
+        }
+        let Some(c) = self.peek() else { return String::new() };
+        match c {
+            '{' => {
+                self.pos += 1;
+                self.seq(true)
+            }
+            '\\' => self.cmd(),
+            _ => {
+                self.pos += c.len_utf8();
+                c.to_string()
+            }
+        }
+    }
+
+    /// `[…]`
+    fn opt(&mut self) -> Option<String> {
+        if self.peek() != Some('[') {
+            return None;
+        }
+        let e = self.s[self.pos..].find(']').map_or(self.s.len(), |e| self.pos + e);
+        let inner = self.s[self.pos + 1..e].to_string();
+        self.pos = (e + 1).min(self.s.len());
+        Some(math_text(&inner))
+    }
+
+    fn cmd(&mut self) -> String {
+        self.pos += 1;
+        let Some(c) = self.peek() else { return "\\".into() };
+        if !c.is_ascii_alphabetic() {
+            self.pos += c.len_utf8();
+            return match c {
+                '\\' => {
+                    self.opt();
+                    "\n".into()
+                }
+                ',' | ';' | ':' | '>' | ' ' => " ".into(),
+                '!' => String::new(),
+                '|' => "‖".into(),
+                '{' | '}' | '%' | '$' | '&' | '#' | '_' => c.to_string(),
+                _ => c.to_string(),
+            };
+        }
+        let n = self.s[self.pos..].chars().take_while(char::is_ascii_alphabetic).count();
+        let name = &self.s[self.pos..self.pos + n];
+        self.pos += n;
+        if self.peek() == Some('*') {
+            self.pos += 1;
+        }
+        match name {
+            "frac" | "dfrac" | "tfrac" | "cfrac" => {
+                let (a, b) = (self.atom(), self.atom());
+                format!("{}/{}", wrap(&a), wrap(&b))
+            }
+            "binom" | "dbinom" | "tbinom" => {
+                let (a, b) = (self.atom(), self.atom());
+                format!("C({}, {})", a.trim(), b.trim())
+            }
+            "sqrt" => {
+                let n = self.opt();
+                let a = self.atom();
+                let root = match n.as_deref() {
+                    Some("3") => "∛".to_string(),
+                    Some("4") => "∜".to_string(),
+                    Some(k) => format!("{}√", sup(k)),
+                    None => "√".to_string(),
+                };
+                format!("{root}{}", wrap(&a))
+            }
+            "mathbb" => {
+                let a = self.atom();
+                a.chars()
+                    .map(|c| match c {
+                        'R' => 'ℝ',
+                        'N' => 'ℕ',
+                        'Z' => 'ℤ',
+                        'Q' => 'ℚ',
+                        'C' => 'ℂ',
+                        'P' => 'ℙ',
+                        'H' => 'ℍ',
+                        'E' => '𝔼',
+                        _ => c,
+                    })
+                    .collect()
+            }
+            "mathrm" | "mathbf" | "mathit" | "mathsf" | "mathtt" | "mathcal" | "mathscr" | "mathfrak" | "text"
+            | "textrm" | "textbf" | "textit" | "textsf" | "texttt" | "mbox" | "operatorname" | "boldsymbol" | "bm"
+            | "mathnormal" | "emph" | "hbox" => {
+                let a = self.atom();
+                if name.starts_with("text") || name == "mbox" || name == "hbox" { format!(" {a} ") } else { a }
+            }
+            "hat" | "widehat" | "bar" | "overline" | "vec" | "dot" | "ddot" | "tilde" | "widetilde" | "check"
+            | "breve" | "acute" | "grave" | "underline" | "overrightarrow" => {
+                let a = self.atom();
+                let mark = match name {
+                    "hat" | "widehat" => '\u{302}',
+                    "bar" | "overline" => '\u{305}',
+                    "vec" | "overrightarrow" => '\u{20d7}',
+                    "dot" => '\u{307}',
+                    "ddot" => '\u{308}',
+                    "tilde" | "widetilde" => '\u{303}',
+                    "check" => '\u{30c}',
+                    "breve" => '\u{306}',
+                    "acute" => '\u{301}',
+                    "grave" => '\u{300}',
+                    _ => '\u{332}',
+                };
+                if a.chars().count() == 1 { format!("{a}{mark}") } else { format!("{}{mark}", wrap(&a)) }
+            }
+            "left" | "right" | "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" | "big"
+            | "Big" | "bigg" | "Bigg" | "middle" => {
+                if self.peek() == Some('.') {
+                    self.pos += 1;
+                }
+                String::new()
+            }
+            "label" | "hspace" | "vspace" | "phantom" | "hphantom" | "vphantom" => {
+                self.atom();
+                String::new()
+            }
+            "tag" => format!("  ({})", self.atom()),
+            "nonumber" | "notag" | "displaystyle" | "textstyle" | "scriptstyle" | "limits" | "nolimits"
+            | "nonscript" | "qedhere" => String::new(),
+            "quad" => "  ".into(),
+            "qquad" => "    ".into(),
+            "begin" | "end" => {
+                let env = self.atom();
+                let open = name == "begin";
+                if open && env.starts_with("array") {
+                    self.atom();
+                }
+                match env.trim_end_matches('*') {
+                    "pmatrix" => (if open { "(" } else { ")" }).into(),
+                    "bmatrix" => (if open { "[" } else { "]" }).into(),
+                    "Bmatrix" => (if open { "{" } else { "}" }).into(),
+                    "vmatrix" => "|".into(),
+                    "Vmatrix" => "‖".into(),
+                    "cases" => (if open { "{ " } else { "" }).into(),
+                    _ => String::new(),
+                }
+            }
+            "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "sinh" | "cosh" | "tanh" | "arcsin" | "arccos"
+            | "arctan" | "log" | "ln" | "lg" | "exp" | "lim" | "liminf" | "limsup" | "max" | "min" | "sup" | "inf"
+            | "det" | "dim" | "gcd" | "arg" | "deg" | "Pr" | "ker" | "hom" | "mod" | "bmod" => format!("{name} "),
+            "pmod" => format!(" (mod {})", self.atom()),
+            _ => match math_symbol(name) {
+                Some(s) => s.to_string(),
+                None => format!("\\{name}"),
+            },
+        }
+    }
+}
+
+/// 括弧で包む（1 つの物でなければ）
+fn wrap(s: &str) -> String {
+    let t = s.trim();
+    if t.chars().count() <= 1 || t.chars().all(|c| c.is_alphanumeric() || c == '.') || is_wrapped(t) {
+        t.to_string()
+    } else {
+        format!("({t})")
+    }
+}
+
+fn is_wrapped(t: &str) -> bool {
+    t.starts_with('(') && t.ends_with(')') && t[1..t.len() - 1].find(')').is_none_or(|e| t[1..1 + e].contains('('))
+}
+
+fn sup(a: &str) -> String {
+    script(a, '^', |c| {
+        Some(match c {
+            '0' => '⁰',
+            '1' => '¹',
+            '2' => '²',
+            '3' => '³',
+            '4' => '⁴',
+            '5' => '⁵',
+            '6' => '⁶',
+            '7' => '⁷',
+            '8' => '⁸',
+            '9' => '⁹',
+            '+' => '⁺',
+            '-' | '−' => '⁻',
+            '=' => '⁼',
+            '(' => '⁽',
+            ')' => '⁾',
+            'n' => 'ⁿ',
+            'i' => 'ⁱ',
+            'a' => 'ᵃ',
+            'b' => 'ᵇ',
+            'c' => 'ᶜ',
+            'd' => 'ᵈ',
+            'e' => 'ᵉ',
+            'f' => 'ᶠ',
+            'g' => 'ᵍ',
+            'h' => 'ʰ',
+            'j' => 'ʲ',
+            'k' => 'ᵏ',
+            'l' => 'ˡ',
+            'm' => 'ᵐ',
+            'o' => 'ᵒ',
+            'p' => 'ᵖ',
+            'r' => 'ʳ',
+            's' => 'ˢ',
+            't' => 'ᵗ',
+            'u' => 'ᵘ',
+            'v' => 'ᵛ',
+            'w' => 'ʷ',
+            'x' => 'ˣ',
+            'y' => 'ʸ',
+            'z' => 'ᶻ',
+            'T' => 'ᵀ',
+            '′' => '′',
+            '*' => '*',
+            _ => return None,
+        })
+    })
+}
+
+fn sub(a: &str) -> String {
+    script(a, '_', |c| {
+        Some(match c {
+            '0' => '₀',
+            '1' => '₁',
+            '2' => '₂',
+            '3' => '₃',
+            '4' => '₄',
+            '5' => '₅',
+            '6' => '₆',
+            '7' => '₇',
+            '8' => '₈',
+            '9' => '₉',
+            '+' => '₊',
+            '-' | '−' => '₋',
+            '=' => '₌',
+            '(' => '₍',
+            ')' => '₎',
+            'a' => 'ₐ',
+            'e' => 'ₑ',
+            'h' => 'ₕ',
+            'i' => 'ᵢ',
+            'j' => 'ⱼ',
+            'k' => 'ₖ',
+            'l' => 'ₗ',
+            'm' => 'ₘ',
+            'n' => 'ₙ',
+            'o' => 'ₒ',
+            'p' => 'ₚ',
+            'r' => 'ᵣ',
+            's' => 'ₛ',
+            't' => 'ₜ',
+            'u' => 'ᵤ',
+            'v' => 'ᵥ',
+            'x' => 'ₓ',
+            _ => return None,
+        })
+    })
+}
+
+/// 上付きか下付きの文字にする（できなければ `^(…)`）
+fn script(a: &str, mark: char, map: impl Fn(char) -> Option<char>) -> String {
+    let t: String = a.chars().filter(|c| !c.is_whitespace()).collect();
+    if t.is_empty() {
+        return String::new();
+    }
+    // すでに上付き（下付き）の文字はそのまま
+    let same = |c: char| map(c) == Some(c) || "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎".contains(c);
+    if let Some(s) = t.chars().map(|c| if same(c) { Some(c) } else { map(c) }).collect::<Option<String>>() {
+        return s;
+    }
+    if t.chars().count() == 1 { format!("{mark}{t}") } else { format!("{mark}({})", a.trim()) }
+}
+
+/// 数式の記号
+fn math_symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "alpha" => "α",
+        "beta" => "β",
+        "gamma" => "γ",
+        "delta" => "δ",
+        "epsilon" => "ϵ",
+        "varepsilon" => "ε",
+        "zeta" => "ζ",
+        "eta" => "η",
+        "theta" => "θ",
+        "vartheta" => "ϑ",
+        "iota" => "ι",
+        "kappa" => "κ",
+        "lambda" => "λ",
+        "mu" => "μ",
+        "nu" => "ν",
+        "xi" => "ξ",
+        "pi" => "π",
+        "varpi" => "ϖ",
+        "rho" => "ρ",
+        "varrho" => "ϱ",
+        "sigma" => "σ",
+        "varsigma" => "ς",
+        "tau" => "τ",
+        "upsilon" => "υ",
+        "phi" => "ϕ",
+        "varphi" => "φ",
+        "chi" => "χ",
+        "psi" => "ψ",
+        "omega" => "ω",
+        "Gamma" => "Γ",
+        "Delta" => "Δ",
+        "Theta" => "Θ",
+        "Lambda" => "Λ",
+        "Xi" => "Ξ",
+        "Pi" => "Π",
+        "Sigma" => "Σ",
+        "Upsilon" => "Υ",
+        "Phi" => "Φ",
+        "Psi" => "Ψ",
+        "Omega" => "Ω",
+        "le" | "leq" => "≤",
+        "ge" | "geq" => "≥",
+        "leqslant" => "⩽",
+        "geqslant" => "⩾",
+        "ne" | "neq" => "≠",
+        "ll" => "≪",
+        "gg" => "≫",
+        "approx" => "≈",
+        "sim" => "∼",
+        "simeq" => "≃",
+        "cong" => "≅",
+        "equiv" => "≡",
+        "propto" => "∝",
+        "times" => "×",
+        "div" => "÷",
+        "cdot" => "·",
+        "cdots" => "⋯",
+        "ldots" | "dots" | "dotsc" | "dotsb" => "…",
+        "vdots" => "⋮",
+        "ddots" => "⋱",
+        "pm" => "±",
+        "mp" => "∓",
+        "ast" => "∗",
+        "star" => "⋆",
+        "circ" => "∘",
+        "bullet" => "∙",
+        "oplus" => "⊕",
+        "otimes" => "⊗",
+        "infty" => "∞",
+        "partial" => "∂",
+        "nabla" => "∇",
+        "sum" => "∑",
+        "prod" => "∏",
+        "coprod" => "∐",
+        "int" => "∫",
+        "iint" => "∬",
+        "iiint" => "∭",
+        "oint" => "∮",
+        "bigcup" => "⋃",
+        "bigcap" => "⋂",
+        "bigvee" => "⋁",
+        "bigwedge" => "⋀",
+        "bigoplus" => "⨁",
+        "bigotimes" => "⨂",
+        "bigsqcup" => "⨆",
+        "sqcup" => "⊔",
+        "sqcap" => "⊓",
+        "prec" => "≺",
+        "succ" => "≻",
+        "preceq" => "⪯",
+        "succeq" => "⪰",
+        "subsetneq" => "⊊",
+        "supsetneq" => "⊋",
+        "hookrightarrow" => "↪",
+        "leadsto" => "⇝",
+        "dagger" => "†",
+        "ddagger" => "‡",
+        "flat" => "♭",
+        "sharp" => "♯",
+        "natural" => "♮",
+        "smallsetminus" => "∖",
+        "uplus" => "⊎",
+        "wp" => "℘",
+        "lhd" => "⊲",
+        "rhd" => "⊳",
+        "unlhd" => "⊴",
+        "unrhd" => "⊵",
+        "bowtie" => "⋈",
+        "Box" => "□",
+        "Diamond" => "◇",
+        "nmid" => "∤",
+        "nsubseteq" => "⊈",
+        "approxeq" => "≊",
+        "doteq" => "≐",
+        "asymp" => "≍",
+        "lesssim" => "≲",
+        "gtrsim" => "≳",
+        "longmapsto" => "⟼",
+        "Longleftrightarrow" => "⟺",
+        "rightleftharpoons" => "⇌",
+        "updownarrow" => "↕",
+        "nearrow" => "↗",
+        "searrow" => "↘",
+        "imath" => "ı",
+        "jmath" => "ȷ",
+        "in" => "∈",
+        "notin" => "∉",
+        "ni" => "∋",
+        "subset" => "⊂",
+        "supset" => "⊃",
+        "subseteq" => "⊆",
+        "supseteq" => "⊇",
+        "cup" => "∪",
+        "cap" => "∩",
+        "setminus" => "∖",
+        "emptyset" | "varnothing" => "∅",
+        "forall" => "∀",
+        "exists" => "∃",
+        "nexists" => "∄",
+        "neg" | "lnot" => "¬",
+        "land" | "wedge" => "∧",
+        "lor" | "vee" => "∨",
+        "to" | "rightarrow" => "→",
+        "gets" | "leftarrow" => "←",
+        "leftrightarrow" => "↔",
+        "Rightarrow" | "implies" => "⇒",
+        "Leftarrow" => "⇐",
+        "Leftrightarrow" | "iff" => "⇔",
+        "mapsto" => "↦",
+        "uparrow" => "↑",
+        "downarrow" => "↓",
+        "longrightarrow" => "⟶",
+        "longleftarrow" => "⟵",
+        "Longrightarrow" => "⟹",
+        "hbar" => "ℏ",
+        "ell" => "ℓ",
+        "Re" => "ℜ",
+        "Im" => "ℑ",
+        "aleph" => "ℵ",
+        "angle" => "∠",
+        "perp" => "⊥",
+        "parallel" => "∥",
+        "mid" => "∣",
+        "prime" => "′",
+        "degree" => "°",
+        "langle" => "⟨",
+        "rangle" => "⟩",
+        "lceil" => "⌈",
+        "rceil" => "⌉",
+        "lfloor" => "⌊",
+        "rfloor" => "⌋",
+        "lbrace" => "{",
+        "rbrace" => "}",
+        "vert" | "lvert" | "rvert" => "|",
+        "Vert" | "lVert" | "rVert" => "‖",
+        "backslash" => "\\",
+        "therefore" => "∴",
+        "because" => "∵",
+        "top" => "⊤",
+        "bot" => "⊥",
+        "vdash" => "⊢",
+        "models" => "⊨",
+        "triangle" => "△",
+        "square" => "□",
+        "checkmark" => "✓",
+        "colon" => ":",
+        _ => return None,
+    })
+}

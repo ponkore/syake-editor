@@ -6972,6 +6972,37 @@ fn markdown_preview_は隣に出し_編集が止まってから描き直す() {
 }
 
 #[test]
+fn preview_は_asciidoc_と_latex_も出し_言語ごとのコマンドはほかの言語を断る() {
+    // AsciiDoc を M-x preview で
+    let mut e = ed("= 題\n\n*太字* の段落\n");
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.adoc"));
+    e.resize(1, 80, 20);
+    mx(&mut e, "latex-preview");
+    assert!(echo(&e).contains("LaTeX のバッファではない"), "{}", echo(&e));
+    mx(&mut e, "preview");
+    assert_eq!(preview_text(&e), "題\n══\n\n太字 の段落\n");
+    // 打てば描き直す
+    keys(&mut e, "M->");
+    typing(&mut e, 1, "続き\n");
+    let now = std::time::Instant::now();
+    e.preview_tick(now);
+    e.preview_tick(now + std::time::Duration::from_secs(1));
+    assert_eq!(preview_text(&e), "題\n══\n\n太字 の段落続き\n", "同じ段落の続き");
+    // LaTeX を M-x latex-preview で
+    let mut e = ed("\\section{節}\n本文\n");
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.tex"));
+    e.resize(1, 80, 20);
+    mx(&mut e, "asciidoc-preview");
+    assert!(echo(&e).contains("AsciiDoc のバッファではない"), "{}", echo(&e));
+    mx(&mut e, "latex-preview");
+    assert_eq!(preview_text(&e), "節\n──\n\n本文\n");
+    // 文書でなければ断る
+    let mut e = ed("x\n");
+    mx(&mut e, "preview");
+    assert!(echo(&e).contains("Markdown、AsciiDoc、LaTeX のどれか"), "{}", echo(&e));
+}
+
+#[test]
 fn markdown_preview_の分ける向きは設定で変えられ_markdown_でなければ断る() {
     let mut e = ed_md("x\n");
     e.global.markdown_preview_split = "below".into();

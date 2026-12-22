@@ -291,15 +291,15 @@ settings! {
     filer_program: String = "yazi".into(), "filer.program", Global, Check::Program,
         "C-x d で使うファイラー（yazi）の実行ファイル。PATH から探す。yazi と同じく --chooser-file を受け付けるもの";
     markdown_preview_split: String = "right".into(), "markdown.preview_split", Global, Check::OneOf(&["right", "below"]),
-        "M-x markdown-preview で、ウィンドウを分けてプレビューを出す向き（\"right\": 右に、\"below\": 下に）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。出した後は M-x markdown-preview-toggle-split で切り替えられる";
+        "M-x preview（markdown-preview など。Markdown、AsciiDoc、LaTeX のプレビューに共通）で、ウィンドウを分けてプレビューを出す向き（\"right\": 右に、\"below\": 下に）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。出した後は M-x markdown-preview-toggle-split で切り替えられる";
     markdown_preview_follow: bool = true, "markdown.preview_follow", Global, Check::Any,
-        "Markdown のプレビューを、元のバッファのポイントに追従させる（ポイントのブロックが、元のウィンドウでのポイントの行と同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる";
+        "文書のプレビュー（Markdown、AsciiDoc、LaTeX）を、元のバッファのポイントに追従させる（ポイントのブロックが、元のウィンドウでのポイントの行と同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる";
     markdown_preview_mermaid: bool = true, "markdown.preview_mermaid", Global, Check::Any,
-        "Markdown のプレビューで、mermaid のコードブロックを図にする（罫線の文字で描く。描けない図や、ウィンドウに収まらない図は、コードのまま出す）";
+        "文書のプレビューで、mermaid のコードブロック（AsciiDoc は [mermaid] のブロック）を図にする（罫線の文字で描く。描けない図や、ウィンドウに収まらない図は、コードのまま出す）";
     markdown_preview_images: String = "auto".into(), "markdown.preview_images", Global, Check::OneOf(&["auto", "placeholder", "direct", "none"]),
-        "Markdown のプレビューで、mermaid の図と手元の画像のファイルを画像にする（\"auto\": 端末に合わせる。kitty graphics の Unicode の置き場の文字が使えれば（Rex、kitty、それらの上の tmux）それで、WezTerm（tmux の外）ならその場に置く。\"placeholder\" と \"direct\": その出し方を使えるものとする。\"none\": 画像にしない）。tmux の中では allow-passthrough を on にする";
+        "文書のプレビューで、mermaid の図と手元の画像のファイルを画像にする（\"auto\": 端末に合わせる。kitty graphics の Unicode の置き場の文字が使えれば（Rex、kitty、それらの上の tmux）それで、WezTerm（tmux の外）ならその場に置く。\"placeholder\" と \"direct\": その出し方を使えるものとする。\"none\": 画像にしない）。tmux の中では allow-passthrough を on にする";
     markdown_preview_delay_ms: u64 = 300, "markdown.preview_delay_ms", Global, Check::Range(0, 10_000),
-        "元のバッファの編集が止まってから、Markdown のプレビューを描き直すまでのミリ秒";
+        "元のバッファの編集が止まってから、文書のプレビューを描き直すまでのミリ秒";
     shell_program: Vec<String> = Vec::new(), "shell.program", Global, Check::Program,
         "M-! などで使うシェルと、コマンドの前に付ける引数（[\"pwsh\", \"-NoProfile\", \"-Command\"] など）。空なら、Unix は $SHELL -c（無ければ /bin/sh -c）、Windows は cmd.exe /d /s /c";
     shell_interactive: String = String::new(), "shell.interactive", Global, Check::Program,

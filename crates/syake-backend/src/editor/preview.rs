@@ -1,9 +1,11 @@
-//! Markdown のプレビュー（M-x markdown-preview。docs/concept-r4.md §5-9、§10-6 の 1）。
+//! 文書のプレビュー（M-x preview、markdown-preview、asciidoc-preview、latex-preview。docs/concept-r4.md §5-9、
+//! §10-6 の 1、§10-7）。
 //!
 //! - 元のバッファの Markdown を pulldown-cmark で読み、端末の文字と色だけで描いた読み取り専用のバッファ
 //!   （`*Preview: 名前*`）を、隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`。
-//!   M-x markdown-preview-toggle-split で切り替え）。
-//!   画像は出さず、`[画像: 代替の文字]` と書く。GUI のプレビューは作らない（§5-9）
+//!   M-x markdown-preview-toggle-split で切り替え）。GUI のプレビューは作らない（§5-9）
+//! - AsciiDoc（[`asciidoc`]）と LaTeX（[`latex`]）は、pulldown-cmark と同じイベントに直して、同じ描き方で描く。
+//!   設定（`markdown.preview_*`）も共に使う
 //! - 段落はウィンドウの幅で折り返す（全角の文字の前後でも折り返し、行頭と行末の禁則は M-q と同じ）。
 //!   ウィンドウの幅が変われば描き直す
 //! - 元のバッファを編集すると、止まってから `markdown.preview_delay_ms` だけ待って描き直す
@@ -28,6 +30,10 @@ use std::time::{Duration, Instant};
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use syake_buffer::{Buffer, Version};
 use syake_protocol::msg::face;
+
+mod asciidoc;
+mod latex;
+mod sink;
 
 use super::fill::{NO_END, NO_START, is_wide};
 use super::render::{Metrics, Top, width_of};
@@ -450,9 +456,32 @@ struct Writer<'a> {
     image: Option<PendingImage>,
 }
 
+/// 元の文書の種類
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum Doc {
+    #[default]
+    Markdown,
+    Asciidoc,
+    Latex,
+}
+
+impl Doc {
+    /// 言語の名前から（プレビューできなければ None）
+    pub(super) fn of_lang(name: &str) -> Option<Self> {
+        Some(match name {
+            "markdown" => Doc::Markdown,
+            "asciidoc" => Doc::Asciidoc,
+            "latex" => Doc::Latex,
+            _ => return None,
+        })
+    }
+}
+
 /// 描き方の選択
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Opts {
+    /// 元の文書の種類
+    pub doc: Doc,
     /// mermaid のコードブロックを図にする
     pub mermaid: bool,
     /// 画像を出す（出せない端末なら None）
@@ -470,7 +499,7 @@ pub(super) struct ImageOpts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { mermaid: true, images: None }
+        Self { doc: Doc::Markdown, mermaid: true, images: None }
     }
 }
 
@@ -519,8 +548,18 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
         cache,
         image: None,
     };
-    for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
-        w.event(ev, range);
+    match how.doc {
+        Doc::Markdown => {
+            for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
+                w.event(ev, range);
+            }
+        }
+        Doc::Asciidoc | Doc::Latex => {
+            let evs = if how.doc == Doc::Asciidoc { asciidoc::events(text) } else { latex::events(text) };
+            for (ev, range) in evs {
+                w.event(ev, range);
+            }
+        }
     }
     w.flush();
     w.cache.sweep();
@@ -600,6 +639,15 @@ fn local_image_path(dest: &str, base: Option<&Path>) -> Option<PathBuf> {
         let p = if p.is_absolute() { p.to_path_buf() } else { base?.join(p) };
         if p.is_file() {
             return Some(p);
+        }
+        // 拡張子の無いもの（LaTeX の \includegraphics{fig}）は、画像の拡張子を足してみる
+        if p.extension().is_none() {
+            for ext in ["png", "jpg", "jpeg", "svg", "gif", "webp"] {
+                let q = p.with_extension(ext);
+                if q.is_file() {
+                    return Some(q);
+                }
+            }
         }
     }
     None
@@ -978,7 +1026,18 @@ impl Writer<'_> {
             }
             Tag::MetadataBlock(_) => self.skip = true,
             Tag::Superscript | Tag::Subscript => self.faces.push(self.face()),
-            Tag::DefinitionList | Tag::DefinitionListTitle | Tag::DefinitionListDefinition => self.flush(),
+            Tag::DefinitionList => self.flush(),
+            // 説明のリスト: 語は太字、説明は 4 桁下げる
+            Tag::DefinitionListTitle => {
+                self.flush();
+                self.mark_src(range.start);
+                self.faces.push(face::STRONG);
+            }
+            Tag::DefinitionListDefinition => {
+                self.flush();
+                let p = vec![("    ".to_string(), face::NONE)];
+                self.containers.push(Container { first: p.clone(), rest: p, used: false, item: false });
+            }
         }
     }
 
@@ -1059,7 +1118,16 @@ impl Writer<'_> {
                     self.emit_image(png, "");
                 }
             }
-            TagEnd::DefinitionList | TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition => self.end_block(),
+            TagEnd::DefinitionList => self.end_block(),
+            TagEnd::DefinitionListTitle => {
+                self.faces.pop();
+                self.flush();
+            }
+            TagEnd::DefinitionListDefinition => {
+                self.flush();
+                self.containers.pop();
+                self.blank = true;
+            }
             TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::TableHead | TagEnd::TableRow | TagEnd::MetadataBlock(_) => {
             }
         }
@@ -1246,8 +1314,9 @@ fn preview_name(source: &str) -> String {
 }
 
 impl Editor {
-    /// M-x markdown-preview: いまの Markdown のバッファのプレビューを隣のウィンドウに出す
-    pub(super) fn markdown_preview(&mut self, id: u32) -> Result<(), String> {
+    /// M-x preview（と markdown-preview、asciidoc-preview、latex-preview）: いまの文書のバッファ（Markdown、
+    /// AsciiDoc、LaTeX）のプレビューを隣のウィンドウに出す。`want` はそのコマンドが扱う言語（None ならどれでも）
+    pub(super) fn doc_preview(&mut self, id: u32, want: Option<Doc>) -> Result<(), String> {
         let cur = self.views[&id].buf;
         // プレビューの中なら、描き直すだけ
         let source = match &self.bufs[&cur].preview {
@@ -1255,8 +1324,15 @@ impl Editor {
             None => cur,
         };
         let src = self.bufs.get(&source).ok_or("元のバッファが無い")?;
-        if src.preview.is_none() && src.lang.is_none_or(|l| l.name != "markdown") {
-            return Err(format!("{} は Markdown のバッファではない", src.name));
+        let doc = src.lang.and_then(|l| Doc::of_lang(l.name));
+        if src.preview.is_none() && (doc.is_none() || want.is_some_and(|w| Some(w) != doc)) {
+            let what = match want {
+                Some(Doc::Markdown) => "Markdown",
+                Some(Doc::Asciidoc) => "AsciiDoc",
+                Some(Doc::Latex) => "LaTeX",
+                None => "Markdown、AsciiDoc、LaTeX のどれか",
+            };
+            return Err(format!("{} は {what} のバッファではない", src.name));
         }
         let p = match self.preview_of(source) {
             Some(p) => p,
@@ -1296,7 +1372,7 @@ impl Editor {
     pub(super) fn markdown_preview_toggle_follow(&mut self, id: u32) -> Result<(), String> {
         let cur = self.views[&id].buf;
         let p = if self.bufs[&cur].preview.is_some() { Some(cur) } else { self.preview_of(cur) };
-        let p = p.ok_or("このバッファのプレビューが無い（M-x markdown-preview で出す）")?;
+        let p = p.ok_or("このバッファのプレビューが無い（M-x preview で出す）")?;
         let pv = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()).expect("プレビュー");
         pv.follow = !pv.follow;
         pv.followed.clear();
@@ -1311,10 +1387,10 @@ impl Editor {
     pub(super) fn markdown_preview_toggle_split(&mut self, id: u32) -> Result<(), String> {
         let cur = self.views[&id].buf;
         let p = if self.bufs[&cur].preview.is_some() { Some(cur) } else { self.preview_of(cur) };
-        let p = p.ok_or("このバッファのプレビューが無い（M-x markdown-preview で出す）")?;
+        let p = p.ok_or("このバッファのプレビューが無い（M-x preview で出す）")?;
         let v = &self.views[&id];
         let w = if v.buf == p { Some(v.wins.sel) } else { v.other_window_showing(p) };
-        let w = w.ok_or("プレビューを出していない（M-x markdown-preview で出す）")?;
+        let w = w.ok_or("プレビューを出していない（M-x preview で出す）")?;
         let v = self.views.get_mut(&id).expect("ある");
         let side = v.wins.layout.flip(w).ok_or("プレビューのウィンドウを分けていない")?;
         v.last = None;
@@ -1458,11 +1534,21 @@ impl Editor {
         let text = self.bufs[&source].buf.text();
         let ver = self.bufs[&source].buf.version();
         let base = self.bufs[&source].file.as_ref().and_then(|f| f.path.parent().map(Path::to_path_buf));
-        let how =
-            Opts { mermaid: self.global.markdown_preview_mermaid, images: img.map(|cell| ImageOpts { cell, base }) };
+        let doc = self.bufs[&source].lang.and_then(|l| Doc::of_lang(l.name)).unwrap_or_default();
+        let how = Opts {
+            doc,
+            mermaid: self.global.markdown_preview_mermaid,
+            images: img.map(|cell| ImageOpts { cell, base }),
+        };
         let e = self.bufs.get_mut(&p).expect("ある");
         let pv = e.preview.as_mut().expect("ある");
-        let out = render_with(&text, width, m, how, &mut pv.images);
+        // 描く所で万一 panic しても、編集のスレッドは止めない（その旨を書く）
+        let cache = &mut pv.images;
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_with(&text, width, m, how, cache)))
+            .unwrap_or_else(|_| Rendered {
+                text: "（プレビューを描けなかった。元の文書の書き方を確かめてください）\n".into(),
+                ..Rendered::default()
+            });
         let ours = e.buf.text();
         set_text(e, &ours, &out.text);
         let pv = e.preview.as_mut().expect("ある");
@@ -1700,6 +1786,139 @@ mod tests {
         assert_eq!(local_image_path("img/a b.svg", Some(&dir)), Some(dir.join("img/a b.svg")));
         assert_eq!(percent_decode("a%20b%E3%81%82"), "a bあ");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn adoc(s: &str) -> Rendered {
+        render(s, 40, Metrics::default(), Opts { doc: Doc::Asciidoc, ..Opts::default() })
+    }
+
+    fn tex(s: &str) -> Rendered {
+        render(s, 40, Metrics::default(), Opts { doc: Doc::Latex, ..Opts::default() })
+    }
+
+    #[test]
+    fn asciidoc_の見出しと段落と書式と属性() {
+        let out = adoc(
+            "= 題\n著者 <a@example.com>\n:p: syake\n\nこれは *{p}* と _強調_ と `x` と **語の途**中。\n行の終わり +\n次の行\n\n== 節 [[a]]\n\n// コメント\n本文 https://example.com[サイト] と <<a,節>>。footnote:[注。]\n",
+        );
+        assert_eq!(
+            out.text,
+            "題\n══\n\n著者 <a@example.com>\n\nこれは syake と 強調 と x と 語の途中。\n行の終わり\n次の行\n\n節\n──\n\n本文 サイト と 節。[1]\n\n[1] 注。\n"
+        );
+        assert_eq!(face_of(&out, "syake"), face::STRONG);
+        assert_eq!(face_of(&out, "強調"), face::EMPHASIS);
+        assert_eq!(face_of(&out, "x と 語"), face::CONSTANT);
+        assert_eq!(face_of(&out, "サイト"), face::LINK);
+    }
+
+    #[test]
+    fn asciidoc_のリストと説明のリストと注意書き() {
+        let out = adoc(
+            "* 一\n** 入れ子\n* [x] 済み\n\n//\n\n. 番号\n. 次\n\nCPU:: 中央\nメモリ::\n  主記憶\n\nNOTE: 注意。\n\n[TIP]\n====\nヒント。\n====\n",
+        );
+        assert_eq!(
+            out.text,
+            "• 一\n  ◦ 入れ子\n[x] 済み\n\n1. 番号\n2. 次\n\nCPU\n    中央\n\nメモリ\n    主記憶\n\n│ Note\n│ 注意。\n\n│ Tip\n│ ヒント。\n"
+        );
+        assert_eq!(face_of(&out, "CPU"), face::STRONG);
+    }
+
+    #[test]
+    fn asciidoc_のコードと表と引用と画像() {
+        let out = adoc(
+            ".例\n[source,rust]\n----\nfn main() {}\n----\n\n[cols=\"1,>1\",options=\"header\"]\n|===\n|名前 |値\n|a |1\n|===\n\n[quote, 漱石]\n____\n智に働けば。\n____\n\nimage::img/logo.png[ロゴ]\n\ninclude::b.adoc[]\n\n[stem]\n++++\n\\alpha^2\n++++\n",
+        );
+        assert!(out.text.starts_with("例\n\n  fn main() {}\n\n  ┌"), "{}", out.text);
+        assert_eq!(out.code.len(), 1);
+        assert_eq!(out.code[0].grammar, "rust");
+        assert!(out.text.contains("│ 名前") && out.text.contains("1 │"), "{}", out.text);
+        assert!(out.text.contains("│ 智に働けば。\n│\n│ — 漱石\n"), "{}", out.text);
+        assert!(out.text.contains("[画像: ロゴ]\n\n[include: b.adoc]\n\n  α²\n"), "{}", out.text);
+        // 表の見出しの行（%header）と、文書のほかの所の見出しの行の決まり（最初の行の後ろが空の行）
+        let t = adoc("|===\n|a |b\n\n|c |d\n|===\n");
+        assert!(t.text.contains("├"), "{}", t.text);
+        let t = adoc("|===\n|a |b\n|c |d\n|===\n");
+        assert!(!t.text.contains("├"), "{}", t.text);
+    }
+
+    #[test]
+    fn asciidoc_の_mermaid_のブロックは図にする() {
+        let out = adoc("[mermaid]\n----\nflowchart LR\n  A --> B\n----\n");
+        assert!(out.text.contains('┌'), "{}", out.text);
+    }
+
+    #[test]
+    fn latex_のプリアンブルと見出しと段落() {
+        let out = tex(concat!(
+            "\\documentclass{article}\n\\usepackage{amsmath}\n\\title{題}\n\\author{A \\and B}\n",
+            "\\begin{document}\n\\maketitle\n\\section{はじめに}\n",
+            "これは \\textbf{太字} と \\emph{強調} と \\texttt{x} と {\\bfseries 切り替え}。\n",
+            "日本語の\n文章。% コメント\n次の行は改行\\\\ここから。``引用''--と---\\footnote{注。}\n\n",
+            "段落~2。\\LaTeX{} と \\'e。\n\\end{document}\n無視する\n",
+        ));
+        assert_eq!(
+            out.text,
+            "題\n══\n\nA, B\n\nはじめに\n────────\n\nこれは 太字 と 強調 と x と 切り替え。日\n本語の文章。次の行は改行\nここから。“引用”–と—[1]\n\n段落 2。LaTeX と é。\n\n[1] 注。\n"
+        );
+        assert_eq!(face_of(&out, "太字"), face::STRONG);
+        assert_eq!(face_of(&out, "切り替え"), face::STRONG);
+        assert_eq!(face_of(&out, "強調"), face::EMPHASIS);
+        // \begin{document} が無ければ、全体を本文として読む
+        assert_eq!(tex("\\subsection{節}\n本文\n").text, "節\n\n本文\n");
+    }
+
+    #[test]
+    fn latex_のリストと数式と表とコード() {
+        let out = tex(concat!(
+            "\\begin{itemize}\n  \\item 一\n  \\begin{enumerate}\\item 入れ子\\end{enumerate}\n  \\item 二\n\\end{itemize}\n",
+            "\\begin{description}\\item[CPU] 中央\\end{description}\n",
+            "式 $x_i^2$ と\n\\begin{equation}\n\\frac{a+b}{2} \\le \\sqrt{x} \\label{e}\n\\end{equation}\n",
+            "\\begin{tabular}{|l|r|}\n\\hline\n名前 & 値 \\\\\n\\hline\na & 1 \\\\\n\\end{tabular}\n",
+            "\\begin{lstlisting}[language=Python]\nprint(1)\n\\end{lstlisting}\n",
+            "\\begin{quote}\n引用。\n\\end{quote}\n",
+        ));
+        assert!(
+            out.text.starts_with("• 一\n  1. 入れ子\n• 二\n\nCPU\n    中央\n\n式 xᵢ² と\n\n  (a+b)/2 ≤ √x\n\n  ┌"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("│ 名前") && out.text.contains("├") && out.text.contains("1 │"), "{}", out.text);
+        assert!(out.text.contains("\n  print(1)\n\n│ 引用。\n"), "{}", out.text);
+        assert_eq!(out.code[0].grammar, "python");
+        // 定理と証明（\newtheorem の見出し）。項目の中の空の行は改行
+        let out = tex(concat!(
+            "\\newtheorem{thm}{定理}\n\\begin{thm}[名前]\n本文。\n\\end{thm}\n",
+            "\\begin{proof}\n明らか。\n\\end{proof}\n",
+            "\\begin{itemize}\\item 一\n\n続き\n\n\\end{itemize}\n",
+        ));
+        assert_eq!(out.text, "定理 (名前). 本文。\n\nProof. 明らか。 ∎\n\n• 一\n  続き\n");
+        assert_eq!(face_of(&out, "定理"), face::STRONG);
+    }
+
+    #[test]
+    fn 書きかけの_asciidoc_と_latex_でも落ちない() {
+        let adoc_src = "= 題\n:a: b\n\n*x _y `z` **w** #h# ^s^ ~t~ +p+ {a} \\* https://e.com[l] <<i,t>> footnote:[n] kbd:[C-x] menu:A[B>C] stem:[x^2] image:i.png[a]\n\n. a\n.. b\n* [x] c\n+\n----\nd\n----\n\nT:: d\n\n[cols=\"2*^\",%header]\n|===\n|a 2+|b\n|c\nd\n|===\n\n[NOTE]\n====\nn\n====\n\n[quote,a,b]\n____\nq\n____\n\n[stem]\n++++\n\\frac{a}{b}\n++++\n\n////\nc\n////\n";
+        let tex_src = "\\documentclass{a}\\title{t}\\begin{document}\\maketitle\\section*{s}\\textbf{b \\emph{e}} {\\bf x} $a_{i}^{2}$ \\[ \\frac{1}{2} \\] \\footnote{f}\n\\begin{itemize}\\item a\\item[b] c\\end{itemize}\\begin{tabular}{lc}a&b\\\\\\hline c&d\\end{tabular}\\verb|x| \\begin{verbatim}\nv\n\\end{verbatim}\\'e~\\\\% c\n\\end{document}";
+        for (src, doc) in [(adoc_src, Doc::Asciidoc), (tex_src, Doc::Latex)] {
+            for (i, _) in src.char_indices() {
+                let part = &src[..i];
+                let r =
+                    std::panic::catch_unwind(|| render(part, 30, Metrics::default(), Opts { doc, ..Opts::default() }));
+                assert!(r.is_ok(), "{doc:?} の {i} 文字目まで: {part:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn 数式を読める文字にする() {
+        use latex::math_text;
+        assert_eq!(math_text("E = mc^2"), "E = mc²");
+        assert_eq!(math_text("\\int_0^\\infty e^{-x^2} dx"), "∫₀^∞ e⁻ˣ² dx");
+        assert_eq!(math_text("\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}"), "∑ᵢ₌₁ⁿ i = (n(n+1))/2");
+        assert_eq!(math_text("\\alpha \\to \\beta, x \\in \\mathbb{R}"), "α → β, x ∈ ℝ");
+        assert_eq!(math_text("a &= b \\\\ c &= d"), "a = b\nc = d");
+        assert_eq!(math_text("\\left( x_{max} \\right)"), "( xₘₐₓ )");
+        assert_eq!(math_text("\\unknown{x}"), "\\unknownx");
     }
 
     #[test]

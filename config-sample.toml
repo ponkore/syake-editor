@@ -282,7 +282,7 @@
 
 
 # ---------------------------------------------------------------------------
-# Markdown のプレビュー（M-x markdown-preview）
+# 文書のプレビュー（M-x preview。Markdown、AsciiDoc、LaTeX に共通）
 # ---------------------------------------------------------------------------
 # [markdown]
 
@@ -298,7 +298,7 @@
 # コードのまま出す）
 # preview_mermaid = true
 
-# mermaid の図と手元の画像のファイル（`![代替](相対パス)`）を画像にする。"auto"（端末に合わせる。kitty graphics の
+# mermaid の図と手元の画像のファイル（`![代替](相対パス)`、`image::パス[]`、`\includegraphics{パス}`）を画像にする。"auto"（端末に合わせる。kitty graphics の
 # Unicode の置き場の文字が使えれば（Rex、kitty、それらの上の tmux）それで、WezTerm（tmux の外）ならその場に置く）、
 # "placeholder" と "direct"（その出し方を使えるものとする）、"none"（画像にしない）。
 # tmux の中では allow-passthrough を on にする

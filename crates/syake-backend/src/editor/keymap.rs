@@ -102,6 +102,11 @@ commands! {
     MarkdownPreviewToggleFollow = "markdown-preview-toggle-follow", "Markdown のプレビューが、元のバッファのポイントに追従するかを切り替える";
     MarkdownPreviewToggleSplit = "markdown-preview-toggle-split", "Markdown のプレビューのウィンドウの分け方を、左右と上下で切り替える（既定は markdown.preview_split）";
     MarkdownPreviewGotoSource = "markdown-preview-goto-source", "プレビューのポイントの所を、元のバッファで見せる";
+    Preview = "preview", "文書（Markdown、AsciiDoc、LaTeX）のプレビューを隣のウィンドウに出す（打つたびに描き直す。設定は markdown.preview_* を共に使う）";
+    AsciidocPreview = "asciidoc-preview", "AsciiDoc のプレビューを隣のウィンドウに出す（M-x preview と同じ）";
+    LatexPreview = "latex-preview", "LaTeX のプレビューを隣のウィンドウに出す（組版はせず、文章の形を見せる。M-x preview と同じ）";
+    PreviewToggleFollow = "preview-toggle-follow", "プレビューが、元のバッファのポイントに追従するかを切り替える（markdown-preview-toggle-follow と同じ）";
+    PreviewToggleSplit = "preview-toggle-split", "プレビューのウィンドウの分け方を、左右と上下で切り替える（markdown-preview-toggle-split と同じ）";
     FillParagraph = "fill-paragraph", "段落を詰め直す（editor.fill_column の桁に収める。リージョンがあれば、その中の段落をすべて）";
     IsearchForwardRegexp = "isearch-forward-regexp", "正規表現のインクリメンタルサーチ（前へ）";
     IsearchBackwardRegexp = "isearch-backward-regexp", "正規表現のインクリメンタルサーチ（後ろへ）";
