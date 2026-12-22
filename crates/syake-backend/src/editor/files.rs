@@ -392,6 +392,10 @@ impl Editor {
                 if self.config_paths.contains(&path) {
                     self.check_config();
                 }
+                // アイコンの表も
+                if self.icons_file().as_deref() == Some(path.as_path()) {
+                    self.icons_check();
+                }
                 // テーマのファイルなら、すぐに色を変える（初めて themes/ を作ったなら、そこも監視する）
                 if self.theme_dir().is_some_and(|d| path.parent() == Some(d.as_path())) {
                     self.check_config();

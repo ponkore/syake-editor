@@ -1,0 +1,409 @@
+# ファイルの種類ごとのアイコン（Nerd Font）。docs/concept-r4.md §5-20
+#
+# 出すのは、設定の display.nerd_font_available が true の端末だけ。文字は Nerd Fonts v3 の割り当て
+# （行の右の注がアイコンの名前。https://www.nerdfonts.com/cheat-sheet で探せる）。
+#
+# 変えるときは、設定のフォルダの icons.toml に、変えたい項目だけを同じ形で書く（この表に重ねる。保存すると
+# すぐに反映する）。たとえば:
+#
+#   [extensions]
+#   rs = ["\ue7a8", "orange"]     # アイコンの文字と色
+#   foo = "\uf15c"                 # 文字だけなら、ふだんの文字の色
+#   log = ""                       # 空なら出さない
+#
+# 色は [colors] の名前か、"#rrggbb"、"0"〜"255"。名前は大文字と小文字を区別しない。
+
+# 暗い背景でも明るい背景でも読める、中くらいの明るさの色
+[colors]
+red = "#d9534f"
+orange = "#d9822b"
+yellow = "#c9a227"
+green = "#6ea04a"
+cyan = "#3fa0a0"
+blue = "#4a90d9"
+purple = "#a074c4"
+pink = "#d16d9e"
+brown = "#b0704a"
+gray = "#8a8f98"
+
+[kinds]
+# ファイルとフォルダ（下の表に無いもの）
+file = ["\uf016", "gray"] # nf-fa-file_o
+directory = ["\ue6ad", "blue"] # nf-custom-folder_oct
+# 「.」で始まるファイル（下の表に無いもの）
+dotfile = ["\uf423", "gray"] # nf-oct-gear
+# ファイルを開いていないバッファ（[modes] に無いもの）
+buffer = ["\uf24a", "gray"] # nf-fa-sticky_note_o
+# ミニバッファの候補。カテゴリの名前（syake/minibuffer を参照）で引く。書いていないカテゴリには出さない
+command = ["\uea8c", "blue"] # nf-cod-symbol_method
+theme = ["\ue22b", "yellow"] # nf-fae-palette_color
+coding = ["\ueae8", "purple"] # nf-cod-file_binary
+
+# ファイルの名前（全体）で決めるもの。拡張子より先に引く
+[files]
+# Rust、Go
+"cargo.toml" = ["\ue7a8", "yellow"] # nf-dev-rust
+"cargo.lock" = ["\ue7a8", "yellow"] # nf-dev-rust
+rust-toolchain = ["\ue7a8", "yellow"] # nf-dev-rust
+"rust-toolchain.toml" = ["\ue7a8", "yellow"] # nf-dev-rust
+"rustfmt.toml" = ["\ue7a8", "yellow"] # nf-dev-rust
+"clippy.toml" = ["\ue7a8", "yellow"] # nf-dev-rust
+"go.mod" = ["\ue65e", "cyan"] # nf-seti-go2
+"go.sum" = ["\ue65e", "cyan"] # nf-seti-go2
+"go.work" = ["\ue65e", "cyan"] # nf-seti-go2
+# JavaScript
+"package.json" = ["\ue71e", "red"] # nf-dev-npm
+"package-lock.json" = ["\ue71e", "red"] # nf-dev-npm
+".npmrc" = ["\ue71e", "red"] # nf-dev-npm
+".npmignore" = ["\ue71e", "red"] # nf-dev-npm
+"yarn.lock" = ["\ue6a7", "blue"] # nf-seti-yarn
+"tsconfig.json" = ["\U000f06e6", "blue"] # nf-md-language_typescript
+".babelrc" = ["\U000f0a25", "yellow"] # nf-md-babel
+".eslintrc" = ["\U000f0c7a", "purple"] # nf-md-eslint
+".eslintignore" = ["\U000f0c7a", "purple"] # nf-md-eslint
+"eslint.config.js" = ["\U000f0c7a", "purple"] # nf-md-eslint
+"eslint.config.mjs" = ["\U000f0c7a", "purple"] # nf-md-eslint
+".prettierrc" = ["\ue6b4", "gray"] # nf-custom-prettier
+".prettierignore" = ["\ue6b4", "gray"] # nf-custom-prettier
+# ビルド、コンテナ、CI
+makefile = ["\ue673", "orange"] # nf-seti-makefile
+gnumakefile = ["\ue673", "orange"] # nf-seti-makefile
+justfile = ["\ueb52", "orange"] # nf-cod-settings
+"cmakelists.txt" = ["\ue794", "red"] # nf-dev-cmake
+dockerfile = ["\ue650", "cyan"] # nf-seti-docker
+containerfile = ["\ue650", "cyan"] # nf-seti-docker
+"docker-compose.yml" = ["\ue650", "cyan"] # nf-seti-docker
+"docker-compose.yaml" = ["\ue650", "cyan"] # nf-seti-docker
+"compose.yml" = ["\ue650", "cyan"] # nf-seti-docker
+"compose.yaml" = ["\ue650", "cyan"] # nf-seti-docker
+".dockerignore" = ["\ue7b0", "blue"] # nf-dev-docker
+".gitlab-ci.yml" = ["\ue7eb", "orange"] # nf-dev-gitlab
+jenkinsfile = ["\ue775", "cyan"] # nf-dev-groovy
+gemfile = ["\ueb48", "red"] # nf-cod-ruby
+"gemfile.lock" = ["\ueb48", "red"] # nf-cod-ruby
+rakefile = ["\ueb48", "red"] # nf-cod-ruby
+brewfile = ["\uf0fc", "orange"] # nf-fa-beer
+# git
+".git" = ["\ue65d", "orange"] # nf-seti-git
+".gitignore" = ["\ue65d", "orange"] # nf-seti-git
+".gitattributes" = ["\ue65d", "orange"] # nf-seti-git
+".gitmodules" = ["\ue65d", "orange"] # nf-seti-git
+".gitconfig" = ["\ue65d", "orange"] # nf-seti-git
+".gitkeep" = ["\ue65d", "orange"] # nf-seti-git
+commit_editmsg = ["\uf417", "red"] # nf-oct-git_commit
+merge_msg = ["\uf419", "red"] # nf-oct-git_merge
+# 文書
+readme = ["\uf405", "cyan"] # nf-oct-book
+"readme.md" = ["\uf405", "cyan"] # nf-oct-book
+"readme.adoc" = ["\uf405", "cyan"] # nf-oct-book
+"readme.txt" = ["\uf405", "cyan"] # nf-oct-book
+"readme.org" = ["\uf405", "cyan"] # nf-oct-book
+license = ["\U000f05e6", "blue"] # nf-md-copyright
+"license.md" = ["\U000f05e6", "blue"] # nf-md-copyright
+"license.txt" = ["\U000f05e6", "blue"] # nf-md-copyright
+license-mit = ["\U000f05e6", "blue"] # nf-md-copyright
+license-apache = ["\U000f05e6", "blue"] # nf-md-copyright
+copying = ["\U000f05e6", "blue"] # nf-md-copyright
+changelog = ["\uf1ea", "green"] # nf-fa-newspaper
+"changelog.md" = ["\uf1ea", "green"] # nf-fa-newspaper
+news = ["\uf1ea", "green"] # nf-fa-newspaper
+todo = ["\uf45e", "yellow"] # nf-oct-checklist
+"todo.md" = ["\uf45e", "yellow"] # nf-oct-checklist
+"claude.md" = ["\uf4be", "orange"] # nf-oct-dependabot
+"agents.md" = ["\uf4be", "orange"] # nf-oct-dependabot
+# 設定
+".editorconfig" = ["\ue652", "gray"] # nf-seti-editorconfig
+".env" = ["\ueb52", "yellow"] # nf-cod-settings
+".env.local" = ["\ueb52", "yellow"] # nf-cod-settings
+".env.example" = ["\ueb52", "yellow"] # nf-cod-settings
+".envrc" = ["\ueb52", "yellow"] # nf-cod-settings
+".bashrc" = ["\ue795", "purple"] # nf-dev-terminal
+".bash_profile" = ["\ue795", "purple"] # nf-dev-terminal
+".profile" = ["\ue795", "purple"] # nf-dev-terminal
+".zshrc" = ["\ue795", "purple"] # nf-dev-terminal
+".zshenv" = ["\ue795", "purple"] # nf-dev-terminal
+".zprofile" = ["\ue795", "purple"] # nf-dev-terminal
+".vimrc" = ["\ue62b", "green"] # nf-custom-vim
+".emacs" = ["\ue632", "purple"] # nf-custom-emacs
+".ds_store" = ["\ue711", "gray"] # nf-dev-apple
+tags = ["\uf412", "blue"] # nf-oct-tag
+
+# 拡張子で決めるもの（"tar.gz" のように 2 つ以上つなげても書ける。長い方を先に引く）
+[extensions]
+# シェル
+sh = ["\ue795", "purple"] # nf-dev-terminal
+bash = ["\ue795", "purple"] # nf-dev-terminal
+zsh = ["\ue795", "cyan"] # nf-dev-terminal
+fish = ["\ue795", "green"] # nf-dev-terminal
+nu = ["\ue795", "green"] # nf-dev-terminal
+bat = ["\uebc4", "gray"] # nf-cod-terminal_cmd
+cmd = ["\uebc4", "gray"] # nf-cod-terminal_cmd
+ps1 = ["\U000f0a0a", "blue"] # nf-md-powershell
+psm1 = ["\U000f0a0a", "blue"] # nf-md-powershell
+psd1 = ["\U000f0a0a", "blue"] # nf-md-powershell
+# 言語
+rs = ["\ue7a8", "brown"] # nf-dev-rust
+ron = ["\ue7a8", "orange"] # nf-dev-rust
+rlib = ["\ue7a8", "orange"] # nf-dev-rust
+go = ["\ue65e", "cyan"] # nf-seti-go2
+c = ["\ue61e", "blue"] # nf-custom-c
+h = ["\uf0fd", "purple"] # nf-fa-h_square
+cc = ["\ue61d", "blue"] # nf-custom-cpp
+cpp = ["\ue61d", "blue"] # nf-custom-cpp
+cxx = ["\ue61d", "blue"] # nf-custom-cpp
+hh = ["\ue61d", "purple"] # nf-custom-cpp
+hpp = ["\ue61d", "purple"] # nf-custom-cpp
+hxx = ["\ue61d", "purple"] # nf-custom-cpp
+m = ["\ue711", "gray"] # nf-dev-apple
+mm = ["\ue711", "gray"] # nf-dev-apple
+cs = ["\U000f031b", "blue"] # nf-md-language_csharp
+csx = ["\U000f031b", "blue"] # nf-md-language_csharp
+csproj = ["\U000f031b", "green"] # nf-md-language_csharp
+sln = ["\U000f0610", "purple"] # nf-md-microsoft_visual_studio
+slnx = ["\U000f0610", "purple"] # nf-md-microsoft_visual_studio
+fs = ["\ue7a7", "blue"] # nf-dev-fsharp
+fsi = ["\ue7a7", "blue"] # nf-dev-fsharp
+fsx = ["\ue7a7", "blue"] # nf-dev-fsharp
+java = ["\ue738", "purple"] # nf-dev-java
+jar = ["\ue738", "brown"] # nf-dev-java
+class = ["\ue738", "brown"] # nf-dev-java
+kt = ["\ue634", "orange"] # nf-seti-kotlin
+kts = ["\ue634", "orange"] # nf-seti-kotlin
+groovy = ["\ue775", "cyan"] # nf-dev-groovy
+gradle = ["\ue660", "gray"] # nf-seti-gradle
+scala = ["\ue737", "red"] # nf-dev-scala
+swift = ["\ue755", "orange"] # nf-dev-swift
+dart = ["\ue798", "blue"] # nf-dev-dart
+zig = ["\ue6a9", "orange"] # nf-seti-zig
+nim = ["\ue677", "yellow"] # nf-seti-nim
+py = ["\ue73c", "blue"] # nf-dev-python
+pyi = ["\ue73c", "blue"] # nf-dev-python
+pyc = ["\ue73c", "gray"] # nf-dev-python
+ipynb = ["\ue80f", "orange"] # nf-dev-jupyter
+rb = ["\ueb48", "red"] # nf-cod-ruby
+gemspec = ["\ueb48", "red"] # nf-cod-ruby
+erb = ["\ue736", "red"] # nf-dev-html5
+php = ["\ue73d", "purple"] # nf-dev-php
+pl = ["\ue67e", "orange"] # nf-seti-perl
+pm = ["\ue67e", "orange"] # nf-seti-perl
+lua = ["\ue620", "blue"] # nf-seti-lua
+r = ["\ue68a", "blue"] # nf-seti-r
+jl = ["\ue624", "purple"] # nf-seti-julia
+awk = ["\ue741", "yellow"] # nf-dev-awk
+ex = ["\ue62d", "purple"] # nf-seti-elixir
+exs = ["\ue62d", "orange"] # nf-seti-elixir
+eex = ["\ue62d", "orange"] # nf-seti-elixir
+heex = ["\ue62d", "orange"] # nf-seti-elixir
+erl = ["\ue7b1", "red"] # nf-dev-erlang
+hrl = ["\ue7b1", "red"] # nf-dev-erlang
+hs = ["\ue777", "purple"] # nf-dev-haskell
+lhs = ["\ue777", "purple"] # nf-dev-haskell
+ml = ["\ue67a", "pink"] # nf-seti-ocaml
+mli = ["\ue67a", "pink"] # nf-seti-ocaml
+elm = ["\ue62c", "blue"] # nf-seti-elm
+clj = ["\ue768", "green"] # nf-dev-clojure
+cljc = ["\ue768", "green"] # nf-dev-clojure
+cljs = ["\ue768", "green"] # nf-dev-clojure
+edn = ["\ue768", "green"] # nf-dev-clojure
+el = ["\ue632", "purple"] # nf-custom-emacs
+eld = ["\ue632", "purple"] # nf-custom-emacs
+elc = ["\ue632", "purple"] # nf-custom-emacs
+lisp = ["\ue6b0", "orange"] # nf-custom-common_lisp
+cl = ["\ue6b0", "orange"] # nf-custom-common_lisp
+asd = ["\ue6b0", "orange"] # nf-custom-common_lisp
+scm = ["\ue6b1", "red"] # nf-custom-scheme
+ss = ["\ue6b1", "red"] # nf-custom-scheme
+sld = ["\ue6b1", "red"] # nf-custom-scheme
+rkt = ["\ue6b1", "red"] # nf-custom-scheme
+vim = ["\ue62b", "green"] # nf-custom-vim
+nix = ["\U000f1105", "blue"] # nf-md-nix
+asm = ["\ue637", "blue"] # nf-seti-asm
+s = ["\ue637", "blue"] # nf-seti-asm
+sql = ["\uf472", "gray"] # nf-oct-database
+graphql = ["\U000f0877", "pink"] # nf-md-graphql
+gql = ["\U000f0877", "pink"] # nf-md-graphql
+proto = ["\ueb61", "cyan"] # nf-cod-symbol_interface
+tf = ["\U000f1062", "purple"] # nf-md-terraform
+tfvars = ["\U000f1062", "purple"] # nf-md-terraform
+glsl = ["\uf1fc", "blue"] # nf-fa-paint_brush
+vert = ["\uf1fc", "blue"] # nf-fa-paint_brush
+frag = ["\uf1fc", "blue"] # nf-fa-paint_brush
+wgsl = ["\uf1fc", "blue"] # nf-fa-paint_brush
+hlsl = ["\uf1fc", "blue"] # nf-fa-paint_brush
+wasm = ["\ue6a1", "purple"] # nf-seti-wasm
+wat = ["\ue6a1", "purple"] # nf-seti-wasm
+# Web
+html = ["\ue736", "orange"] # nf-dev-html5
+htm = ["\ue736", "orange"] # nf-dev-html5
+css = ["\ue749", "blue"] # nf-dev-css3
+scss = ["\U000f07ec", "pink"] # nf-md-sass
+sass = ["\U000f07ec", "pink"] # nf-md-sass
+less = ["\ue758", "yellow"] # nf-dev-less
+js = ["\ue781", "yellow"] # nf-dev-javascript
+mjs = ["\ue781", "yellow"] # nf-dev-javascript
+cjs = ["\ue781", "yellow"] # nf-dev-javascript
+jsx = ["\ue7ba", "cyan"] # nf-dev-react
+tsx = ["\ue7ba", "cyan"] # nf-dev-react
+ts = ["\U000f06e6", "blue"] # nf-md-language_typescript
+mts = ["\U000f06e6", "blue"] # nf-md-language_typescript
+cts = ["\U000f06e6", "blue"] # nf-md-language_typescript
+vue = ["\ue6a0", "green"] # nf-seti-vue
+svelte = ["\ue697", "red"] # nf-seti-svelte
+# 文書
+md = ["\uf48a", "blue"] # nf-oct-markdown
+markdown = ["\uf48a", "blue"] # nf-oct-markdown
+mdx = ["\uf48a", "blue"] # nf-oct-markdown
+adoc = ["\uf15c", "orange"] # nf-fa-file_text
+asciidoc = ["\uf15c", "orange"] # nf-fa-file_text
+asc = ["\uf15c", "orange"] # nf-fa-file_text
+tex = ["\ue69b", "green"] # nf-seti-tex
+ltx = ["\ue69b", "green"] # nf-seti-tex
+sty = ["\ue69b", "green"] # nf-seti-tex
+cls = ["\ue69b", "green"] # nf-seti-tex
+bib = ["\ue69b", "green"] # nf-seti-tex
+org = ["\ue633", "green"] # nf-custom-orgmode
+txt = ["\uf15c", "cyan"] # nf-fa-file_text
+text = ["\uf15c", "cyan"] # nf-fa-file_text
+rst = ["\uf15c", "cyan"] # nf-fa-file_text
+log = ["\uf4ed", "brown"] # nf-oct-log
+pdf = ["\ueaeb", "red"] # nf-cod-file_pdf
+epub = ["\U000f00bd", "green"] # nf-md-book_open
+doc = ["\U000f022c", "blue"] # nf-md-file_word
+docx = ["\U000f022c", "blue"] # nf-md-file_word
+docm = ["\U000f022c", "blue"] # nf-md-file_word
+xls = ["\U000f021b", "green"] # nf-md-file_excel
+xlsx = ["\U000f021b", "green"] # nf-md-file_excel
+xlsm = ["\U000f021b", "green"] # nf-md-file_excel
+ppt = ["\U000f0227", "orange"] # nf-md-file_powerpoint
+pptx = ["\U000f0227", "orange"] # nf-md-file_powerpoint
+pptm = ["\U000f0227", "orange"] # nf-md-file_powerpoint
+# データと設定
+json = ["\U000f0626", "yellow"] # nf-md-code_json
+jsonc = ["\U000f0626", "yellow"] # nf-md-code_json
+json5 = ["\U000f0626", "yellow"] # nf-md-code_json
+jsonl = ["\U000f0626", "yellow"] # nf-md-code_json
+toml = ["\ue6b2", "orange"] # nf-custom-toml
+yaml = ["\ueb52", "yellow"] # nf-cod-settings
+yml = ["\ueb52", "yellow"] # nf-cod-settings
+ini = ["\ueb52", "orange"] # nf-cod-settings
+conf = ["\ueb52", "orange"] # nf-cod-settings
+cfg = ["\ueb52", "orange"] # nf-cod-settings
+properties = ["\ueb52", "orange"] # nf-cod-settings
+env = ["\ueb52", "orange"] # nf-cod-settings
+xml = ["\uf1c9", "orange"] # nf-fa-file_code_o
+xsd = ["\uf1c9", "orange"] # nf-fa-file_code_o
+xsl = ["\uf1c9", "orange"] # nf-fa-file_code_o
+plist = ["\uf1c9", "orange"] # nf-fa-file_code_o
+csv = ["\uf437", "blue"] # nf-oct-graph
+tsv = ["\uf437", "blue"] # nf-oct-graph
+db = ["\uf472", "blue"] # nf-oct-database
+sqlite = ["\uf472", "blue"] # nf-oct-database
+sqlite3 = ["\uf472", "blue"] # nf-oct-database
+mk = ["\ue673", "orange"] # nf-seti-makefile
+cmake = ["\ue794", "green"] # nf-dev-cmake
+lock = ["\uf456", "gray"] # nf-oct-lock
+diff = ["\uf4d2", "red"] # nf-oct-file_diff
+patch = ["\uf4d2", "red"] # nf-oct-file_diff
+key = ["\uf43d", "yellow"] # nf-oct-key
+pem = ["\uf43d", "yellow"] # nf-oct-key
+p12 = ["\uf43d", "yellow"] # nf-oct-key
+crt = ["\uf43d", "yellow"] # nf-oct-key
+cer = ["\uf43d", "yellow"] # nf-oct-key
+pub = ["\uf43d", "yellow"] # nf-oct-key
+gpg = ["\uf43d", "yellow"] # nf-oct-key
+bak = ["\U000f0670", "gray"] # nf-md-file_restore
+old = ["\U000f0670", "gray"] # nf-md-file_restore
+orig = ["\U000f0670", "gray"] # nf-md-file_restore
+# 画像、音、動画、フォント
+png = ["\U000f0e2d", "orange"] # nf-md-file_png_box
+jpg = ["\U000f0225", "blue"] # nf-md-file_jpg_box
+jpeg = ["\U000f0225", "blue"] # nf-md-file_jpg_box
+gif = ["\U000f0d78", "green"] # nf-md-file_gif_box
+svg = ["\ue698", "green"] # nf-seti-svg
+webp = ["\uf40f", "blue"] # nf-oct-file_media
+bmp = ["\uf40f", "blue"] # nf-oct-file_media
+tif = ["\uf40f", "blue"] # nf-oct-file_media
+tiff = ["\uf40f", "blue"] # nf-oct-file_media
+ico = ["\uf40f", "blue"] # nf-oct-file_media
+heic = ["\uf40f", "blue"] # nf-oct-file_media
+avif = ["\uf40f", "blue"] # nf-oct-file_media
+mp3 = ["\uf001", "red"] # nf-fa-music
+wav = ["\uf001", "red"] # nf-fa-music
+m4a = ["\uf001", "red"] # nf-fa-music
+flac = ["\uf001", "red"] # nf-fa-music
+ogg = ["\uf001", "red"] # nf-fa-music
+opus = ["\uf001", "red"] # nf-fa-music
+aiff = ["\uf001", "red"] # nf-fa-music
+mp4 = ["\uf008", "blue"] # nf-fa-film
+mov = ["\uf008", "blue"] # nf-fa-film
+mkv = ["\uf008", "blue"] # nf-fa-film
+webm = ["\uf008", "blue"] # nf-fa-film
+avi = ["\uf008", "blue"] # nf-fa-film
+mpg = ["\uf008", "blue"] # nf-fa-film
+mpeg = ["\uf008", "blue"] # nf-fa-film
+ttf = ["\uf031", "cyan"] # nf-fa-font
+otf = ["\uf031", "cyan"] # nf-fa-font
+ttc = ["\uf031", "cyan"] # nf-fa-font
+woff = ["\uf031", "cyan"] # nf-fa-font
+woff2 = ["\uf031", "cyan"] # nf-fa-font
+# まとめたもの、実行ファイル
+zip = ["\U000f05c4", "orange"] # nf-md-zip_box
+tar = ["\U000f05c4", "orange"] # nf-md-zip_box
+gz = ["\U000f05c4", "orange"] # nf-md-zip_box
+tgz = ["\U000f05c4", "orange"] # nf-md-zip_box
+bz2 = ["\U000f05c4", "orange"] # nf-md-zip_box
+xz = ["\U000f05c4", "orange"] # nf-md-zip_box
+zst = ["\U000f05c4", "orange"] # nf-md-zip_box
+7z = ["\U000f05c4", "orange"] # nf-md-zip_box
+rar = ["\U000f05c4", "orange"] # nf-md-zip_box
+iso = ["\U000f05ee", "orange"] # nf-md-disc
+img = ["\U000f05ee", "orange"] # nf-md-disc
+dmg = ["\U000f05ee", "orange"] # nf-md-disc
+exe = ["\uf471", "gray"] # nf-oct-file_binary
+dll = ["\uf471", "gray"] # nf-oct-file_binary
+so = ["\uf471", "gray"] # nf-oct-file_binary
+dylib = ["\uf471", "gray"] # nf-oct-file_binary
+a = ["\uf471", "gray"] # nf-oct-file_binary
+o = ["\uf471", "gray"] # nf-oct-file_binary
+bin = ["\uf471", "gray"] # nf-oct-file_binary
+
+# フォルダの名前で決めるもの
+[directories]
+src = ["\uf44f", "blue"] # nf-oct-code
+code = ["\uf44f", "blue"] # nf-oct-code
+test = ["\uf499", "green"] # nf-oct-beaker
+tests = ["\uf499", "green"] # nf-oct-beaker
+docs = ["\U000f19f6", "blue"] # nf-md-folder_file
+doc = ["\U000f19f6", "blue"] # nf-md-folder_file
+documents = ["\U000f19f6", "blue"] # nf-md-folder_file
+".git" = ["\ue5fb", "orange"] # nf-custom-folder_git
+".github" = ["\ue5fd", "gray"] # nf-custom-folder_github
+".config" = ["\ue5fc", "yellow"] # nf-custom-folder_config
+config = ["\ue5fc", "yellow"] # nf-custom-folder_config
+".cache" = ["\uf49b", "gray"] # nf-oct-cache
+".ssh" = ["\U000f08ac", "yellow"] # nf-md-folder_key
+".gnupg" = ["\U000f08ac", "yellow"] # nf-md-folder_key
+node_modules = ["\ue5fa", "red"] # nf-custom-folder_npm
+".npm" = ["\ue5fa", "red"] # nf-custom-folder_npm
+".emacs.d" = ["\ue632", "purple"] # nf-custom-emacs
+downloads = ["\U000f024d", "green"] # nf-md-folder_download
+desktop = ["\uf4a9", "blue"] # nf-oct-device_desktop
+pictures = ["\U000f024f", "purple"] # nf-md-folder_image
+images = ["\U000f024f", "purple"] # nf-md-folder_image
+music = ["\U000f1359", "red"] # nf-md-folder_music
+movies = ["\uf008", "blue"] # nf-fa-film
+videos = ["\uf008", "blue"] # nf-fa-film
+applications = ["\U000f08c6", "blue"] # nf-md-application
+projects = ["\uf503", "blue"] # nf-oct-project_roadmap
+".trash" = ["\uf014", "gray"] # nf-fa-trash_o
+
+# ファイルを開いていないバッファの、モードの名前（モードラインの括弧の中）で決めるもの
+[modes]
+Shell = ["\ue795", "purple"] # nf-dev-terminal
+Diff = ["\uf4d2", "red"] # nf-oct-file_diff
+Log = ["\ue725", "orange"] # nf-dev-git_branch
+Xref = ["\uf422", "blue"] # nf-oct-search
+Preview = ["\uf441", "cyan"] # nf-oct-eye
+Calendar = ["\uf455", "red"] # nf-oct-calendar
+"Buffer Menu" = ["\uf451", "blue"] # nf-oct-list_unordered
+KeyHelp = ["\uf11c", "blue"] # nf-fa-keyboard

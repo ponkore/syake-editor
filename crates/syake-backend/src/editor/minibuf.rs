@@ -186,6 +186,8 @@ pub struct Mini {
     cc: bool,
     /// 打ちかけのキー（拡張のミニバッファのキーマップ。§4-5）
     pending: Vec<KeyEv>,
+    /// `minibuffer-change` のフックに知らせた入力
+    notified: String,
 }
 
 impl Mini {
@@ -261,6 +263,7 @@ impl Editor {
         v.mini = Some(Mini {
             cc: false,
             pending: Vec::new(),
+            notified: initial.to_string(),
             prompt: prompt.into(),
             text: initial.to_string(),
             cursor: initial.len(),
@@ -458,6 +461,17 @@ impl Editor {
         self.ext_hook(Some(id), b, name, args);
     }
 
+    /// 入力が変わっていれば、`minibuffer-change` のフックを積む（カテゴリと、いまの入力。キーを 1 つ扱うたびに呼ぶ）
+    pub(super) fn mini_change_hook(&mut self, id: u32) {
+        let Some(v) = self.views.get_mut(&id) else { return };
+        let b = v.buf;
+        let Some(m) = v.mini.as_mut().filter(|m| m.text != m.notified) else { return };
+        m.notified = m.text.clone();
+        let Kind::Read(r) = &m.kind else { return };
+        let args = vec![steel::SteelVal::StringV(r.category().into()), steel::SteelVal::StringV(m.text.clone().into())];
+        self.ext_hook(Some(id), b, "minibuffer-change", args);
+    }
+
     /// `minibuffer-exit` のフックを積む（カテゴリと、決めた文字列。C-g なら #f）
     pub(super) fn mini_exit_hook(&mut self, id: u32, category: &str, result: Option<&str>) {
         let Some(b) = self.views.get(&id).map(|v| v.buf) else { return };
@@ -512,6 +526,7 @@ impl Editor {
         v.mini = Some(Mini {
             cc: false,
             pending: Vec::new(),
+            notified: String::new(),
             prompt: prompt.into(),
             text: String::new(),
             cursor: 0,

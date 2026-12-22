@@ -173,6 +173,8 @@ pub struct BufEntry {
     comint: Option<comint::ShellBuf>,
     /// 拡張のモード（`set-buffer-mode!`。そのバッファだけのキーと、モードラインの名前）
     ext_mode: Option<String>,
+    /// モードラインに出すモードの名前（`set-buffer-mode-line-name!`。無ければ、モードの名前）
+    ext_label: Option<String>,
     /// モードのフックを動かしたモード（`add-mode-hook!`。同じモードで何度も動かさないため）
     mode_ran: Option<String>,
     /// editorconfig の字下げ（タブを使うか、幅）。言語を決めるときに読む
@@ -378,6 +380,10 @@ pub struct Editor {
     themes_seen: Vec<(String, u64)>,
     /// 読めないことを知らせたテーマ（同じことを描くたびに知らせない）
     themes_reported: HashSet<String>,
+    /// ファイルの種類ごとのアイコン（同梱の表に、設定のフォルダの icons.toml を重ねたもの）
+    icons: crate::icons::Icons,
+    /// 設定のフォルダの icons.toml の中身のハッシュ（変わったら読み直す）
+    icons_seen: Option<u64>,
     /// 起動のときの設定のエラー（最初につないだクライアントに知らせる）
     config_error: Option<String>,
     /// 全体の設定（term の条件の無いプロファイルまでを当てはめたもの）
@@ -429,6 +435,18 @@ pub struct Editor {
     pub(crate) trust: crate::trust::TrustStore,
 }
 
+/// キーを、表の順に引く（見つかった表の番号と、引いた結果）。そのバッファだけのキーの途中（calendar-mode の `g d`
+/// など）も、全体より先に引く
+fn lookup_in(maps: &[(String, &Keymap)], keys: &[KeyEv]) -> (usize, Lookup) {
+    maps.iter()
+        .enumerate()
+        .find_map(|(i, (_, m))| match m.lookup(keys) {
+            Lookup::None => None,
+            r => Some((i, r)),
+        })
+        .unwrap_or((maps.len(), Lookup::None))
+}
+
 impl Editor {
     pub fn new(default_dir: PathBuf) -> Self {
         let mut ed = Self {
@@ -466,6 +484,8 @@ impl Editor {
             config_seen: Vec::new(),
             themes: HashMap::new(),
             themes_seen: Vec::new(),
+            icons: crate::icons::Icons::load(None).0,
+            icons_seen: None,
             themes_reported: HashSet::new(),
             config_error: None,
             global: Settings::default(),
@@ -540,6 +560,7 @@ impl Editor {
             lsp_foreign: None,
             comint: None,
             ext_mode: None,
+            ext_label: None,
             mode_ran: None,
             indent_ec: (None, None),
             locs: None,
@@ -742,6 +763,7 @@ impl Editor {
     pub fn set_config_paths(&mut self, paths: Vec<PathBuf>) {
         self.config_paths = paths;
         self.reload_config(None);
+        self.icons_check();
         self.update_watch();
     }
 
@@ -752,8 +774,9 @@ impl Editor {
             // 設定のフォルダが後から作られたら、そこも監視する
             self.update_watch();
         }
-        // テーマ（設定のフォルダの themes/）
+        // テーマ（設定のフォルダの themes/）と、アイコンの表
         self.themes_check();
+        self.icons_check();
         // 拡張（init.scm。設定と同じフォルダにある）
         self.ext_check();
     }
@@ -813,6 +836,45 @@ impl Editor {
             self.themes.clear();
             self.themes_reported.clear();
         }
+    }
+
+    /// 設定のフォルダのアイコンの表（テストで設定のファイルが無ければ無い）
+    fn icons_file(&self) -> Option<PathBuf> {
+        Some(crate::icons::user_file(self.config_paths.first()?.parent()?))
+    }
+
+    /// 設定のフォルダのアイコンの表が変わっていれば、読み直す（読めなければ知らせて、同梱のものだけにする）
+    fn icons_check(&mut self) {
+        let file = self.icons_file();
+        let now = file.as_ref().and_then(|p| std::fs::read(p).ok()).map(|b| crate::file::hash(&b));
+        if now == self.icons_seen {
+            return;
+        }
+        self.icons_seen = now;
+        let (icons, err) = crate::icons::Icons::load(file.as_deref());
+        self.icons = icons;
+        if let Some(msg) = err {
+            self.log_message(&msg);
+            if self.views.is_empty() {
+                self.config_error.get_or_insert(msg);
+            } else {
+                self.echo_all(msg);
+            }
+        }
+    }
+
+    /// ビューの端末でアイコンを出せるなら、その表（設定の display.nerd_font_available）
+    pub(super) fn view_icons(&self, id: u32) -> Option<&crate::icons::Icons> {
+        self.views.get(&id).filter(|v| v.settings.nerd_font_available).map(|_| &self.icons)
+    }
+
+    /// バッファのアイコン（ファイルならその種類、ほかはモード）
+    pub(super) fn buffer_icon(&self, icons: &crate::icons::Icons, b: u32) -> Option<crate::icons::Icon> {
+        match self.bufs.get(&b)?.file.as_ref() {
+            Some(f) => icons.file(&files::file_name(&f.path)),
+            None => icons.mode(&self.ext_mode_name(b)),
+        }
+        .cloned()
     }
 
     /// 描くときの色が、クライアントに送ったものから変わっていれば返す（描画の前に送る。設定の `colors.*`）
@@ -1250,6 +1312,9 @@ impl Editor {
         let ev = if std::mem::take(&mut v.meta) { KeyEv { alt: true, ..ev } } else { ev };
         if v.mini.is_some() {
             self.mini_key(id, ev);
+            self.mini_change_hook(id);
+            // 待たせたフック（minibuffer-change、C-g や RET の minibuffer-exit）を、描く前に動かす
+            self.ext_flush();
             // 定義や参照を選んでいれば、選んでいる場所を本文に見せる
             self.xref_preview(id);
             return;
@@ -1290,44 +1355,15 @@ impl Editor {
             }
         }
         v.keys.push(ev);
-        // そのバッファだけのキー: 拡張のモード（calendar-mode など）を先に、組み込み（差分、履歴、
-        // comint、xref）を後に引く。どちらにも無ければ全体のキー（§4-5 の「モード」）
-        let e = &self.bufs[&v.buf];
-        let builtin = if e.diff.is_some() {
-            Some(&self.diff_keymap)
-        } else if e.log.is_some() {
-            Some(&self.log_keymap)
-        } else if e.comint.is_some() {
-            Some(&self.shell_keymap)
-        } else if e.locs.is_some() {
-            Some(&self.locs_keymap)
-        } else if e.preview.is_some() {
-            Some(&self.preview_keymap)
-        } else {
-            None
-        };
-        // 拡張のモード（言語につないだモードも）。組み込みのバッファ（comint など）にも付けられる
-        let ext_mode =
-            self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).and_then(|m| self.ext.mode_keymap(m));
-        // 矩形の選択の間は、その間だけのキー（C-w で矩形を kill するなど）を先に引く
-        let rect = (e.mark_active && e.rect_mark).then_some(&self.rect_keymap);
-        let lookup = |keys: &[KeyEv]| {
-            [rect, ext_mode, builtin]
-                .into_iter()
-                .flatten()
-                // そのバッファだけのキーの途中（calendar-mode の `g d` など）も、全体より先に引く
-                .find_map(|m| match m.lookup(keys) {
-                    Lookup::None => None,
-                    r => Some(r),
-                })
-                .unwrap_or_else(|| self.keymap.lookup(keys))
-        };
-        match lookup(&v.keys) {
+        let (buf, typed) = (v.buf, v.keys.clone());
+        let found = lookup_in(&self.active_keymaps(buf), &typed).1;
+        let v = self.views.get_mut(&id).expect("上で確かめた");
+        match found {
             Lookup::Prefix => v.echo = prefix_echo(v),
-            _ if std::mem::take(&mut v.describing) => {
+            found if std::mem::take(&mut v.describing) => {
                 let keys = std::mem::take(&mut v.keys);
                 let name = keymap::keys_name(&keys);
-                let cmd = match lookup(&keys) {
+                let cmd = match found {
                     Lookup::Command(c) => Some((c.name().to_string(), c.doc().to_string())),
                     Lookup::Ext(n) => {
                         let doc = self.ext_doc(&n).unwrap_or("（拡張のコマンド。init.scm に無い）").to_string();
@@ -1373,6 +1409,51 @@ impl Editor {
                 }
             }
         }
+    }
+
+    /// バッファで効くキーの表（先に引くものから。名前は describe-bindings の Context）。矩形の選択の間のキー、
+    /// 拡張のモード（言語につないだモードも。組み込みのバッファにも付けられる）、組み込みのモード（差分、履歴、
+    /// comint、xref、プレビュー）、全体のキーの順（§4-5 の「モード」）
+    pub(super) fn active_keymaps(&self, b: u32) -> Vec<(String, &Keymap)> {
+        let e = &self.bufs[&b];
+        let mut maps = Vec::new();
+        // 矩形の選択の間は、その間だけのキー（C-w で矩形を kill するなど）を先に引く
+        if e.mark_active && e.rect_mark {
+            maps.push(("rectangle-mark-mode".to_string(), &self.rect_keymap));
+        }
+        if let Some(m) = self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name))
+            && let Some(k) = self.ext.mode_keymap(m)
+        {
+            maps.push((m.to_string(), k));
+        }
+        if e.diff.is_some() {
+            maps.push(("diff-mode".into(), &self.diff_keymap));
+        } else if e.log.is_some() {
+            maps.push(("log-mode".into(), &self.log_keymap));
+        } else if e.comint.is_some() {
+            maps.push(("comint-mode".into(), &self.shell_keymap));
+        } else if e.locs.is_some() {
+            maps.push(("xref-mode".into(), &self.locs_keymap));
+        } else if e.preview.is_some() {
+            maps.push(("preview-mode".into(), &self.preview_keymap));
+        }
+        maps.push(("global".into(), &self.keymap));
+        maps
+    }
+
+    /// バッファで効くキーの割り当てのすべて（先に引く表から。キー、コマンド、表の名前、効いているか）。
+    /// 先の表に同じキーがあるか、途中のキーが先の表でコマンドになっていれば、効かない
+    pub(super) fn key_bindings(&self, b: u32) -> Vec<(String, String, String, bool)> {
+        let maps = self.active_keymaps(b);
+        let mut rows = Vec::new();
+        for (i, (context, map)) in maps.iter().enumerate() {
+            for (keys, cmd) in map.entries() {
+                let active = (1..keys.len()).all(|n| lookup_in(&maps, &keys[..n]).1 == Lookup::Prefix)
+                    && lookup_in(&maps, &keys).0 == i;
+                rows.push((keymap::keys_name(&keys), cmd, context.clone(), active));
+            }
+        }
+        rows
     }
 
     /// コマンドを実行する。`ch` は self-insert-command で入れる文字

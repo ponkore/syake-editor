@@ -6722,7 +6722,7 @@ fn カレンダーを出す() {
     let fs = e.bufs[&b].ext_faces.as_ref().unwrap().visible(&e.bufs[&b].buf, 0..t.len());
     let face_of = |s: &str, nth: usize| {
         let p = t.match_indices(s).nth(nth).unwrap().0;
-        fs.iter().rev().find(|(r, f, _)| *f != 0 && r.contains(&p)).map(|x| x.1)
+        fs.iter().rev().find(|(r, f, ..)| *f != 0 && r.contains(&p)).map(|x| x.1)
     };
     assert_eq!(face_of(" 3", 0), None, "11 月 3 日の前の空白には付けない");
     assert_eq!(face_of("23 24", 0), Some(face::DIAG_ERROR), "11 月 23 日は勤労感謝の日");
@@ -7016,7 +7016,7 @@ fn 置き場の文字が使える端末ではプレビューの_mermaid_を画�
     e.views.get_mut(&1).unwrap().term.image = ImageCaps { placeholder: true, direct: false, cell: (8, 16) };
     mx(&mut e, "markdown-preview");
     let text = preview_text(&e);
-    assert!(!text.contains('┌') && text.starts_with("前\n\n  \n") && text.ends_with("\n\n後\n"), "{text}");
+    assert!(!text.contains('┌') && text.starts_with("  前\n\n    \n") && text.ends_with("\n\n  後\n"), "{text}");
     // 描画の前に画像を送り、描画の行に置き場の文字を置く（ID は 1）
     let f = e.frame(1).expect("描く");
     let msgs = e.take_image_msgs(1);
@@ -7078,7 +7078,7 @@ fn markdown_preview_は隣に出し_編集が止まってから描き直す() {
     mx(&mut e, "markdown-preview");
     assert!(matches!(e.views[&1].wins.layout, super::window::Layout::Split { side: true, .. }), "既定は右に分ける");
     assert_eq!(e.cur(1).name, "t", "選ぶのは元のウィンドウのまま");
-    assert_eq!(preview_text(&e), "Title\n═════\n\nhello\n");
+    assert_eq!(preview_text(&e), "  Title\n  ═════\n\n  hello\n");
     let (p, _) = preview_win(&e);
     assert_eq!(e.bufs[&p].name, "*Preview: t*");
     assert!(e.bufs[&p].read_only);
@@ -7087,10 +7087,10 @@ fn markdown_preview_は隣に出し_編集が止まってから描き直す() {
     typing(&mut e, 1, " world");
     let now = std::time::Instant::now();
     assert!(e.preview_tick(now).is_some_and(|t| t > now));
-    assert_eq!(preview_text(&e), "Title\n═════\n\nhello\n");
+    assert_eq!(preview_text(&e), "  Title\n  ═════\n\n  hello\n");
     assert_eq!(preview_top(&mut e), 0, "描き直す前は追従しない（位置がずれているので）");
     e.preview_tick(now + std::time::Duration::from_millis(400));
-    assert_eq!(preview_text(&e), "Title\n═════\n\nhello world\n");
+    assert_eq!(preview_text(&e), "  Title\n  ═════\n\n  hello world\n");
     // 分け方を切り替える（左右 ⇔ 上下）。幅が変わるので描き直す
     mx(&mut e, "markdown-preview-toggle-split");
     assert_eq!(echo(&e), "プレビューを上下に分けた");
@@ -7116,14 +7116,14 @@ fn preview_は_asciidoc_と_latex_も出し_言語ごとのコマンドはほか
     mx(&mut e, "latex-preview");
     assert!(echo(&e).contains("LaTeX のバッファではない"), "{}", echo(&e));
     mx(&mut e, "preview");
-    assert_eq!(preview_text(&e), "題\n══\n\n太字 の段落\n");
+    assert_eq!(preview_text(&e), "  題\n  ══\n\n  太字 の段落\n");
     // 打てば描き直す
     keys(&mut e, "M->");
     typing(&mut e, 1, "続き\n");
     let now = std::time::Instant::now();
     e.preview_tick(now);
     e.preview_tick(now + std::time::Duration::from_secs(1));
-    assert_eq!(preview_text(&e), "題\n══\n\n太字 の段落続き\n", "同じ段落の続き");
+    assert_eq!(preview_text(&e), "  題\n  ══\n\n  太字 の段落続き\n", "同じ段落の続き");
     // LaTeX を M-x latex-preview で
     let mut e = ed("\\section{節}\n本文\n");
     e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.tex"));
@@ -7131,7 +7131,7 @@ fn preview_は_asciidoc_と_latex_も出し_言語ごとのコマンドはほか
     mx(&mut e, "asciidoc-preview");
     assert!(echo(&e).contains("AsciiDoc のバッファではない"), "{}", echo(&e));
     mx(&mut e, "latex-preview");
-    assert_eq!(preview_text(&e), "節\n──\n\n本文\n");
+    assert_eq!(preview_text(&e), "  節\n  ──\n\n  本文\n");
     // 文書でなければ断る
     let mut e = ed("x\n");
     mx(&mut e, "preview");
@@ -7163,7 +7163,7 @@ fn markdown_preview_は元のポイントに追従し_切り替えられる() {
     assert!(top > 100, "{top}");
     let (p, w) = preview_win(&e);
     let line = e.in_window(1, w, |ed, id| ed.cur(id).buf.line_of(ed.point(id)));
-    assert_eq!(e.bufs[&p].buf.line(line).trim_end(), "para 39");
+    assert_eq!(e.bufs[&p].buf.line(line).trim(), "para 39");
     // 切ると、元のポイントを動かしても、そのまま
     mx(&mut e, "markdown-preview-toggle-follow");
     assert_eq!(echo(&e), "プレビューの追従: 切");
@@ -7179,7 +7179,7 @@ fn markdown_preview_は元のポイントに追従し_切り替えられる() {
     for _ in 0..8 {
         keys(&mut e, "n");
     }
-    assert_eq!(e.cur(1).buf.line(e.cur(1).buf.line_of(e.point(1))).trim_end(), "para 1");
+    assert_eq!(e.cur(1).buf.line(e.cur(1).buf.line_of(e.point(1))).trim(), "para 1");
     keys(&mut e, "RET");
     assert_eq!(e.cur(1).name, "t");
     assert_eq!(e.point(1), md.find("para 1").unwrap());
@@ -7189,12 +7189,13 @@ fn markdown_preview_は元のポイントに追従し_切り替えられる() {
 fn markdown_preview_の表はウィンドウの幅に合わせる() {
     let mut e = ed_md("| a | b |\n|---|---|\n| 1 | 2 |\n");
     mx(&mut e, "markdown-preview");
-    // 表の行の幅（左の余白を含む）と、プレビューの中身の幅（折り返しの印の 1 桁を除く）から右の余白を除いた幅
+    // 表の行の幅（左の余白を含む）と、プレビューの中身の幅（折り返しの印の 1 桁を除く）から右の余白
+    // （本文の 2 桁と、表の 2 桁）を除いた幅
     let widths = |e: &mut Editor| {
         let first = preview_text(e).lines().next().unwrap().to_string();
         let (_, w) = preview_win(e);
         let cols = e.in_window(1, w, |ed, id| ed.cols(id));
-        (render::width_of(&first, render::Metrics::default()), cols - 1 - 2)
+        (render::width_of(&first, render::Metrics::default()), cols - 1 - 4)
     };
     let (got, want) = widths(&mut e);
     assert_eq!(got, want, "{}", preview_text(&e));
@@ -7208,7 +7209,12 @@ fn markdown_preview_の表はウィンドウの幅に合わせる() {
     // 上下に分けると、端末の幅いっぱい
     mx(&mut e, "markdown-preview-toggle-split");
     let (got3, want) = widths(&mut e);
-    assert_eq!((got3, want), (117, 117), "{}", preview_text(&e));
+    assert_eq!((got3, want), (115, 115), "{}", preview_text(&e));
+    // 余白の設定を変えると、すぐに描き直す
+    e.global.markdown_preview_margin = 0;
+    e.global.markdown_preview_table_margin = 5;
+    e.preview_tick(std::time::Instant::now());
+    assert!(preview_text(&e).starts_with("     ┌"), "{}", preview_text(&e));
 }
 
 #[test]
@@ -7217,7 +7223,7 @@ fn markdown_preview_のコードブロックは文法の色() {
     e.highlighter.insert("rust", crate::syntax::tests::rust_grammar());
     mx(&mut e, "markdown-preview");
     keys(&mut e, "C-x o C-x 1");
-    assert_eq!(text(&e), "text\n\n  fn main() {}\n");
+    assert_eq!(text(&e), "  text\n\n    fn main() {}\n");
     assert_eq!(faces_now(&mut e, 2), [("fn".to_string(), face::KEYWORD), ("main".into(), face::FUNCTION)]);
     // 文法の無い言語は定数の色
     let mut e = ed_md("```nosuchlang\nabc\n```\n");
@@ -7683,4 +7689,218 @@ fn キーボードマクロを直す() {
     assert_eq!(text(&e), "axb\n");
     keys(&mut e, "C-x C-k C-v");
     assert!(echo(&e).contains("マクロ: C-e b"), "{}", echo(&e));
+}
+
+// ---------------------------------------------------------------------------
+// キーバインドの一覧（syake/keyhelp。§5-21）と、アイコン（§5-20）
+// ---------------------------------------------------------------------------
+
+/// 一覧の、見出しの後の行（列の間の空白は 1 つにまとめる）
+fn keyhelp_rows(e: &Editor) -> Vec<String> {
+    let b = e.buffer_by_name("*Key Bindings*").expect("一覧がある");
+    let t = e.bufs[&b].buf.text();
+    t.lines().skip(1).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+}
+
+const HELP_MODE: &str = r#"
+(define-command! "my-find" "わたしの C-x C-f" (lambda () #t))
+(define-command! "my-x" "わたしの C-t" (lambda () #t))
+(define-mode! "my-mode" "My" '(("C-x C-f" "my-find") ("C-t" "my-x") ("C-c a b" "my-x")))
+"#;
+
+#[test]
+fn キーの割り当てを_先に引く表から_効くかどうかと一緒に集める() {
+    let (mut e, _t) = ext_ed("abc\n", HELP_MODE);
+    eval(&mut e, "(set-buffer-mode! (current-buffer) \"my-mode\")");
+    let b = e.views[&1].buf;
+    // 全体の表に、モードの表が隠すもの: 同じキーと、途中がコマンドになったもの
+    e.keymap.set(&keymap::parse_keys("C-t x").unwrap(), Some(keymap::Bound::from_name("undo"))).unwrap_err();
+    let rows = e.key_bindings(b);
+    let find = |k: &str, ctx: &str| rows.iter().find(|r| r.0 == k && r.2 == ctx).cloned();
+    assert_eq!(rows[0].2, "my-mode", "先に引く表から");
+    assert_eq!(find("C-x C-f", "my-mode"), Some(("C-x C-f".into(), "my-find".into(), "my-mode".into(), true)));
+    assert_eq!(find("C-x C-f", "global").map(|r| (r.1, r.3)), Some(("find-file".into(), false)), "隠される");
+    assert_eq!(find("C-x C-s", "global").map(|r| r.3), Some(true), "C-x の続きは、全体の表も引く");
+    assert_eq!(find("C-c a b", "my-mode").map(|r| r.3), Some(true));
+    // 引いた結果と食い違わない
+    let maps = e.active_keymaps(b);
+    for (k, cmd, _, active) in &rows {
+        let name = match super::lookup_in(&maps, &keymap::parse_keys(k).unwrap()).1 {
+            keymap::Lookup::Command(c) => c.name().to_string(),
+            keymap::Lookup::Ext(n) => n.to_string(),
+            _ => String::new(),
+        };
+        assert!(!active || name == *cmd, "{k}: {cmd} と {name}");
+    }
+}
+
+#[test]
+fn describe_bindings_は一覧を出し_打つたびに絞り込む() {
+    let (mut e, _t) = ext_ed("abc\n", HELP_MODE);
+    e.resize(1, 100, 30);
+    eval(&mut e, "(set-buffer-mode! (current-buffer) \"my-mode\")");
+    mx(&mut e, "describe-binding");
+    assert_eq!(e.cur(1).name, "*Key Bindings*", "{}", echo(&e));
+    let all = keyhelp_rows(&e);
+    assert!(all.len() > 150, "{}", all.len());
+    assert_eq!(all[0], "C-c a b my-x my-mode");
+    assert!(all.contains(&"C-x C-f my-find my-mode".to_string()));
+    assert!(all.contains(&"C-x C-f find-file global shadowed".to_string()));
+    let head = |e: &Editor| e.cur(1).buf.line(0).trim_end().to_string();
+    assert!(head(&e).starts_with("Key ") && head(&e).ends_with("State"), "{}", head(&e));
+    assert!(mode_line(&mut e).contains("(KeyHelp:All)"), "{}", mode_line(&mut e));
+    assert_eq!(lc(&e).0, 1, "最初の行に置く");
+    // 打つたびに減る。空白で区切らず、打ったとおりに探す
+    keys(&mut e, "/");
+    typing(&mut e, 1, "c-x c-f");
+    let rows = keyhelp_rows(&e);
+    assert_eq!(rows, ["C-x C-f my-find my-mode", "C-x C-f find-file global shadowed"]);
+    assert!(mode_line(&mut e).contains(&format!("(KeyHelp:All [c-x c-f 2/{}])", all.len())), "{}", mode_line(&mut e));
+    // 列を変える（All → Key → Command）
+    keys(&mut e, "TAB TAB");
+    assert_eq!(keyhelp_rows(&e), Vec::<String>::new());
+    assert!(mode_line(&mut e).contains("KeyHelp:Command"), "{}", mode_line(&mut e));
+    // C-g で元に戻す
+    keys(&mut e, "C-g");
+    assert_eq!(keyhelp_rows(&e), all);
+    assert!(mode_line(&mut e).contains("(KeyHelp:All)"), "{}", mode_line(&mut e));
+    // ^ と $、大文字は区別する。RET で残す
+    keys(&mut e, "C-s TAB");
+    typing(&mut e, 1, "^C-x C-f$");
+    keys(&mut e, "RET");
+    assert_eq!(keyhelp_rows(&e).len(), 2);
+    // 隠されたキーを出さない
+    keys(&mut e, "t");
+    assert_eq!(keyhelp_rows(&e), ["C-x C-f my-find my-mode"]);
+    keys(&mut e, "t");
+    // 説明とコピー
+    keys(&mut e, "M-< n RET");
+    assert_eq!(echo(&e), "C-x C-f は my-find: わたしの C-x C-f");
+    keys(&mut e, "n RET");
+    assert!(echo(&e).starts_with("C-x C-f は find-file: ") && echo(&e).ends_with("効かない）"), "{}", echo(&e));
+    keys(&mut e, "w");
+    assert_eq!(e.kill_ring[0], "C-x C-f");
+    // 絞り込みをやめ、全体のキーを除く
+    keys(&mut e, "DEL L");
+    assert_eq!(keyhelp_rows(&e), ["C-c a b my-x my-mode", "C-t my-x my-mode", "C-x C-f my-find my-mode"]);
+    assert!(mode_line(&mut e).contains("[local]"), "{}", mode_line(&mut e));
+    // Command の列で並べ替える（逆順、元の順）
+    keys(&mut e, "M-< n");
+    for _ in 0..12 {
+        keys(&mut e, "C-f");
+    }
+    keys(&mut e, "S");
+    assert_eq!(keyhelp_rows(&e)[0], "C-x C-f my-find my-mode");
+    assert!(head(&e).contains("Command v"), "{}", head(&e));
+    keys(&mut e, "S");
+    assert_eq!(keyhelp_rows(&e)[2], "C-x C-f my-find my-mode");
+    keys(&mut e, "S");
+    assert_eq!(keyhelp_rows(&e)[0], "C-c a b my-x my-mode");
+    // q で閉じる
+    keys(&mut e, "q");
+    assert_eq!((e.cur(1).name.as_str(), e.views[&1].wins.layout.leaves().len()), ("t", 1));
+    // C-h b と C-u
+    keys(&mut e, "C-u C-h b");
+    assert_eq!(keyhelp_rows(&e).len(), 3);
+}
+
+#[test]
+fn バッファの一覧は_名前が日本語でも最後まで描く() {
+    let (mut e, t) = ext_ed("abc\n", "");
+    for f in ["日本語.txt", "a.txt"] {
+        std::fs::write(t.path(f), "").unwrap();
+        keys(&mut e, "C-x C-f C-a C-k");
+        typing(&mut e, 1, &t.path(f).display().to_string());
+        keys(&mut e, "RET");
+    }
+    for nerd in [false, true] {
+        e.views.get_mut(&1).unwrap().settings.nerd_font_available = nerd;
+        keys(&mut e, "C-x C-b");
+        let s = text(&e);
+        assert!(!echo(&e).contains("境界"), "{}", echo(&e));
+        assert!(["日本語.txt", "a.txt", "*scratch*"].iter().filter(|n| s.contains(*n)).count() >= 2, "{s}");
+        assert!(s.lines().any(|l| l.contains("日本語.txt") && l.contains(" 0 ")), "{s}");
+        keys(&mut e, "q");
+    }
+}
+
+/// 行の、アイコン（私用領域の文字）と、その色
+fn icons_in(row: &Row) -> Vec<(char, Option<Rgb>)> {
+    let private = |c: &char| ('\u{E000}'..='\u{F8FF}').contains(c) || *c >= '\u{F0000}';
+    row.iter()
+        .flat_map(|s| s.text.chars().filter(private).map(|c| (c, s.attr.and_then(|a| a.fg))).collect::<Vec<_>>())
+        .collect()
+}
+
+#[test]
+fn nerd_font_があれば候補とバッファの一覧にアイコンを出す() {
+    let (mut e, t) = ext_ed("abc\n", "");
+    e.resize(1, 80, 24);
+    std::fs::create_dir(t.path("d")).unwrap();
+    std::fs::create_dir(t.path("d/src")).unwrap();
+    for f in ["d/a.rs", "d/b.unknown", "d/日本語.md"] {
+        std::fs::write(t.path(f), "x\n").unwrap();
+    }
+    let dir = format!("{}/", t.path("d").display());
+    let row_of = |e: &mut Editor, s: &str| {
+        let f = e.render(1);
+        let has = |r: &Row| r.iter().map(|s| s.text.as_str()).collect::<String>().contains(s);
+        f.unwrap().0.into_iter().find(|r| has(r)).unwrap_or_else(|| panic!("{s} の行が無い"))
+    };
+    let open = |e: &mut Editor| {
+        keys(e, "C-x C-f C-a C-k");
+        typing(e, 1, &dir);
+    };
+    // 既定では出さない
+    open(&mut e);
+    assert_eq!(icons_in(&row_of(&mut e, "a.rs")), []);
+    keys(&mut e, "C-g");
+    e.views.get_mut(&1).unwrap().settings.nerd_font_available = true;
+    open(&mut e);
+    let rs = icons_in(&row_of(&mut e, "a.rs"));
+    assert_eq!(rs, [('\u{e7a8}', Some(Rgb::Rgb(0xb0, 0x70, 0x4a)))]);
+    let src = icons_in(&row_of(&mut e, "src/"));
+    assert_eq!(src.len(), 1);
+    assert_ne!(src, rs);
+    assert_eq!(icons_in(&row_of(&mut e, "b.unknown")).len(), 1);
+    // 幅が曖昧な文字を 2 桁にする端末でも、アイコンは 1 桁
+    let m = render::Metrics { tab: 8, cjk: true };
+    assert_eq!((render::width_of("\u{e7a8}", m), render::width_of("○", m)), (1, 2));
+    keys(&mut e, "C-g");
+    // バッファの一覧: ファイルはその種類、ほかはモード。色も付ける
+    open(&mut e);
+    typing(&mut e, 1, "a.rs");
+    keys(&mut e, "RET");
+    keys(&mut e, "C-x C-b");
+    assert!(text(&e).lines().next().unwrap().starts_with(" CRM   Buffer"), "{}", text(&e));
+    assert_eq!(icons_in(&row_of(&mut e, "a.rs ")), rs);
+    // C-x b: 候補の行に出し、入力の行には出さない
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "a.r");
+    assert_eq!(icons_in(&row_of(&mut e, "1/1")), []);
+    let rows = e.render(1).unwrap().0;
+    let prompt = rows.iter().position(|r| r.iter().any(|s| s.text.contains("Switch to buffer"))).unwrap();
+    assert_eq!(icons_in(&rows[prompt + 1]), rs);
+    keys(&mut e, "C-g");
+    // カテゴリのアイコン（M-x）
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "find-file-other");
+    assert_eq!(icons_in(&row_of(&mut e, "find-file-other-window ")).len(), 1);
+}
+
+#[test]
+fn ミニバッファの入力が変わったら_minibuffer_change_のフックを動かす() {
+    let (mut e, _t) = ext_ed(
+        "abc\n",
+        r#"
+(define seen '())
+(add-hook! 'minibuffer-change (lambda (c s) (set! seen (cons (string-append c ":" s) seen))))
+(define-command! "ask" "" (lambda () (read-string "? " (lambda (s) #t) '(initial . "q") '(category . "my"))))
+"#,
+    );
+    mx(&mut e, "ask");
+    typing(&mut e, 1, "ab");
+    keys(&mut e, "C-b DEL RET");
+    let s = eval(&mut e, "(filter (lambda (x) (starts-with? x \"my:\")) (reverse seen))");
+    assert_eq!(s, "(\"my:qa\" \"my:qab\" \"my:qb\")", "ポイントだけ動かしたときと、始めの入力では動かさない");
 }

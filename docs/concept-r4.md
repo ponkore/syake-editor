@@ -284,6 +284,9 @@
   - バッファ: `get-buffer-create`、`kill-buffer!`（未保存のファイルとシェルのバッファは断る）、`other-buffer`（C-x b の既定と同じ）、`buffer-read-only?`、`set-buffer-read-only!`、`buffer-disable-undo!`
   - **モード**: `(define-mode! "calendar-mode" "Calendar" '(("C-f" "calendar-forward-day") ("g d" "calendar-goto-date") ...))` で、そのバッファだけのキー（組み込みのコマンドも、拡張のコマンドも書ける）と、モードラインに出す名前を決める。`(set-buffer-mode! b "calendar-mode")` で付ける（#f で外す）、`(buffer-mode b)`。キーを引く順は、**拡張のモード → 組み込みのそのバッファだけのキー（差分、履歴、comint、xref） → 全体**（2026-12-21 に利用者が決めた。先に引くので、モードを付けた側の責任で `RET` などの組み込みのキーも奪える。下の「作った内容（バッファのキーを引く順）」）。そのバッファだけのキーの途中（`g`）も、全体より先に引く。設定の `[keys]` でモードのキーを変えることは、まだできない。major mode（§5-9）の簡単な形で、言語の major mode とは 2026-12-20 につないだ（上の「作った内容（Steel の続き）」の `set-language-mode!`）
   - **色**: `(put-face! 始め 終わり 'error)` で、いまのバッファの範囲に色を付ける（Anchor で編集に追従する）。`(clear-faces!)` で外す。
+    - 色の名前のほかに、`define-face!` で決めた名前と、その場で決めた色 `'(face "#rrggbb" 背景 飾り…)` も渡せる（2026-12-22。アイコンの色のため）
+    - 位置は**バイト**で数える。文字の数（`string-length`）を足すと、日本語でずれるか、「文字の境界ではない」のエラーになる。入れる前と後の `(point)` を使う
+  - **バッファのキーとアイコン**（2026-12-22。§5-20、§5-21）: `(key-bindings b)`（`(キー コマンド 表の名前 効いているか)` のリスト。先に引く表から）、`(command-doc "名前")`（コマンドの説明。無ければ `#f`）、`(set-buffer-mode-line-name! b "名前")`（モードラインに出すモードの名前を、そのバッファだけ変える。`#f` で戻す）、`(nerd-font-available?)`、`(file-icon "名前")`（後ろが `/` ならフォルダ）、`(buffer-icon b)`（どちらも `(文字 色)` か、出さないなら `#f`。色は `put-face!` に `(list 'face 色)` で渡す）
   - **読み取り専用の範囲**（2026-12-22。§4-4-2）: `(put-read-only! 始め 終わり)`、`(remove-read-only! 始め 終わり)`（重なる所だけ外す）、`(clear-read-only!)`、`(read-only-at? 位置)`（いまのバッファ）。`(with-inhibit-read-only 式 ...)` の中では、範囲も変えられる（`(inhibit-read-only?)`、`(set-inhibit-read-only! #t)`。拡張の呼び出しごとに #f に戻る）名前は構文の色（`comment`、`string`、`keyword`、`function`、`type`、`constant`、`attribute`）、診断と差分の色（`error`、`warning`、`info`、`added`、`removed`）、文書の色（`heading`、`bold`、`italic`、`link`、`strike`、`markup`。2026-12-20 に Markdown のために足した）、スタイル（`underline`、`highlight`、`region`、`dim`）。後から付けたものが勝ち、構文の色にも勝つ（emacs のオーバーレイと同じ）。プロトコルは変えていない（今ある色の番号を使う）。テーマ（§5-13）ができたら、名前の色を決め直す
 - **モードライン**（2026-12-20。利用者の要望。§5-16。どれも【案】）
   - `(set-mode-line! 関数)` で、モードラインを関数の返す部品のリストで作る。`#f` で組み込みのものに戻す。init.scm に書かなければ、組み込みのまま。関数はウィンドウごと、描くたびに、そのウィンドウのバッファで呼ぶ（100 桁で 1 回 20 µs ほど）
@@ -512,6 +515,7 @@
   - **ミニバッファのキー**: `(set-minibuffer-keymap! 'file "モードの名前")`（`#f` なら、どのミニバッファにも）。`define-mode!` で作ったモードのキーを使う。利用者の答え（7-2）どおり**組み込みのキーより先に引く**ので、RET や TAB も奪える（自己責任）。`C-c s` のようなプレフィックスも引ける（`C-c-` と出す）。割り当てが無いキーの続きは「… はミニバッファでは使えない」と知らせ、組み込みのキーは動かさない（ただし、場所を選んでいるときの `C-c C-o` は、拡張が `C-c` をプレフィックスにしていても組み込みのものが効く。2026-12-21 のレビューで直した）。組み込みのコマンド（`save-buffer` など）は割り当てても動かさない（バッファに効いてしまうため）
   - **ミニバッファを覗く／変える**: `(minibuffer-active?)`、`(minibuffer-prompt)`、`(minibuffer-category)`、`(minibuffer-contents)`、`(set-minibuffer-contents! "…")`、`(minibuffer-candidates)`（絞り込んだ後。多いときは `completion.max_rows` の 10 倍まで）、`(minibuffer-selected)`、`(minibuffer-select! 0)`（`#f` なら入力そのもの）、`(minibuffer-exit!)`（RET）、`(minibuffer-exit-input!)`（M-RET）、`(minibuffer-quit!)`（C-g）。終わらせる 3 つは、ホスト関数の中からコールバックを呼べないので、**コマンドから戻ってから**行う（フックやコールバックの中で呼んだときは、その関数から戻ってから行う。`minibuffer-setup` のフックで選んで決めることもできる）
   - **フック**: `minibuffer-setup`（カテゴリ、プロンプト）と `minibuffer-exit`（カテゴリ、決めた文字列。C-g なら `#f`）
+    - `minibuffer-change`（カテゴリ、いまの入力）を 2026-12-22 に足した。入力が変わったキーを扱い終えるたびに、描く前に動く（ポイントを動かしただけのときと、始めの入力では動かない）。打つたびに一覧を絞り込むために使う（§5-21）
   - **`read-string` / `completing-read` の細かい指定**（連想リスト。`(key . 値)` でも `(key 値)` でもよい）: `initial`（初めの入力）、`default`（空のまま RET）、`history`（履歴の名前。`ext-<名前>` のファイルに残る）、`category`、`require-match`（`completing-read` だけ。既定は `#t`）。候補は `"名前"` でも `("名前" . "注記")` でもよい。ホスト関数は `read-string*` / `completing-read*` で、既定値を付ける包みを PRELUDE に置いた（いままでの呼び方はそのまま動く）
   - **`(word-at-point)`**: ポイントの所の単語（無ければ `#f`）。ミニバッファに入れるときに使う
   - **同梱の拡張 `syake/minibuffer`**（利用者の答え（7-4））: `M-x minibuffer-setup-keys` で `M-i`（ポイントの単語を入れる）、`C-c C-f`（ファイルの名前）、`C-c C-w`（バッファの名前）、`M-x minibuffer-annotate-buffers` で `C-x b` の候補にファイルのパスを出す。`init.scm` から `(require "syake/minibuffer")` して使う
@@ -554,7 +558,7 @@
   - kill と yank: C-k、M-d、M-DEL、C-w、M-w、C-y、M-y。マーク: C-SPC、C-x C-x、C-x h
   - undo: C-/（C-_、C-x u）、redo: C-M-_（C-M-/）
   - ファイルとバッファ: C-x C-f、C-x C-s、C-x C-w、C-x s、C-x b、C-x k、C-x C-b、C-x x g（revert-buffer）、C-x RET r（revert-buffer-with-coding-system）
-  - その他: M-x、C-g、C-u、M--、M-数字、C-x =、C-h k。C-x C-c はクライアントで処理する（クライアントを閉じる。バックエンドは残る）
+  - その他: M-x、C-g、C-u、M--、M-数字、C-x =、C-h k、C-h b。C-x C-c はクライアントで処理する（クライアントを閉じる。バックエンドは残る）
   - `--wait` で開いたファイルを終える（Phase 2 の手順 2）: C-x #（server-edit）
   - 端末のほかのペインへ送る（Phase 2 の手順 3）: C-c C-a（send-context-to-agent。C-u を付けると send-region-to-agent）、C-c C-r（send-region）、C-c C-s（select-send-target。はじめは C-c C-t にしたが、WezTerm などの端末が C-t を使うので移した）。emacs のメジャーモードのキーの慣習（C-c C-文字）に合わせた。C-c と 1 文字は利用者のために空けておく
   - 差分（Phase 2 の手順 1）: C-x C-d（diff-since-reviewed）。差分のバッファの中では n、p、RET、r、g、q、SPC、DEL（§5-3 の 2 の「作った内容」）
@@ -827,6 +831,7 @@
   - **【決定】** `M-x markdown-preview` で、Markdown のバッファのプレビュー（`*Preview: 名前*`。読み取り専用）を、syake の中の隣のウィンドウに出す。ウィンドウが 1 つなら分ける。分ける向きは設定の `markdown.preview_split`（`"right"` が既定、`"below"`）で、出した後は `M-x markdown-preview-toggle-split` で左右と上下を切り替える（分けた大きさは半分に戻す。2026-12-22 に利用者の要望で足した）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。選ぶのは元のウィンドウのまま
   - **【決定】** 元のバッファを編集すると、打つたびに描き直す（止まってから `markdown.preview_delay_ms`、既定 300 ms 待つ）。ウィンドウの幅が変わっても描き直す
   - **【決定】** 追従: 元のポイントのブロック（段落、見出し、リストの項目、コードの行、表の行）が、元のウィンドウでのポイントの画面の行と同じ高さに来るように、プレビューをスクロールする。既定は設定の `markdown.preview_follow`（true）で、`M-x markdown-preview-toggle-follow` でプレビューごとに切り替える。元のポイントか元のウィンドウの先頭が動いたときだけ追従する（プレビューを自分でスクロールしたのは戻さない）。編集して、まだ描き直していない間は追従しない
+  - **【決定】** 余白（2026-12-22 に利用者の要望で足した）: ウィンドウの幅の左右に `markdown.preview_margin` 桁（既定 2）を空けて描く。表と mermaid の図などの内側に寄せるものは、さらに `markdown.preview_table_margin` 桁（既定 2。それまでは決め打ちの 2）を左右に空ける。どちらも 0〜40。狭いウィンドウでは、本文に 20 桁が残るまで余白を減らす。設定を変えると、すぐに描き直す。AsciiDoc と LaTeX のプレビューも同じ描き方なので、同じ余白が付く
   - 解析は pulldown-cmark 0.13（CommonMark と GFM の表、タスク、打ち消し、脚注、注意書き（`> [!NOTE]`）、数式、front matter）。HTML には書き出さず、端末の文字と構文の色（§7-1 と同じ色の番号）で描く:
     - 見出しは見出しの色。`#` と `##` には下線（`═`、`─`）を引く。段落は、ウィンドウの幅で折り返す（全角の文字の前後でも折り返し、行頭と行末の禁則は `M-q` と同じ。元の改行は、全角の文字どうしの間なら詰める）。インラインのコードは途中で折り返さない
     - 強調、太字、打ち消し、リンクの文字（URL は出さない）、インラインのコードと数式（定数の色）、脚注の参照（`[1]`）。画像は `[画像: 代替の文字]`
@@ -1073,7 +1078,7 @@
 
 ### 5-18. バッファの一覧（同梱の拡張）
 - **作った内容**（2026-12-20。利用者の要望で、C-x C-b の `*Buffer List*` を、組み込みから Steel の同梱の拡張 `runtime/scheme/syake/buffer-list.scm` に移した。emacs の list-buffers と Buffer-menu-mode に当たる。細部は【案】）
-  - C-x C-b（`list-buffers`）で `*Buffer List*` を開く。列は emacs と同じ `CRM Buffer Size Mode File`（C はいまのバッファの `.`、R は読み取り専用の `%`、M は未保存の `*`）。並びは最近表示した順。見出しの行に色。名前は太字。全角の文字の幅でそろえる。ホームのフォルダは `~` で出す
+  - C-x C-b（`list-buffers`）で `*Buffer List*` を開く。列は emacs と同じ `CRM Buffer Size Mode File`（アイコンを出す端末では Buffer の前にアイコン。§5-20）（C はいまのバッファの `.`、R は読み取り専用の `%`、M は未保存の `*`）。並びは最近表示した順。見出しの行に色。名前は太字。全角の文字の幅でそろえる。ホームのフォルダは `~` で出す
   - C-u C-x C-b はファイルのバッファだけ（emacs と同じ）
   - キーは emacs の Buffer-menu-mode と同じ: RET / f（このウィンドウに出す）、o（ほかのウィンドウに出して選ぶ）、C-o（ほかのウィンドウに出す）、1（このウィンドウだけにする）、n / SPC / p（行）、d / k / C-d（消す印）、s（保存する印）、u（印を外す）、DEL（前の行の印を外す）、U（すべての印を外す）、x（印のとおりにする）、~（未保存の印を外す）、% （読み取り専用を切り替える）、T（ファイルだけ）、g（作り直す）、q（一覧を開く前のバッファに戻る）
   - x は、未保存のバッファを消さずに知らせる（emacs は尋ねる）
@@ -1089,6 +1094,22 @@
   - 設定は init.scm で `(require "syake/htnblog")` してから `(htnblog-set! 'category "日記")` など（`config-file`、`category`、`title-format`、`body-format`、`header-start`、`header-end`、`buffer-name`、`timeout`、`draft`、`show-previous`、`previous-separator`）
   - ~~emacs 版と違うところ: 前日分の記事は読み取り専用にしていない（文字の範囲を読み取り専用にする仕組みが無い。直しても、区切りから後ろは送らない）~~ → 2026-12-22 に、前日分（区切りの前の改行から後ろ）を読み取り専用にした（§4-4-2）。本文の終わりには書き足せる
   - 確かめたこと: テスト（手元に立てた偽の AtomPub のサーバーで、ひな形、前日分を貼ること、送る XML、Basic 認証、URL を kill ring に入れること。ヘッダの読み分け、XML の逃がし）。2026-12-21 に、利用者が本物のブログへ投稿できることを確かめた
+
+### 5-20. アイコン（Nerd Font）
+- **作った内容**（2026-12-22。利用者の要望。利用者の emacs の設定（nerd-icons）と同じことをする。細部は【案】）
+  - 端末のフォントに Nerd Font があるかは調べられないので、設定の `display.nerd_font_available`（既定 false）で決める。端末ごとの設定（`[profile.x]` の `when = { term = … }`）で、Nerd Font を使う端末だけ true にできる
+  - 出す所: ミニバッファの候補（`C-x C-f` などのファイルとフォルダ、`C-x b` のバッファ、`M-x` のコマンド、テーマ、文字コード）と、バッファの一覧（`C-x C-b`。§5-18）
+  - 種類ごとの文字と色は、TOML の表（同梱の `runtime/icons.toml`）で決める。引く順は、ファイルなら名前 → 拡張子（`d.ts` のような長いものから） → `.` で始まるもの → ふつうのファイル。バッファは、ファイルがあればその種類、無ければモードの名前。`<設定のフォルダ>/icons.toml` に変えたい項目だけを書くと、同梱の表に重なる。保存するとすぐに反映し、書き誤りは知らせて同梱の表に戻る
+  - 文字は Nerd Fonts v3 の割り当て。どれも 1 桁と数える（私用領域の文字は、`ambiguous_width = 2` の端末でも 1 桁にした。端末の設定で 2 桁に描く端末では、ずれる）
+  - `*Buffer List*` は端末の間で共有するバッファなので、アイコンの有無は最後に描いた端末の設定による。ほかの端末で見るときは `g` で作り直す
+
+### 5-21. キーバインドの一覧（同梱の拡張）
+- **作った内容**（2026-12-22。利用者の要望。見た目と機能は、利用者の emacs の設定の `my-keyhelp.el` に合わせた。Steel の同梱の拡張 `runtime/scheme/syake/keyhelp.scm`。細部は【案】）
+  - `C-h b`（`M-x describe-bindings`、`M-x describe-binding`）で `*Key Bindings*` に、いまのバッファで効くキーを 1 枚の表（Key / Command / Context / State）で出す。C-u を付けると全体のキーを除く
+  - Context はキーを決めている表の名前（拡張のモード、`diff-mode` などの組み込みのモード、`global`）。先に引く表に隠されて効かないキーは、State に `shadowed` と出して薄くする
+  - `/` か `C-s` で絞り込む。1 文字打つたびに表が減る。TAB で対象の列（All → Key → Command → Context → State）を変え、C-g で元に戻す。打ったとおりに探し（空白で区切らない）、先頭の `^` と末尾の `$` だけが始まりと終わりを表す。大文字を打ったときだけ大文字と小文字を区別する
+  - ほかのキー: RET（コマンドの説明）、w（キーを kill ring に）、t（隠されたキーを出すか）、L（全体のキーを除くか）、S（ポイントのある列で並べ替え。もう一度で逆順、さらにもう一度で元の順）、DEL（絞り込みをやめる）、g（作り直す。列の幅もウィンドウに合わせ直す）、q（閉じる）
+  - キーを集める所だけが組み込み（`key-bindings`）。列の見出しは 1 行目に置いたので、スクロールすると見えなくなる（固定した見出しの行の仕組みは無い）
 
 ## 6. マルチプラットフォーム
 
@@ -1685,6 +1706,8 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
    - 2026-12-22: 利用者が、AsciiDoc と LaTeX のプレビューを先に作ると決めた。**2026-12-22 に作った**（§5-9 の「作った内容（AsciiDoc と LaTeX のプレビュー）」）
    - 2026-12-22: 利用者の要望で、バッファの一部を読み取り専用にする仕組み（§4-4-2）を作り、続けてテーマの拡充を**作った**（§5-13 の「作った内容（テーマの拡充）」）
 
+   - 2026-12-22: 利用者の要望で、プレビューの左右の余白（§5-9）、アイコン（§5-20）、キーバインドの一覧（§5-21）を**作った**
+
 **Phase 5 の合間に作るもの**: §10-6 の「Phase 4 を締めた」の持ち越し（困ったものから）
 ---
 
@@ -1877,3 +1900,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 69） | 2026-12-22 | AsciiDoc と LaTeX の端末内のプレビューを作った（§5-9 の「作った内容（AsciiDoc と LaTeX のプレビュー）」、§10-7）。`M-x preview`、`asciidoc-preview`、`latex-preview`。AsciiDoc と LaTeX を自分で読み、Markdown のプレビューと同じイベントに直して同じ描き方で描く。数式は読める文字にする。設定は `markdown.preview_*` を共に使う |
 | r4（追記 70） | 2026-12-22 | 利用者の要望で、バッファの一部を読み取り専用にする仕組みを作った（§4-4-2。emacs の text property の `read-only` に当たる）。コマンドの編集が範囲を変えたら、そのコマンドの編集をすべて戻す。拡張と MCP の編集は前もって断る。拡張の API に `put-read-only!`、`remove-read-only!`、`clear-read-only!`、`read-only-at?`、`with-inhibit-read-only` を足した（§4-5）。`M-x htnblog` の前日分を読み取り専用にした（§5-19） |
 | r4（追記 71） | 2026-12-22 | テーマを拡充した（§5-13 の「作った内容（テーマの拡充）」）。テーマを TOML のファイル（同梱の `runtime/themes/`、設定のフォルダの `themes/`）にし、`inherits`、`[palette]`、`[syntax]`、`[ui]` で、文字の背景、構文の色、モードライン、検索の一致、ガターなど画面のすべての色を決められるようにした。同梱のテーマに Solarized、gruvbox、Nord、Dracula を足した。`M-x load-theme` と `M-x edit-theme`（Steel の同梱の拡張）。プロトコルの色の表を「色と飾り」の表にし、版を 25 にした |
+| r4（追記 72） | 2026-12-22 | 利用者の要望で 3 つを作った。プレビューの左右の余白（`markdown.preview_margin`、`markdown.preview_table_margin`。§5-9）。Nerd Font のアイコン（`display.nerd_font_available`、`icons.toml`。§5-20）。キーバインドの一覧（`C-h b`。Steel の同梱の拡張 `syake/keyhelp`。§5-21）。拡張の API にフック `minibuffer-change`、`key-bindings`、`command-doc`、`file-icon`、`buffer-icon` などを足した（§4-5、§5-1）。バッファの一覧が、名前が日本語のバッファの所で止まる不具合を直した |

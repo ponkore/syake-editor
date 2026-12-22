@@ -8,6 +8,8 @@
 ;;;   M  * は未保存（ファイルのバッファ）、S は保存する印
 ;;;   Buffer、Size（バイト）、Mode、File
 ;;;
+;;; 端末の設定の display.nerd_font_available が true なら、Buffer の前にファイルの種類のアイコンを出す（§5-20）。
+;;;
 ;;; キーは emacs の Buffer-menu-mode に合わせた:
 ;;;
 ;;;   RET / f   この行のバッファを、このウィンドウに出す
@@ -93,9 +95,18 @@
          [m (cond [(equal? mark 'save) "S"] [(and file (buffer-modified? b)) "*"] [else " "])]
          [size (number->string (with-current-buffer b (point-max)))])
     (list (string-append " " c r m " ")
+          (buffer-icon b)
           (bl-pad name bl-name-width)
           (string-append " " (bl-lpad size bl-size-width) " " (bl-pad (buffer-mode-name b) bl-mode-width) " "
                          (if file (bl-abbrev file) "")))))
+
+;; アイコンの列（(文字 色) か、無ければ #f）
+(define (bl-insert-icon! icon)
+  (let ([s (point)])
+    (insert! (if icon (string-append (car icon) " ") "  "))
+    (when (and icon (cadr icon))
+      ;; 位置はバイトで数えるので、文字の数を足さずに、入れた後のポイントまで（後ろの空白に色は見えない）
+      (put-face! s (point) (list 'face (cadr icon))))))
 
 ;; 一覧を描き直す。ポイントは `focus` のバッファの行（無ければ `line` 行目）に置く
 (define (bl-draw! current focus line)
@@ -104,7 +115,7 @@
     (delete-region! (point-min) (point-max))
     (clear-faces!)
     (goto-char! 0)
-    (insert! (string-append " CRM " (bl-pad "Buffer" bl-name-width) " " (bl-lpad "Size" bl-size-width) " "
+    (insert! (string-append " CRM " (if (nerd-font-available?) "  " "") (bl-pad "Buffer" bl-name-width) " " (bl-lpad "Size" bl-size-width) " "
                             (bl-pad "Mode" bl-mode-width) " File"))
     (put-face! 0 (point) 'heading)
     (set! bl-rows (hash))
@@ -112,10 +123,12 @@
       (unless (null? bs)
         (let* ([parts (bl-line (car bs) current)] [s (begin (insert! "\n") (point))])
           (insert! (car parts))
+          (when (nerd-font-available?) (bl-insert-icon! (cadr parts)))
           (let ([name-start (point)])
-            (insert! (cadr parts))
-            (put-face! name-start (+ name-start (string-length (buffer-name (car bs)))) 'bold))
-          (insert! (list-ref parts 2))
+            (insert! (list-ref parts 2))
+            ;; ここも、文字の数ではなくポイントまで（名前が日本語でもずれない）
+            (put-face! name-start (point) 'bold))
+          (insert! (list-ref parts 3))
           (set! bl-rows (hash-insert bl-rows n (car bs)))
           (loop (cdr bs) (+ n 1)))))
     (insert! "\n")

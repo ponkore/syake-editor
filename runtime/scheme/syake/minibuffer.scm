@@ -7,7 +7,8 @@
 ;;;           見えている候補のぶんだけ呼ばれる。バッファは変えられない（読むだけ）
 ;;;   キー    (set-minibuffer-keymap! 'カテゴリ "モードの名前") — そのミニバッファだけのキー。
 ;;;           組み込みのキーより先に引くので、RET や TAB も奪える（自己責任）
-;;;   フック  (add-hook! 'minibuffer-setup f) / (add-hook! 'minibuffer-exit f)
+;;;   フック  (add-hook! 'minibuffer-setup f) / (add-hook! 'minibuffer-change f) / (add-hook! 'minibuffer-exit f)
+;;;           change は入力が変わるたびに動く（例は syake/keyhelp の絞り込み）
 ;;;
 ;;; カテゴリは、組み込みのミニバッファなら file / buffer / command / line / coding / replace /
 ;;; shell / eval / rename / xref / conflict / shell-history / send-target / pane、拡張の

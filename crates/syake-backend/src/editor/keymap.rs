@@ -596,6 +596,8 @@ pub struct Keymap {
 const DEFAULT_EXT: &[(&str, &str)] = &[
     // バッファの一覧（syake/buffer-list）
     ("C-x C-b", "list-buffers"),
+    // キーバインドの一覧（syake/keyhelp）
+    ("C-h b", "describe-bindings"),
     // 矩形編集（syake/rect。emacs の rect.el と同じキー）
     ("C-x r k", "kill-rectangle"),
     ("C-x r d", "delete-rectangle"),
@@ -718,6 +720,23 @@ impl Keymap {
         let mut v: Vec<_> = self.bindings.iter().filter(|(_, c)| *c == b).map(|(k, _)| keys_name(k)).collect();
         v.sort_by_key(|s| s.len());
         v.into_iter().next()
+    }
+
+    /// すべての割り当て（キー、コマンドの名前）。キーの表記の順
+    pub fn entries(&self) -> Vec<(Vec<KeyEv>, String)> {
+        let mut v: Vec<_> = self
+            .bindings
+            .iter()
+            .map(|(k, b)| {
+                let name = match b {
+                    Bound::Cmd(c) => c.name().to_string(),
+                    Bound::Ext(n) => n.to_string(),
+                };
+                (k.clone(), name)
+            })
+            .collect();
+        v.sort_by_cached_key(|(k, _)| keys_name(k));
+        v
     }
 
     /// 拡張のコマンドの割り当て（キー、名前）

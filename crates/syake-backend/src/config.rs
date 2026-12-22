@@ -211,6 +211,8 @@ settings! {
         "kill ring に残す数";
     ambiguous_width: usize = 1, "display.ambiguous_width", View, Check::Range(1, 2),
         "幅が曖昧な文字（○、※、①、ギリシャ文字など）の幅。端末の設定に合わせる";
+    nerd_font_available: bool = false, "display.nerd_font_available", View, Check::Any,
+        "端末のフォントに Nerd Font（v3）のアイコンがある。true なら、ミニバッファの候補（C-x C-f、C-x b、M-x など）とバッファの一覧（C-x C-b）に、ファイルの種類ごとのアイコンを出す。あるかどうかは調べられないので、端末ごとに [profile] で決める。アイコンは設定のフォルダの icons.toml で変えられる";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
         "Windows で、ミニバッファやエコー領域に見せるパスの区切り（\"/\" か \"\\\\\"）。どちらで打っても開ける。macOS と Linux では、いつも /";
     color_theme: String = "default".into(), "colors.theme", View, Check::Theme,
@@ -299,6 +301,10 @@ settings! {
         "M-x preview（markdown-preview など。Markdown、AsciiDoc、LaTeX のプレビューに共通）で、ウィンドウを分けてプレビューを出す向き（\"right\": 右に、\"below\": 下に）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。出した後は M-x markdown-preview-toggle-split で切り替えられる";
     markdown_preview_follow: bool = true, "markdown.preview_follow", Global, Check::Any,
         "文書のプレビュー（Markdown、AsciiDoc、LaTeX）を、元のバッファのポイントに追従させる（ポイントのブロックが、元のウィンドウでのポイントの行と同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる";
+    markdown_preview_margin: usize = 2, "markdown.preview_margin", Global, Check::Range(0, 40),
+        "文書のプレビュー（Markdown、AsciiDoc、LaTeX）の左右に空ける余白（桁）。ウィンドウが狭ければ、本文に 20 桁は残るように詰める";
+    markdown_preview_table_margin: usize = 2, "markdown.preview_table_margin", Global, Check::Range(0, 40),
+        "文書のプレビューで、表の左右に、markdown.preview_margin の内側でさらに空ける余白（桁）";
     markdown_preview_mermaid: bool = true, "markdown.preview_mermaid", Global, Check::Any,
         "文書のプレビューで、mermaid のコードブロック（AsciiDoc は [mermaid] のブロック）を図にする（罫線の文字で描く。描けない図や、ウィンドウに収まらない図は、コードのまま出す）";
     markdown_preview_images: String = "auto".into(), "markdown.preview_images", Global, Check::OneOf(&["auto", "placeholder", "direct", "none"]),

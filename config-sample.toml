@@ -76,6 +76,12 @@
 # （端末が 2 桁で描くのに 1 のままだと、行の後ろがずれる。WezTerm なら treat_east_asian_ambiguous_width_as_wide）
 # ambiguous_width = 1
 
+# 端末のフォントに Nerd Font（v3）のアイコンがある。true なら、ミニバッファの候補（C-x C-f、C-x b、M-x など）と
+# バッファの一覧（C-x C-b）に、ファイルの種類ごとのアイコンを出す。あるかどうかは端末に尋ねられないので、ここで決める。端末ごと
+# （下のプロファイルの例のように、Nerd Font を使う端末だけ true にできる）。
+# アイコンと色は、設定のフォルダの icons.toml で 1 つずつ変えられる（書き方は docs/concept-r4.md §5-20）
+# nerd_font_available = false
+
 # Windows で、ミニバッファ（C-x C-f など）やエコー領域に見せるパスの区切り。"/" か "\\"。
 # どちらで打っても開ける。macOS と Linux では、いつも /
 # path_separator = "/"
@@ -299,6 +305,12 @@
 # 同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる
 # preview_follow = true
 
+# プレビューの左右に空ける余白（桁）。ウィンドウが狭ければ、本文に 20 桁は残るように詰める。0〜40
+# preview_margin = 2
+
+# 表の左右に、preview_margin の内側でさらに空ける余白（桁）。0〜40
+# preview_table_margin = 2
+
 # mermaid のコードブロックを図にする（罫線の文字で描く。描けない図や、ウィンドウに収まらない図は、
 # コードのまま出す）
 # preview_mermaid = true
@@ -447,6 +459,12 @@
 # ambiguous_width = 2
 # [profile.wezterm-win.editor]
 # tab_width = 4
+#
+# 例: Nerd Font を使っている端末では、アイコンを出す
+# [profile.nerd-font]
+# when = { term = ["WezTerm", "rex"] }
+# [profile.nerd-font.display]
+# nerd_font_available = true
 #
 # 例: Windows では、新しいファイルを CRLF にし、Alt+Tab を取られないように補完を別のキーにも割り当てる
 # [profile.windows]

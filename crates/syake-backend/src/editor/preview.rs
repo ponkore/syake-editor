@@ -46,7 +46,7 @@ pub(super) struct PreviewBuf {
     /// 元のバッファ
     pub source: u32,
     /// 最後に描いたときの、元のバッファの版と幅（と、画像を出したならセルの画素）
-    drawn: Option<(Version, usize, Metrics, ImgCell)>,
+    drawn: Option<(Version, Layout)>,
     /// 作った画像（描き直しても、変わらなければ作り直さない）
     images: ImageCache,
     /// 元のバッファの最後に見た版と、それが変わった時刻（止まってから描き直すため）
@@ -357,9 +357,6 @@ fn runs_width(runs: &[(String, u8)], m: Metrics) -> usize {
     runs.iter().map(|(s, _)| width_of(s, m)).sum()
 }
 
-/// 表の左右の余白（桁）
-const TABLE_MARGIN: usize = 2;
-
 /// 表の列の幅を決める（中身の合計を `total` にする）。収まるなら、中身の幅に比べて広げる。収まらなければ、
 /// 長い語の幅（`min`）までは残し、足りない分を中身の幅に比べて配る。`min` でも収まらなければ `min`（はみ出す）
 fn col_widths(nat: &[usize], min: &[usize], total: usize) -> Vec<usize> {
@@ -430,6 +427,8 @@ struct Writer<'a> {
     /// その行のブロックにするため）
     line_starts: Vec<usize>,
     width: usize,
+    /// 表の左右の余白（桁。本文の余白の内側）
+    table_margin: usize,
     m: Metrics,
     out: Rendered,
     line: usize,
@@ -486,7 +485,30 @@ pub(super) struct Opts {
     pub mermaid: bool,
     /// 画像を出す（出せない端末なら None）
     pub images: Option<ImageOpts>,
+    /// 左右の余白（桁）
+    pub margins: Margins,
 }
+
+/// 左右の余白（桁。`markdown.preview_margin` と `markdown.preview_table_margin`）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Margins {
+    /// 本文（表も図も）の左右
+    pub body: usize,
+    /// 表の左右（本文の余白の内側）
+    pub table: usize,
+}
+
+/// 描いたときの大きさや出し方（変われば描き直す）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout {
+    width: usize,
+    m: Metrics,
+    img: ImgCell,
+    margins: Margins,
+}
+
+/// 余白を取っても、本文に残す幅（桁）
+const MIN_BODY: usize = 20;
 
 /// 画像の出し方
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -499,7 +521,7 @@ pub(super) struct ImageOpts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { doc: Doc::Markdown, mermaid: true, images: None }
+        Self { doc: Doc::Markdown, mermaid: true, images: None, margins: Margins { body: 0, table: 2 } }
     }
 }
 
@@ -526,13 +548,20 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
         opts.insert(o);
     }
     let line_starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    // 左の余白は、いちばん外の入れ物の印（空白）にする（折り返し、図、画像、表のどれにも効く）。
+    // 狭いウィンドウでは、本文の幅が残るように余白を詰める
+    let width = width.max(MIN_BODY);
+    let body = how.margins.body.min((width - MIN_BODY) / 2);
+    let pad = vec![(" ".repeat(body), face::NONE)];
+    let outer = Container { first: pad.clone(), rest: pad, used: false, item: false };
     let mut w = Writer {
         line_starts,
-        width: width.max(20),
+        width: width - body,
+        table_margin: how.margins.table,
         m,
         out: Rendered::default(),
         line: 0,
-        containers: Vec::new(),
+        containers: if body > 0 { vec![outer] } else { Vec::new() },
         lists: Vec::new(),
         pieces: Vec::new(),
         faces: Vec::new(),
@@ -1229,7 +1258,9 @@ impl Writer<'_> {
             }
         }
         let avail = self.width.saturating_sub(self.prefix(true).1).max(10);
-        let total = avail.saturating_sub(2 * TABLE_MARGIN);
+        // 狭ければ、表の余白も詰める
+        let margin = self.table_margin.min(avail.saturating_sub(MIN_BODY - 4) / 2);
+        let total = avail.saturating_sub(2 * margin);
         let widths = col_widths(&nat, &min, total.saturating_sub(1 + 3 * ncol));
         let boxed = width_of("─", m) == 1 && width_of("│", m) == 1;
         let (h, v, corners) = if boxed {
@@ -1246,7 +1277,7 @@ impl Writer<'_> {
             }
             s
         };
-        let margin = " ".repeat(TABLE_MARGIN);
+        let margin = " ".repeat(margin);
         self.begin_line();
         self.push(&margin, face::NONE);
         self.push(&border(0), face::MARKUP);
@@ -1441,7 +1472,7 @@ impl Editor {
             let source = self.bufs[&p].preview.as_ref().expect("上で選んだ").source;
             let Some(ver) = self.bufs.get(&source).map(|e| e.buf.version()) else { continue };
             // 出しているウィンドウの幅（どのビューにも出ていなければ描かない）
-            let Some((width, m, img)) = self.preview_width(p) else { continue };
+            let Some(layout) = self.preview_layout(p) else { continue };
             let pv = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()).expect("ある");
             if pv.seen != Some(ver) {
                 pv.seen = Some(ver);
@@ -1449,8 +1480,8 @@ impl Editor {
             }
             let redraw = match pv.drawn {
                 None => true,
-                Some((_, w, dm, di)) if w != width || dm != m || di != img => true,
-                Some((v, ..)) if v == ver => false,
+                Some((_, l)) if l != layout => true,
+                Some((v, _)) if v == ver => false,
                 Some(_) => {
                     let due = pv.changed_at.unwrap_or(now) + delay;
                     if now >= due {
@@ -1462,7 +1493,7 @@ impl Editor {
                 }
             };
             if redraw {
-                self.preview_draw(p, source, width, m, img);
+                self.preview_draw(p, source, layout);
             }
             self.preview_follow(p, source);
         }
@@ -1471,14 +1502,21 @@ impl Editor {
 
     /// プレビューを出しているウィンドウの、中身の幅と、幅の決め方（最初に見つけたもの）
     /// 画像を出すなら、そのビューの端末のセルの画素（出さなければ None）
-    fn preview_width(&mut self, p: u32) -> Option<(usize, Metrics, ImgCell)> {
+    fn preview_layout(&mut self, p: u32) -> Option<Layout> {
+        let margins =
+            Margins { body: self.global.markdown_preview_margin, table: self.global.markdown_preview_table_margin };
         let ids: Vec<u32> = self.views.keys().copied().collect();
         for id in ids {
             let v = &self.views[&id];
             let w = if v.buf == p { Some(v.wins.sel) } else { v.other_window_showing(p) };
             if let Some(w) = w {
                 let width = self.in_window(id, w, |ed, id| ed.cols(id));
-                return Some((width.saturating_sub(1), self.metrics(id), self.view_images(id)));
+                return Some(Layout {
+                    width: width.saturating_sub(1),
+                    m: self.metrics(id),
+                    img: self.view_images(id),
+                    margins,
+                });
             }
         }
         None
@@ -1530,7 +1568,8 @@ impl Editor {
         Some((direct, caps.cell))
     }
 
-    fn preview_draw(&mut self, p: u32, source: u32, width: usize, m: Metrics, img: Option<(u16, u16)>) {
+    fn preview_draw(&mut self, p: u32, source: u32, layout: Layout) {
+        let Layout { width, m, img, margins } = layout;
         let text = self.bufs[&source].buf.text();
         let ver = self.bufs[&source].buf.version();
         let base = self.bufs[&source].file.as_ref().and_then(|f| f.path.parent().map(Path::to_path_buf));
@@ -1539,6 +1578,7 @@ impl Editor {
             doc,
             mermaid: self.global.markdown_preview_mermaid,
             images: img.map(|cell| ImageOpts { cell, base }),
+            margins,
         };
         let e = self.bufs.get_mut(&p).expect("ある");
         let pv = e.preview.as_mut().expect("ある");
@@ -1553,7 +1593,7 @@ impl Editor {
         set_text(e, &ours, &out.text);
         let pv = e.preview.as_mut().expect("ある");
         pv.out = out;
-        pv.drawn = Some((ver, width, m, img));
+        pv.drawn = Some((ver, layout));
         pv.generation += 1;
     }
 
@@ -1706,6 +1746,25 @@ mod tests {
         // 幅が曖昧な文字を 2 桁にする端末では、表は ASCII の罫線
         let out = render("| a |\n|---|\n| 1 |\n", 20, Metrics { tab: 8, cjk: true }, Opts::default());
         assert!(out.text.starts_with("  +--------------+\n  | a            |\n  +--------------+\n"), "{}", out.text);
+    }
+
+    #[test]
+    fn 左右の余白をあけ_表はその内側に描く() {
+        let how = |body, table| Opts { margins: Margins { body, table }, ..Opts::default() };
+        let md = "# T\n\naaa bbb ccc ddd eee fff ggg\n\n- x\n\n> q\n>\n> r\n\n---\n\n```\ncode\n```\n\n| a |\n|---|\n| 1 |\n";
+        let out = render(md, 28, Metrics::default(), how(2, 3));
+        assert_eq!(
+            out.text,
+            "  T\n  ═\n\n  aaa bbb ccc ddd eee fff\n  ggg\n\n  • x\n\n  │ q\n  │\n  │ r\n\n  ────────────────────────\n\n    code\n\n     ┌────────────────┐\n     │ a              │\n     ├────────────────┤\n     │ 1              │\n     └────────────────┘\n",
+            "\n{}",
+            out.text
+        );
+        // 0 なら空けない
+        assert!(render(md, 28, Metrics::default(), how(0, 0)).text.contains("\n┌──────────────────────────┐\n"));
+        // 狭ければ、本文の幅が残るように詰める
+        let out = render(md, 22, Metrics::default(), how(10, 10));
+        assert!(out.text.starts_with(" T\n"), "{}", out.text);
+        assert!(out.text.lines().all(|l| width_of(l, Metrics::default()) <= 21), "{}", out.text);
     }
 
     #[test]

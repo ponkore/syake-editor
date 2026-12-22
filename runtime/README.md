@@ -1,6 +1,6 @@
 # runtime（同梱のファイル）
 
-エディタが実行時に使う、同梱のファイルを置く（構想書 `docs/concept-r4.md` §4-5 の「同梱の拡張」、§4-8）。Steel の拡張（`scheme/`）とテーマ（`themes/`）。
+エディタが実行時に使う、同梱のファイルを置く（構想書 `docs/concept-r4.md` §4-5 の「同梱の拡張」、§4-8）。Steel の拡張（`scheme/`）、テーマ（`themes/`）、アイコンの表（`icons.toml`）。
 
 ## scheme/（同梱の Steel の拡張）
 
@@ -13,6 +13,7 @@
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
 | `scheme/syake/shell.scm` | `syake/shell` | シェルのモードと履歴（`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |
 | `scheme/syake/filer.scm` | `syake/filer` | ファイラー（`C-x d`）を端末のペインに出す形（§5-8） |
+| `scheme/syake/keyhelp.scm` | `syake/keyhelp` | キーバインドの一覧（`C-h b`、`M-x describe-bindings`。§5-21） |
 | `scheme/syake/theme.scm` | `syake/theme` | テーマを選ぶ、作る（`M-x load-theme`、`M-x edit-theme`。§5-13） |
 
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く
@@ -57,3 +58,7 @@ New-Item -ItemType Junction -Path "$env:APPDATA\syake\scheme\syake" -Target "$PW
 
 - バックエンドのビルドが、ここの `.toml` をすべて実行ファイルに埋め込む。足したら、ビルドし直せば入る
 - `<設定のフォルダ>/themes/<名前>.toml` があれば、同じ名前の同梱のものの代わりに使い、保存するとすぐに反映する。`inherits = "<同じ名前>"` と書けば、同梱のものを受け継いで一部だけ変えられる。`M-x edit-theme` でひな形を作れる（すべての項目を、受け継ぐ色でコメントにして並べる）
+
+## icons.toml（ファイルの種類ごとのアイコン）
+
+設定の `display.nerd_font_available` が true の端末で出す、Nerd Font のアイコンと色の表（§5-20）。実行ファイルに埋め込む。`<設定のフォルダ>/icons.toml` に変えたい項目だけを同じ形で書くと、この表に重なる（保存するとすぐに反映する）。

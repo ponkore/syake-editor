@@ -8,13 +8,14 @@
 //!   スクロールは、どれもこの幅を使う）。幅が変われば、すべての行が変わるので、全部を送り直すことになる
 
 use syake_buffer::Buffer;
-use syake_protocol::msg::{Frame, Row, Span, face, style};
+use syake_protocol::msg::{Attr, Frame, Row, Span, face, style};
 use unicode_width::UnicodeWidthChar;
 
 use super::Editor;
 use super::overlay::Virt;
 use super::vc::{self, BLAME_WIDTH};
 use crate::git::MarkKind;
+use crate::icons::Icon;
 
 /// ガターを出しても、本文にこれだけの幅を残す（狭い端末ではガターを出さない）
 const MIN_TEXT_COLS: usize = 20;
@@ -86,13 +87,18 @@ pub(super) fn cells(line: &str, m: Metrics) -> Vec<Cell> {
             let caret = char::from_u32((c as u32 ^ 0x40) & 0x7F).unwrap_or('?');
             Cell { text: format!("^{caret}"), width: 2, byte, dim: true }
         } else {
-            let w = if m.cjk { c.width_cjk() } else { c.width() };
+            // 私用領域（Nerd Font のアイコン）は、幅が曖昧な文字を 2 桁にする端末でも 1 桁（WezTerm、kitty など）
+            let w = if m.cjk && !is_private(c) { c.width_cjk() } else { c.width() };
             Cell { text: c.to_string(), width: w.unwrap_or(0), byte, dim: false }
         };
         col += cell.width;
         out.push(cell);
     }
     out
+}
+
+fn is_private(c: char) -> bool {
+    matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
 }
 
 /// 折り返した画面の行（cells の添字の範囲）。テキストに使える幅は `width`（右端の 1 桁は `\` 用）
@@ -626,6 +632,7 @@ impl Editor {
         }
         // 拡張が候補に付ける注記（見えている候補のぶんだけ。§5-1）
         let annots = self.ext_annotations(id, cand_rows);
+        let icons = self.cand_icons(id, cand_rows);
         let tcols = self.term_cols_full(id);
         let sig = self.signature_spans(id);
         // エコー領域かミニバッファ
@@ -654,7 +661,7 @@ impl Editor {
                 }
                 out.push(row);
                 if let Some(c) = &m.comp {
-                    out.extend(candidate_rows(c, cand_rows, tcols, mt, annots.as_deref()));
+                    out.extend(candidate_rows(c, cand_rows, tcols, mt, annots.as_deref(), icons.as_deref()));
                 }
             }
             None if v.replace.is_some() && v.echo.is_empty() => {
@@ -789,9 +796,11 @@ impl Editor {
             .map(|fs| fs.visible(b, b.line_start(shown.start)..b.line_start(shown.end)))
             .unwrap_or_default();
         let ext_face_at =
-            |off: usize| ext_faces.iter().rev().find(|(r, f, _)| *f != 0 && r.contains(&off)).map(|x| x.1);
+            |off: usize| ext_faces.iter().rev().find(|(r, f, ..)| *f != 0 && r.contains(&off)).map(|x| x.1);
         let ext_style_at =
-            |off: usize| ext_faces.iter().rev().find(|(r, _, st)| *st != 0 && r.contains(&off)).map(|x| x.2);
+            |off: usize| ext_faces.iter().rev().find(|(r, _, st, _)| *st != 0 && r.contains(&off)).map(|x| x.2);
+        let ext_attr_at =
+            |off: usize| ext_faces.iter().rev().find(|(r, .., at)| at.is_some() && r.contains(&off)).and_then(|x| x.3);
         // シェルの出力の色
         let term_colors = if e.comint.is_some() {
             self.comint_colors(v.buf, b.line_start(shown.start)..b.line_start(shown.end))
@@ -943,8 +952,9 @@ impl Editor {
                         face::NONE => line_face,
                         f => f,
                     };
-                    // シェルの出力の色は、ふだんの文字の所にだけ付ける（リージョンや一致の色を消さない）
-                    let a = if st == plain { term_color_at(off) } else { None };
+                    // シェルの出力の色と、拡張が直に決めた色は、ふだんの文字の所にだけ付ける（リージョンや一致の
+                    // 色を消さない）
+                    let a = if st == plain { ext_attr_at(off).or_else(|| term_color_at(off)) } else { None };
                     push_attr(&c.text, st, f, a);
                 }
                 let mut push = |text: &str, st: u8, f: u8| push_attr(text, st, f, None);
@@ -1022,12 +1032,9 @@ impl Editor {
         };
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
         let (line, col) = self.line_col(id, p);
-        let lang = e
-            .lang
-            .map(|l| l.label)
-            .or_else(|| e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)))
-            .map(|l| format!("  ({l})"))
-            .unwrap_or_default();
+        // 拡張のモードの名前（そのバッファだけ変えてあれば、それ）
+        let ext_label = e.ext_label.as_deref().or_else(|| e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)));
+        let lang = e.lang.map(|l| l.label).or(ext_label).map(|l| format!("  ({l})")).unwrap_or_default();
         let lang = lang
             + &self.lsp_label(e.id).unwrap_or_default()
             + self.overlay_label(e.id).unwrap_or("")
@@ -1061,10 +1068,7 @@ impl Editor {
                 line: line + 1,
                 column: col,
                 coding: e.file.as_ref().map(|f| f.format.label().to_string()),
-                mode: e
-                    .lang
-                    .map(|l| l.label.to_string())
-                    .or_else(|| e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)).map(str::to_string)),
+                mode: e.lang.map(|l| l.label.to_string()).or_else(|| ext_label.map(str::to_string)),
                 lsp: self.lsp_label(bid).and_then(strip),
                 lsp_name: self.lsp_server_name(bid),
                 errors,
@@ -1143,6 +1147,31 @@ fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, _mt: Metrics) -> R
     spans
 }
 
+impl Editor {
+    /// 見えている候補のアイコン（ファイルは種類ごと、バッファはその中身、ほかはカテゴリごと。§5-20）。
+    /// 端末の設定で出さないか、そのカテゴリにアイコンが無ければ None
+    fn cand_icons(&self, id: u32, rows: usize) -> Option<Vec<Option<Icon>>> {
+        use super::complete::Source;
+        let icons = self.view_icons(id)?;
+        let m = self.views.get(&id)?.mini.as_ref()?;
+        let super::minibuf::Kind::Read(r) = &m.kind else { return None };
+        let c = m.comp.as_ref()?;
+        let shown = (c.scroll..(c.scroll + rows).min(c.shown.len())).map(|i| c.cand(i));
+        Some(match c.source {
+            Source::Files => {
+                shown.map(|x| if x.is_dir { icons.directory(&x.text) } else { icons.file(&x.text) }.cloned()).collect()
+            }
+            Source::Buffers => {
+                shown.map(|x| self.buffer_by_name(&x.text).and_then(|b| self.buffer_icon(icons, b))).collect()
+            }
+            _ => {
+                let i = icons.kind(r.category())?;
+                shown.map(|_| Some(i.clone())).collect()
+            }
+        })
+    }
+}
+
 /// completion の候補の行。候補の右に説明を薄く出す（名前の幅をそろえる）
 fn candidate_rows(
     c: &super::complete::Comp,
@@ -1150,6 +1179,7 @@ fn candidate_rows(
     cols: usize,
     mt: Metrics,
     annots: Option<&[String]>,
+    icons: Option<&[Option<Icon>]>,
 ) -> Vec<Row> {
     let range = c.scroll..(c.scroll + h).min(c.shown.len());
     let name = |i: usize| {
@@ -1190,8 +1220,21 @@ fn candidate_rows(
             segs.push((" ".repeat(pad), plain));
             segs.push((a, if selected { style::SELECTED } else { style::DIM }));
         }
+        // アイコンの列（無い候補も、名前の始まりをそろえる）
+        let mut row: Row = Vec::new();
+        let mut iw = 0;
+        if let Some(icons) = icons {
+            let icon = icons.get(i - c.scroll).and_then(Option::as_ref);
+            let glyph = icon.map_or(" ", |x| x.glyph.as_str());
+            iw = width_of(glyph, mt) + 1;
+            let attr = icon.and_then(|x| x.color).map(|c| Attr { fg: Some(c), ..Attr::default() });
+            row.push(Span { attr, ..Span::new(glyph, plain) });
+            row.push(Span::new(" ", plain));
+        }
         let refs: Vec<(&str, u8)> = segs.iter().map(|(t, s)| (t.as_str(), *s)).collect();
-        let (mut row, w) = fit_spans(&refs, cols, mt);
+        let (rest, w) = fit_spans(&refs, cols.saturating_sub(iw), mt);
+        let w = w + iw;
+        row.extend(rest);
         if selected && w < cols {
             row.push(Span::new(" ".repeat(cols - w), style::SELECTED));
         }

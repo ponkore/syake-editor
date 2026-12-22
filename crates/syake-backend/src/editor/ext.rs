@@ -68,6 +68,8 @@ const HOOKS: &[&str] = &[
     "after-mode-change",
     // ミニバッファを開いた後（カテゴリ、プロンプト）
     "minibuffer-setup",
+    // ミニバッファの入力が変わった後（カテゴリ、いまの入力）
+    "minibuffer-change",
     // ミニバッファを閉じた後（カテゴリ、決めた文字列か #f）
     "minibuffer-exit",
     // シェル（M-x shell）を起動した後（バッファ、プログラムの名前）
@@ -191,16 +193,20 @@ struct Mode {
 /// 拡張がバッファに付けた色（`put-face!`。範囲は Anchor で、編集に追従する）
 pub struct Faces {
     set: AnchorSetId,
-    /// 始め、終わり、構文の色の番号、スタイルの番号（0 なら変えない）
-    items: Vec<(AnchorId, AnchorId, u8, u8)>,
+    /// 始め、終わり、構文の色の番号、スタイルの番号（0 なら変えない）、直に決めた色
+    items: Vec<(AnchorId, AnchorId, u8, u8, Option<Attr>)>,
 }
 
 impl Faces {
-    /// `range` に重なるもの（バイトの範囲、色、スタイル）。後から付けたものが勝つように、付けた順
-    pub(super) fn visible(&self, buf: &Buffer, range: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, u8, u8)> {
+    /// `range` に重なるもの（バイトの範囲、色、スタイル、直に決めた色）。後から付けたものが勝つように、付けた順
+    pub(super) fn visible(
+        &self,
+        buf: &Buffer,
+        range: std::ops::Range<usize>,
+    ) -> Vec<(std::ops::Range<usize>, u8, u8, Option<Attr>)> {
         self.items
             .iter()
-            .map(|(a, b, f, st)| (buf.anchor(self.set, *a)..buf.anchor(self.set, *b), *f, *st))
+            .map(|(a, b, f, st, at)| (buf.anchor(self.set, *a)..buf.anchor(self.set, *b), *f, *st, *at))
             .filter(|(r, ..)| r.start < range.end && r.end > range.start)
             .collect()
     }
@@ -2418,8 +2424,22 @@ fn install_modes(e: &mut Engine) {
                 SteelVal::BoolV(false) => None,
                 _ => return Err("モードは名前（文字列）か #f".into()),
             };
-            ed.bufs.get_mut(&b).expect("確かめた").ext_mode = m;
+            let e = ed.bufs.get_mut(&b).expect("確かめた");
+            (e.ext_mode, e.ext_label) = (m, None);
             ed.ext_mode_hooks(b, true);
+            Ok(())
+        })
+    });
+    // モードラインに出すモードの名前を、そのバッファだけ変える（#f なら戻す。emacs の mode-name と mode-line-process）
+    e.register_fn("set-buffer-mode-line-name!", |b: BufRef, name: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            ed.bufs.get_mut(&b).expect("確かめた").ext_label = match name {
+                SteelVal::StringV(s) => Some(s.to_string()),
+                SteelVal::BoolV(false) => None,
+                _ => return Err("モードラインの名前は文字列か #f".into()),
+            };
             Ok(())
         })
     });
@@ -2471,15 +2491,27 @@ fn install_modes(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
-            let n = name_of(&name).ok_or("色の名前は文字列か記号")?;
-            let (f, st) = face_named(&n).ok_or_else(|| format!("{n} という色は無い（{FACE_NAMES}）"))?;
+            // 決まった名前、define-face! で決めた名前、(face 文字の色 背景 飾り…) のどれか
+            let (f, st, at) = match name_of(&name) {
+                Some(n) => match (face_named(&n), ed.ext.ui_faces.get(&n)) {
+                    (Some((f, st)), _) => (f, st, None),
+                    (None, Some(a)) => (0, 0, Some(*a)),
+                    (None, None) => {
+                        return Err(format!("{n} という色は無い（{FACE_NAMES}、define-face! で決めた名前）"));
+                    }
+                },
+                None => match face_ref(&name)? {
+                    FaceRef::Inline(a) => (0, 0, Some(a)),
+                    FaceRef::Named(_) => return Err("色の名前は文字列か記号".into()),
+                },
+            };
             let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
             let faces = match &mut e.ext_faces {
                 Some(fs) => fs,
                 none => none.insert(Faces { set: e.buf.add_anchor_set(), items: Vec::new() }),
             };
             let ids = e.buf.create_anchors(faces.set, &[(a.min(b), Bias::Right), (a.max(b), Bias::Left)]);
-            faces.items.push((ids[0], ids[1], f, st));
+            faces.items.push((ids[0], ids[1], f, st, at));
             Ok(())
         })
     });
@@ -3284,7 +3316,7 @@ impl Editor {
     }
 
     /// バッファのモードの名前（バッファの一覧に出すもの。Rust、Shell、Calendar、Fundamental など）
-    fn ext_mode_name(&self, b: u32) -> String {
+    pub(super) fn ext_mode_name(&self, b: u32) -> String {
         let e = &self.bufs[&b];
         if let Some(l) = e.lang {
             return l.label.to_string();
@@ -3300,6 +3332,8 @@ impl Editor {
             "Log"
         } else if e.locs.is_some() {
             "Xref"
+        } else if e.preview.is_some() {
+            "Preview"
         } else {
             "Fundamental"
         };
@@ -3307,11 +3341,59 @@ impl Editor {
     }
 }
 
+/// アイコンの値: (文字 色)。色は "#rrggbb" か番号か #f
+fn icon_val(icon: Option<&crate::icons::Icon>) -> SteelVal {
+    let Some(i) = icon else { return SteelVal::BoolV(false) };
+    let color = match i.color {
+        Some(Rgb::Rgb(r, g, b)) => SteelVal::StringV(format!("#{r:02x}{g:02x}{b:02x}").into()),
+        Some(Rgb::Index(n)) => SteelVal::IntV(n.into()),
+        None => SteelVal::BoolV(false),
+    };
+    SteelVal::ListV(vec![SteelVal::StringV(i.glyph.clone().into()), color].into())
+}
+
 /// バッファの一覧（同梱の syake/buffer-list）と、はてなブログの投稿（syake/htnblog）のために足したもの:
 /// バッファのモードの名前、保存、変更の印、kill ring、ファイル、base64、HTTP、XML
 fn install_more(e: &mut Engine) {
     e.register_fn("buffer-mode-name", |b: BufRef| with_ed(|ed, _| Ok(ed.ext_mode_name(ed.ext_buffer(b)?))));
     e.register_fn("buffer-live?", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs.contains_key(&b.0))));
+    // --- キーバインドの一覧（syake/keyhelp。§5-21）
+    // バッファで効くキーの割り当て: (キー コマンド 表の名前 効いているか) のリスト。先に引く表から
+    e.register_fn("key-bindings", |b: BufRef| {
+        with_ed(|ed, _| {
+            let b = ed.ext_buffer(b)?;
+            let s = |x: String| SteelVal::StringV(x.into());
+            let row = |(k, c, m, on)| SteelVal::ListV(vec![s(k), s(c), s(m), SteelVal::BoolV(on)].into());
+            Ok(ed.key_bindings(b).into_iter().map(row).collect::<Vec<SteelVal>>())
+        })
+    });
+    // コマンドの説明（組み込みも拡張も。無ければ #f）
+    e.register_fn("command-doc", |name: String| {
+        with_ed(|ed, _| {
+            Ok(Cmd::by_name(&name).map(|c| c.doc().to_string()).or_else(|| ed.ext_doc(&name).map(str::to_string)))
+        })
+    });
+    // --- アイコン（§5-20）: どれも (文字 色) か、出さないなら #f（色は put-face! に渡せる形。無ければ #f）
+    e.register_fn("nerd-font-available?", || {
+        with_ed(|ed, ctx| Ok(ctx.view.is_some_and(|id| ed.view_icons(id).is_some())))
+    });
+    // ファイルの名前から（後ろが / ならフォルダ）
+    e.register_fn("file-icon", |name: String| {
+        with_ed(|ed, ctx| {
+            let icon = ctx
+                .view
+                .and_then(|id| ed.view_icons(id))
+                .and_then(|t| if name.ends_with(['/', '\\']) { t.directory(&name) } else { t.file(&name) });
+            Ok(icon_val(icon))
+        })
+    });
+    e.register_fn("buffer-icon", |b: BufRef| {
+        with_ed(|ed, ctx| {
+            let b = ed.ext_buffer(b)?;
+            let icon = ctx.view.and_then(|id| ed.view_icons(id)).and_then(|t| ed.buffer_icon(t, b));
+            Ok(icon_val(icon.as_ref()))
+        })
+    });
     // 端末での表示の幅（全角は 2 桁）
     e.register_fn("string-width", |s: String| unicode_width::UnicodeWidthStr::width(s.as_str()) as isize);
     e.register_fn("save-buffer!", |b: BufRef| {

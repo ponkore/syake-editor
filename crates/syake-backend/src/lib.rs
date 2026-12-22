@@ -29,6 +29,7 @@ mod file;
 mod filer;
 mod git;
 mod http;
+mod icons;
 mod image;
 mod log;
 mod lsp;

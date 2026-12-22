@@ -20,7 +20,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 
 ### できること
 
-キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを見られる）。
+キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを、`C-h b` でいまのバッファのキーの一覧を見られる）。
 
 - **編集**
   - emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、複数のバッファ
@@ -62,15 +62,16 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
     - Scheme から、キー、起動／入力／出力／終了／フォルダのフック、入力を書いて送るホスト関数を使える
 - **Steel（Scheme）による拡張**
   - `init.scm` に、コマンド、フック、ミニバッファやプロセスの非同期のコールバック、ウィンドウの操作、言語ごとのモードを書ける
-  - Steel で書いた同梱の拡張: カレンダー（`M-x calendar`）、バッファの一覧（`C-x C-b`）、はてなブログへの投稿（`M-x htnblog`）
+  - Steel で書いた同梱の拡張: カレンダー（`M-x calendar`）、バッファの一覧（`C-x C-b`）、キーバインドの一覧（`C-h b`。`/` で打つたびに絞り込む）、はてなブログへの投稿（`M-x htnblog`）
 - **端末とエージェントとの連携**
   - `EDITOR="syake --wait"` にすれば、git のコミットメッセージや Claude Code の Ctrl-G から呼べる（`C-x #` で保存して戻る）
   - WezTerm、tmux、Rex の中では、`C-c C-a` でファイルとリージョンの行を `@path#L10-20` の形でエージェントのペインに送れる（`C-c C-r` はシェルのペインへ。送り先のペインは最初に選び、記憶する）
 - **色付け**
   - tree-sitter で構文に色を付ける: Rust、TOML、JSON、Python、JavaScript、TypeScript（JSX、TSX も）、Scheme（Steel の init.scm も）、Emacs Lisp、Markdown（段落の中の強調やリンク、```rust などのコードブロックはその言語の色も）、シェル（bash、sh、zsh）、PHP（`<?php` の外の HTML も）、HTML（`<script>` の中の JavaScript、`<style>` の中の CSS も）、CSS、SCSS、C#、YAML（Markdown の front matter も）、SQL、AsciiDoc（段落の中の強調やリンク、`[source,rust]` のブロックはその言語の色も）、LaTeX（数式、見出し、`\begin{minted}{python}` の中の Python も）。拡張子の無いファイルは `#!` の行で言語を決める
   - カラーテーマは設定の `colors.theme` で選ぶ（同梱は `default`、`dark`、`light`、`solarized-dark`、`solarized-light`、`gruvbox-dark`、`gruvbox-light`、`nord`、`dracula`）。テーマは TOML のファイルで、文字の背景、構文の色、モードライン、検索の一致、ガターなど画面のすべての色を決める。`M-x load-theme` で試し、`M-x edit-theme` で設定のフォルダの `themes/<名前>.toml` に自分のテーマを作る（ほかのテーマを受け継いで一部だけ変えられる。保存するとすぐに反映する）。`[colors]` で色を 1 つずつ変えることもできる
+  - Nerd Font を使う端末では、設定の `display.nerd_font_available = true`（端末ごとに決められる）で、ミニバッファの候補とバッファの一覧にファイルの種類ごとのアイコンを出す。文字と色は設定のフォルダの `icons.toml` で変えられる
 - **Markdown のプレビュー**
-  - `M-x markdown-preview` で、端末の文字と色で描いたプレビューを隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`、`M-x markdown-preview-toggle-split` で切り替え）。打つたびに描き直し、元のポイントの所に追従する（`M-x markdown-preview-toggle-follow` で切り替え）。見出し、強調、リスト、タスク、引用、表（ウィンドウの幅に合わせる）、脚注に対応し、コードブロックはその言語の色。mermaid のコードブロックは罫線の文字の図にする（設定の `markdown.preview_mermaid`）。Rex と kitty（それらの上の tmux も）と WezTerm では、mermaid の図と手元の画像のファイル（PNG、JPEG、GIF、WebP、SVG）を画像で出す（設定の `markdown.preview_images`）。プレビューの `RET` で元の所へ移る
+  - `M-x markdown-preview` で、端末の文字と色で描いたプレビューを隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`、`M-x markdown-preview-toggle-split` で切り替え）。打つたびに描き直し、元のポイントの所に追従する（`M-x markdown-preview-toggle-follow` で切り替え）。見出し、強調、リスト、タスク、引用、表（ウィンドウの幅に合わせる）、脚注に対応し、コードブロックはその言語の色。mermaid のコードブロックは罫線の文字の図にする（設定の `markdown.preview_mermaid`）。Rex と kitty（それらの上の tmux も）と WezTerm では、mermaid の図と手元の画像のファイル（PNG、JPEG、GIF、WebP、SVG）を画像で出す（設定の `markdown.preview_images`）。プレビューの `RET` で元の所へ移る。左右の余白は設定の `markdown.preview_margin`、表のさらに内側の余白は `markdown.preview_table_margin`（どちらも既定 2 桁）
   - `M-x preview`（`asciidoc-preview`、`latex-preview`）で、AsciiDoc と LaTeX も同じようにプレビューする（LaTeX は組版せず、見出し、段落、リスト、表、コード、脚注、定理などの文章の形を見せる。数式は `α²`、`(a+b)/2` のように読める文字にする）
 - **設定**
   - TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）
