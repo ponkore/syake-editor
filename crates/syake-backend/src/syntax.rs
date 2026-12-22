@@ -792,6 +792,17 @@ impl Highlighter {
         faces
     }
 
+    /// 文字列 `text` を言語 `name` の文法で色付けする（Markdown のプレビューのコードブロック）。文法をまだ
+    /// 読み込んでいなければ None（裏で読み込み始め、済んだら編集スレッドを起こす。描き直すと色が付く）
+    pub fn snippet(&mut self, name: &'static str, text: &str) -> Option<Vec<u8>> {
+        let g = self.injected(name)?;
+        let mut cache = InjCache::default();
+        let bytes: Arc<[u8]> = text.as_bytes().into();
+        let key = InjKey { grammar: name, text: bytes.clone(), ranges: std::iter::once(0..text.len()).collect() };
+        let tree = cache.tree(&mut self.inj_parser, &g, key)?;
+        Some(self.layer(&mut cache, &g, &tree, Src::Bytes(&bytes), 0..text.len(), 0))
+    }
+
     /// 埋め込む言語の文法（読み込んであれば）。まだなら裏で読み込み始め、済んだら編集スレッドを起こす
     /// （描き直すと色が付く）
     fn injected(&mut self, name: &'static str) -> Option<Arc<Grammar>> {

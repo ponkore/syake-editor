@@ -30,6 +30,7 @@
 //! - [`hover`] … ポイントの記号の説明（LSP の hover。エコー領域と小窓）
 //! - [`trust`] … プロジェクトの設定を信頼する（§5-10）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
+//! - [`preview`] … Markdown のプレビュー（M-x markdown-preview。§5-9）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
 mod capf;
@@ -56,6 +57,7 @@ mod mouse;
 mod overlay;
 mod pair;
 mod paren;
+mod preview;
 mod rename;
 mod render;
 mod replace;
@@ -169,6 +171,8 @@ pub struct BufEntry {
     ext_faces: Option<ext::Faces>,
     /// 場所の一覧（`*xref*`、診断の一覧）なら、その項目
     locs: Option<loclist::LocList>,
+    /// Markdown のプレビューなら、その状態
+    preview: Option<preview::PreviewBuf>,
 }
 
 /// 数引数（C-u、M-数字）
@@ -305,6 +309,7 @@ pub struct Editor {
     shell_keymap: Keymap,
     /// 場所の一覧（`*xref*`、診断の一覧）のバッファの中だけで使うキー
     locs_keymap: Keymap,
+    preview_keymap: Keymap,
     /// 拡張（Steel。§4-5）
     pub ext: ext::Ext,
     /// comint: 出力が届いたら起こしてもらう口（lib.rs が設定する）
@@ -403,6 +408,7 @@ impl Editor {
             diff_keymap: Keymap::from_table(keymap::DIFF_KEYS),
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
             locs_keymap: Keymap::from_table(keymap::LOCS_KEYS),
+            preview_keymap: Keymap::from_table(keymap::PREVIEW_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
             ext: ext::Ext::default(),
             comint_wake: None,
@@ -497,6 +503,7 @@ impl Editor {
             mode_ran: None,
             indent_ec: (None, None),
             locs: None,
+            preview: None,
             ext_faces: None,
         };
         self.bufs.insert(id, e);
@@ -1185,6 +1192,8 @@ impl Editor {
             Some(&self.shell_keymap)
         } else if e.locs.is_some() {
             Some(&self.locs_keymap)
+        } else if e.preview.is_some() {
+            Some(&self.preview_keymap)
         } else {
             None
         };

@@ -651,6 +651,11 @@ impl Editor {
             RevertBuffer if self.cur(id).diff.is_some() => self.refresh_diff(id)?,
             RevertBuffer if self.cur(id).locs.is_some() => self.loc_refresh(id)?,
             RevertBuffer if self.cur(id).log.is_some() => self.vc_log_refresh(id)?,
+            MarkdownPreview => self.markdown_preview(id)?,
+            MarkdownPreviewToggleFollow => self.markdown_preview_toggle_follow(id)?,
+            MarkdownPreviewToggleSplit => self.markdown_preview_toggle_split(id)?,
+            MarkdownPreviewGotoSource => self.markdown_preview_goto_source(id)?,
+            RevertBuffer if self.preview_refresh(id) => {}
             RevertBuffer => {
                 let b = self.views[&id].buf;
                 self.revert(id, b, None, false);

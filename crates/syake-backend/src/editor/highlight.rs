@@ -105,6 +105,12 @@ impl Editor {
         let v = &self.views[&id];
         let (top, h) = (v.top.line, v.text_rows());
         let e = self.bufs.get_mut(&v.buf)?;
+        // Markdown のプレビューは、描いたときの色（コードブロックは文法の色）
+        if let Some(pv) = &mut e.preview {
+            let start = e.buf.line_start(top);
+            let end = e.buf.line_start(top + h + 1);
+            return Some((start, pv.faces(&mut self.highlighter, start..end)));
+        }
         let syn = e.syntax.as_mut()?;
         self.highlighter.shift(syn, &mut e.buf);
         // 論理行はどれも画面の 1 行以上を占めるので、画面に見える行はこの範囲に入る

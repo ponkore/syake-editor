@@ -6835,3 +6835,154 @@ fn モードラインの見本の形() {
         assert!(spans_text(&mode_line_spans(&mut e)).starts_with("-:%%-  t"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Markdown のプレビュー（M-x markdown-preview）
+// ---------------------------------------------------------------------------
+
+/// Markdown のバッファ "t"（80 桁 × 20 行）
+fn ed_md(text: &str) -> Editor {
+    let mut e = ed(text);
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.md"));
+    e.resize(1, 80, 20);
+    e
+}
+
+/// "t" のプレビューのバッファと、それを出しているウィンドウ
+fn preview_win(e: &Editor) -> (u32, usize) {
+    let t = e.buffer_by_name("t").unwrap();
+    let p = e.preview_of(t).expect("プレビューがある");
+    (p, e.views[&1].other_window_showing(p).expect("ほかのウィンドウに出している"))
+}
+
+fn preview_text(e: &Editor) -> String {
+    e.bufs[&preview_win(e).0].buf.text()
+}
+
+fn preview_top(e: &mut Editor) -> usize {
+    let (_, w) = preview_win(e);
+    e.in_window(1, w, |ed, id| ed.views[&id].top.line)
+}
+
+#[test]
+fn markdown_preview_は隣に出し_編集が止まってから描き直す() {
+    let mut e = ed_md("# Title\n\nhello\n");
+    mx(&mut e, "markdown-preview");
+    assert!(matches!(e.views[&1].wins.layout, super::window::Layout::Split { side: true, .. }), "既定は右に分ける");
+    assert_eq!(e.cur(1).name, "t", "選ぶのは元のウィンドウのまま");
+    assert_eq!(preview_text(&e), "Title\n═════\n\nhello\n");
+    let (p, _) = preview_win(&e);
+    assert_eq!(e.bufs[&p].name, "*Preview: t*");
+    assert!(e.bufs[&p].read_only);
+    // 打ったすぐ後は描き直さず、止まってから遅れの分だけ待つ
+    keys(&mut e, "M-> C-b");
+    typing(&mut e, 1, " world");
+    let now = std::time::Instant::now();
+    assert!(e.preview_tick(now).is_some_and(|t| t > now));
+    assert_eq!(preview_text(&e), "Title\n═════\n\nhello\n");
+    assert_eq!(preview_top(&mut e), 0, "描き直す前は追従しない（位置がずれているので）");
+    e.preview_tick(now + std::time::Duration::from_millis(400));
+    assert_eq!(preview_text(&e), "Title\n═════\n\nhello world\n");
+    // 分け方を切り替える（左右 ⇔ 上下）。幅が変わるので描き直す
+    mx(&mut e, "markdown-preview-toggle-split");
+    assert_eq!(echo(&e), "プレビューを上下に分けた");
+    assert!(matches!(e.views[&1].wins.layout, super::window::Layout::Split { side: false, .. }));
+    mx(&mut e, "markdown-preview-toggle-split");
+    assert_eq!(echo(&e), "プレビューを左右に分けた");
+    assert!(matches!(e.views[&1].wins.layout, super::window::Layout::Split { side: true, .. }));
+    // もう一度 M-x markdown-preview しても、ウィンドウは増やさない
+    mx(&mut e, "markdown-preview");
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 2);
+    // プレビューの q でウィンドウごと閉じる
+    keys(&mut e, "C-x o q");
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 1);
+    assert_eq!(e.cur(1).name, "t");
+}
+
+#[test]
+fn markdown_preview_の分ける向きは設定で変えられ_markdown_でなければ断る() {
+    let mut e = ed_md("x\n");
+    e.global.markdown_preview_split = "below".into();
+    mx(&mut e, "markdown-preview");
+    assert!(matches!(e.views[&1].wins.layout, super::window::Layout::Split { side: false, .. }), "下に分ける");
+    let mut e = ed("x\n");
+    mx(&mut e, "markdown-preview");
+    assert!(echo(&e).contains("Markdown のバッファではない"), "{}", echo(&e));
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 1);
+}
+
+#[test]
+fn markdown_preview_は元のポイントに追従し_切り替えられる() {
+    let md: String = (0..40).map(|i| format!("## H{i}\n\npara {i}\n\n")).collect();
+    let mut e = ed_md(&md);
+    mx(&mut e, "markdown-preview");
+    assert_eq!(preview_top(&mut e), 0);
+    // 元の末尾へ。プレビューも、末尾の段落が同じ高さに来るようにスクロールする
+    keys(&mut e, "M->");
+    e.preview_tick(std::time::Instant::now());
+    let top = preview_top(&mut e);
+    assert!(top > 100, "{top}");
+    let (p, w) = preview_win(&e);
+    let line = e.in_window(1, w, |ed, id| ed.cur(id).buf.line_of(ed.point(id)));
+    assert_eq!(e.bufs[&p].buf.line(line).trim_end(), "para 39");
+    // 切ると、元のポイントを動かしても、そのまま
+    mx(&mut e, "markdown-preview-toggle-follow");
+    assert_eq!(echo(&e), "プレビューの追従: 切");
+    keys(&mut e, "M-<");
+    e.preview_tick(std::time::Instant::now());
+    assert_eq!(preview_top(&mut e), top);
+    mx(&mut e, "markdown-preview-toggle-follow");
+    assert_eq!(echo(&e), "プレビューの追従: 入");
+    assert_eq!(preview_top(&mut e), 0);
+    // プレビューの RET で、元のその所へ
+    keys(&mut e, "C-x o");
+    // H0、下線、空、para 0、空、H1、下線、空、para 1
+    for _ in 0..8 {
+        keys(&mut e, "n");
+    }
+    assert_eq!(e.cur(1).buf.line(e.cur(1).buf.line_of(e.point(1))).trim_end(), "para 1");
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "t");
+    assert_eq!(e.point(1), md.find("para 1").unwrap());
+}
+
+#[test]
+fn markdown_preview_の表はウィンドウの幅に合わせる() {
+    let mut e = ed_md("| a | b |\n|---|---|\n| 1 | 2 |\n");
+    mx(&mut e, "markdown-preview");
+    // 表の行の幅（左の余白を含む）と、プレビューの中身の幅（折り返しの印の 1 桁を除く）から右の余白を除いた幅
+    let widths = |e: &mut Editor| {
+        let first = preview_text(e).lines().next().unwrap().to_string();
+        let (_, w) = preview_win(e);
+        let cols = e.in_window(1, w, |ed, id| ed.cols(id));
+        (render::width_of(&first, render::Metrics::default()), cols - 1 - 2)
+    };
+    let (got, want) = widths(&mut e);
+    assert_eq!(got, want, "{}", preview_text(&e));
+    assert!(got < 40, "左右に分けた右の幅: {got}");
+    // 端末を広げると、表も広がる
+    e.resize(1, 120, 20);
+    e.preview_tick(std::time::Instant::now());
+    let (got2, want) = widths(&mut e);
+    assert_eq!(got2, want, "{}", preview_text(&e));
+    assert!(got2 > got);
+    // 上下に分けると、端末の幅いっぱい
+    mx(&mut e, "markdown-preview-toggle-split");
+    let (got3, want) = widths(&mut e);
+    assert_eq!((got3, want), (117, 117), "{}", preview_text(&e));
+}
+
+#[test]
+fn markdown_preview_のコードブロックは文法の色() {
+    let mut e = ed_md("text\n\n```rust\nfn main() {}\n```\n");
+    e.highlighter.insert("rust", crate::syntax::tests::rust_grammar());
+    mx(&mut e, "markdown-preview");
+    keys(&mut e, "C-x o C-x 1");
+    assert_eq!(text(&e), "text\n\n  fn main() {}\n");
+    assert_eq!(faces_now(&mut e, 2), [("fn".to_string(), face::KEYWORD), ("main".into(), face::FUNCTION)]);
+    // 文法の無い言語は定数の色
+    let mut e = ed_md("```nosuchlang\nabc\n```\n");
+    mx(&mut e, "markdown-preview");
+    keys(&mut e, "C-x o C-x 1");
+    assert_eq!(faces_now(&mut e, 0), [("abc".to_string(), face::CONSTANT)]);
+}

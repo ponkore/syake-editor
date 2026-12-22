@@ -361,7 +361,7 @@ impl Editor {
     }
 
     /// 本文に使える幅（端末の幅からガターの幅を引いたもの。折り返し、カーソルの桁、スクロールはこれを使う）
-    fn cols(&self, id: u32) -> usize {
+    pub(super) fn cols(&self, id: u32) -> usize {
         (self.term_cols(id) - self.gutter(id).width()).max(4)
     }
 
@@ -400,7 +400,7 @@ impl Editor {
     }
 
     /// オフセットの (論理行, 画面の行, 桁)
-    fn screen_pos(&self, id: u32, offset: usize) -> (usize, usize, usize) {
+    pub(super) fn screen_pos(&self, id: u32, offset: usize) -> (usize, usize, usize) {
         let b = &self.cur(id).buf;
         let line = b.line_of(offset);
         let (r, c) = self.layout(id, line).pos_of(offset - b.line_start(line));
@@ -425,7 +425,7 @@ impl Editor {
     }
 
     /// `top` から `n` 画面行前（バッファの先頭で止まる）
-    fn retreat(&self, id: u32, mut top: Top, mut n: usize) -> Top {
+    pub(super) fn retreat(&self, id: u32, mut top: Top, mut n: usize) -> Top {
         while n > 0 {
             if top.row > 0 {
                 top.row -= 1;
@@ -441,7 +441,7 @@ impl Editor {
     }
 
     /// `top` から `to` まで、画面の行がいくつあるか（`limit` を超えたら打ち切る）
-    fn rows_between(&self, id: u32, top: Top, to: Top, limit: usize) -> usize {
+    pub(super) fn rows_between(&self, id: u32, top: Top, to: Top, limit: usize) -> usize {
         if to <= top {
             return 0;
         }

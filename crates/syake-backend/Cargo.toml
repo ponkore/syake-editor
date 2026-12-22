@@ -25,6 +25,7 @@ chardetng.workspace = true
 ec4rs.workspace = true
 notify.workspace = true
 imara-diff.workspace = true
+pulldown-cmark.workspace = true
 gix.workspace = true
 toml_edit.workspace = true
 serde_json.workspace = true

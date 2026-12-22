@@ -1,0 +1,1295 @@
+//! Markdown のプレビュー（M-x markdown-preview。docs/concept-r4.md §5-9、§10-6 の 1）。
+//!
+//! - 元のバッファの Markdown を pulldown-cmark で読み、端末の文字と色だけで描いた読み取り専用のバッファ
+//!   （`*Preview: 名前*`）を、隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`。
+//!   M-x markdown-preview-toggle-split で切り替え）。
+//!   画像は出さず、`[画像: 代替の文字]` と書く。GUI のプレビューは作らない（§5-9）
+//! - 段落はウィンドウの幅で折り返す（全角の文字の前後でも折り返し、行頭と行末の禁則は M-q と同じ）。
+//!   ウィンドウの幅が変われば描き直す
+//! - 元のバッファを編集すると、止まってから `markdown.preview_delay_ms` だけ待って描き直す
+//! - 追従（`markdown.preview_follow`。M-x markdown-preview-toggle-follow で切り替え）: 元のバッファのポイントの
+//!   ブロック（段落、見出し、項目、コードの行、表の行）が、元のウィンドウでのポイントの行と同じ高さに来るように、
+//!   プレビューをスクロールする
+//! - 表の幅は、ウィンドウの中身の幅から左右の余白を除いた幅（収まらないセルは、セルの中で折り返す）
+//! - コードブロックは、その言語の文法で色を付ける（Markdown のハイライトの埋め込みと同じ文法）
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use syake_buffer::{Buffer, Version};
+use syake_protocol::msg::face;
+
+use super::fill::{NO_END, NO_START, is_wide};
+use super::render::{Metrics, Top, width_of};
+use super::{BufEntry, Editor};
+use crate::syntax::{Highlighter, injection_grammar};
+
+/// プレビューのバッファの状態
+pub(super) struct PreviewBuf {
+    /// 元のバッファ
+    pub source: u32,
+    /// 最後に描いたときの、元のバッファの版と幅
+    drawn: Option<(Version, usize, Metrics)>,
+    /// 元のバッファの最後に見た版と、それが変わった時刻（止まってから描き直すため）
+    seen: Option<Version>,
+    changed_at: Option<Instant>,
+    /// 追従する
+    pub follow: bool,
+    /// 最後に追従したときの（元のポイント、元のウィンドウの先頭の行、描いた回）。ビューごと。
+    /// 変わらなければ追従しない（プレビューを自分でスクロールしたのを戻さないため）
+    followed: HashMap<u32, (usize, usize, u64)>,
+    /// 描いた回
+    generation: u64,
+    out: Rendered,
+}
+
+impl PreviewBuf {
+    pub(super) fn new(source: u32, follow: bool) -> Self {
+        Self {
+            source,
+            drawn: None,
+            seen: None,
+            changed_at: None,
+            follow,
+            followed: HashMap::new(),
+            generation: 0,
+            out: Rendered::default(),
+        }
+    }
+
+    /// 範囲 `range` の、バイトごとの色（描画で使う。コードブロックは、文法を読み込んであればその色）
+    pub(super) fn faces(&mut self, hl: &mut Highlighter, range: Range<usize>) -> Vec<u8> {
+        let mut faces = vec![face::NONE; range.len()];
+        let spans = &self.out.spans;
+        let from = spans.partition_point(|(r, _)| r.end <= range.start);
+        for (r, f) in spans[from..].iter().take_while(|(r, _)| r.start < range.end) {
+            for i in r.start.max(range.start)..r.end.min(range.end) {
+                faces[i - range.start] = *f;
+            }
+        }
+        for b in &mut self.out.code {
+            let (Some(first), Some(last)) = (b.lines.first(), b.lines.last()) else { continue };
+            if first.0 >= range.end || last.0 + last.2 <= range.start {
+                continue;
+            }
+            if b.faces.is_none() {
+                b.faces = hl.snippet(b.grammar, &b.code);
+            }
+            let Some(fs) = &b.faces else { continue };
+            for &(at, code, len) in &b.lines {
+                for k in 0..len {
+                    let i = at + k;
+                    if range.contains(&i) {
+                        faces[i - range.start] = fs.get(code + k).copied().unwrap_or(face::NONE);
+                    }
+                }
+            }
+        }
+        faces
+    }
+
+    /// 元の位置 `src` の所の、プレビューの行
+    fn line_for(&self, src: usize) -> usize {
+        let i = self.out.map.partition_point(|(s, _)| *s <= src);
+        i.checked_sub(1).map_or(0, |i| self.out.map[i].1)
+    }
+
+    /// プレビューの行 `line` の所の、元の位置
+    fn source_for(&self, line: usize) -> Option<usize> {
+        let i = self.out.map.partition_point(|(_, l)| *l <= line);
+        i.checked_sub(1).map(|i| self.out.map[i].0)
+    }
+}
+
+/// 描いた結果
+#[derive(Default)]
+pub(super) struct Rendered {
+    pub text: String,
+    /// 色（バイトの範囲、色の番号）。前から順で、重ならない
+    pub spans: Vec<(Range<usize>, u8)>,
+    /// 元の位置 → プレビューの行（どちらも前から順）
+    pub map: Vec<(usize, usize)>,
+    pub code: Vec<CodeBlock>,
+}
+
+/// 文法で色を付けるコードブロック
+pub(super) struct CodeBlock {
+    pub grammar: &'static str,
+    /// 中身（元のまま）
+    pub code: String,
+    /// 行ごとの（プレビューの中の位置、中身の中の位置、長さ）
+    pub lines: Vec<(usize, usize, usize)>,
+    /// 色（文法を読み込めたら入れる）
+    pub faces: Option<Vec<u8>>,
+}
+
+// ---------------------------------------------------------------------------
+// 描く
+// ---------------------------------------------------------------------------
+
+/// 段落の中の 1 片
+enum Piece {
+    Text(String, u8),
+    /// 途中で折り返さないもの（インラインのコード）
+    Word(String, u8),
+    /// 元の改行（空白にする。全角の文字どうしの間なら何も入れない）
+    Soft,
+    /// 強制の改行
+    Hard,
+}
+
+/// 語の前の空白
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sp {
+    None,
+    Space,
+    Soft,
+}
+
+/// 折り返しの単位（語か全角の 1 文字）
+struct Atom {
+    text: String,
+    face: u8,
+    sp: Sp,
+    /// 強制の改行（text は空）
+    hard: bool,
+}
+
+impl Atom {
+    fn starts_wide(&self) -> bool {
+        self.text.chars().next().is_some_and(is_wide)
+    }
+
+    fn ends_wide(&self) -> bool {
+        self.text.chars().last().is_some_and(is_wide)
+    }
+}
+
+/// 段落の中の片を、折り返しの単位に分ける
+fn atoms_of(pieces: &[Piece]) -> Vec<Atom> {
+    let mut out: Vec<Atom> = Vec::new();
+    let mut sp = Sp::None;
+    // 前の片の続き（空白で切れていない）
+    let mut open = false;
+    for p in pieces {
+        match p {
+            Piece::Soft => {
+                if sp == Sp::None {
+                    sp = Sp::Soft;
+                }
+                open = false;
+            }
+            Piece::Hard => {
+                out.push(Atom { text: String::new(), face: face::NONE, sp: Sp::None, hard: true });
+                sp = Sp::None;
+                open = false;
+            }
+            Piece::Word(s, f) => {
+                let at_start = out.is_empty() || out.last().is_some_and(|a| a.hard);
+                let sp_here = if at_start { Sp::None } else { sp };
+                out.push(Atom { text: s.clone(), face: *f, sp: sp_here, hard: false });
+                sp = Sp::None;
+                open = false;
+            }
+            Piece::Text(s, f) => {
+                for c in s.chars() {
+                    if c.is_whitespace() {
+                        sp = Sp::Space;
+                        open = false;
+                        continue;
+                    }
+                    // 全角の文字は 1 文字ずつ。続きの語なら、同じ片の同じ色のうちは同じ単位に足す
+                    let glue =
+                        open && !is_wide(c) && out.last().is_some_and(|a| a.face == *f && !a.hard && !a.ends_wide());
+                    if glue {
+                        out.last_mut().expect("上で確かめた").text.push(c);
+                    } else {
+                        let at_start = out.is_empty() || out.last().is_some_and(|a| a.hard);
+                        let sp_here = if at_start { Sp::None } else { sp };
+                        out.push(Atom { text: c.to_string(), face: *f, sp: sp_here, hard: false });
+                    }
+                    sp = Sp::None;
+                    open = true;
+                }
+                // 色が変わる所は、続きの語でも別の単位（`foo**bar**`）
+            }
+        }
+    }
+    out
+}
+
+/// 単位 `a` の前に、空白を入れるか
+fn space_before(prev: Option<&Atom>, a: &Atom) -> bool {
+    match a.sp {
+        Sp::None => false,
+        Sp::Space => prev.is_some(),
+        Sp::Soft => prev.is_some_and(|p| !(p.ends_wide() && a.starts_wide())),
+    }
+}
+
+/// 単位 `a` の前で折り返せるか（`prev` は同じ行の前の単位）
+fn can_break_before(prev: &Atom, a: &Atom) -> bool {
+    let joint = a.sp != Sp::None || prev.ends_wide() || a.starts_wide();
+    let no_start = a.text.chars().count() == 1 && a.text.chars().all(|c| NO_START.contains(c));
+    let no_end = prev.text.chars().count() == 1 && prev.text.chars().all(|c| NO_END.contains(c));
+    joint && !no_start && !no_end
+}
+
+/// 単位を行に分ける（単位の番号の範囲）。`avail(i)` は i 行目に使える幅。折り返せる所が無ければ、はみ出したまま
+fn break_lines(atoms: &[Atom], m: Metrics, avail: impl Fn(usize) -> usize) -> Vec<Range<usize>> {
+    let mut lines: Vec<Range<usize>> = Vec::new();
+    let mut start = 0;
+    let mut width = 0;
+    let mut i = 0;
+    while i < atoms.len() {
+        let a = &atoms[i];
+        let avail_now = avail(lines.len());
+        if a.hard {
+            lines.push(start..i);
+            start = i + 1;
+            width = 0;
+            i += 1;
+            continue;
+        }
+        let prev = (i > start).then(|| &atoms[i - 1]);
+        let w = width_of(&a.text, m) + usize::from(space_before(prev, a));
+        if i > start && width + w > avail_now {
+            // 折り返せる所まで戻る（同じ行の中で）
+            let mut k = i;
+            while k > start + 1 && !can_break_before(&atoms[k - 1], &atoms[k]) {
+                k -= 1;
+            }
+            if k > start && can_break_before(&atoms[k - 1], &atoms[k]) {
+                lines.push(start..k);
+                start = k;
+                i = k;
+                width = 0;
+                continue;
+            }
+        }
+        width += w;
+        i += 1;
+    }
+    lines.push(start..atoms.len());
+    lines
+}
+
+/// 1 行の単位を、色の付いた文字の並びにする（間の空白も）
+fn line_runs(atoms: &[Atom], r: Range<usize>) -> Vec<(String, u8)> {
+    let mut out: Vec<(String, u8)> = Vec::new();
+    let mut add = |s: &str, f: u8| match out.last_mut() {
+        Some((t, g)) if *g == f => t.push_str(s),
+        _ => out.push((s.to_string(), f)),
+    };
+    for k in r.clone() {
+        let a = &atoms[k];
+        if k > r.start && space_before(Some(&atoms[k - 1]), a) {
+            add(" ", face::NONE);
+        }
+        add(&a.text, a.face);
+    }
+    out
+}
+
+fn runs_width(runs: &[(String, u8)], m: Metrics) -> usize {
+    runs.iter().map(|(s, _)| width_of(s, m)).sum()
+}
+
+/// 表の左右の余白（桁）
+const TABLE_MARGIN: usize = 2;
+
+/// 表の列の幅を決める（中身の合計を `total` にする）。収まるなら、中身の幅に比べて広げる。収まらなければ、
+/// 長い語の幅（`min`）までは残し、足りない分を中身の幅に比べて配る。`min` でも収まらなければ `min`（はみ出す）
+fn col_widths(nat: &[usize], min: &[usize], total: usize) -> Vec<usize> {
+    let n = nat.len();
+    let sum: usize = nat.iter().sum();
+    let (mut w, rest, weight): (Vec<usize>, usize, Vec<usize>) = if sum <= total {
+        (nat.to_vec(), total - sum, nat.to_vec())
+    } else {
+        let smin: usize = min.iter().sum();
+        if smin >= total {
+            return min.to_vec();
+        }
+        (min.to_vec(), total - smin, nat.iter().zip(min).map(|(a, b)| a - b).collect())
+    };
+    let wsum: usize = weight.iter().sum();
+    let mut given = 0;
+    for i in 0..n {
+        let add = (rest * weight[i]).checked_div(wsum).unwrap_or(rest / n);
+        w[i] += add;
+        given += add;
+    }
+    // 割り切れなかった分は、後ろの列から 1 桁ずつ
+    let mut i = n;
+    while given < rest {
+        i = if i == 0 { n - 1 } else { i - 1 };
+        w[i] += 1;
+        given += 1;
+    }
+    w
+}
+
+/// 入れ物（引用、リストの項目、脚注）。行の頭に付けるもの
+struct Container {
+    first: Vec<(String, u8)>,
+    rest: Vec<(String, u8)>,
+    /// 最初の行を出した
+    used: bool,
+    item: bool,
+}
+
+/// 表の 1 つのセル（折り返しの単位）
+type Cell = Vec<Atom>;
+
+struct Table {
+    aligns: Vec<Alignment>,
+    /// 元の位置、見出しの行か、セル
+    rows: Vec<(usize, bool, Vec<Cell>)>,
+}
+
+struct Code {
+    lang: Option<&'static str>,
+    text: String,
+    /// 中身の中の位置 → 元の位置
+    src: Vec<(usize, usize)>,
+}
+
+struct Writer {
+    /// 元の行の始まりの位置（覚える元の位置は、行の先頭にそろえる。字下げやリストの印の上にポイントがあっても、
+    /// その行のブロックにするため）
+    line_starts: Vec<usize>,
+    width: usize,
+    m: Metrics,
+    out: Rendered,
+    line: usize,
+    containers: Vec<Container>,
+    /// リストの番号（順序なしなら None）と、そのリストの深さ
+    lists: Vec<Option<u64>>,
+    pieces: Vec<Piece>,
+    faces: Vec<u8>,
+    /// 次のブロックの前に空の行を入れる
+    blank: bool,
+    /// 次に出す行の元の位置
+    src: Option<usize>,
+    table: Option<Table>,
+    code: Option<Code>,
+    html: Option<String>,
+    heading: Option<HeadingLevel>,
+    /// front matter（読み飛ばす）
+    skip: bool,
+}
+
+/// Markdown の `text` を、幅 `width` で描く
+pub(super) fn render(text: &str, width: usize, m: Metrics) -> Rendered {
+    let mut opts = Options::empty();
+    for o in [
+        Options::ENABLE_TABLES,
+        Options::ENABLE_FOOTNOTES,
+        Options::ENABLE_STRIKETHROUGH,
+        Options::ENABLE_TASKLISTS,
+        Options::ENABLE_HEADING_ATTRIBUTES,
+        Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
+        Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS,
+        Options::ENABLE_MATH,
+        Options::ENABLE_GFM,
+    ] {
+        opts.insert(o);
+    }
+    let line_starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let mut w = Writer {
+        line_starts,
+        width: width.max(20),
+        m,
+        out: Rendered::default(),
+        line: 0,
+        containers: Vec::new(),
+        lists: Vec::new(),
+        pieces: Vec::new(),
+        faces: Vec::new(),
+        blank: false,
+        src: None,
+        table: None,
+        code: None,
+        html: None,
+        heading: None,
+        skip: false,
+    };
+    for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
+        w.event(ev, range);
+    }
+    w.flush();
+    w.out
+}
+
+impl Writer {
+    fn face(&self) -> u8 {
+        self.faces.last().copied().unwrap_or(face::NONE)
+    }
+
+    fn text(&mut self, s: &str) {
+        let f = self.face();
+        self.pieces.push(Piece::Text(s.to_string(), f));
+    }
+
+    /// 文字を足す（色があれば、色の範囲も）
+    fn push(&mut self, s: &str, f: u8) {
+        let a = self.out.text.len();
+        self.out.text.push_str(s);
+        let b = self.out.text.len();
+        if f == face::NONE || a == b {
+            return;
+        }
+        match self.out.spans.last_mut() {
+            Some((r, g)) if r.end == a && *g == f => r.end = b,
+            _ => self.out.spans.push((a..b, f)),
+        }
+    }
+
+    fn newline(&mut self) {
+        self.out.text.push('\n');
+        self.line += 1;
+    }
+
+    /// 行の頭（入れ物の印）と、その幅。`first` なら、まだ最初の行を出していない入れ物は最初の行の印
+    fn prefix(&self, first: bool) -> (Vec<(String, u8)>, usize) {
+        let parts: Vec<(String, u8)> = self
+            .containers
+            .iter()
+            .flat_map(|c| if first && !c.used { c.first.clone() } else { c.rest.clone() })
+            .collect();
+        let w = parts.iter().map(|(s, _)| width_of(s, self.m)).sum();
+        (parts, w)
+    }
+
+    /// 中身の行を始める（空の行を入れ、元の位置を覚え、行の頭を書く）。中身に使える幅を返す
+    fn begin_line(&mut self) -> usize {
+        self.emit_blank();
+        if let Some(s) = self.src.take().map(|s| self.line_start_of(s))
+            && self.out.map.last().is_none_or(|(p, _)| *p <= s)
+        {
+            self.out.map.push((s, self.line));
+        }
+        let (parts, w) = self.prefix(true);
+        for (s, f) in &parts {
+            self.push(s, *f);
+        }
+        for c in &mut self.containers {
+            c.used = true;
+        }
+        self.width.saturating_sub(w).max(10)
+    }
+
+    /// 入れると決めた空の行を書く（入れ物の印は、その後ろの空白を除いて書く。引用の中なら │）。
+    /// 入れ物を始める前にも呼ぶ（引用の前の空の行に │ を書かないため）
+    fn emit_blank(&mut self) {
+        if self.blank && !self.out.text.is_empty() {
+            let (parts, _) = self.prefix(false);
+            let s: String = parts.iter().map(|(s, _)| s.as_str()).collect();
+            let t = s.trim_end().to_string();
+            // 印の色（引用の │）
+            let f = parts.iter().find(|(s, _)| !s.trim().is_empty()).map_or(face::NONE, |p| p.1);
+            self.push(&t, f);
+            self.newline();
+        }
+        self.blank = false;
+    }
+
+    /// 元の位置 `at` の行の始まり
+    fn line_start_of(&self, at: usize) -> usize {
+        let i = self.line_starts.partition_point(|s| *s <= at);
+        self.line_starts[i.saturating_sub(1)]
+    }
+
+    /// 次のブロックの元の位置（もう決まっていれば、そのまま。入れ物の始めの方が前）
+    fn mark_src(&mut self, at: usize) {
+        self.src.get_or_insert(at);
+    }
+
+    /// 溜めた段落の中身を折り返して書く
+    fn flush(&mut self) {
+        if self.pieces.is_empty() {
+            return;
+        }
+        let pieces = std::mem::take(&mut self.pieces);
+        let atoms = atoms_of(&pieces);
+        if atoms.is_empty() {
+            return;
+        }
+        // 行の頭の幅は、まだ出していない最初の行の印か、その後の印か
+        let first = self.width.saturating_sub(self.prefix(true).1).max(10);
+        let rest = self.width.saturating_sub(self.prefix(false).1).max(10);
+        let lines = break_lines(&atoms, self.m, |i| if i == 0 { first } else { rest });
+        for r in lines {
+            self.begin_line();
+            for k in r.clone() {
+                let a = &atoms[k];
+                if k > r.start && space_before(Some(&atoms[k - 1]), a) {
+                    self.push(" ", face::NONE);
+                }
+                self.push(&a.text, a.face);
+            }
+            self.newline();
+        }
+    }
+
+    /// 横線（幅は桁）
+    fn rule(&self, ch: char, ascii: char, cols: usize) -> String {
+        let cw = width_of(&ch.to_string(), self.m);
+        if cw == 1 { std::iter::repeat_n(ch, cols).collect() } else { std::iter::repeat_n(ascii, cols).collect() }
+    }
+
+    /// ブロックが終わった（次のブロックの前に空の行を入れる）
+    fn end_block(&mut self) {
+        self.flush();
+        self.blank = true;
+    }
+
+    fn event(&mut self, ev: Event, range: Range<usize>) {
+        if self.skip {
+            if matches!(ev, Event::End(TagEnd::MetadataBlock(_))) {
+                self.skip = false;
+            }
+            return;
+        }
+        if let Some(c) = &mut self.code {
+            match ev {
+                Event::Text(t) => {
+                    c.src.push((c.text.len(), range.start));
+                    c.text.push_str(&t);
+                }
+                Event::End(TagEnd::CodeBlock) => self.end_code(),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(h) = &mut self.html {
+            match ev {
+                Event::Html(t) | Event::Text(t) => h.push_str(&t),
+                Event::End(TagEnd::HtmlBlock) => self.end_html(),
+                _ => {}
+            }
+            return;
+        }
+        match ev {
+            Event::Start(tag) => self.start(tag, range),
+            Event::End(tag) => self.end(tag),
+            Event::Text(t) => self.text(&t),
+            Event::Code(t) => self.pieces.push(Piece::Word(t.to_string(), face::CONSTANT)),
+            Event::InlineMath(t) | Event::DisplayMath(t) => {
+                self.pieces.push(Piece::Text(t.to_string(), face::CONSTANT))
+            }
+            Event::Html(t) | Event::InlineHtml(t) => {
+                let tag = t.trim().to_ascii_lowercase().replace(' ', "");
+                if matches!(tag.as_str(), "<br>" | "<br/>") {
+                    self.pieces.push(Piece::Hard);
+                } else {
+                    self.pieces.push(Piece::Text(t.to_string(), face::COMMENT));
+                }
+            }
+            Event::FootnoteReference(l) => self.pieces.push(Piece::Text(format!("[{l}]"), face::LINK)),
+            Event::SoftBreak => self.pieces.push(Piece::Soft),
+            Event::HardBreak => self.pieces.push(Piece::Hard),
+            Event::Rule => {
+                self.flush();
+                self.mark_src(range.start);
+                let avail = self.begin_line();
+                let r = self.rule('─', '-', avail);
+                self.push(&r, face::MARKUP);
+                self.newline();
+                self.blank = true;
+            }
+            Event::TaskListMarker(done) => {
+                if let Some(c) = self.containers.last_mut().filter(|c| c.item && !c.used) {
+                    let mark = if done { "[x] " } else { "[ ] " };
+                    c.first = vec![(mark.into(), face::KEYWORD)];
+                    c.rest = vec![(" ".repeat(mark.len()), face::NONE)];
+                }
+            }
+        }
+    }
+
+    fn start(&mut self, tag: Tag, range: Range<usize>) {
+        match tag {
+            Tag::Paragraph => {
+                self.flush();
+                self.mark_src(range.start);
+            }
+            Tag::Heading { level, .. } => {
+                self.flush();
+                self.mark_src(range.start);
+                self.heading = Some(level);
+                self.faces.push(face::HEADING);
+            }
+            Tag::BlockQuote(kind) => {
+                self.flush();
+                self.mark_src(range.start);
+                self.emit_blank();
+                let bar = self.rule('│', '|', 1);
+                let p = vec![(format!("{bar} "), face::MARKUP)];
+                self.containers.push(Container { first: p.clone(), rest: p, used: false, item: false });
+                if let Some(k) = kind {
+                    let label = match k {
+                        BlockQuoteKind::Note => "Note",
+                        BlockQuoteKind::Tip => "Tip",
+                        BlockQuoteKind::Important => "Important",
+                        BlockQuoteKind::Warning => "Warning",
+                        BlockQuoteKind::Caution => "Caution",
+                    };
+                    self.begin_line();
+                    self.push(label, face::KEYWORD);
+                    self.newline();
+                }
+            }
+            Tag::CodeBlock(kind) => {
+                self.flush();
+                self.mark_src(range.start);
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) => {
+                        let name = info.split(|c: char| c.is_whitespace() || c == ',' || c == '{').next().unwrap_or("");
+                        injection_grammar(name.trim_start_matches('.'))
+                    }
+                    CodeBlockKind::Indented => None,
+                };
+                self.code = Some(Code { lang, text: String::new(), src: Vec::new() });
+            }
+            Tag::HtmlBlock => {
+                self.flush();
+                self.mark_src(range.start);
+                self.html = Some(String::new());
+            }
+            Tag::List(n) => {
+                self.flush();
+                self.lists.push(n);
+            }
+            Tag::Item => {
+                self.flush();
+                self.mark_src(range.start);
+                let depth = self.lists.iter().filter(|l| l.is_none()).count();
+                let bullet = match self.lists.last_mut() {
+                    Some(Some(n)) => {
+                        let b = format!("{n}.");
+                        *n += 1;
+                        b
+                    }
+                    _ => ["•", "◦", "▪"][depth.saturating_sub(1) % 3].to_string(),
+                };
+                let first = format!("{bullet} ");
+                let w = width_of(&first, self.m);
+                self.containers.push(Container {
+                    first: vec![(first, face::MARKUP)],
+                    rest: vec![(" ".repeat(w), face::NONE)],
+                    used: false,
+                    item: true,
+                });
+            }
+            Tag::FootnoteDefinition(label) => {
+                self.flush();
+                self.mark_src(range.start);
+                let first = format!("[{label}] ");
+                let w = width_of(&first, self.m);
+                self.containers.push(Container {
+                    first: vec![(first, face::LINK)],
+                    rest: vec![(" ".repeat(w), face::NONE)],
+                    used: false,
+                    item: false,
+                });
+            }
+            Tag::Table(aligns) => {
+                self.flush();
+                self.table = Some(Table { aligns, rows: Vec::new() });
+            }
+            Tag::TableHead => {
+                if let Some(t) = &mut self.table {
+                    t.rows.push((range.start, true, Vec::new()));
+                }
+            }
+            Tag::TableRow => {
+                if let Some(t) = &mut self.table {
+                    t.rows.push((range.start, false, Vec::new()));
+                }
+            }
+            Tag::TableCell => {}
+            Tag::Emphasis => self.faces.push(face::EMPHASIS),
+            Tag::Strong => self.faces.push(face::STRONG),
+            Tag::Strikethrough => self.faces.push(face::STRIKE),
+            Tag::Link { .. } => self.faces.push(face::LINK),
+            Tag::Image { .. } => {
+                self.pieces.push(Piece::Text("[画像: ".into(), face::MARKUP));
+                self.faces.push(face::COMMENT);
+            }
+            Tag::MetadataBlock(_) => self.skip = true,
+            Tag::Superscript | Tag::Subscript => self.faces.push(self.face()),
+            Tag::DefinitionList | Tag::DefinitionListTitle | Tag::DefinitionListDefinition => self.flush(),
+        }
+    }
+
+    fn end(&mut self, tag: TagEnd) {
+        match tag {
+            TagEnd::Paragraph => self.end_block(),
+            TagEnd::Heading(_) => {
+                self.faces.pop();
+                // 見出しの文字の幅（下線の長さ）
+                let w: usize = self
+                    .pieces
+                    .iter()
+                    .map(|p| match p {
+                        Piece::Text(s, _) | Piece::Word(s, _) => width_of(s, self.m),
+                        _ => 1,
+                    })
+                    .sum();
+                let level = self.heading.take();
+                self.flush();
+                let under = match level {
+                    Some(HeadingLevel::H1) => Some(('═', '=')),
+                    Some(HeadingLevel::H2) => Some(('─', '-')),
+                    _ => None,
+                };
+                if let Some((ch, ascii)) = under {
+                    let avail = self.begin_line();
+                    let r = self.rule(ch, ascii, w.clamp(1, avail));
+                    self.push(&r, face::MARKUP);
+                    self.newline();
+                }
+                self.blank = true;
+            }
+            TagEnd::BlockQuote(_) => {
+                self.flush();
+                self.containers.pop();
+                self.blank = true;
+            }
+            TagEnd::List(_) => {
+                self.flush();
+                self.lists.pop();
+                // 項目の中の（入れ子の）リストの後ろは空けない
+                if !self.containers.iter().any(|c| c.item) {
+                    self.blank = true;
+                }
+            }
+            TagEnd::Item | TagEnd::FootnoteDefinition => {
+                self.flush();
+                self.containers.pop();
+                if matches!(tag, TagEnd::FootnoteDefinition) {
+                    self.blank = true;
+                }
+            }
+            TagEnd::TableCell => {
+                let pieces = std::mem::take(&mut self.pieces);
+                let cell: Cell = atoms_of(&pieces);
+                if let Some(t) = &mut self.table
+                    && let Some(row) = t.rows.last_mut()
+                {
+                    row.2.push(cell);
+                }
+            }
+            TagEnd::Table => self.end_table(),
+            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {
+                self.faces.pop();
+            }
+            TagEnd::Superscript | TagEnd::Subscript => {
+                self.faces.pop();
+            }
+            TagEnd::Image => {
+                self.faces.pop();
+                self.pieces.push(Piece::Text("]".into(), face::MARKUP));
+            }
+            TagEnd::DefinitionList | TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition => self.end_block(),
+            TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::TableHead | TagEnd::TableRow | TagEnd::MetadataBlock(_) => {
+            }
+        }
+    }
+
+    /// コードブロックを書く（2 桁下げる。文法があれば、その色は描くときに付ける）
+    fn end_code(&mut self) {
+        let Some(c) = self.code.take() else { return };
+        let mut text = c.text.as_str();
+        if let Some(t) = text.strip_suffix('\n') {
+            text = t;
+        }
+        let mut lines = Vec::new();
+        let mut off = 0;
+        for raw in text.split('\n') {
+            // この行の元の位置
+            let i = c.src.partition_point(|(k, _)| *k <= off);
+            if let Some(&(k, s)) = i.checked_sub(1).map(|i| &c.src[i]) {
+                self.src = Some(s + (off - k));
+            }
+            self.begin_line();
+            self.push("  ", face::NONE);
+            let at = self.out.text.len();
+            let l = raw.strip_suffix('\r').unwrap_or(raw);
+            // 文法の無い言語は、定数の色（文法があれば、描くときに文法の色で上書きする）
+            self.push(l, face::CONSTANT);
+            lines.push((at, off, l.len()));
+            self.newline();
+            off += raw.len() + 1;
+        }
+        if let Some(g) = c.lang {
+            self.out.code.push(CodeBlock { grammar: g, code: c.text, lines, faces: None });
+        }
+        self.blank = true;
+    }
+
+    fn end_html(&mut self) {
+        let Some(h) = self.html.take() else { return };
+        for l in h.trim_end_matches('\n').split('\n') {
+            self.begin_line();
+            self.push(l.trim_end_matches('\r'), face::COMMENT);
+            self.newline();
+        }
+        self.blank = true;
+    }
+
+    /// 表を書く（罫線で囲む）。表の幅は、中身に使える幅から左右の余白を除いた幅（ウィンドウの幅が変われば、
+    /// 描き直して合わせる）。列の幅は中身の幅に比べて配り、収まらないセルは、セルの中で折り返す
+    fn end_table(&mut self) {
+        let Some(t) = self.table.take() else { return };
+        let ncol = t.rows.iter().map(|r| r.2.len()).max().unwrap_or(0).max(t.aligns.len());
+        if ncol == 0 {
+            return;
+        }
+        let m = self.m;
+        // 列ごとの、中身の幅（折り返さないとき）と、長い語の幅
+        let (mut nat, mut min) = (vec![1usize; ncol], vec![1usize; ncol]);
+        for r in &t.rows {
+            for (i, c) in r.2.iter().enumerate() {
+                let lines = break_lines(c, m, |_| usize::MAX);
+                let w = lines.into_iter().map(|l| runs_width(&line_runs(c, l), m)).max().unwrap_or(0);
+                nat[i] = nat[i].max(w);
+                let longest = c.iter().filter(|a| !a.hard).map(|a| width_of(&a.text, m)).max().unwrap_or(0);
+                min[i] = min[i].max(longest);
+            }
+        }
+        let avail = self.width.saturating_sub(self.prefix(true).1).max(10);
+        let total = avail.saturating_sub(2 * TABLE_MARGIN);
+        let widths = col_widths(&nat, &min, total.saturating_sub(1 + 3 * ncol));
+        let boxed = width_of("─", m) == 1 && width_of("│", m) == 1;
+        let (h, v, corners) = if boxed {
+            ('─', '│', [['┌', '┬', '┐'], ['├', '┼', '┤'], ['└', '┴', '┘']])
+        } else {
+            ('-', '|', [['+', '+', '+'], ['+', '+', '+'], ['+', '+', '+']])
+        };
+        let border = |k: usize| {
+            let [l, mid, r] = corners[k];
+            let mut s = String::from(l);
+            for (i, w) in widths.iter().enumerate() {
+                s.extend(std::iter::repeat_n(h, w + 2));
+                s.push(if i + 1 == ncol { r } else { mid });
+            }
+            s
+        };
+        let margin = " ".repeat(TABLE_MARGIN);
+        self.begin_line();
+        self.push(&margin, face::NONE);
+        self.push(&border(0), face::MARKUP);
+        self.newline();
+        let n = t.rows.len();
+        for (ri, (src, head, cells)) in t.rows.iter().enumerate() {
+            // セルごとに、列の幅で折り返した行
+            let wrapped: Vec<Vec<Vec<(String, u8)>>> = (0..ncol)
+                .map(|i| match cells.get(i) {
+                    Some(c) if !c.is_empty() => {
+                        break_lines(c, m, |_| widths[i]).into_iter().map(|l| line_runs(c, l)).collect()
+                    }
+                    _ => Vec::new(),
+                })
+                .collect();
+            let height = wrapped.iter().map(Vec::len).max().unwrap_or(0).max(1);
+            for k in 0..height {
+                if k == 0 {
+                    self.src = Some(*src);
+                }
+                self.begin_line();
+                self.push(&margin, face::NONE);
+                for (i, w) in widths.iter().enumerate() {
+                    self.push(&format!("{v} "), face::MARKUP);
+                    let empty = Vec::new();
+                    let c = wrapped[i].get(k).unwrap_or(&empty);
+                    let pad = w.saturating_sub(runs_width(c, m));
+                    let (l, r) = match t.aligns.get(i) {
+                        Some(Alignment::Right) => (pad, 0),
+                        Some(Alignment::Center) => (pad / 2, pad - pad / 2),
+                        _ => (0, pad),
+                    };
+                    self.push(&" ".repeat(l), face::NONE);
+                    for (s, f) in c {
+                        let f = if *head && *f == face::NONE && !s.trim().is_empty() { face::STRONG } else { *f };
+                        self.push(s, f);
+                    }
+                    self.push(&" ".repeat(r + 1), face::NONE);
+                }
+                self.push(&v.to_string(), face::MARKUP);
+                self.newline();
+            }
+            if *head && ri + 1 < n {
+                self.begin_line();
+                self.push(&margin, face::NONE);
+                self.push(&border(1), face::MARKUP);
+                self.newline();
+            }
+        }
+        self.begin_line();
+        self.push(&margin, face::NONE);
+        self.push(&border(2), face::MARKUP);
+        self.newline();
+        self.blank = true;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// エディタ
+// ---------------------------------------------------------------------------
+
+/// プレビューの名前
+fn preview_name(source: &str) -> String {
+    format!("*Preview: {source}*")
+}
+
+impl Editor {
+    /// M-x markdown-preview: いまの Markdown のバッファのプレビューを隣のウィンドウに出す
+    pub(super) fn markdown_preview(&mut self, id: u32) -> Result<(), String> {
+        let cur = self.views[&id].buf;
+        // プレビューの中なら、描き直すだけ
+        let source = match &self.bufs[&cur].preview {
+            Some(p) => p.source,
+            None => cur,
+        };
+        let src = self.bufs.get(&source).ok_or("元のバッファが無い")?;
+        if src.preview.is_none() && src.lang.is_none_or(|l| l.name != "markdown") {
+            return Err(format!("{} は Markdown のバッファではない", src.name));
+        }
+        let p = match self.preview_of(source) {
+            Some(p) => p,
+            None => {
+                let name = preview_name(&self.bufs[&source].name);
+                let p = self.create_buffer(&name, Buffer::new());
+                let follow = self.global.markdown_preview_follow;
+                let e = self.bufs.get_mut(&p).expect("作った");
+                e.read_only = true;
+                e.preview = Some(PreviewBuf::new(source, follow));
+                p
+            }
+        };
+        if !self.views[&id].shows(p) {
+            if self.views[&id].wins.others.is_empty() {
+                let side = self.global.markdown_preview_split == "right";
+                if self.split_window(id, side).is_ok() || (side && self.split_window(id, false).is_ok()) {
+                    self.mark_popped(id);
+                }
+            }
+            self.show_in_other_window(id, p);
+        }
+        if let Some(pv) = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()) {
+            pv.drawn = None;
+            pv.followed.clear();
+        }
+        self.preview_tick(Instant::now());
+        Ok(())
+    }
+
+    /// 元のバッファ `source` のプレビュー
+    pub(super) fn preview_of(&self, source: u32) -> Option<u32> {
+        self.bufs.values().find(|e| e.preview.as_ref().is_some_and(|p| p.source == source)).map(|e| e.id)
+    }
+
+    /// M-x markdown-preview-toggle-follow: プレビューの追従を切り替える（元のバッファでもプレビューでも）
+    pub(super) fn markdown_preview_toggle_follow(&mut self, id: u32) -> Result<(), String> {
+        let cur = self.views[&id].buf;
+        let p = if self.bufs[&cur].preview.is_some() { Some(cur) } else { self.preview_of(cur) };
+        let p = p.ok_or("このバッファのプレビューが無い（M-x markdown-preview で出す）")?;
+        let pv = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()).expect("プレビュー");
+        pv.follow = !pv.follow;
+        pv.followed.clear();
+        let msg = if pv.follow { "プレビューの追従: 入" } else { "プレビューの追従: 切" };
+        self.echo(id, msg);
+        self.preview_tick(Instant::now());
+        Ok(())
+    }
+
+    /// M-x markdown-preview-toggle-split: プレビューのウィンドウの分け方を、左右と上下で切り替える
+    /// （元のバッファでもプレビューでも。分けた大きさは半分に戻す）
+    pub(super) fn markdown_preview_toggle_split(&mut self, id: u32) -> Result<(), String> {
+        let cur = self.views[&id].buf;
+        let p = if self.bufs[&cur].preview.is_some() { Some(cur) } else { self.preview_of(cur) };
+        let p = p.ok_or("このバッファのプレビューが無い（M-x markdown-preview で出す）")?;
+        let v = &self.views[&id];
+        let w = if v.buf == p { Some(v.wins.sel) } else { v.other_window_showing(p) };
+        let w = w.ok_or("プレビューを出していない（M-x markdown-preview で出す）")?;
+        let v = self.views.get_mut(&id).expect("ある");
+        let side = v.wins.layout.flip(w).ok_or("プレビューのウィンドウを分けていない")?;
+        v.last = None;
+        self.echo(id, if side { "プレビューを左右に分けた" } else { "プレビューを上下に分けた" });
+        // 幅が変わったので描き直す
+        self.preview_tick(Instant::now());
+        Ok(())
+    }
+
+    /// プレビューの RET: その所を元のバッファで見せる
+    pub(super) fn markdown_preview_goto_source(&mut self, id: u32) -> Result<(), String> {
+        let cur = self.views[&id].buf;
+        let line = self.cur(id).buf.line_of(self.point(id));
+        let pv = self.bufs[&cur].preview.as_ref().ok_or("プレビューではない")?;
+        let source = pv.source;
+        let at = pv.source_for(line).unwrap_or(0);
+        if !self.bufs.contains_key(&source) {
+            return Err("元のバッファが無い".into());
+        }
+        // 元のバッファを出しているウィンドウがあれば、そこへ移る
+        let w = self.views[&id].other_window_showing(source);
+        match w {
+            Some(w) => self.select_window(id, w),
+            None => self.switch_to(id, source),
+        }
+        let at = at.min(self.cur(id).buf.len_bytes());
+        self.set_point(id, at);
+        self.recenter_if_needed(id, at);
+        Ok(())
+    }
+
+    /// プレビューの g: 描き直す
+    pub(super) fn preview_refresh(&mut self, id: u32) -> bool {
+        let cur = self.views[&id].buf;
+        let Some(pv) = self.bufs.get_mut(&cur).and_then(|e| e.preview.as_mut()) else { return false };
+        pv.drawn = None;
+        self.preview_tick(Instant::now());
+        true
+    }
+
+    /// プレビューを描き直す（元が変わって止まってから少し経った、幅が変わった）、追従する。
+    /// 次に呼んでほしい時刻を返す
+    pub fn preview_tick(&mut self, now: Instant) -> Option<Instant> {
+        let delay = Duration::from_millis(self.global.markdown_preview_delay_ms);
+        let ps: Vec<u32> = self.bufs.values().filter(|e| e.preview.is_some()).map(|e| e.id).collect();
+        let mut next: Option<Instant> = None;
+        for p in ps {
+            let source = self.bufs[&p].preview.as_ref().expect("上で選んだ").source;
+            let Some(ver) = self.bufs.get(&source).map(|e| e.buf.version()) else { continue };
+            // 出しているウィンドウの幅（どのビューにも出ていなければ描かない）
+            let Some((width, m)) = self.preview_width(p) else { continue };
+            let pv = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()).expect("ある");
+            if pv.seen != Some(ver) {
+                pv.seen = Some(ver);
+                pv.changed_at = Some(now);
+            }
+            let redraw = match pv.drawn {
+                None => true,
+                Some((_, w, dm)) if w != width || dm != m => true,
+                Some((v, ..)) if v == ver => false,
+                Some(_) => {
+                    let due = pv.changed_at.unwrap_or(now) + delay;
+                    if now >= due {
+                        true
+                    } else {
+                        next = Some(next.map_or(due, |n| n.min(due)));
+                        false
+                    }
+                }
+            };
+            if redraw {
+                self.preview_draw(p, source, width, m);
+            }
+            self.preview_follow(p, source);
+        }
+        next
+    }
+
+    /// プレビューを出しているウィンドウの、中身の幅と、幅の決め方（最初に見つけたもの）
+    fn preview_width(&mut self, p: u32) -> Option<(usize, Metrics)> {
+        let ids: Vec<u32> = self.views.keys().copied().collect();
+        for id in ids {
+            let v = &self.views[&id];
+            let w = if v.buf == p { Some(v.wins.sel) } else { v.other_window_showing(p) };
+            if let Some(w) = w {
+                let width = self.in_window(id, w, |ed, id| ed.cols(id));
+                return Some((width.saturating_sub(1), self.metrics(id)));
+            }
+        }
+        None
+    }
+
+    fn preview_draw(&mut self, p: u32, source: u32, width: usize, m: Metrics) {
+        let text = self.bufs[&source].buf.text();
+        let ver = self.bufs[&source].buf.version();
+        let out = render(&text, width, m);
+        let e = self.bufs.get_mut(&p).expect("ある");
+        let ours = e.buf.text();
+        set_text(e, &ours, &out.text);
+        let pv = e.preview.as_mut().expect("ある");
+        pv.out = out;
+        pv.drawn = Some((ver, width, m));
+        pv.generation += 1;
+    }
+
+    /// 追従: 元のポイントのブロックを、元のウィンドウでのポイントの行と同じ高さに
+    fn preview_follow(&mut self, p: u32, source: u32) {
+        // 元を編集して、まだ描き直していなければ追従しない（元の位置と描いたときの位置がずれているので。
+        // 描き直したら追従する）
+        let ver = self.bufs[&source].buf.version();
+        if !self.bufs[&p].preview.as_ref().is_some_and(|pv| pv.follow && pv.drawn.is_some_and(|d| d.0 == ver)) {
+            return;
+        }
+        let ids: Vec<u32> = self.views.keys().copied().collect();
+        for id in ids {
+            let v = &self.views[&id];
+            // 元のバッファを出しているウィンドウ（選んでいるものを先に）と、プレビューのウィンドウ
+            let sw = if v.buf == source { Some(v.wins.sel) } else { v.other_window_showing(source) };
+            let pw = if v.buf == p { Some(v.wins.sel) } else { v.other_window_showing(p) };
+            let (Some(sw), Some(pw)) = (sw, pw) else { continue };
+            // 元のウィンドウでの、ポイントの画面の行（折り返した分も数える）
+            let (point, top, row) = self.in_window(id, sw, |ed, id| {
+                let pt = ed.point(id);
+                let (line, r, _) = ed.screen_pos(id, pt);
+                let v = &ed.views[&id];
+                let (top, h) = (v.top, v.text_rows());
+                (pt, top.line, ed.rows_between(id, top, Top { line, row: r }, h))
+            });
+            let pv = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()).expect("ある");
+            let key = (point, top, pv.generation);
+            if pv.followed.get(&id) == Some(&key) {
+                continue;
+            }
+            pv.followed.insert(id, key);
+            let target = pv.line_for(point);
+            self.in_window(id, pw, |ed, id| {
+                let h = ed.views[&id].text_rows();
+                let b = &ed.cur(id).buf;
+                let target = target.min(b.line_count().saturating_sub(1));
+                let off = b.line_start(target);
+                ed.set_point(id, off);
+                let top = ed.retreat(id, Top { line: target, row: 0 }, row.min(h.saturating_sub(1)));
+                ed.views.get_mut(&id).expect("ある").top = top;
+                ed.recenter_if_needed(id, off);
+            });
+        }
+    }
+}
+
+/// プレビューの中身を入れ替える（変わった所だけ。ポイントを留めておくため）。undo には残さない
+fn set_text(e: &mut BufEntry, ours: &str, target: &str) {
+    if ours != target {
+        super::files::apply_diff(e, ours, target);
+    }
+    e.buf.clear_undo();
+    e.buf.set_base();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(md: &str) -> Rendered {
+        render(md, 40, Metrics::default())
+    }
+
+    /// `needle` の色
+    fn face_of(out: &Rendered, needle: &str) -> u8 {
+        let at = out.text.find(needle).unwrap_or_else(|| panic!("{needle} が無い:\n{}", out.text));
+        out.spans.iter().find(|(r, _)| r.contains(&at)).map_or(face::NONE, |s| s.1)
+    }
+
+    #[test]
+    fn 見出しと段落と強調() {
+        let out = r("# Title\n\nSome *em* and **strong** and `code` and [link](http://x).\n\n## Sub\n\ntext\n");
+        assert_eq!(
+            out.text, "Title\n═════\n\nSome em and strong and code and link.\n\nSub\n───\n\ntext\n",
+            "{}",
+            out.text
+        );
+        assert_eq!(face_of(&out, "Title"), face::HEADING);
+        assert_eq!(face_of(&out, "═"), face::MARKUP);
+        assert_eq!(face_of(&out, "em "), face::EMPHASIS);
+        assert_eq!(face_of(&out, "strong"), face::STRONG);
+        assert_eq!(face_of(&out, "code"), face::CONSTANT);
+        assert_eq!(face_of(&out, "link"), face::LINK);
+        assert_eq!(face_of(&out, "Some"), face::NONE);
+    }
+
+    #[test]
+    fn 段落は幅で折り返し_日本語の改行には空白を入れない() {
+        let out = render("aaa bbb ccc ddd eee fff ggg hhh iii jjj\n", 20, Metrics::default());
+        assert_eq!(out.text, "aaa bbb ccc ddd eee\nfff ggg hhh iii jjj\n");
+        let out = render("これは日本語の\n文章です。\n", 40, Metrics::default());
+        assert_eq!(out.text, "これは日本語の文章です。\n");
+        // 全角の文字の前後で折り返し、句読点は行頭に置かない
+        let out = render("あいうえおかきくけこさしすせ。そたちつてと\n", 20, Metrics::default());
+        assert_eq!(out.text, "あいうえおかきくけこ\nさしすせ。そたちつて\nと\n", "{}", out.text);
+        let out = render("あいうえおかきくけこ。さしすせ\n", 20, Metrics::default());
+        assert_eq!(out.text, "あいうえおかきくけ\nこ。さしすせ\n", "{}", out.text);
+    }
+
+    #[test]
+    fn リストと引用とタスク() {
+        let out = r("- a\n- b\n  - c\n- [x] done\n- [ ] todo\n\n1. one\n2. two\n\n> quote\n> more\n");
+        assert_eq!(out.text, "• a\n• b\n  ◦ c\n[x] done\n[ ] todo\n\n1. one\n2. two\n\n│ quote more\n", "{}", out.text);
+        assert_eq!(face_of(&out, "[x]"), face::KEYWORD);
+        assert_eq!(face_of(&out, "│"), face::MARKUP);
+        // 長い項目は、印の後ろにそろえて折り返す
+        let out = render("- aaaa bbbb cccc dddd eeee ffff\n", 20, Metrics::default());
+        assert_eq!(out.text, "• aaaa bbbb cccc\n  dddd eeee ffff\n");
+        // インラインのコードは途中で折り返さない
+        let out = render("aaaa bbbb cccc d `C-h k`\n", 20, Metrics::default());
+        assert_eq!(out.text, "aaaa bbbb cccc d\nC-h k\n");
+    }
+
+    #[test]
+    fn コードブロックと表と横線と画像() {
+        let out = r("```rust\nfn main() {}\n```\n\n---\n\n![alt](x.png)\n");
+        assert_eq!(
+            out.text, "  fn main() {}\n\n────────────────────────────────────────\n\n[画像: alt]\n",
+            "{}",
+            out.text
+        );
+        assert_eq!(out.code.len(), 1);
+        assert_eq!(out.code[0].grammar, "rust");
+        assert_eq!(out.code[0].lines, vec![(2, 0, 12)]);
+        assert_eq!(face_of(&out, "alt"), face::COMMENT);
+    }
+
+    #[test]
+    fn 表はウィンドウの幅に広げ_狭ければセルの中で折り返す() {
+        // 幅 30: 左右に 2 桁ずつ空け、表は 26 桁。列は中身の幅に比べて広げる（1 : 2）
+        let md = "| a | bb |\n|---|---:|\n| 1 | 2 |\n";
+        let out = render(md, 30, Metrics::default());
+        assert_eq!(
+            out.text,
+            "  ┌────────┬───────────────┐\n  │ a      │            bb │\n  ├────────┼───────────────┤\n  │ 1      │             2 │\n  └────────┴───────────────┘\n",
+            "\n{}",
+            out.text
+        );
+        assert!(out.text.lines().all(|l| width_of(l, Metrics::default()) == 28));
+        assert_eq!(face_of(&out, "bb"), face::STRONG);
+        // 狭ければ、長いセルを折り返す（語の途中では切らない）
+        let out = render("| aaaa bbbb cccc | x |\n|---|---|\n| 1 | 2 |\n", 21, Metrics::default());
+        assert_eq!(
+            out.text,
+            "  ┌───────────┬───┐\n  │ aaaa bbbb │ x │\n  │ cccc      │   │\n  ├───────────┼───┤\n  │ 1         │ 2 │\n  └───────────┴───┘\n",
+            "\n{}",
+            out.text
+        );
+        // 幅が曖昧な文字を 2 桁にする端末では、表は ASCII の罫線
+        let out = render("| a |\n|---|\n| 1 |\n", 20, Metrics { tab: 8, cjk: true });
+        assert!(out.text.starts_with("  +--------------+\n  | a            |\n  +--------------+\n"), "{}", out.text);
+    }
+
+    #[test]
+    fn 元の位置からプレビューの行を引く() {
+        let md = "# T\n\npara\n\n```\nx\ny\n```\n";
+        let out = r(md);
+        let pv = PreviewBuf { out, ..PreviewBuf::new(0, true) };
+        assert_eq!(pv.line_for(0), 0);
+        assert_eq!(pv.line_for(md.find("para").unwrap()), 3);
+        assert_eq!(pv.line_for(md.find("y").unwrap()), 6);
+        assert_eq!(pv.source_for(6), Some(md.find("y").unwrap()));
+        // リストの項目は、行の先頭（字下げの上）でも、その項目
+        let md = "- a\n  - b\n  - c\n";
+        let pv = PreviewBuf { out: r(md), ..PreviewBuf::new(0, true) };
+        assert_eq!(pv.line_for(md.find("  - c").unwrap()), 2);
+    }
+
+    #[test]
+    fn front_matter_は出さない() {
+        let out = r("---\ntitle: x\n---\n\nbody\n");
+        assert_eq!(out.text, "body\n");
+    }
+}

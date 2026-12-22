@@ -685,7 +685,7 @@ impl Editor {
 }
 
 /// 差分を「編集」として適用する（変わっていない部分の Anchor はそのまま残る）。1 つの undo のまとまりにする
-fn apply_diff(e: &mut BufEntry, ours: &str, target: &str) {
+pub(super) fn apply_diff(e: &mut BufEntry, ours: &str, target: &str) {
     e.buf.undo_boundary();
     for (range, text) in merge::changes(ours, target).into_iter().rev() {
         e.buf.edit(range, &text);

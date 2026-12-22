@@ -19,9 +19,9 @@ use super::Editor;
 use super::render::{Metrics, width_of};
 
 /// 行頭に来てはいけない文字
-const NO_START: &str = "、。，．,.)）]］}｝〕〉》」』】〙〗〟’”｠»ゝゞーァィゥェォッャュョヮヵヶぁぃぅぇぉっゃゅょゎゕゖㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ々〻‐゠–〜～?!？！‼⁇⁈⁉・:;：；/";
+pub(super) const NO_START: &str = "、。，．,.)）]］}｝〕〉》」』】〙〗〟’”｠»ゝゞーァィゥェォッャュョヮヵヶぁぃぅぇぉっゃゅょゎゕゖㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ々〻‐゠–〜～?!？！‼⁇⁈⁉・:;：；/";
 /// 行末に来てはいけない文字
-const NO_END: &str = "(（[［{｛〔〈《「『【〘〖〝‘“｟«";
+pub(super) const NO_END: &str = "(（[［{｛〔〈《「『【〘〖〝‘“｟«";
 
 /// 言語のコメントの印（長いものを先に）
 fn comment_marks(lang: Option<&str>) -> &'static [&'static str] {
@@ -171,7 +171,7 @@ fn is_latex_separator(b: &str) -> bool {
 }
 
 /// 全角の文字（空白が無くても、その前後で折り返せる）
-fn is_wide(c: char) -> bool {
+pub(super) fn is_wide(c: char) -> bool {
     matches!(c as u32,
         0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
         | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60

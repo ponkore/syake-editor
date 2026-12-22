@@ -284,6 +284,12 @@ settings! {
         "行の左に、行番号の列を出す（M-x display-line-numbers-mode で、バッファごとに切り替えられる）";
     filer_program: String = "yazi".into(), "filer.program", Global, Check::Program,
         "C-x d で使うファイラー（yazi）の実行ファイル。PATH から探す。yazi と同じく --chooser-file を受け付けるもの";
+    markdown_preview_split: String = "right".into(), "markdown.preview_split", Global, Check::OneOf(&["right", "below"]),
+        "M-x markdown-preview で、ウィンドウを分けてプレビューを出す向き（\"right\": 右に、\"below\": 下に）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。出した後は M-x markdown-preview-toggle-split で切り替えられる";
+    markdown_preview_follow: bool = true, "markdown.preview_follow", Global, Check::Any,
+        "Markdown のプレビューを、元のバッファのポイントに追従させる（ポイントのブロックが、元のウィンドウでのポイントの行と同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる";
+    markdown_preview_delay_ms: u64 = 300, "markdown.preview_delay_ms", Global, Check::Range(0, 10_000),
+        "元のバッファの編集が止まってから、Markdown のプレビューを描き直すまでのミリ秒";
     shell_program: Vec<String> = Vec::new(), "shell.program", Global, Check::Program,
         "M-! などで使うシェルと、コマンドの前に付ける引数（[\"pwsh\", \"-NoProfile\", \"-Command\"] など）。空なら、Unix は $SHELL -c（無ければ /bin/sh -c）、Windows は cmd.exe /d /s /c";
     shell_interactive: String = String::new(), "shell.interactive", Global, Check::Program,

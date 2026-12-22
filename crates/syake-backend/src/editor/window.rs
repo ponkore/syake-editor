@@ -215,6 +215,18 @@ impl Layout {
         b.settle(rb);
     }
 
+    /// ウィンドウ `w` をじかに分けている分割の向きを変え、半分に戻す。変えた向き（左右なら true）を返す
+    /// （`w` が分けられていなければ None）
+    pub(super) fn flip(&mut self, w: usize) -> Option<bool> {
+        let Layout::Split { side, delta, a, b } = self else { return None };
+        if matches!(**a, Layout::Leaf(x) if x == w) || matches!(**b, Layout::Leaf(x) if x == w) {
+            *side = !*side;
+            *delta = 0;
+            return Some(*side);
+        }
+        a.flip(w).or_else(|| b.flip(w))
+    }
+
     /// すべての分割を半分に戻す
     fn balance(&mut self) {
         if let Layout::Split { delta, a, b, .. } = self {
@@ -534,7 +546,7 @@ impl Editor {
     }
 
     /// いま分けて作ったウィンドウ（最後に作ったもの）を、ほかのウィンドウに出すためのものとして覚える
-    fn mark_popped(&mut self, id: u32) {
+    pub(super) fn mark_popped(&mut self, id: u32) {
         let w = &mut self.views.get_mut(&id).expect("ある").wins;
         w.popped.insert(w.next - 1);
     }

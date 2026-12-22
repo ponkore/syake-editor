@@ -96,6 +96,10 @@ commands! {
     IsearchForward = "isearch-forward", "インクリメンタルサーチ（前へ）";
     IsearchBackward = "isearch-backward", "インクリメンタルサーチ（後ろへ）";
     QueryReplace = "query-replace", "尋ねながら置き換える（リージョンがあればその中、無ければポイントから末尾まで）";
+    MarkdownPreview = "markdown-preview", "Markdown のプレビューを隣のウィンドウに出す（打つたびに描き直す。分ける向きは markdown.preview_split）";
+    MarkdownPreviewToggleFollow = "markdown-preview-toggle-follow", "Markdown のプレビューが、元のバッファのポイントに追従するかを切り替える";
+    MarkdownPreviewToggleSplit = "markdown-preview-toggle-split", "Markdown のプレビューのウィンドウの分け方を、左右と上下で切り替える（既定は markdown.preview_split）";
+    MarkdownPreviewGotoSource = "markdown-preview-goto-source", "プレビューのポイントの所を、元のバッファで見せる";
     FillParagraph = "fill-paragraph", "段落を詰め直す（editor.fill_column の桁に収める。リージョンがあれば、その中の段落をすべて）";
     IsearchForwardRegexp = "isearch-forward-regexp", "正規表現のインクリメンタルサーチ（前へ）";
     IsearchBackwardRegexp = "isearch-backward-regexp", "正規表現のインクリメンタルサーチ（後ろへ）";
@@ -403,6 +407,17 @@ pub const DIFF_KEYS: &[(&str, Cmd)] = &[
     ("p", Cmd::DiffHunkPrev),
     ("RET", Cmd::DiffGotoSource),
     ("r", Cmd::MarkReviewed),
+    ("g", Cmd::RevertBuffer),
+    ("q", Cmd::QuitWindow),
+    ("SPC", Cmd::ScrollUp),
+    ("DEL", Cmd::ScrollDown),
+];
+
+/// Markdown のプレビューのバッファのキー（special-mode に合わせる）
+pub const PREVIEW_KEYS: &[(&str, Cmd)] = &[
+    ("RET", Cmd::MarkdownPreviewGotoSource),
+    ("n", Cmd::NextLine),
+    ("p", Cmd::PreviousLine),
     ("g", Cmd::RevertBuffer),
     ("q", Cmd::QuitWindow),
     ("SPC", Cmd::ScrollUp),
