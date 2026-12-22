@@ -73,7 +73,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - **CSV / TSV**
   - `.csv` と `.tsv` を開くと、列をそろえて見せる（見た目だけで、ファイルの中身は変えない）。折り返さずに横にスクロールし、1 行目を上に固定する。`TAB` と `S-TAB` で項目を移る。`M-x csv-align-mode` と `M-x csv-header-line` で切り替え、`M-x csv-set-separator` で区切りを変える。設定は `[csv]`
 - **Markdown のプレビュー**
-  - `M-x markdown-preview` で、端末の文字と色で描いたプレビューを隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`、`M-x markdown-preview-toggle-split` で切り替え）。打つたびに描き直し、元のポイントの所に追従する（`M-x markdown-preview-toggle-follow` で切り替え）。見出し、強調、リスト、タスク、引用、表（ウィンドウの幅に合わせる）、脚注に対応し、コードブロックはその言語の色。mermaid のコードブロックは罫線の文字の図にする（設定の `markdown.preview_mermaid`）。Rex と kitty（それらの上の tmux も）と WezTerm では、mermaid の図と手元の画像のファイル（PNG、JPEG、GIF、WebP、SVG）を画像で出す（設定の `markdown.preview_images`）。プレビューの `RET` で元の所へ移る。左右の余白は設定の `markdown.preview_margin`、表のさらに内側の余白は `markdown.preview_table_margin`（どちらも既定 2 桁）
+  - `M-x markdown-preview` で、端末の文字と色で描いたプレビューを隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`（既定の `"auto"` は、端末が縦長なら下、横長なら右）、`M-x markdown-preview-toggle-split` で切り替え）。打つたびに描き直し、元のポイントの所に追従する（`M-x markdown-preview-toggle-follow` で切り替え）。見出し、強調、リスト、タスク、引用、表（ウィンドウの幅に合わせる）、脚注に対応し、コードブロックはその言語の色。mermaid のコードブロックは罫線の文字の図にする（設定の `markdown.preview_mermaid`）。Rex と kitty（それらの上の tmux も）と WezTerm では、mermaid の図と手元の画像のファイル（PNG、JPEG、GIF、WebP、SVG）を画像で出す（設定の `markdown.preview_images`）。プレビューの `RET` で元の所へ移る。左右の余白は設定の `markdown.preview_margin`、表のさらに内側の余白は `markdown.preview_table_margin`（どちらも既定 2 桁）
   - `M-x preview`（`asciidoc-preview`、`latex-preview`）で、AsciiDoc と LaTeX も同じようにプレビューする（LaTeX は組版せず、見出し、段落、リスト、表、コード、脚注、定理などの文章の形を見せる。数式は `α²`、`(a+b)/2` のように読める文字にする）
 - **設定**
   - TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）

@@ -297,8 +297,8 @@ settings! {
         "yazi の中の C-g で、選ばずに閉じる（利用者の yazi の設定に C-g を足した設定のフォルダを作り、YAZI_CONFIG_HOME で渡す。~/.config/yazi はそのまま使う）";
     filer_program: String = "yazi".into(), "filer.program", Global, Check::Program,
         "C-x d で使うファイラー（yazi）の実行ファイル。PATH から探す。yazi と同じく --chooser-file を受け付けるもの";
-    markdown_preview_split: String = "right".into(), "markdown.preview_split", Global, Check::OneOf(&["right", "below"]),
-        "M-x preview（markdown-preview など。Markdown、AsciiDoc、LaTeX のプレビューに共通）で、ウィンドウを分けてプレビューを出す向き（\"right\": 右に、\"below\": 下に）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。出した後は M-x markdown-preview-toggle-split で切り替えられる";
+    markdown_preview_split: String = "auto".into(), "markdown.preview_split", Global, Check::OneOf(&["right", "below", "auto"]),
+        "M-x preview（markdown-preview など。Markdown、AsciiDoc、LaTeX のプレビューに共通）で、ウィンドウを分けてプレビューを出す向き（\"right\": 右に、\"below\": 下に、\"auto\": 端末の画面が縦長なら下に、横長なら右に）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。出した後は M-x markdown-preview-toggle-split で切り替えられる";
     markdown_preview_follow: bool = true, "markdown.preview_follow", Global, Check::Any,
         "文書のプレビュー（Markdown、AsciiDoc、LaTeX）を、元のバッファのポイントに追従させる（ポイントのブロックが、元のウィンドウでのポイントの行と同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる";
     markdown_preview_margin: usize = 2, "markdown.preview_margin", Global, Check::Range(0, 40),

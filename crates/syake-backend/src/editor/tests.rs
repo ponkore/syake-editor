@@ -7144,6 +7144,19 @@ fn markdown_preview_の分ける向きは設定で変えられ_markdown_でな�
     e.global.markdown_preview_split = "below".into();
     mx(&mut e, "markdown-preview");
     assert!(matches!(e.views[&1].wins.layout, super::window::Layout::Split { side: false, .. }), "下に分ける");
+    // auto: 端末の画面が縦長なら下に、横長なら右に（セルの大きさが分からなければ、縦が横の 2 倍とみなす）
+    let side = |cols, rows, cell| {
+        let mut e = ed_md("x\n");
+        e.global.markdown_preview_split = "auto".into();
+        e.resize(1, cols, rows);
+        e.views.get_mut(&1).unwrap().term.image.cell = cell;
+        mx(&mut e, "markdown-preview");
+        let super::window::Layout::Split { side, .. } = e.views[&1].wins.layout else { panic!("分ける") };
+        side
+    };
+    assert!(side(120, 40, (0, 0)) && side(80, 40, (0, 0)));
+    assert!(!side(80, 60, (0, 0)) && !side(79, 40, (0, 0)));
+    assert!(side(80, 60, (10, 13)) && !side(80, 40, (8, 20)), "セルの大きさが分かれば、それで比べる");
     let mut e = ed("x\n");
     mx(&mut e, "markdown-preview");
     assert!(echo(&e).contains("Markdown のバッファではない"), "{}", echo(&e));

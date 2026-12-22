@@ -1379,7 +1379,7 @@ impl Editor {
         };
         if !self.views[&id].shows(p) {
             if self.views[&id].wins.others.is_empty() {
-                let side = self.global.markdown_preview_split == "right";
+                let side = self.preview_side(id);
                 if self.split_window(id, side).is_ok() || (side && self.split_window(id, false).is_ok()) {
                     self.mark_popped(id);
                 }
@@ -1392,6 +1392,22 @@ impl Editor {
         }
         self.preview_tick(Instant::now());
         Ok(())
+    }
+
+    /// プレビューを右に出すか（false なら下に）。設定の `markdown.preview_split` が `"auto"` なら、端末の画面全体が
+    /// 縦長なら下に、横長（正方形も）なら右に。セルの画素の大きさが分からなければ、縦が横の 2 倍とみなす
+    fn preview_side(&self, id: u32) -> bool {
+        match self.global.markdown_preview_split.as_str() {
+            "auto" => {
+                let t = &self.views[&id].term;
+                let (w, h) = match t.image.cell {
+                    (0, _) | (_, 0) => (1, 2),
+                    cell => cell,
+                };
+                u32::from(t.cols) * u32::from(w) >= u32::from(t.rows) * u32::from(h)
+            }
+            s => s == "right",
+        }
     }
 
     /// 元のバッファ `source` のプレビュー

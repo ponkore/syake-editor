@@ -828,7 +828,8 @@
 - **【案】** major mode は宣言的に定義する（§4-6）。コードブロックなど言語の埋め込みは、tree-sitter の injection で扱う。
 - 2026-12-20: 拡張のモード（`define-mode!`。そのバッファだけのキーと、モードラインの名前。§4-5）を作った。カレンダー（§5-15）が使う。同じ日に、言語の major mode とつないだ（`set-language-mode!` と `add-mode-hook!`。§4-5 の「作った内容（Steel の続き）」）。字下げ（§7-1）も言語ごとに決まる
 - **作った内容（Markdown のプレビュー）**（2026-12-22。Phase 4 の 1。§10-6）。出す所、描き直す時、追従の切り替えは利用者が決めた（【決定】）。細部は【案】
-  - **【決定】** `M-x markdown-preview` で、Markdown のバッファのプレビュー（`*Preview: 名前*`。読み取り専用）を、syake の中の隣のウィンドウに出す。ウィンドウが 1 つなら分ける。分ける向きは設定の `markdown.preview_split`（`"right"` が既定、`"below"`）で、出した後は `M-x markdown-preview-toggle-split` で左右と上下を切り替える（分けた大きさは半分に戻す。2026-12-22 に利用者の要望で足した）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。選ぶのは元のウィンドウのまま
+  - **【決定】** `M-x markdown-preview` で、Markdown のバッファのプレビュー（`*Preview: 名前*`。読み取り専用）を、syake の中の隣のウィンドウに出す。ウィンドウが 1 つなら分ける。分ける向きは設定の `markdown.preview_split`（`"auto"` が既定、`"right"`、`"below"`）で、出した後は `M-x markdown-preview-toggle-split` で左右と上下を切り替える（分けた大きさは半分に戻す。2026-12-22 に利用者の要望で足した）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。選ぶのは元のウィンドウのまま
+    - `"auto"`（2026-12-23 に利用者の要望で足し、既定にした。それまでの既定は `"right"`）は、syake の端末の画面全体が縦長なら下に、横長（正方形も）なら右に出す。桁の数 × セルの幅と、行の数 × セルの高さを比べる。セルの大きさが端末から分からなければ、縦が横の 2 倍とみなす。プレビューを出すときに決め、後から端末の大きさを変えても分け直さない
   - **【決定】** 元のバッファを編集すると、打つたびに描き直す（止まってから `markdown.preview_delay_ms`、既定 300 ms 待つ）。ウィンドウの幅が変わっても描き直す
   - **【決定】** 追従: 元のポイントのブロック（段落、見出し、リストの項目、コードの行、表の行）が、元のウィンドウでのポイントの画面の行と同じ高さに来るように、プレビューをスクロールする。既定は設定の `markdown.preview_follow`（true）で、`M-x markdown-preview-toggle-follow` でプレビューごとに切り替える。元のポイントか元のウィンドウの先頭が動いたときだけ追従する（プレビューを自分でスクロールしたのは戻さない）。編集して、まだ描き直していない間は追従しない
   - **【決定】** 余白（2026-12-22 に利用者の要望で足した）: ウィンドウの幅の左右に `markdown.preview_margin` 桁（既定 2）を空けて描く。表と mermaid の図などの内側に寄せるものは、さらに `markdown.preview_table_margin` 桁（既定 2。それまでは決め打ちの 2）を左右に空ける。どちらも 0〜40。狭いウィンドウでは、本文に 20 桁が残るまで余白を減らす。設定を変えると、すぐに描き直す。AsciiDoc と LaTeX のプレビューも同じ描き方なので、同じ余白が付く
@@ -1919,3 +1920,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 72） | 2026-12-22 | 利用者の要望で 3 つを作った。プレビューの左右の余白（`markdown.preview_margin`、`markdown.preview_table_margin`。§5-9）。Nerd Font のアイコン（`display.nerd_font_available`、`icons.toml`。§5-20）。キーバインドの一覧（`C-h b`。Steel の同梱の拡張 `syake/keyhelp`。§5-21）。拡張の API にフック `minibuffer-change`、`key-bindings`、`command-doc`、`file-icon`、`buffer-icon` などを足した（§4-5、§5-1）。バッファの一覧が、名前が日本語のバッファの所で止まる不具合を直した |
 | r4（追記 73） | 2026-12-22 | CI の cargo-deny が、mmdflux の先のビルド用の依存 `ar_archive_writer`（Apache-2.0 WITH LLVM-exception）で失敗したので、このクレートだけを例外として認めた（利用者が決めた。§7-4） |
 | r4（追記 74） | 2026-12-22 | CSV / TSV の列揃えを作った（§5-22。§10-7 の 2）。見た目だけをそろえ、折り返さずに横にスクロールし、1 行目を上に固定する。設定 `csv.align`、`csv.header_line`、`csv.max_width`、`csv.separator`。コマンドは Steel の同梱の拡張 `syake/csv` |
+| r4（追記 75） | 2026-12-23 | `markdown.preview_split` に `"auto"`（端末の画面が縦長なら下に、横長なら右に）を足し、既定にした（利用者の要望。§5-9） |
