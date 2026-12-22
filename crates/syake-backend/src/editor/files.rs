@@ -392,6 +392,11 @@ impl Editor {
                 if self.config_paths.contains(&path) {
                     self.check_config();
                 }
+                // テーマのファイルなら、すぐに色を変える（初めて themes/ を作ったなら、そこも監視する）
+                if self.theme_dir().is_some_and(|d| path.parent() == Some(d.as_path())) {
+                    self.check_config();
+                    self.update_watch();
+                }
             }
             Err(err) => self.echo(id, format!("{} を保存できない: {err}", self.show_path(&path))),
         }
@@ -466,6 +471,8 @@ impl Editor {
             self.bufs.values().filter_map(|e| e.file.as_ref()?.path.parent().map(Path::to_path_buf)).collect();
         // 設定のファイルのフォルダ（あれば。保存したら読み直す）
         dirs.extend(self.config_paths.iter().filter_map(|p| p.parent()).filter(|d| d.is_dir()).map(Path::to_path_buf));
+        // 設定のフォルダのテーマ（保存したら、すぐに色を変える）
+        dirs.extend(self.theme_dir().filter(|d| d.is_dir()));
         // git のリポジトリのフォルダ（コミットや checkout で HEAD が変わったら、差分マーカーを作り直す）
         dirs.extend(self.git_dirs());
         dirs.sort();

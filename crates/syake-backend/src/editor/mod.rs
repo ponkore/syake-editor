@@ -265,6 +265,8 @@ pub struct View {
     pub settings: Settings,
     /// クライアントに送った色（クライアントは既定の色から始める）
     palette: Palette,
+    /// M-x load-theme で選んだテーマ（設定の colors.theme より先に使う）
+    theme: Option<String>,
     /// `--wait` で開いて、編集が終わるのを待っているファイル
     wait: Vec<server::WaitFile>,
     /// ファイラーを動かして、終わるのを待っている（始めた場所。選んだパスが相対のときに使う）
@@ -370,6 +372,12 @@ pub struct Editor {
     config: Config,
     /// 最後に読もうとしたときの、設定のファイルの中身のハッシュ（エラーでも、同じ中身なら読み直さない）
     config_seen: Vec<(PathBuf, Option<u64>)>,
+    /// 読んだテーマ（名前 → 色か、読めない理由。設定のフォルダのテーマが変われば捨てる）
+    themes: HashMap<String, Result<Palette, String>>,
+    /// 設定のフォルダのテーマのファイルの印（[`crate::theme::stamp`]）
+    themes_seen: Vec<(String, u64)>,
+    /// 読めないことを知らせたテーマ（同じことを描くたびに知らせない）
+    themes_reported: HashSet<String>,
     /// 起動のときの設定のエラー（最初につないだクライアントに知らせる）
     config_error: Option<String>,
     /// 全体の設定（term の条件の無いプロファイルまでを当てはめたもの）
@@ -456,6 +464,9 @@ impl Editor {
             config_paths: Vec::new(),
             config: Config::default(),
             config_seen: Vec::new(),
+            themes: HashMap::new(),
+            themes_seen: Vec::new(),
+            themes_reported: HashSet::new(),
             config_error: None,
             global: Settings::default(),
             project: None,
@@ -665,6 +676,7 @@ impl Editor {
             ack: 0,
             sent_ack: 0,
             palette: Palette::default(),
+            theme: None,
             last_cursor: None,
             keys: Vec::new(),
             meta: false,
@@ -740,6 +752,8 @@ impl Editor {
             // 設定のフォルダが後から作られたら、そこも監視する
             self.update_watch();
         }
+        // テーマ（設定のフォルダの themes/）
+        self.themes_check();
         // 拡張（init.scm。設定と同じフォルダにある）
         self.ext_check();
     }
@@ -770,14 +784,54 @@ impl Editor {
         })
     }
 
+    /// 設定のフォルダのテーマの置き場（`<設定のフォルダ>/themes`。テストで設定のファイルが無ければ無い）
+    pub(super) fn theme_dir(&self) -> Option<PathBuf> {
+        Some(self.config_paths.first()?.parent()?.join("themes"))
+    }
+
+    /// テーマを読む（読んだものは覚えておく）
+    pub(super) fn theme_palette(&mut self, name: &str) -> Result<Palette, String> {
+        if let Some(r) = self.themes.get(name) {
+            return r.clone();
+        }
+        let r = crate::theme::load(name, self.theme_dir().as_deref());
+        self.themes.insert(name.to_string(), r.clone());
+        r
+    }
+
+    /// ビューで使うテーマの名前（M-x load-theme で選んだものか、設定の colors.theme）
+    pub(super) fn theme_name(&self, id: u32) -> Option<String> {
+        let v = self.views.get(&id)?;
+        Some(v.theme.clone().unwrap_or_else(|| v.settings.color_theme.clone()))
+    }
+
+    /// 設定のフォルダのテーマのファイルが変わっていれば、読み直す（描く前に色を組み立て直す）
+    fn themes_check(&mut self) {
+        let now = crate::theme::stamp(self.theme_dir().as_deref());
+        if now != self.themes_seen {
+            self.themes_seen = now;
+            self.themes.clear();
+            self.themes_reported.clear();
+        }
+    }
+
     /// 描くときの色が、クライアントに送ったものから変わっていれば返す（描画の前に送る。設定の `colors.*`）
     pub fn palette_update(&mut self, id: u32) -> Option<Palette> {
+        let name = self.theme_name(id)?;
+        let mut p = match self.theme_palette(&name) {
+            Ok(p) => p,
+            Err(msg) => {
+                // 読めなければ default にして、1 度だけ知らせる
+                if self.themes_reported.insert(name.clone()) {
+                    self.log_message(&msg);
+                    self.echo(id, msg);
+                }
+                Palette::base()
+            }
+        };
         let v = self.views.get_mut(&id)?;
         let s = &v.settings;
-        let c = |t: &str, d: Rgb| Rgb::parse(t).unwrap_or(d);
         // テーマの色を、[colors] の色で 1 つずつ上書きする
-        let d = crate::theme::palette(&s.color_theme);
-        let mut faces = d.faces;
         for (f, t) in [
             (face::COMMENT, &s.color_comment),
             (face::STRING, &s.color_string),
@@ -788,29 +842,48 @@ impl Editor {
             (face::ATTRIBUTE, &s.color_attribute),
         ] {
             if let Some(rgb) = Rgb::parse(t) {
-                faces[f as usize] = Some(rgb);
+                p.faces[f as usize].fg = Some(rgb);
             }
         }
-        let p = Palette {
-            faces,
-            region_bg: c(&s.color_region_bg, d.region_bg),
-            paren_match_bg: c(&s.color_paren_match_bg, d.paren_match_bg),
-            paren_mismatch_bg: c(&s.color_paren_mismatch_bg, d.paren_mismatch_bg),
-            popup_bg: c(&s.color_popup_bg, d.popup_bg),
-            popup_selected_bg: c(&s.color_popup_selected_bg, d.popup_selected_bg),
-            popup_selected_fg: c(&s.color_popup_selected_fg, d.popup_selected_fg),
-            popup_annotation_fg: c(&s.color_popup_annotation_fg, d.popup_annotation_fg),
-            popup_match_fg: c(&s.color_popup_match_fg, d.popup_match_fg),
-            snippet_field_bg: c(&s.color_snippet_field_bg, d.snippet_field_bg),
-        };
+        use syake_protocol::msg::style;
+        for (st, t, bg) in [
+            (style::REGION, &s.color_region_bg, true),
+            (style::PAREN_MATCH, &s.color_paren_match_bg, true),
+            (style::PAREN_MISMATCH, &s.color_paren_mismatch_bg, true),
+            (style::POPUP, &s.color_popup_bg, true),
+            (style::POPUP_SELECTED, &s.color_popup_selected_bg, true),
+            (style::POPUP_SELECTED, &s.color_popup_selected_fg, false),
+            (style::POPUP_ANNOT, &s.color_popup_annotation_fg, false),
+            (style::POPUP_MATCH, &s.color_popup_match_fg, false),
+            (style::POPUP_SELECTED_MATCH, &s.color_popup_match_fg, false),
+            (style::SNIPPET_FIELD, &s.color_snippet_field_bg, true),
+        ] {
+            if let Some(rgb) = Rgb::parse(t) {
+                let l = &mut p.styles[st as usize];
+                if bg { l.bg = Some(rgb) } else { l.fg = Some(rgb) }
+            }
+        }
+        // 小窓の背景を変えたら、説明と一致した文字の背景も合わせる（derive が埋める）
+        if Rgb::parse(&s.color_popup_bg).is_some() {
+            p.styles[style::POPUP_ANNOT as usize].bg = None;
+            p.styles[style::POPUP_MATCH as usize].bg = None;
+        }
+        if Rgb::parse(&s.color_popup_selected_bg).is_some() {
+            p.styles[style::POPUP_SELECTED_MATCH as usize].bg = None;
+        }
+        p.derive();
         (p != v.palette).then(|| {
-            v.palette = p;
+            v.palette = p.clone();
+            // 色が変われば、画面全体を描き直す（変わらない行も、新しい色で）
+            v.last = None;
             p
         })
     }
 
     /// 設定を読み直して当てはめる。エラーがあれば、どれも当てはめずに知らせる（`id` が無ければ全員に）
     pub(super) fn reload_config(&mut self, id: Option<u32>) {
+        self.themes.clear();
+        self.themes_reported.clear();
         let before = std::mem::replace(&mut self.config_seen, config::file_hashes(&self.config_paths));
         // 変わったファイル（M-x reload-config などで変わっていなければ、あるファイルすべて）
         let mut changed: Vec<usize> =
@@ -912,6 +985,7 @@ impl Editor {
                 config::Check::OneOf(xs) => format!("{}。", xs.join(" / ")),
                 config::Check::Coding { .. } => "文字コードの名前（C-x RET r と同じ）。".into(),
                 config::Check::Color => "\"#rrggbb\" か、256 色の番号 \"0\"〜\"255\"。".into(),
+                config::Check::Theme => format!("{}。", crate::theme::names(self.theme_dir().as_deref()).join(" / ")),
                 config::Check::Program => {
                     "プログラムを動かすので、プロジェクトの設定に書いたものは信頼したときだけ使う。".into()
                 }

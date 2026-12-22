@@ -1,0 +1,64 @@
+# Dracula（Zeno Rocha らの配色。MIT）。背景も Dracula の色にする
+description = "Dracula（背景も塗る）"
+background = "dark"
+
+[palette]
+bg = "#282a36"
+darker = "#21222c"
+line = "#44475a"
+fg = "#f8f8f2"
+comment = "#6272a4"
+cyan = "#8be9fd"
+green = "#50fa7b"
+orange = "#ffb86c"
+pink = "#ff79c6"
+purple = "#bd93f9"
+red = "#ff5555"
+yellow = "#f1fa8c"
+
+[syntax]
+comment = "comment"
+string = "yellow"
+keyword = "pink"
+function = "green"
+type = { fg = "cyan", italic = true }
+constant = "purple"
+attribute = "orange"
+diff_added = "green"
+diff_removed = "red"
+diff_hunk = "purple"
+diff_header = { fg = "yellow", bold = true }
+error = "red"
+warning = "orange"
+info = "cyan"
+heading = { fg = "purple", bold = true }
+link = { fg = "cyan", underlined = true }
+markup = "comment"
+
+[ui]
+text = { fg = "fg", bg = "bg" }
+mode_line = { fg = "fg", bg = "line" }
+mode_line_inactive = { fg = "comment", bg = "darker" }
+echo = "cyan"
+prompt = { fg = "purple", bold = true }
+dim = "comment"
+region = { bg = "line" }
+isearch = { fg = "bg", bg = "orange" }
+isearch_lazy = { fg = "fg", bg = "comment" }
+isearch_fail = { fg = "fg", bg = "red" }
+completion_selected = { bg = "line" }
+completion_match = { fg = "pink", bold = true }
+completion_selected_match = { fg = "pink", bold = true }
+diff_added_line = { bg = "#2f4a37" }
+diff_removed_line = { bg = "#4d2a33" }
+popup = { fg = "fg", bg = "darker" }
+popup_selected = { fg = "fg", bg = "line" }
+popup_annotation = { fg = "comment" }
+popup_match = { fg = "pink", bold = true }
+popup_selected_match = { fg = "pink", bold = true }
+snippet_field = { bg = "#4b4a2a" }
+gutter = { bg = "bg" }
+gutter_number = { fg = "comment" }
+gutter_current = { fg = "fg" }
+paren_match = { bg = "comment" }
+paren_mismatch = { fg = "fg", bg = "red" }

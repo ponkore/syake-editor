@@ -1,6 +1,6 @@
 # runtime（同梱のファイル）
 
-エディタが実行時に使う、同梱のファイルを置く（構想書 `docs/concept-r4.md` §4-5 の「同梱の拡張」、§4-8）。いまは Steel の拡張だけで、この先テーマなども置く。
+エディタが実行時に使う、同梱のファイルを置く（構想書 `docs/concept-r4.md` §4-5 の「同梱の拡張」、§4-8）。Steel の拡張（`scheme/`）とテーマ（`themes/`）。
 
 ## scheme/（同梱の Steel の拡張）
 
@@ -13,6 +13,7 @@
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
 | `scheme/syake/shell.scm` | `syake/shell` | シェルのモードと履歴（`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |
 | `scheme/syake/filer.scm` | `syake/filer` | ファイラー（`C-x d`）を端末のペインに出す形（§5-8） |
+| `scheme/syake/theme.scm` | `syake/theme` | テーマを選ぶ、作る（`M-x load-theme`、`M-x edit-theme`。§5-13） |
 
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く
 - バックエンドのビルド（`crates/syake-backend/build.rs`）が、ここの `.scm` をすべて実行ファイルに埋め込む。配布するときに、このフォルダを一緒に置く必要は無い。足したら、ビルドし直せば入る
@@ -41,3 +42,18 @@ New-Item -ItemType Junction -Path "$env:APPDATA\syake\scheme\syake" -Target "$PW
 ### テスト
 
 `crates/syake-backend/src/editor/tests.rs` の「同梱の拡張」と「モードライン」の節（`cargo test -p syake-backend カレンダー`、`cargo test -p syake-backend モードライン`）。
+
+## themes/（同梱のテーマ）
+
+`themes/<名前>.toml` が、設定の `colors.theme` と `M-x load-theme` で選べるテーマになる（§5-13 の「作った内容（テーマの拡充）」）。`default` だけはファイルが無い（端末の 16 色だけの、Rust の既定の色）。
+
+| ファイル | 中身 |
+|---|---|
+| `dark.toml` / `light.toml` | 暗い背景と明るい背景の端末に合わせた色（背景は端末のまま） |
+| `solarized-dark.toml` / `solarized-light.toml` | Solarized（背景も塗る） |
+| `gruvbox-dark.toml` / `gruvbox-light.toml` | gruvbox（背景も塗る） |
+| `nord.toml` | Nord（背景も塗る） |
+| `dracula.toml` | Dracula（背景も塗る） |
+
+- バックエンドのビルドが、ここの `.toml` をすべて実行ファイルに埋め込む。足したら、ビルドし直せば入る
+- `<設定のフォルダ>/themes/<名前>.toml` があれば、同じ名前の同梱のものの代わりに使い、保存するとすぐに反映する。`inherits = "<同じ名前>"` と書けば、同梱のものを受け継いで一部だけ変えられる。`M-x edit-theme` でひな形を作れる（すべての項目を、受け継ぐ色でコメントにして並べる）

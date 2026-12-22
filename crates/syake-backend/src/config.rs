@@ -41,6 +41,8 @@ pub enum Check {
     },
     /// 色（`"#rrggbb"` か、256 色の番号 `"0"`〜`"255"`）。空ならテーマの色
     Color,
+    /// テーマの名前（英数字と `-`、`_`。あるかどうかは、使うときに確かめる。§5-13）
+    Theme,
     /// プログラムを動かす設定（実行ファイルの名前か、コマンドと引数の配列）。プロジェクトの設定に書いたものは、
     /// 信頼したときだけ使う（docs/concept-r4.md §5-10）
     Program,
@@ -110,6 +112,9 @@ impl SettingValue for String {
             )),
             Check::Coding { allow_empty } if !(allow_empty && s.is_empty()) && file::parse_coding(s).is_none() => {
                 Err(format!("\"{s}\" という文字コードは無い（\"utf-8\"、\"shift_jis\"、\"euc-jp\" など）"))
+            }
+            Check::Theme if !crate::theme::valid_name(s) => {
+                Err(format!("テーマの名前には、英数字と - と _ だけを使う（\"{s}\" が書いてある）"))
             }
             Check::Color if !s.is_empty() && syake_protocol::msg::Rgb::parse(s).is_none() => {
                 Err(format!("\"#rrggbb\" か、256 色の番号 \"0\"〜\"255\" を書く（\"{s}\" が書いてある）"))
@@ -208,8 +213,8 @@ settings! {
         "幅が曖昧な文字（○、※、①、ギリシャ文字など）の幅。端末の設定に合わせる";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
         "Windows で、ミニバッファやエコー領域に見せるパスの区切り（\"/\" か \"\\\\\"）。どちらで打っても開ける。macOS と Linux では、いつも /";
-    color_theme: String = "default".into(), "colors.theme", View, Check::OneOf(crate::theme::THEMES),
-        "カラーテーマ（\"default\": 端末の 16 色だけ、\"dark\": 暗い背景の端末に合わせた 24 ビットの色、\"light\": 明るい背景の端末に合わせた色）。[colors] のほかの色で、テーマの色を 1 つずつ変えられる";
+    color_theme: String = "default".into(), "colors.theme", View, Check::Theme,
+        "カラーテーマ（\"default\": 端末の 16 色だけ、\"dark\" / \"light\": 暗い背景と明るい背景の端末に合わせた色（背景は端末のまま）、\"solarized-dark\"、\"solarized-light\"、\"gruvbox-dark\"、\"gruvbox-light\"、\"nord\"、\"dracula\"（背景も塗る）。設定のフォルダの themes/<名前>.toml も使える。M-x load-theme で試し、M-x edit-theme で作る）。[colors] のほかの色で、テーマの色を 1 つずつ変えられる";
     color_comment: String = String::new(), "colors.comment", View, Check::Color,
         "コメントの色（空ならテーマの色）";
     color_string: String = String::new(), "colors.string", View, Check::Color,

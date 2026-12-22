@@ -1,0 +1,70 @@
+# gruvbox（Pavel Pertsev の配色。MIT）の明るい方。背景も gruvbox の色にする
+description = "gruvbox の明るい方（背景も塗る）"
+background = "light"
+
+[palette]
+bg0 = "#fbf1c7"
+bg1 = "#ebdbb2"
+bg2 = "#d5c4a1"
+bg3 = "#bdae93"
+bg4 = "#a89984"
+fg0 = "#282828"
+fg1 = "#3c3836"
+fg2 = "#504945"
+fg4 = "#7c6f64"
+gray = "#928374"
+red = "#9d0006"
+green = "#79740e"
+yellow = "#b57614"
+blue = "#076678"
+purple = "#8f3f71"
+aqua = "#427b58"
+orange = "#af3a03"
+light_red = "#fb4934"
+
+[syntax]
+comment = { fg = "gray", italic = true }
+string = "green"
+keyword = "red"
+function = "aqua"
+type = "yellow"
+constant = "purple"
+attribute = "orange"
+diff_added = "green"
+diff_removed = "red"
+diff_hunk = "blue"
+diff_header = { fg = "yellow", bold = true }
+error = "red"
+warning = "yellow"
+info = "blue"
+heading = { fg = "orange", bold = true }
+link = { fg = "blue", underlined = true }
+markup = "gray"
+
+[ui]
+text = { fg = "fg1", bg = "bg0" }
+mode_line = { fg = "fg2", bg = "bg2" }
+mode_line_inactive = { fg = "fg4", bg = "bg1" }
+echo = "aqua"
+prompt = { fg = "blue", bold = true }
+dim = "gray"
+region = { bg = "bg2" }
+isearch = { fg = "bg0", bg = "yellow" }
+isearch_lazy = { fg = "bg0", bg = "blue" }
+isearch_fail = { fg = "bg0", bg = "light_red" }
+completion_selected = { bg = "bg2" }
+completion_match = { fg = "orange", bold = true }
+completion_selected_match = { fg = "orange", bold = true }
+diff_added_line = { bg = "#e6e4b5" }
+diff_removed_line = { bg = "#f6d2c0" }
+popup = { fg = "fg1", bg = "bg1" }
+popup_selected = { fg = "fg0", bg = "bg3" }
+popup_annotation = { fg = "fg4" }
+popup_match = { fg = "orange", bold = true }
+popup_selected_match = { fg = "orange", bold = true }
+snippet_field = { bg = "#f2dc9b" }
+gutter = { bg = "bg1" }
+gutter_number = { fg = "bg4" }
+gutter_current = { fg = "yellow" }
+paren_match = { bg = "bg3" }
+paren_mismatch = { fg = "bg0", bg = "light_red" }

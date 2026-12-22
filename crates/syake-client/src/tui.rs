@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
-use syake_protocol::msg::{C2S, Frame, Key, KeyEv, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, attr, face, style};
+use syake_protocol::msg::{C2S, Frame, Key, KeyEv, Look, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, attr, style};
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
@@ -83,46 +83,10 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
     Some(KeyEv { key, ctrl, alt })
 }
 
-/// 構文の色（テーマ。バックエンドが [`Palette`] で送る。既定は端末の 16 色のうち、どの配色でも読みやすい通常の 8 色）
-fn face_color(f: u8, pal: &Palette) -> Option<Color> {
-    pal.faces.get(f as usize).copied().flatten().map(color)
-}
-
-/// 構文の色の飾り（太字、斜体など）
-fn face_attribute(f: u8) -> Option<Attribute> {
-    Some(match f {
-        face::DIFF_HEADER | face::HEADING | face::STRONG => Attribute::Bold,
-        face::EMPHASIS => Attribute::Italic,
-        face::LINK => Attribute::Underlined,
-        face::STRIKE => Attribute::CrossedOut,
-        _ => return None,
-    })
-}
-
-/// 差分を重ねる表示の背景の色（`added` なら加えた行、でなければ消した行）。端末が 24 ビットの色を使えなければ
-/// （環境変数 `COLORTERM`）、256 色の近い色にする
-fn diff_bg(added: bool) -> Color {
-    match (truecolor(), added) {
-        (true, true) => Color::Rgb { r: 0x1d, g: 0x3b, b: 0x24 },
-        (true, false) => Color::Rgb { r: 0x4a, g: 0x1f, b: 0x24 },
-        (false, true) => Color::AnsiValue(22),
-        (false, false) => Color::AnsiValue(52),
-    }
-}
-
 /// 24 ビットの色を使えるか（COLORTERM）
 fn truecolor() -> bool {
     static TC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TC.get_or_init(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"))
-}
-
-/// ガターの背景と行番号の文字（emacs の line-number に合わせる。24 ビットの色が使えなければ、256 色の近い色）
-fn gutter_bg() -> Color {
-    if truecolor() { Color::Rgb { r: 0x1e, g: 0x1e, b: 0x1e } } else { Color::AnsiValue(234) }
-}
-
-fn gutter_number_fg() -> Color {
-    if truecolor() { Color::Rgb { r: 0x98, g: 0x98, b: 0x98 } } else { Color::AnsiValue(246) }
 }
 
 /// 端末のクリップボードに書く OSC 52 の列（ESC ] 52 ; c ; <base64> BEL）
@@ -158,10 +122,48 @@ fn color(c: Rgb) -> Color {
     }
 }
 
+/// 色と飾りを端末に送る（`None` の色は変えない）。`swap` なら前景と背景を入れ替えて送る（反転の飾りの上に、
+/// 見える文字の色を決めるため）
+fn apply(out: &mut impl Write, l: &Look, swap: bool) -> io::Result<()> {
+    let (fg, bg) = if swap { (l.bg, l.fg) } else { (l.fg, l.bg) };
+    if let Some(c) = fg {
+        queue!(out, SetForegroundColor(color(c)))?;
+    }
+    if let Some(c) = bg {
+        queue!(out, SetBackgroundColor(color(c)))?;
+    }
+    if let Some(c) = l.underline {
+        queue!(out, SetUnderlineColor(color(c)))?;
+    }
+    for (flag, at) in [
+        (attr::BOLD, Attribute::Bold),
+        (attr::ITALIC, Attribute::Italic),
+        (attr::UNDERLINE, Attribute::Underlined),
+        (attr::REVERSE, Attribute::Reverse),
+        (attr::STRIKE, Attribute::CrossedOut),
+    ] {
+        if l.flags & flag != 0 {
+            queue!(out, SetAttribute(at))?;
+        }
+    }
+    Ok(())
+}
+
+/// 文字の背景（テーマが決めていれば。画面の空いた所を消すときの色）
+fn text_bg(out: &mut impl Write, pal: &Palette) -> io::Result<()> {
+    if let Some(c) = pal.style(style::TEXT).bg {
+        queue!(out, SetBackgroundColor(color(c)))?;
+    }
+    Ok(())
+}
+
 fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images) -> io::Result<()> {
     queue!(out, cursor::Hide)?;
+    let text = pal.style(style::TEXT);
     if f.full {
-        queue!(out, Print(images.clear_rows()), terminal::Clear(ClearType::All))?;
+        queue!(out, Print(images.clear_rows()))?;
+        text_bg(out, pal)?;
+        queue!(out, terminal::Clear(ClearType::All), ResetColor)?;
     }
     for (y, row) in &f.rows {
         // その場に置いた画像は、上に文字を書いても消えないので、先に消す
@@ -173,108 +175,29 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images) ->
                 queue!(out, Print(images.place(sp.face, &sp.text, *y)))?;
                 continue;
             }
-            // 構文の色を付けてから、スタイルの色で上書きする（リージョンは背景だけなので、構文の色が残る）
-            if let Some(c) = face_color(sp.face, pal) {
-                queue!(out, SetForegroundColor(c))?;
-            }
-            if let Some(a) = face_attribute(sp.face) {
-                queue!(out, SetAttribute(a))?;
-            }
-            match sp.style {
-                style::MODE_LINE => queue!(out, SetAttribute(Attribute::Reverse))?,
-                style::MODE_LINE_INACTIVE => {
-                    queue!(out, SetBackgroundColor(Color::DarkGrey), SetForegroundColor(Color::Grey))?
-                }
-                style::ECHO => queue!(out, SetForegroundColor(Color::Cyan))?,
-                style::DIM => queue!(out, SetForegroundColor(Color::DarkGrey))?,
-                style::REGION => queue!(out, SetBackgroundColor(color(pal.region_bg)))?,
-                style::PAREN_MATCH => queue!(out, SetBackgroundColor(color(pal.paren_match_bg)))?,
-                style::PAREN_MISMATCH => {
-                    queue!(out, SetBackgroundColor(color(pal.paren_mismatch_bg)), SetForegroundColor(Color::White))?
-                }
-                style::PROMPT => queue!(out, SetForegroundColor(Color::Cyan), SetAttribute(Attribute::Bold))?,
-                style::MATCH => queue!(out, SetBackgroundColor(Color::Magenta), SetForegroundColor(Color::White))?,
-                style::LAZY => queue!(out, SetBackgroundColor(Color::DarkCyan), SetForegroundColor(Color::Black))?,
-                style::SELECTED => queue!(out, SetBackgroundColor(Color::DarkGrey))?,
-                style::CAND_MATCH => queue!(out, SetForegroundColor(Color::Yellow), SetAttribute(Attribute::Bold))?,
-                style::SELECTED_MATCH => queue!(
-                    out,
-                    SetBackgroundColor(Color::DarkGrey),
-                    SetForegroundColor(Color::Yellow),
-                    SetAttribute(Attribute::Bold)
-                )?,
-                style::FAIL => queue!(out, SetBackgroundColor(Color::DarkRed), SetForegroundColor(Color::White))?,
-                // 差分を重ねる表示。背景を暗い緑と赤にする（24 ビットの色が使えなければ、256 色の近い色）
-                style::ADDED_LINE => queue!(out, SetBackgroundColor(diff_bg(true)))?,
-                // 診断の範囲は下線を引き、下線の色を診断の色にする（文字の色は構文の色のまま）
-                style::UNDERLINE_ERROR | style::UNDERLINE_WARNING | style::UNDERLINE_INFO => {
-                    let f = match sp.style {
-                        style::UNDERLINE_ERROR => face::DIAG_ERROR,
-                        style::UNDERLINE_WARNING => face::DIAG_WARNING,
-                        _ => face::DIAG_INFO,
-                    };
-                    if let Some(c) = face_color(f, pal) {
-                        queue!(out, SetUnderlineColor(c))?;
-                    }
-                    queue!(out, SetAttribute(Attribute::Underlined))?
-                }
-                style::REMOVED_LINE => queue!(out, SetBackgroundColor(diff_bg(false)))?,
-                // 補完の小窓。既定は暗い灰色の背景に、選んでいる候補は青い背景（設定の colors.*）
-                style::POPUP => queue!(out, SetBackgroundColor(color(pal.popup_bg)))?,
-                style::POPUP_SELECTED => queue!(
-                    out,
-                    SetBackgroundColor(color(pal.popup_selected_bg)),
-                    SetForegroundColor(color(pal.popup_selected_fg))
-                )?,
-                style::POPUP_ANNOT => queue!(
-                    out,
-                    SetBackgroundColor(color(pal.popup_bg)),
-                    SetForegroundColor(color(pal.popup_annotation_fg))
-                )?,
-                style::POPUP_MATCH | style::POPUP_SELECTED_MATCH => {
-                    let bg = if sp.style == style::POPUP_MATCH { pal.popup_bg } else { pal.popup_selected_bg };
-                    queue!(
-                        out,
-                        SetBackgroundColor(color(bg)),
-                        SetForegroundColor(color(pal.popup_match_fg)),
-                        SetAttribute(Attribute::Bold)
-                    )?
-                }
-                style::SNIPPET_FIELD => queue!(out, SetBackgroundColor(color(pal.snippet_field_bg)))?,
+            // 文字の色、構文の色、スタイルの色の順に重ねる（リージョンは背景だけなので、構文の色が残る）
+            apply(out, &text, false)?;
+            if sp.style == style::IMAGE {
                 // 画像の置き場の文字: 文字の色の 256 色の番号で、画像の ID を伝える
-                style::IMAGE => queue!(out, SetForegroundColor(Color::AnsiValue(sp.face)))?,
-                // ガター。印の色（構文の色の番号）は残し、背景だけを変える。ポイントの行の番号は端末の文字の色
-                style::GUTTER | style::GUTTER_CURRENT => queue!(out, SetBackgroundColor(gutter_bg()))?,
-                style::GUTTER_NUMBER => {
-                    queue!(out, SetBackgroundColor(gutter_bg()), SetForegroundColor(gutter_number_fg()))?
+                queue!(out, SetForegroundColor(Color::AnsiValue(sp.face)))?;
+            } else {
+                apply(out, &pal.face(sp.face), false)?;
+                // 文字のスタイルの色は、下の色として先に付けた（ここで重ねると、構文の色を消してしまう）
+                if sp.style != style::TEXT {
+                    apply(out, &pal.style(sp.style), false)?;
                 }
-                _ => {}
             }
             // 拡張が直に決めた色と飾り（モードラインなど）。反転しているとき（組み込みのモードライン）は、
             // 見える文字の色が fg になるように、端末に送る前景と背景を入れ替える
             if let Some(a) = &sp.attr {
-                let reversed = sp.style == style::MODE_LINE || a.flags & attr::REVERSE != 0;
-                let (fg, bg) = if reversed { (a.bg, a.fg) } else { (a.fg, a.bg) };
-                if let Some(c) = fg {
-                    queue!(out, SetForegroundColor(color(c)))?;
-                }
-                if let Some(c) = bg {
-                    queue!(out, SetBackgroundColor(color(c)))?;
-                }
-                for (flag, at) in [
-                    (attr::BOLD, Attribute::Bold),
-                    (attr::ITALIC, Attribute::Italic),
-                    (attr::UNDERLINE, Attribute::Underlined),
-                    (attr::REVERSE, Attribute::Reverse),
-                ] {
-                    if a.flags & flag != 0 {
-                        queue!(out, SetAttribute(at))?;
-                    }
-                }
+                let reversed = (pal.style(sp.style).flags | a.flags) & attr::REVERSE != 0;
+                let l = Look { fg: a.fg, bg: a.bg, underline: None, flags: a.flags };
+                apply(out, &l, reversed)?;
             }
             queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;
         }
-        queue!(out, terminal::Clear(ClearType::UntilNewLine))?;
+        text_bg(out, pal)?;
+        queue!(out, terminal::Clear(ClearType::UntilNewLine), ResetColor)?;
     }
     queue!(out, cursor::MoveTo(f.cursor.0, f.cursor.1), cursor::Show)?;
     out.flush()
@@ -514,6 +437,35 @@ mod tests {
         assert_eq!(k(KeyCode::Char('日'), KeyModifiers::NONE), Some(KeyEv::ch('日')));
         assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), None);
         assert_eq!(k(KeyCode::BackTab, KeyModifiers::SHIFT), Some(KeyEv::plain(Key::BackTab)));
+    }
+
+    /// 文字の前の、最後の前景の色の列
+    fn last_fg_before(out: &str, text: &str) -> String {
+        let i = out.find(text).expect("書いた");
+        let head = &out[..i];
+        let j = head.rfind("\x1b[3").expect("前景の色を付けた");
+        head[j..].split('m').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn 文字の色の上に構文の色とスタイルの色を重ねる() {
+        use syake_protocol::msg::{Span, face};
+        let mut pal = Palette::default();
+        pal.styles[style::TEXT as usize] = Look::fg(Rgb::Index(7)).with_bg(Rgb::Index(0));
+        pal.faces[face::KEYWORD as usize] = Look::fg(Rgb::Index(5));
+        pal.styles[style::REGION as usize] = Look::bg(Rgb::Index(4));
+        let row = vec![
+            Span::with_face("kw", style::TEXT, face::KEYWORD),
+            Span::new("plain", style::TEXT),
+            Span::with_face("sel", style::REGION, face::KEYWORD),
+        ];
+        let f = Frame { ack: 0, full: false, cursor: (0, 0), rows: vec![(0, row)] };
+        let mut out = Vec::new();
+        paint(&mut out, &f, &pal, &mut Images::default()).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(last_fg_before(&out, "kw"), "\x1b[38;5;5", "構文の色が勝つ: {out:?}");
+        assert_eq!(last_fg_before(&out, "plain"), "\x1b[38;5;7", "構文の色が無ければ文字の色: {out:?}");
+        assert_eq!(last_fg_before(&out, "sel"), "\x1b[38;5;5", "リージョンは背景だけを変える: {out:?}");
     }
 }
 

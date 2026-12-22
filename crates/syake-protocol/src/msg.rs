@@ -241,6 +241,8 @@ pub mod style {
     /// 画像をその場に置く所（WezTerm）。中身は [`IMAGE`] と同じ置き場の文字（画像の行と桁を伝えるため）で、
     /// クライアントは空白を書いてから、画像のその行の帯を置く
     pub const IMAGE_DIRECT: u8 = 30;
+    /// スタイルの番号の数（[`super::Palette::styles`] の長さ）
+    pub const COUNT: usize = 31;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
@@ -336,6 +338,8 @@ pub mod attr {
     pub const ITALIC: u8 = 2;
     pub const UNDERLINE: u8 = 4;
     pub const REVERSE: u8 = 8;
+    /// 打ち消し線（テーマの色と飾りだけ）
+    pub const STRIKE: u8 = 16;
 }
 
 pub type Row = Vec<Span>;
@@ -477,66 +481,165 @@ impl Rgb {
     }
 }
 
-/// 描くときに使う色のうち、設定で変えられるもの（§5-13 のテーマ。設定の `display.theme` と `[colors]`）
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+/// テーマの 1 つの項目の色と飾り（[`Palette`]）。`None` の色は変えない（その下の色のまま）
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Look {
+    pub fg: Option<Rgb>,
+    pub bg: Option<Rgb>,
+    /// 下線の色（下線を引くのは `flags` の [`attr::UNDERLINE`]）
+    pub underline: Option<Rgb>,
+    /// [`attr`] の飾り（太字、斜体、下線、反転、打ち消し線）
+    pub flags: u8,
+}
+
+impl Look {
+    pub const fn fg(c: Rgb) -> Look {
+        Look { fg: Some(c), bg: None, underline: None, flags: 0 }
+    }
+    pub const fn bg(c: Rgb) -> Look {
+        Look { fg: None, bg: Some(c), underline: None, flags: 0 }
+    }
+    pub const fn with_bg(mut self, c: Rgb) -> Look {
+        self.bg = Some(c);
+        self
+    }
+    pub const fn with_fg(mut self, c: Rgb) -> Look {
+        self.fg = Some(c);
+        self
+    }
+    pub const fn with_flags(mut self, f: u8) -> Look {
+        self.flags |= f;
+        self
+    }
+}
+
+/// 描くときの色（§5-13 のテーマ。設定の `colors.theme` と `[colors]`）。バックエンドがテーマから組み立てて送る。
+/// クライアントは、文字（[`style::TEXT`]）の色の上に、構文の色、スタイルの色、拡張の色の順に重ねる
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Palette {
-    /// 構文の色（[`face`] の番号ごと。None なら色を付けない）
-    pub faces: [Option<Rgb>; face::COUNT],
-    /// リージョンの背景
-    pub region_bg: Rgb,
-    /// 対応する括弧と、対応しない括弧の背景
-    pub paren_match_bg: Rgb,
-    pub paren_mismatch_bg: Rgb,
-    /// 補完の小窓の背景
-    pub popup_bg: Rgb,
-    /// 選んでいる候補の背景と文字
-    pub popup_selected_bg: Rgb,
-    pub popup_selected_fg: Rgb,
-    /// 候補の注釈（型など）の文字
-    pub popup_annotation_fg: Rgb,
-    /// 打った文字に合った所の文字
-    pub popup_match_fg: Rgb,
-    /// スニペットの欄の背景
-    pub snippet_field_bg: Rgb,
+    /// 構文の色（[`face`] の番号ごと。長さは [`face::COUNT`]）
+    pub faces: Vec<Look>,
+    /// スタイルの色（[`style`] の番号ごと。長さは [`style::COUNT`]。[`style::TEXT`] は、すべての文字の下の色。
+    /// 背景を決めれば、画面の空いた所もその色にする）
+    pub styles: Vec<Look>,
+}
+
+impl Palette {
+    pub fn face(&self, f: u8) -> Look {
+        self.faces.get(f as usize).copied().unwrap_or_default()
+    }
+
+    pub fn style(&self, s: u8) -> Look {
+        self.styles.get(s as usize).copied().unwrap_or_default()
+    }
+
+    /// 決めていない色を、関わりのある項目の色から決める（テーマで 1 つを変えれば、関わりのあるものも変わるように）。
+    /// 診断の下線の色は、診断の構文の色。補完の小窓の説明と一致した文字の背景は、小窓（選んでいる候補）の背景。
+    /// 候補の一致した文字の背景は、選んでいる候補の背景。ガターの行番号の背景は、ガターの背景
+    pub fn derive(&mut self) {
+        self.faces.resize(face::COUNT, Look::default());
+        self.styles.resize(style::COUNT, Look::default());
+        for (s, f) in [
+            (style::UNDERLINE_ERROR, face::DIAG_ERROR),
+            (style::UNDERLINE_WARNING, face::DIAG_WARNING),
+            (style::UNDERLINE_INFO, face::DIAG_INFO),
+        ] {
+            let l = &mut self.styles[s as usize];
+            if l.underline.is_none() {
+                l.underline = self.faces[f as usize].fg;
+            }
+        }
+        for (s, from) in [
+            (style::POPUP_ANNOT, style::POPUP),
+            (style::POPUP_MATCH, style::POPUP),
+            (style::POPUP_SELECTED_MATCH, style::POPUP_SELECTED),
+            (style::SELECTED_MATCH, style::SELECTED),
+            (style::GUTTER_NUMBER, style::GUTTER),
+            (style::GUTTER_CURRENT, style::GUTTER),
+        ] {
+            if self.styles[s as usize].bg.is_none() {
+                self.styles[s as usize].bg = self.styles[from as usize].bg;
+            }
+        }
+    }
+
+    /// 既定の色（テーマの "default"）を、[`Palette::derive`] する前の形で
+    pub fn base() -> Palette {
+        use attr::{BOLD, ITALIC, REVERSE, STRIKE, UNDERLINE};
+        let i = Rgb::Index;
+        let h = |v: u32| Rgb::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        // 構文の色は端末の 16 色のうち、どの配色でも読みやすい通常の 8 色
+        let mut faces = vec![Look::default(); face::COUNT];
+        for (f, l) in [
+            (face::COMMENT, Look::fg(i(8))),
+            (face::STRING, Look::fg(i(2))),
+            (face::KEYWORD, Look::fg(i(5))),
+            (face::FUNCTION, Look::fg(i(6))),
+            (face::TYPE, Look::fg(i(3))),
+            (face::CONSTANT, Look::fg(i(1))),
+            (face::ATTRIBUTE, Look::fg(i(12))),
+            (face::DIFF_ADDED, Look::fg(i(10))),
+            (face::DIFF_REMOVED, Look::fg(i(9))),
+            (face::DIFF_HUNK, Look::fg(i(14))),
+            (face::DIFF_HEADER, Look::default().with_flags(BOLD)),
+            (face::DIAG_ERROR, Look::fg(i(9))),
+            (face::DIAG_WARNING, Look::fg(i(11))),
+            (face::DIAG_INFO, Look::fg(i(14))),
+            (face::HEADING, Look::fg(i(6)).with_flags(BOLD)),
+            (face::STRONG, Look::default().with_flags(BOLD)),
+            (face::EMPHASIS, Look::default().with_flags(ITALIC)),
+            (face::LINK, Look::fg(i(12)).with_flags(UNDERLINE)),
+            (face::STRIKE, Look::default().with_flags(STRIKE)),
+            (face::MARKUP, Look::fg(i(8))),
+        ] {
+            faces[f as usize] = l;
+        }
+        let mut styles = vec![Look::default(); style::COUNT];
+        for (s, l) in [
+            (style::MODE_LINE, Look::default().with_flags(REVERSE)),
+            (style::MODE_LINE_INACTIVE, Look::bg(i(8)).with_fg(i(7))),
+            (style::ECHO, Look::fg(i(14))),
+            (style::DIM, Look::fg(i(8))),
+            (style::REGION, Look::bg(i(4))),
+            (style::PROMPT, Look::fg(i(14)).with_flags(BOLD)),
+            (style::MATCH, Look::bg(i(13)).with_fg(i(15))),
+            (style::LAZY, Look::bg(i(6)).with_fg(i(0))),
+            (style::FAIL, Look::bg(i(1)).with_fg(i(15))),
+            (style::SELECTED, Look::bg(i(8))),
+            (style::CAND_MATCH, Look::fg(i(11)).with_flags(BOLD)),
+            (style::SELECTED_MATCH, Look::fg(i(11)).with_flags(BOLD)),
+            // 差分を重ねる表示。背景を暗い緑と赤にする
+            (style::ADDED_LINE, Look::bg(h(0x1d3b24))),
+            (style::REMOVED_LINE, Look::bg(h(0x4a1f24))),
+            // 診断の範囲は下線を引き、下線の色を診断の色にする（文字の色は構文の色のまま）
+            (style::UNDERLINE_ERROR, Look::default().with_flags(UNDERLINE)),
+            (style::UNDERLINE_WARNING, Look::default().with_flags(UNDERLINE)),
+            (style::UNDERLINE_INFO, Look::default().with_flags(UNDERLINE)),
+            // 補完の小窓。暗い灰色の背景に、選んでいる候補は青い背景
+            (style::POPUP, Look::bg(h(0x303030))),
+            (style::POPUP_SELECTED, Look::bg(h(0x264f78)).with_fg(i(15))),
+            (style::POPUP_ANNOT, Look::fg(i(246))),
+            (style::POPUP_MATCH, Look::fg(i(11)).with_flags(BOLD)),
+            (style::POPUP_SELECTED_MATCH, Look::fg(i(11)).with_flags(BOLD)),
+            (style::SNIPPET_FIELD, Look::bg(h(0x4a401c))),
+            // ガター（emacs の line-number に合わせる）。印の色（構文の色）は残し、背景だけを変える
+            (style::GUTTER, Look::bg(h(0x1e1e1e))),
+            (style::GUTTER_NUMBER, Look::fg(h(0x989898))),
+            // emacs の show-paren-match（steelblue3）と show-paren-mismatch（purple）
+            (style::PAREN_MATCH, Look::bg(h(0x4f94cd))),
+            (style::PAREN_MISMATCH, Look::bg(h(0xa020f0)).with_fg(i(15))),
+        ] {
+            styles[s as usize] = l;
+        }
+        Palette { faces, styles }
+    }
 }
 
 impl Default for Palette {
     fn default() -> Self {
-        // 構文の色は端末の 16 色のうち、どの配色でも読みやすい通常の 8 色（テーマの "default"）
-        let mut faces = [None; face::COUNT];
-        for (f, c) in [
-            (face::COMMENT, 8),
-            (face::STRING, 2),
-            (face::KEYWORD, 5),
-            (face::FUNCTION, 6),
-            (face::TYPE, 3),
-            (face::CONSTANT, 1),
-            (face::ATTRIBUTE, 12),
-            (face::DIFF_ADDED, 10),
-            (face::DIFF_REMOVED, 9),
-            (face::DIFF_HUNK, 14),
-            (face::DIAG_ERROR, 9),
-            (face::DIAG_WARNING, 11),
-            (face::DIAG_INFO, 14),
-            (face::HEADING, 6),
-            (face::LINK, 12),
-            (face::MARKUP, 8),
-        ] {
-            faces[f as usize] = Some(Rgb::Index(c));
-        }
-        Palette {
-            faces,
-            region_bg: Rgb::Index(4),
-            // emacs の show-paren-match（steelblue3）と show-paren-mismatch（purple）
-            paren_match_bg: Rgb::Rgb(0x4f, 0x94, 0xcd),
-            paren_mismatch_bg: Rgb::Rgb(0xa0, 0x20, 0xf0),
-            popup_bg: Rgb::Rgb(0x30, 0x30, 0x30),
-            popup_selected_bg: Rgb::Rgb(0x26, 0x4f, 0x78),
-            popup_selected_fg: Rgb::Index(15),
-            popup_annotation_fg: Rgb::Index(246),
-            popup_match_fg: Rgb::Index(11),
-            snippet_field_bg: Rgb::Rgb(0x4a, 0x40, 0x1c),
-        }
+        let mut p = Palette::base();
+        p.derive();
+        p
     }
 }
 

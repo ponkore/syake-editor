@@ -1,0 +1,32 @@
+# 暗い背景の端末に合わせた 24 ビットの色（落ち着いた明るさで、コメントだけ沈める）。背景は端末のまま
+description = "暗い背景の端末に合わせた色（背景は端末のまま）"
+background = "dark"
+
+[syntax]
+comment = "#7c8a99"
+string = "#a5d6a7"
+keyword = "#c5a3ff"
+function = "#7fc8f8"
+type = "#f2c879"
+constant = "#ff9e80"
+attribute = "#80cbc4"
+diff_added = "#8bd49c"
+diff_removed = "#f28b82"
+diff_hunk = "#7fc8f8"
+error = "#f28b82"
+warning = "#f2c879"
+info = "#7fc8f8"
+heading = { fg = "#7fc8f8", bold = true }
+link = { fg = "#82aaff", underlined = true }
+markup = "#7c8a99"
+
+[ui]
+region = { bg = "#2f4a6d" }
+paren_match = { bg = "#3d6a8c" }
+paren_mismatch = { bg = "#8e44ad", fg = "bright-white" }
+popup = { bg = "#2b2f36" }
+popup_selected = { bg = "#2f4a6d", fg = "#ffffff" }
+popup_annotation = { fg = "#8b949e" }
+popup_match = { fg = "#f2c879", bold = true }
+popup_selected_match = { fg = "#f2c879", bold = true }
+snippet_field = { bg = "#4a401c" }

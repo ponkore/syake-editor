@@ -1,0 +1,39 @@
+# 明るい背景の端末に合わせた色（白地で読めるように濃くする）。背景は端末のまま
+description = "明るい背景の端末に合わせた色（背景は端末のまま）"
+background = "light"
+
+[syntax]
+comment = "#6e7781"
+string = "#116329"
+keyword = "#8250df"
+function = "#0550ae"
+type = "#953800"
+constant = "#cf222e"
+attribute = "#0a6e6e"
+diff_added = "#1a7f37"
+diff_removed = "#cf222e"
+diff_hunk = "#0550ae"
+error = "#cf222e"
+warning = "#9a6700"
+info = "#0550ae"
+heading = { fg = "#0550ae", bold = true }
+link = { fg = "#0969da", underlined = true }
+markup = "#6e7781"
+
+[ui]
+region = { bg = "#b6d6fd" }
+paren_match = { bg = "#9fc5e8" }
+paren_mismatch = { bg = "#d7a6f0", fg = "#1f2328" }
+popup = { bg = "#eaeef2" }
+popup_selected = { bg = "#b6d6fd", fg = "#1f2328" }
+popup_annotation = { fg = "#57606a" }
+popup_match = { fg = "#953800", bold = true }
+popup_selected_match = { fg = "#953800", bold = true }
+snippet_field = { bg = "#fff1b3" }
+# 明るい背景では、暗い灰色の帯が重いので薄くする
+gutter = { bg = "#f0f2f4" }
+gutter_number = { fg = "#8c959f" }
+gutter_current = { fg = "#1f2328" }
+diff_added_line = { bg = "#dafbe1" }
+diff_removed_line = { bg = "#ffebe9" }
+mode_line_inactive = { fg = "#57606a", bg = "#d0d7de" }

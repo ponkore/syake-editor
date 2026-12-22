@@ -1,0 +1,68 @@
+# Solarized（Ethan Schoonover の配色。MIT）の明るい方。背景も Solarized の色にする
+description = "Solarized の明るい方（背景も塗る）"
+background = "light"
+
+[palette]
+base03 = "#002b36"
+base02 = "#073642"
+base01 = "#586e75"
+base00 = "#657b83"
+base1 = "#93a1a1"
+base2 = "#eee8d5"
+base3 = "#fdf6e3"
+yellow = "#b58900"
+orange = "#cb4b16"
+red = "#dc322f"
+magenta = "#d33682"
+violet = "#6c71c4"
+blue = "#268bd2"
+cyan = "#2aa198"
+green = "#859900"
+select = "#e2dbc3"
+
+[syntax]
+comment = { fg = "base1", italic = true }
+string = "cyan"
+keyword = "green"
+function = "blue"
+type = "yellow"
+constant = "magenta"
+attribute = "orange"
+diff_added = "green"
+diff_removed = "red"
+diff_hunk = "blue"
+diff_header = { fg = "yellow", bold = true }
+error = "red"
+warning = "yellow"
+info = "cyan"
+heading = { fg = "blue", bold = true }
+link = { fg = "violet", underlined = true }
+markup = "base1"
+
+[ui]
+text = { fg = "base00", bg = "base3" }
+mode_line = { fg = "base01", bg = "base2" }
+mode_line_inactive = { fg = "base1", bg = "base2" }
+echo = "cyan"
+prompt = { fg = "blue", bold = true }
+dim = "base1"
+region = { bg = "select" }
+isearch = { fg = "base3", bg = "yellow" }
+isearch_lazy = { fg = "base3", bg = "cyan" }
+isearch_fail = { fg = "base3", bg = "red" }
+completion_selected = { bg = "base2" }
+completion_match = { fg = "orange", bold = true }
+completion_selected_match = { fg = "orange", bold = true }
+diff_added_line = { bg = "#e5e3b6" }
+diff_removed_line = { bg = "#f6d5c8" }
+popup = { fg = "base00", bg = "base2" }
+popup_selected = { fg = "base02", bg = "select" }
+popup_annotation = { fg = "base1" }
+popup_match = { fg = "orange", bold = true }
+popup_selected_match = { fg = "orange", bold = true }
+snippet_field = { bg = "#f3e6b0" }
+gutter = { bg = "base2" }
+gutter_number = { fg = "base1" }
+gutter_current = { fg = "base01" }
+paren_match = { bg = "#c7dfe0" }
+paren_mismatch = { fg = "base3", bg = "magenta" }

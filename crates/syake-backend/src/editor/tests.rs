@@ -2282,7 +2282,13 @@ fn 補完の小窓の色を設定で変え_変わったときだけ送る() {
     assert_eq!(e.palette_update(1), None, "既定のままなら送らない（クライアントは既定の色から始める）");
     std::fs::write(&p, "[colors]\npopup_bg = \"#112233\"\npopup_match_fg = \"9\"\n").unwrap();
     e.check_config();
-    let want = Palette { popup_bg: Rgb::Rgb(0x11, 0x22, 0x33), popup_match_fg: Rgb::Index(9), ..Palette::default() };
+    use syake_protocol::msg::style;
+    let mut want = Palette::base();
+    want.styles[style::POPUP as usize].bg = Some(Rgb::Rgb(0x11, 0x22, 0x33));
+    want.styles[style::POPUP_MATCH as usize].fg = Some(Rgb::Index(9));
+    want.styles[style::POPUP_SELECTED_MATCH as usize].fg = Some(Rgb::Index(9));
+    want.derive();
+    assert_eq!(want.styles[style::POPUP_ANNOT as usize].bg, Some(Rgb::Rgb(0x11, 0x22, 0x33)), "説明の背景も合わせる");
     assert_eq!(e.palette_update(1), Some(want));
     assert_eq!(e.palette_update(1), None, "送った後は、変わるまで送らない");
     // 色の書き方が違えばエラー（前の設定のまま）
@@ -2305,13 +2311,69 @@ fn カラーテーマを選び_色を_1_つずつ変える() {
     std::fs::write(&p, "[colors]\ntheme = \"dark\"\nkeyword = \"#010203\"\n").unwrap();
     e.check_config();
     let got = e.palette_update(1).expect("変わった");
-    let dark = crate::theme::palette("dark");
-    assert_eq!(got.faces[face::KEYWORD as usize], Some(Rgb::Rgb(1, 2, 3)), "テーマの色を上書きする");
+    use syake_protocol::msg::style;
+    let mut dark = crate::theme::load("dark", None).unwrap();
+    dark.derive();
+    assert_eq!(got.faces[face::KEYWORD as usize].fg, Some(Rgb::Rgb(1, 2, 3)), "テーマの色を上書きする");
     assert_eq!(got.faces[face::STRING as usize], dark.faces[face::STRING as usize]);
-    assert_eq!((got.region_bg, got.popup_bg), (dark.region_bg, dark.popup_bg));
+    assert_eq!(got.styles[style::REGION as usize], dark.styles[style::REGION as usize]);
+    assert_eq!(got.styles[style::POPUP as usize], dark.styles[style::POPUP as usize]);
+    // 無いテーマは、知らせて default にする（知らせるのは 1 度だけ）
     std::fs::write(&p, "[colors]\ntheme = \"solarized\"\n").unwrap();
     e.check_config();
-    assert!(echo(&e).contains("\"default\""), "{}", echo(&e));
+    assert_eq!(e.palette_update(1), Some(Palette::default()));
+    assert!(echo(&e).contains("テーマ solarized は無い（あるのは default、dark、"), "{}", echo(&e));
+    e.echo(1, String::new());
+    e.views.get_mut(&1).unwrap().palette.faces[0].flags = 1;
+    e.palette_update(1);
+    assert_eq!(echo(&e), "");
+    std::fs::write(&p, "[colors]\ntheme = \"../x\"\n").unwrap();
+    e.check_config();
+    assert!(echo(&e).contains("英数字と - と _ だけ"), "{}", echo(&e));
+}
+
+#[test]
+fn テーマを選び_作り_保存するとすぐに変わる() {
+    use syake_protocol::msg::{Rgb, face, style};
+    let (mut e, t) = ext_ed("", "");
+    std::fs::write(t.path("config.toml"), "").unwrap();
+    e.set_config_paths(vec![t.path("config.toml")]);
+    e.check_config();
+    assert_eq!(e.palette_update(1), None);
+    // M-x load-theme（この端末だけ。設定は変えない）
+    mx(&mut e, "load-theme");
+    typing(&mut e, 1, "nord\n");
+    assert!(echo(&e).starts_with("テーマを nord にした"), "{}", echo(&e));
+    let p = e.palette_update(1).expect("変わった");
+    assert_eq!(p.styles[style::TEXT as usize].bg, Some(Rgb::Rgb(0x2e, 0x34, 0x40)));
+    assert_eq!(eval(&mut e, "(current-theme)"), "nord");
+    // M-x edit-theme で新しい名前: いまのテーマ（nord）を受け継ぐひな形
+    mx(&mut e, "edit-theme");
+    typing(&mut e, 1, "mine\n");
+    assert_eq!(e.cur(1).name, "mine.toml", "{}", echo(&e));
+    let tpl = text(&e);
+    assert!(tpl.contains("inherits = \"nord\"\n") && tpl.contains("# keyword = \"#81a1c1\""), "{tpl}");
+    let src = tpl.replace("# keyword = \"#81a1c1\"", "keyword = \"#010203\"");
+    let len = e.cur(1).buf.len_bytes();
+    e.cur_mut(1).buf.edit(0..len, &src);
+    keys(&mut e, "C-x C-s");
+    assert!(t.path("themes/mine.toml").is_file(), "{}", echo(&e));
+    mx(&mut e, "load-theme");
+    typing(&mut e, 1, "mine\n");
+    let p = e.palette_update(1).expect("変わった");
+    assert_eq!(p.faces[face::KEYWORD as usize].fg, Some(Rgb::Rgb(1, 2, 3)));
+    assert_eq!(p.styles[style::TEXT as usize].bg, Some(Rgb::Rgb(0x2e, 0x34, 0x40)), "nord を受け継ぐ");
+    // 保存すると、すぐに読み直す。書き誤りは知らせて default にする
+    e.find_file(1, &t.path("themes/mine.toml"), false);
+    let len = e.cur(1).buf.len_bytes();
+    e.cur_mut(1).buf.edit(0..len, "[syntax]\nkeyword = \"blu\"\n");
+    keys(&mut e, "C-x C-s");
+    assert_eq!(e.palette_update(1), Some(syake_protocol::msg::Palette::default()));
+    assert!(echo(&e).contains("テーマ mine") && echo(&e).contains("色 \"blu\" が分からない"), "{}", echo(&e));
+    // 同梱の名前なら、そのテーマを受け継ぐ
+    mx(&mut e, "edit-theme");
+    typing(&mut e, 1, "dracula\n");
+    assert!(text(&e).contains("inherits = \"dracula\"\n"), "{}", text(&e));
 }
 
 #[test]

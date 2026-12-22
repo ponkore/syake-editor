@@ -1,0 +1,68 @@
+# Nord（Arctic Ice Studio の配色。MIT）。背景も Nord の色にする
+description = "Nord（背景も塗る）"
+background = "dark"
+
+[palette]
+nord0 = "#2e3440"
+nord1 = "#3b4252"
+nord2 = "#434c5e"
+nord3 = "#4c566a"
+nord3_bright = "#616e88"
+nord4 = "#d8dee9"
+nord6 = "#eceff4"
+nord7 = "#8fbcbb"
+nord8 = "#88c0d0"
+nord9 = "#81a1c1"
+nord10 = "#5e81ac"
+nord11 = "#bf616a"
+nord12 = "#d08770"
+nord13 = "#ebcb8b"
+nord14 = "#a3be8c"
+nord15 = "#b48ead"
+
+[syntax]
+comment = { fg = "nord3_bright", italic = true }
+string = "nord14"
+keyword = "nord9"
+function = "nord8"
+type = "nord7"
+constant = "nord15"
+attribute = "nord12"
+diff_added = "nord14"
+diff_removed = "nord11"
+diff_hunk = "nord9"
+diff_header = { fg = "nord13", bold = true }
+error = "nord11"
+warning = "nord13"
+info = "nord8"
+heading = { fg = "nord8", bold = true }
+link = { fg = "nord8", underlined = true }
+markup = "nord3_bright"
+
+[ui]
+text = { fg = "nord4", bg = "nord0" }
+mode_line = { fg = "nord6", bg = "nord3" }
+mode_line_inactive = { fg = "nord4", bg = "nord1" }
+echo = "nord8"
+prompt = { fg = "nord9", bold = true }
+dim = "nord3_bright"
+region = { bg = "nord2" }
+isearch = { fg = "nord1", bg = "nord8" }
+isearch_lazy = { fg = "nord6", bg = "nord10" }
+isearch_fail = { fg = "nord6", bg = "nord11" }
+completion_selected = { bg = "nord2" }
+completion_match = { fg = "nord13", bold = true }
+completion_selected_match = { fg = "nord13", bold = true }
+diff_added_line = { bg = "#3b4a3c" }
+diff_removed_line = { bg = "#4a3439" }
+popup = { fg = "nord4", bg = "nord1" }
+popup_selected = { fg = "nord6", bg = "nord3" }
+popup_annotation = { fg = "nord3_bright" }
+popup_match = { fg = "nord8", bold = true }
+popup_selected_match = { fg = "nord8", bold = true }
+snippet_field = { bg = "#4f4a3b" }
+gutter = { bg = "nord0" }
+gutter_number = { fg = "nord3" }
+gutter_current = { fg = "nord4" }
+paren_match = { bg = "nord3" }
+paren_mismatch = { fg = "nord6", bg = "nord11" }

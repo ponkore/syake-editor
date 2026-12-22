@@ -2303,6 +2303,47 @@ fn install_modes(e: &mut Engine) {
             Ok(())
         })
     });
+    // --- テーマ（§5-13）
+    e.register_fn("theme-names", || with_ed(|ed, _| Ok(crate::theme::names(ed.theme_dir().as_deref()))));
+    e.register_fn("current-theme", || {
+        with_ed(|ed, ctx| {
+            let id = ctx.view.ok_or("ウィンドウが無い")?;
+            ed.theme_name(id).ok_or_else(|| "ウィンドウが無い".to_string())
+        })
+    });
+    e.register_fn("load-theme!", |name: String| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
+            ed.theme_palette(&name)?;
+            ed.views.get_mut(&id).ok_or("ウィンドウが無い")?.theme = Some(name);
+            Ok(())
+        })
+    });
+    e.register_fn("theme-file", |name: String| {
+        with_ed(|ed, _| {
+            if !crate::theme::valid_name(&name) {
+                return Err(format!("テーマの名前 {name:?} には、英数字と - と _ だけを使う"));
+            }
+            // 置き場が無ければ作る（そのまま保存できるように）
+            let dir = ed.theme_dir().ok_or("設定のフォルダが無い")?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{} を作れない: {e}", dir.display()))?;
+            Ok(crate::theme::user_file(&dir, &name).display().to_string())
+        })
+    });
+    e.register_fn("theme-template", |name: String, inherits: String| {
+        with_ed(|ed, _| Ok(crate::theme::template(&name, &inherits, ed.theme_dir().as_deref())))
+    });
+    e.register_fn("find-file!", |path: String| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
+            ed.find_file(id, Path::new(&path), false);
+            ctx.buf = ed.views[&id].buf;
+            Ok(())
+        })
+    });
+
     // --- 読み取り専用の範囲（いまのバッファ。emacs の text property の read-only）
     e.register_fn("put-read-only!", |s: isize, t: isize| {
         with_ed(|ed, ctx| {
