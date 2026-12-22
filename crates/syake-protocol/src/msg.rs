@@ -82,6 +82,17 @@ pub struct TermInfo {
     /// ターミナルアダプタが使う環境変数（[`TERM_ENV_VARS`] のうち、設定されているもの。§5-5）。
     /// バックエンドは端末を持たず、クライアントごとに入っている端末が違うので、クライアントから受け取る
     pub env: Vec<(String, String)>,
+    /// 画像を出す手段（クライアントが端末を見て決める。§5-9 の「画像と mermaid の図」）
+    pub image: ImageCaps,
+}
+
+/// 端末に画像を出す手段
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ImageCaps {
+    /// kitty graphics の Unicode の置き場の文字が使える（Rex、kitty、それらの上の tmux）
+    pub placeholder: bool,
+    /// セルの画素の大きさ（幅、高さ）。分からなければ 0
+    pub cell: (u16, u16),
 }
 
 /// ターミナルアダプタが使う環境変数（どの端末の中にいるか、どのペインか、端末の CLI がどこにつなぐか。§5-5）
@@ -103,7 +114,14 @@ impl TermInfo {
     pub fn from_env(cols: u16, rows: u16) -> Self {
         let var = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
         let env = TERM_ENV_VARS.iter().filter_map(|k| Some((k.to_string(), var(k)?))).collect();
-        Self { cols, rows, term_program: var("TERM_PROGRAM"), colorterm: var("COLORTERM"), env }
+        Self {
+            cols,
+            rows,
+            term_program: var("TERM_PROGRAM"),
+            colorterm: var("COLORTERM"),
+            env,
+            image: ImageCaps::default(),
+        }
     }
 }
 
@@ -216,6 +234,8 @@ pub mod style {
     pub const PAREN_MATCH: u8 = 27;
     /// 対応しない括弧（emacs の show-paren-mismatch）
     pub const PAREN_MISMATCH: u8 = 28;
+    /// 画像の置き場の文字（[`crate::image`]）。`face` は画像の ID（文字の色の 256 色の番号で端末に伝える）
+    pub const IMAGE: u8 = 29;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
@@ -387,6 +407,18 @@ pub enum S2C {
         req: u64,
         ok: bool,
         text: String,
+    },
+    /// 画像を端末に送る（kitty graphics の `a=T,U=1`。置き場の文字の並びで置く。[`crate::image`]）。
+    /// `id` は 1〜255（置き場の文字の色の番号）。同じ ID を使い直すときは、先に [`S2C::ImageDelete`] が来る
+    ImageData {
+        id: u8,
+        png: Vec<u8>,
+        cols: u16,
+        rows: u16,
+    },
+    /// 送った画像を端末から消す
+    ImageDelete {
+        id: u8,
     },
 }
 

@@ -15,9 +15,14 @@
 //! - mermaid のコードブロックは、mmdflux で罫線の文字の図にする（設定の `markdown.preview_mermaid`）。
 //!   描けない図（mmdflux が知らない種類、書き誤り）と、ウィンドウの幅に収まらない図は、コードのまま出し、
 //!   その前に理由を 1 行書く。幅が曖昧な文字を 2 桁にする端末では、罫線の代わりに ASCII で描く
+//! - 画像を出せる端末（kitty graphics の置き場の文字。設定の `markdown.preview_images`）では、mermaid の図と、
+//!   段落の中の手元の画像のファイル（`![代替](相対パス)`。URL は取りに行かない）を画像にする（[`crate::image`]）。
+//!   画像は、その行の数だけ空の行を取り、描くとき（render.rs）に置き場の文字を置く。作れなければ、これまでの
+//!   文字の図か `[画像: 代替]` にする。作った画像は覚えておき、変わらなければ作り直さない
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -27,14 +32,17 @@ use syake_protocol::msg::face;
 use super::fill::{NO_END, NO_START, is_wide};
 use super::render::{Metrics, Top, width_of};
 use super::{BufEntry, Editor};
+use crate::image::Png;
 use crate::syntax::{Highlighter, injection_grammar};
 
 /// プレビューのバッファの状態
 pub(super) struct PreviewBuf {
     /// 元のバッファ
     pub source: u32,
-    /// 最後に描いたときの、元のバッファの版と幅
-    drawn: Option<(Version, usize, Metrics)>,
+    /// 最後に描いたときの、元のバッファの版と幅（と、画像を出したならセルの画素）
+    drawn: Option<(Version, usize, Metrics, ImgCell)>,
+    /// 作った画像（描き直しても、変わらなければ作り直さない）
+    images: ImageCache,
     /// 元のバッファの最後に見た版と、それが変わった時刻（止まってから描き直すため）
     seen: Option<Version>,
     changed_at: Option<Instant>,
@@ -57,6 +65,7 @@ impl PreviewBuf {
             changed_at: None,
             follow,
             followed: HashMap::new(),
+            images: ImageCache::default(),
             generation: 0,
             out: Rendered::default(),
         }
@@ -115,6 +124,48 @@ pub(super) struct Rendered {
     /// 元の位置 → プレビューの行（どちらも前から順）
     pub map: Vec<(usize, usize)>,
     pub code: Vec<CodeBlock>,
+    /// 画像（前から順）
+    pub images: Vec<PreviewImage>,
+}
+
+/// プレビューの中の画像。`line` 行目から `png.rows` 行を取る（その行の文字の後ろに置き場の文字を置く）
+#[derive(Clone, Debug)]
+pub(super) struct PreviewImage {
+    pub line: usize,
+    pub png: Png,
+}
+
+/// 画像を出すときの、端末のセルの画素（出さなければ None）
+type ImgCell = Option<(u16, u16)>;
+
+/// 作った画像の見出し（中身のハッシュ、桁の上限、セルの画素）
+type CacheKey = (u64, usize, (u16, u16));
+
+/// 作った画像（見出し → 画像か、作れなかった理由）
+#[derive(Default)]
+pub(super) struct ImageCache {
+    made: HashMap<CacheKey, Result<Png, String>>,
+    used: HashSet<CacheKey>,
+}
+
+impl ImageCache {
+    fn get(&mut self, key: CacheKey, make: impl FnOnce() -> Result<Png, String>) -> Result<Png, String> {
+        self.used.insert(key);
+        self.made.entry(key).or_insert_with(make).clone()
+    }
+
+    /// この回に使わなかったものを捨てる
+    fn sweep(&mut self) {
+        let used = std::mem::take(&mut self.used);
+        self.made.retain(|k, _| used.contains(k));
+    }
+}
+
+fn hash_of(x: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    x.hash(&mut h);
+    h.finish()
 }
 
 /// 文法で色を付けるコードブロック
@@ -361,7 +412,14 @@ struct Code {
     src: Vec<(usize, usize)>,
 }
 
-struct Writer {
+/// 段落の中の画像（終わったときに、画像にできれば段落から外す）
+struct PendingImage {
+    dest: String,
+    /// 段落の中身の、`[画像: ` の位置
+    at: usize,
+}
+
+struct Writer<'a> {
     /// 元の行の始まりの位置（覚える元の位置は、行の先頭にそろえる。字下げやリストの印の上にポイントがあっても、
     /// その行のブロックにするため）
     line_starts: Vec<usize>,
@@ -386,23 +444,44 @@ struct Writer {
     skip: bool,
     /// mermaid のコードブロックを図にする
     mermaid: bool,
+    /// 画像を出す（セルの画素、画像のファイルの相対パスの基準）
+    images: Option<ImageOpts>,
+    cache: &'a mut ImageCache,
+    image: Option<PendingImage>,
 }
 
 /// 描き方の選択
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Opts {
     /// mermaid のコードブロックを図にする
     pub mermaid: bool,
+    /// 画像を出す（出せない端末なら None）
+    pub images: Option<ImageOpts>,
+}
+
+/// 画像の出し方
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ImageOpts {
+    /// セルの画素（分からなければ 0）
+    pub cell: (u16, u16),
+    /// 画像のファイルの相対パスの基準（元のファイルのフォルダ）
+    pub base: Option<PathBuf>,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { mermaid: true }
+        Self { mermaid: true, images: None }
     }
 }
 
 /// Markdown の `text` を、幅 `width` で描く
+#[cfg(test)]
 pub(super) fn render(text: &str, width: usize, m: Metrics, how: Opts) -> Rendered {
+    render_with(text, width, m, how, &mut ImageCache::default())
+}
+
+/// [`render`] の、作った画像を覚えておくもの
+pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache: &mut ImageCache) -> Rendered {
     let mut opts = Options::empty();
     for o in [
         Options::ENABLE_TABLES,
@@ -436,12 +515,102 @@ pub(super) fn render(text: &str, width: usize, m: Metrics, how: Opts) -> Rendere
         heading: None,
         skip: false,
         mermaid: how.mermaid,
+        images: how.images,
+        cache,
+        image: None,
     };
     for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
         w.event(ev, range);
     }
     w.flush();
+    w.cache.sweep();
     w.out
+}
+
+/// 端末に送った画像（ビューごと。画像の ID は 1〜255。置き場の文字の色の 256 色の番号で伝えるため）
+#[derive(Default)]
+pub(super) struct ImageSlots {
+    /// 画像の key → （ID、最後に使った回）
+    by_key: HashMap<u64, (u8, u64)>,
+    clock: u64,
+    /// まだ送っていない命令
+    pending: Vec<ImageMsg>,
+}
+
+/// クライアントに送る画像の命令
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageMsg {
+    Data { id: u8, png: std::sync::Arc<Vec<u8>>, cols: u16, rows: u16 },
+    Delete(u8),
+}
+
+impl ImageSlots {
+    /// 画像の ID（まだ送っていなければ、送る命令を溜める。空きが無ければ、いちばん長く使っていないものを消す）
+    fn slot(&mut self, png: &Png) -> u8 {
+        self.clock += 1;
+        if let Some(e) = self.by_key.get_mut(&png.key) {
+            e.1 = self.clock;
+            return e.0;
+        }
+        let used: HashSet<u8> = self.by_key.values().map(|e| e.0).collect();
+        let id = match (1..=255u8).find(|i| !used.contains(i)) {
+            Some(id) => id,
+            None => {
+                let (&k, &(id, _)) = self.by_key.iter().min_by_key(|(_, e)| e.1).expect("255 個ある");
+                self.by_key.remove(&k);
+                self.pending.push(ImageMsg::Delete(id));
+                id
+            }
+        };
+        self.by_key.insert(png.key, (id, self.clock));
+        let n = |x: usize| u16::try_from(x).unwrap_or(u16::MAX);
+        self.pending.push(ImageMsg::Data { id, png: png.data.clone(), cols: n(png.cols), rows: n(png.rows) });
+        id
+    }
+}
+
+/// 画像のリンク先を、手元のファイルのパスにする（URL と data: は None。相対パスは `base` から。`%20` などは戻す）
+fn local_image_path(dest: &str, base: Option<&Path>) -> Option<PathBuf> {
+    let d = dest.trim();
+    if d.is_empty() || d.starts_with('#') || d.starts_with("data:") {
+        return None;
+    }
+    let d = match d.strip_prefix("file://") {
+        Some(rest) => rest,
+        None if d.contains("://") => return None,
+        None => d,
+    };
+    // ? と # の後ろは使わない
+    let d = d.split(['?', '#']).next().unwrap_or(d);
+    let candidates = [d.to_string(), percent_decode(d)];
+    for c in candidates {
+        let p = Path::new(&c);
+        let p = if p.is_absolute() { p.to_path_buf() } else { base?.join(p) };
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// `%XX` を戻す（UTF-8 として読めなければ元のまま）
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 /// mermaid の図を罫線の文字で描く（行ごと。後ろの空白は除く）。幅 `avail` に収まらなければ、描けない図と同じく Err
@@ -469,9 +638,33 @@ fn draw_mermaid(src: &str, avail: usize, m: Metrics) -> Result<Vec<String>, Stri
     Ok(lines)
 }
 
-impl Writer {
+impl Writer<'_> {
     fn face(&self) -> u8 {
         self.faces.last().copied().unwrap_or(face::NONE)
+    }
+
+    /// 画像の行を取る（各行は、入れ物の印と `indent` だけ。置き場の文字は描くときに置く）
+    fn emit_image(&mut self, png: Png, indent: &str) {
+        let mut first = None;
+        for _ in 0..png.rows {
+            self.begin_line();
+            first.get_or_insert(self.line);
+            self.push(indent, face::NONE);
+            self.newline();
+        }
+        if let Some(line) = first {
+            self.out.images.push(PreviewImage { line, png });
+        }
+    }
+
+    /// 段落の中の画像のファイルを画像にする（手元のファイルだけ。作れなければ None）
+    fn image_file(&mut self, dest: &str) -> Option<Png> {
+        let io = self.images.clone()?;
+        let path = local_image_path(dest, io.base.as_deref())?;
+        let avail = self.width.saturating_sub(self.prefix(true).1).max(10);
+        let meta = std::fs::metadata(&path).ok()?;
+        let key = (hash_of((&path, meta.len(), meta.modified().ok())), avail, io.cell);
+        self.cache.get(key, || crate::image::file(&path, avail, io.cell)).ok()
     }
 
     fn text(&mut self, s: &str) {
@@ -763,7 +956,11 @@ impl Writer {
             Tag::Strong => self.faces.push(face::STRONG),
             Tag::Strikethrough => self.faces.push(face::STRIKE),
             Tag::Link { .. } => self.faces.push(face::LINK),
-            Tag::Image { .. } => {
+            Tag::Image { dest_url, .. } => {
+                // 画像を出せれば、終わったときに作ってみる（表と見出しの中は文字のまま）
+                if self.images.is_some() && self.table.is_none() && self.heading.is_none() {
+                    self.image = Some(PendingImage { dest: dest_url.to_string(), at: self.pieces.len() });
+                }
                 self.pieces.push(Piece::Text("[画像: ".into(), face::MARKUP));
                 self.faces.push(face::COMMENT);
             }
@@ -841,6 +1038,14 @@ impl Writer {
             TagEnd::Image => {
                 self.faces.pop();
                 self.pieces.push(Piece::Text("]".into(), face::MARKUP));
+                if let Some(pi) = self.image.take()
+                    && let Some(png) = self.image_file(&pi.dest)
+                {
+                    // 段落の前の部分を書き、画像を置く（後ろの部分は、画像の下の行に続ける）
+                    self.pieces.truncate(pi.at);
+                    self.flush();
+                    self.emit_image(png, "");
+                }
             }
             TagEnd::DefinitionList | TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition => self.end_block(),
             TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::TableHead | TagEnd::TableRow | TagEnd::MetadataBlock(_) => {
@@ -854,6 +1059,16 @@ impl Writer {
         if c.mermaid && self.mermaid {
             // 中身に使える幅（2 桁下げる）
             let avail = self.width.saturating_sub(self.prefix(true).1).max(10).saturating_sub(2);
+            // 画像を出せれば画像（作れなければ文字の図）
+            if let Some(io) = self.images.clone() {
+                let key = (hash_of(("mermaid", &c.text)), avail, io.cell);
+                if let Ok(png) = self.cache.get(key, || crate::image::mermaid(&c.text, avail, io.cell)) {
+                    self.src = c.src.first().map(|&(_, s)| s);
+                    self.emit_image(png, "  ");
+                    self.blank = true;
+                    return;
+                }
+            }
             match draw_mermaid(&c.text, avail, self.m) {
                 Ok(lines) => {
                     self.src = c.src.first().map(|&(_, s)| s);
@@ -1138,7 +1353,7 @@ impl Editor {
             let source = self.bufs[&p].preview.as_ref().expect("上で選んだ").source;
             let Some(ver) = self.bufs.get(&source).map(|e| e.buf.version()) else { continue };
             // 出しているウィンドウの幅（どのビューにも出ていなければ描かない）
-            let Some((width, m)) = self.preview_width(p) else { continue };
+            let Some((width, m, img)) = self.preview_width(p) else { continue };
             let pv = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()).expect("ある");
             if pv.seen != Some(ver) {
                 pv.seen = Some(ver);
@@ -1146,7 +1361,7 @@ impl Editor {
             }
             let redraw = match pv.drawn {
                 None => true,
-                Some((_, w, dm)) if w != width || dm != m => true,
+                Some((_, w, dm, di)) if w != width || dm != m || di != img => true,
                 Some((v, ..)) if v == ver => false,
                 Some(_) => {
                     let due = pv.changed_at.unwrap_or(now) + delay;
@@ -1159,7 +1374,7 @@ impl Editor {
                 }
             };
             if redraw {
-                self.preview_draw(p, source, width, m);
+                self.preview_draw(p, source, width, m, img);
             }
             self.preview_follow(p, source);
         }
@@ -1167,29 +1382,72 @@ impl Editor {
     }
 
     /// プレビューを出しているウィンドウの、中身の幅と、幅の決め方（最初に見つけたもの）
-    fn preview_width(&mut self, p: u32) -> Option<(usize, Metrics)> {
+    /// 画像を出すなら、そのビューの端末のセルの画素（出さなければ None）
+    fn preview_width(&mut self, p: u32) -> Option<(usize, Metrics, ImgCell)> {
         let ids: Vec<u32> = self.views.keys().copied().collect();
         for id in ids {
             let v = &self.views[&id];
             let w = if v.buf == p { Some(v.wins.sel) } else { v.other_window_showing(p) };
             if let Some(w) = w {
                 let width = self.in_window(id, w, |ed, id| ed.cols(id));
-                return Some((width.saturating_sub(1), self.metrics(id)));
+                return Some((width.saturating_sub(1), self.metrics(id), self.view_images(id)));
             }
         }
         None
     }
 
-    fn preview_draw(&mut self, p: u32, source: u32, width: usize, m: Metrics) {
+    /// ビューの選んでいるウィンドウに見えている、プレビューの画像の行（行 → （画像の ID、画像の中の行、桁））。
+    /// 見えている画像を、まだ送っていなければ送る命令を溜める
+    pub(super) fn preview_image_rows(&mut self, id: u32) -> HashMap<usize, (u8, usize, usize)> {
+        let mut map = HashMap::new();
+        if self.view_images(id).is_none() {
+            return map;
+        }
+        let v = &self.views[&id];
+        let (buf, top, h) = (v.buf, v.top.line, v.text_rows());
+        let Some(pv) = self.bufs.get(&buf).and_then(|e| e.preview.as_ref()) else { return map };
+        let shown: Vec<PreviewImage> =
+            pv.out.images.iter().filter(|im| im.line < top + h && im.line + im.png.rows > top).cloned().collect();
+        let slots = &mut self.views.get_mut(&id).expect("ある").imgs;
+        for im in shown {
+            let slot = slots.slot(&im.png);
+            for r in 0..im.png.rows {
+                map.insert(im.line + r, (slot, r, im.png.cols));
+            }
+        }
+        map
+    }
+
+    /// 溜めた画像の命令（描画の前に送る）
+    pub fn take_image_msgs(&mut self, id: u32) -> Vec<ImageMsg> {
+        self.views.get_mut(&id).map(|v| std::mem::take(&mut v.imgs.pending)).unwrap_or_default()
+    }
+
+    /// このビューに画像を出せるなら、端末のセルの画素（設定の `markdown.preview_images`）
+    pub(super) fn view_images(&self, id: u32) -> Option<(u16, u16)> {
+        let v = self.views.get(&id)?;
+        let on = match self.global.markdown_preview_images.as_str() {
+            "placeholder" => true,
+            "none" => false,
+            _ => v.term.image.placeholder,
+        };
+        on.then_some(v.term.image.cell)
+    }
+
+    fn preview_draw(&mut self, p: u32, source: u32, width: usize, m: Metrics, img: Option<(u16, u16)>) {
         let text = self.bufs[&source].buf.text();
         let ver = self.bufs[&source].buf.version();
-        let out = render(&text, width, m, Opts { mermaid: self.global.markdown_preview_mermaid });
+        let base = self.bufs[&source].file.as_ref().and_then(|f| f.path.parent().map(Path::to_path_buf));
+        let how =
+            Opts { mermaid: self.global.markdown_preview_mermaid, images: img.map(|cell| ImageOpts { cell, base }) };
         let e = self.bufs.get_mut(&p).expect("ある");
+        let pv = e.preview.as_mut().expect("ある");
+        let out = render_with(&text, width, m, how, &mut pv.images);
         let ours = e.buf.text();
         set_text(e, &ours, &out.text);
         let pv = e.preview.as_mut().expect("ある");
         pv.out = out;
-        pv.drawn = Some((ver, width, m));
+        pv.drawn = Some((ver, width, m, img));
         pv.generation += 1;
     }
 
@@ -1380,7 +1638,7 @@ mod tests {
         let cjk = render(md, 40, Metrics { tab: 8, cjk: true }, Opts::default());
         assert!(cjk.text.contains("エディタ") && !cjk.text.contains('│') && cjk.text.contains('|'), "{}", cjk.text);
         // 設定で切れば、コードのまま
-        let off = render(md, 40, Metrics::default(), Opts { mermaid: false });
+        let off = render(md, 40, Metrics::default(), Opts { mermaid: false, ..Opts::default() });
         assert!(off.text.contains("  flowchart TD"), "{}", off.text);
     }
 
@@ -1395,6 +1653,33 @@ mod tests {
         assert!(out.text.starts_with("[mermaid: 図の幅が "), "{}", out.text);
         assert!(out.text.contains("ウィンドウ（38 桁）に収まらない]"), "{}", out.text);
         assert!(out.text.contains("  flowchart LR"), "{}", out.text);
+    }
+
+    #[test]
+    fn 手元の画像のファイルを画像にし_作れなければ文字のまま() {
+        let dir = std::env::temp_dir().join(format!("syake-preview-image-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("img")).unwrap();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64"><rect width="160" height="64" fill="blue"/></svg>"#;
+        std::fs::write(dir.join("img/a b.svg"), svg).unwrap();
+        let how = Opts { images: Some(ImageOpts { cell: (8, 16), base: Some(dir.clone()) }), ..Opts::default() };
+        let md = "前の文 ![青](img/a%20b.svg) 後の文\n\n![無い](img/none.png)\n\n![外](https://example.com/x.png)\n";
+        let mut cache = ImageCache::default();
+        let out = render_with(md, 40, Metrics::default(), how.clone(), &mut cache);
+        // 160×64 の画像 → 20 桁、4 行。前の文、画像の行、後の文
+        assert_eq!(out.images.len(), 1);
+        assert_eq!((out.images[0].line, out.images[0].png.cols, out.images[0].png.rows), (1, 20, 4));
+        assert!(out.text.starts_with("前の文\n\n\n\n\n後の文\n"), "{:?}", out.text);
+        assert!(out.text.contains("[画像: 無い]") && out.text.contains("[画像: 外]"), "{}", out.text);
+        // 作った画像は覚えておく（同じものは作り直さない）
+        assert_eq!(cache.made.len(), 1);
+        let again = render_with(md, 40, Metrics::default(), how, &mut cache);
+        assert_eq!(again.images[0].png.key, out.images[0].png.key);
+        // 画像を出さなければ、これまでどおり
+        assert!(r(md).text.contains("[画像: 青]"));
+        assert_eq!(local_image_path("data:image/png;base64,xx", Some(&dir)), None);
+        assert_eq!(local_image_path("img/a b.svg", Some(&dir)), Some(dir.join("img/a b.svg")));
+        assert_eq!(percent_decode("a%20b%E3%81%82"), "a bあ");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

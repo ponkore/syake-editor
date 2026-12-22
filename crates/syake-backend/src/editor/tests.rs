@@ -6874,6 +6874,47 @@ fn preview_top(e: &mut Editor) -> usize {
 }
 
 #[test]
+fn 置き場の文字が使える端末ではプレビューの_mermaid_を画像にする() {
+    use syake_protocol::msg::ImageCaps;
+    let mut e = ed_md("前\n\n```mermaid\nflowchart TD\n  A[エディタ] --> B[保存]\n```\n\n後\n");
+    e.views.get_mut(&1).unwrap().term.image = ImageCaps { placeholder: true, cell: (8, 16) };
+    mx(&mut e, "markdown-preview");
+    let text = preview_text(&e);
+    assert!(!text.contains('┌') && text.starts_with("前\n\n  \n") && text.ends_with("\n\n後\n"), "{text}");
+    // 描画の前に画像を送り、描画の行に置き場の文字を置く（ID は 1）
+    let f = e.frame(1).expect("描く");
+    let msgs = e.take_image_msgs(1);
+    let [ImageMsg::Data { id: 1, png, cols, rows }] = msgs.as_slice() else { panic!("{msgs:?}") };
+    assert!(png.starts_with(b"\x89PNG") && *cols > 0 && *rows > 0);
+    let spans: Vec<&syake_protocol::msg::Span> =
+        f.rows.iter().flat_map(|(_, r)| r.iter()).filter(|s| s.style == style::IMAGE).collect();
+    assert_eq!(spans.len(), usize::from(*rows), "画像の行ごとに 1 つ");
+    assert!(spans.iter().all(|s| s.face == 1));
+    assert!(spans[0].text.starts_with("\u{10EEEE}\u{0305}\u{0305}"), "{:?}", spans[0].text);
+    // 描き直しても、同じ画像は送り直さない
+    keys(&mut e, "M->");
+    typing(&mut e, 1, "x");
+    e.preview_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    e.frame(1);
+    assert!(e.take_image_msgs(1).is_empty());
+    // 設定で切れば、文字の図に戻す
+    e.global.markdown_preview_images = "none".into();
+    e.preview_tick(std::time::Instant::now());
+    assert!(preview_text(&e).contains("│ エディタ │"), "{}", preview_text(&e));
+    let f = e.frame(1).expect("描く");
+    assert!(f.rows.iter().flat_map(|(_, r)| r.iter()).all(|s| s.style != style::IMAGE));
+}
+
+#[test]
+fn 置き場の文字が使えない端末では画像にしない() {
+    let mut e = ed_md("```mermaid\nflowchart TD\n  A --> B\n```\n");
+    mx(&mut e, "markdown-preview");
+    assert!(preview_text(&e).contains('┌'), "{}", preview_text(&e));
+    e.frame(1);
+    assert!(e.take_image_msgs(1).is_empty());
+}
+
+#[test]
 fn markdown_preview_は隣に出し_編集が止まってから描き直す() {
     let mut e = ed_md("# Title\n\nhello\n");
     mx(&mut e, "markdown-preview");

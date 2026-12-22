@@ -6,6 +6,7 @@
 
 pub mod conn;
 mod filer;
+mod image;
 mod mcp;
 mod tui;
 

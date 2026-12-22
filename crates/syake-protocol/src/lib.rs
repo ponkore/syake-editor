@@ -14,6 +14,7 @@ pub mod dirs;
 pub mod endpoint;
 pub mod frame;
 pub mod handshake;
+pub mod image;
 pub mod msg;
 pub mod project;
 pub mod sys;

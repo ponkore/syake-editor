@@ -89,6 +89,7 @@ use syake_protocol::msg::{Key, KeyEv, Palette, Rgb, Row, TermInfo, face};
 pub use files::{FileState, Recheck};
 use keymap::{Cmd, Keymap, Lookup};
 use minibuf::Mini;
+pub use preview::ImageMsg;
 use render::Top;
 pub(crate) use send::Targets;
 
@@ -224,6 +225,8 @@ pub struct View {
     mouse_at: Option<(usize, usize, usize)>,
     /// クライアントに送った「マウスを使うか」（送る前は None）
     mouse_sent: Option<bool>,
+    /// 端末に送った画像（Markdown のプレビュー）
+    imgs: preview::ImageSlots,
     pub ack: u64,
     sent_ack: u64,
     last_cursor: Option<(u16, u16)>,
@@ -655,6 +658,7 @@ impl Editor {
             drag: None,
             mouse_at: None,
             mouse_sent: None,
+            imgs: preview::ImageSlots::default(),
             ack: 0,
             sent_ack: 0,
             palette: Palette::default(),

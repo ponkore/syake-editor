@@ -21,6 +21,7 @@ use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
 use crate::filer::{self, Gate};
+use crate::image::{self, Images};
 
 /// キーを読むスレッドとの取り決め
 struct Reader {
@@ -126,23 +127,7 @@ fn gutter_number_fg() -> Color {
 
 /// 端末のクリップボードに書く OSC 52 の列（ESC ] 52 ; c ; <base64> BEL）
 fn osc52(text: &str) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let b = text.as_bytes();
-    let mut s = String::with_capacity(b.len().div_ceil(3) * 4 + 8);
-    s.push_str("\x1b]52;c;");
-    for c in b.chunks(3) {
-        let n =
-            (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= c.len() {
-                s.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                s.push('=');
-            }
-        }
-    }
-    s.push('\x07');
-    s
+    format!("\x1b]52;c;{}\x07", crate::image::base64(text.as_bytes()))
 }
 
 /// 設定の色（[`Palette`]）を端末の色にする（24 ビットの色が使えなければ、256 色の近い色）。0〜15 は端末の
@@ -249,6 +234,8 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
                     )?
                 }
                 style::SNIPPET_FIELD => queue!(out, SetBackgroundColor(color(pal.snippet_field_bg)))?,
+                // 画像の置き場の文字: 文字の色の 256 色の番号で、画像の ID を伝える
+                style::IMAGE => queue!(out, SetForegroundColor(Color::AnsiValue(sp.face)))?,
                 // ガター。印の色（構文の色の番号）は残し、背景だけを変える。ポイントの行の番号は端末の文字の色
                 style::GUTTER | style::GUTTER_CURRENT => queue!(out, SetBackgroundColor(gutter_bg()))?,
                 style::GUTTER_NUMBER => {
@@ -340,7 +327,14 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     let mut out = io::stdout();
     // フォーカスの通知は、対応していない端末では何も起きない
     execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange)?;
-    let result = run_session(ep, exe, &mut conn, &mut rx, &reader, &mut out, files, wait).await;
+    // 端末に送った画像（終わるときに消す）
+    let mut images = Images::new();
+    let result = run_session(ep, exe, &mut conn, &mut rx, &reader, &mut out, files, wait, &mut images).await;
+    let rest = images.delete_all();
+    if !rest.is_empty() {
+        let _ = out.write_all(rest.as_bytes());
+        let _ = out.flush();
+    }
     // マウスの報告は、使っていなくても止める（止めるだけなら害は無い）
     execute!(out, event::DisableMouseCapture, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
     terminal::disable_raw_mode()?;
@@ -401,7 +395,8 @@ async fn connect_with_restart(ep: &Endpoint, exe: &Path) -> io::Result<Conn> {
 
 async fn hello(conn: &mut Conn, files: &[String], wait: bool) -> io::Result<()> {
     let (cols, rows) = terminal::size()?;
-    let term = TermInfo::from_env(cols, rows);
+    let mut term = TermInfo::from_env(cols, rows);
+    term.image = image::detect();
     write_msg(&mut conn.wr, &C2S::Hello { version: APP_VERSION.into(), pid: std::process::id(), term }).await?;
     for f in files {
         write_msg(&mut conn.wr, &C2S::Open { path: f.clone(), wait }).await?;
@@ -429,6 +424,7 @@ async fn run_session(
     out: &mut io::Stdout,
     files: &[String],
     wait: bool,
+    images: &mut Images,
 ) -> io::Result<End> {
     hello(conn, files, wait).await?;
     let mut seq = 0u64;
@@ -451,6 +447,14 @@ async fn run_session(
                 }
                 Ok((S2C::SetClipboard { text }, _)) => {
                     out.write_all(osc52(&text).as_bytes())?;
+                    out.flush()?;
+                }
+                Ok((S2C::ImageData { id, png, cols, rows }, _)) => {
+                    out.write_all(images.data(id, &png, cols, rows).as_bytes())?;
+                    out.flush()?;
+                }
+                Ok((S2C::ImageDelete { id }, _)) => {
+                    out.write_all(images.delete(id).as_bytes())?;
                     out.flush()?;
                 }
                 Ok((S2C::Bye, _)) => return Ok(End::Stopped),

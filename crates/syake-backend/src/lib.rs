@@ -29,6 +29,7 @@ mod file;
 mod filer;
 mod git;
 mod http;
+mod image;
 mod log;
 mod lsp;
 mod merge;
@@ -570,7 +571,17 @@ fn send_frames(ed: &mut Editor, txs: &BTreeMap<u32, UnboundedSender<S2C>>) {
     for id in ids {
         // 色が変わっていれば、描画の前に送る
         let (p, m, f) = (ed.palette_update(id), ed.mouse_update(id), ed.frame(id));
+        // 描画が使う画像は、描画の前に送る
+        let imgs = ed.take_image_msgs(id);
         let Some(tx) = txs.get(&id) else { continue };
+        for im in imgs {
+            let _ = tx.send(match im {
+                editor::ImageMsg::Data { id, png, cols, rows } => {
+                    S2C::ImageData { id, png: std::sync::Arc::unwrap_or_clone(png), cols, rows }
+                }
+                editor::ImageMsg::Delete(id) => S2C::ImageDelete { id },
+            });
+        }
         if let Some(p) = p {
             let _ = tx.send(S2C::Palette(p));
         }

@@ -694,6 +694,8 @@ impl Editor {
     fn render_window(&mut self, id: u32, active: bool) -> (Vec<Row>, (u16, u16)) {
         let p = self.point(id);
         self.recenter_if_needed(id, p);
+        // Markdown のプレビューの画像の行（行の文字の後ろに、置き場の文字を置く）
+        let img_rows = self.preview_image_rows(id);
         let hl = self.highlight_view(id);
         let face_at = |off: usize| {
             hl.as_ref().and_then(|(start, fs)| fs.get(off.checked_sub(*start)?).copied()).unwrap_or(face::NONE)
@@ -959,6 +961,17 @@ impl Editor {
                 } else if added {
                     // 色を行の右端まで伸ばす
                     push(&" ".repeat(cols.saturating_sub(w)), plain, face::NONE);
+                }
+                // 画像の置き場の文字（ウィンドウに収まる桁だけ）
+                if let Some(&(slot, irow, icols)) = img_rows.get(&line).filter(|_| r == 0) {
+                    let n = icols.min(cols.saturating_sub(w));
+                    if n > 0 {
+                        spans.push(Span::with_face(
+                            syake_protocol::image::placeholder_cells(irow, 0, n),
+                            style::IMAGE,
+                            slot,
+                        ));
+                    }
                 }
                 out.push(spans);
             }
