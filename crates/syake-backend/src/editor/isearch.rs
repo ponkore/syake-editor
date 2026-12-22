@@ -18,6 +18,8 @@
 
 use std::ops::Range;
 
+use std::collections::HashMap;
+
 use syake_buffer::{Bias, Version};
 use syake_protocol::msg::{Key, KeyEv};
 
@@ -55,6 +57,10 @@ pub struct Isearch {
     regex: bool,
     /// 一致の数（いまの一致が何番目か、全部でいくつか。emacs の isearch-lazy-count。設定の search.lazy_count）
     count: Option<(usize, usize)>,
+    /// ローマ字で日本語を探す（migemo。設定の search.migemo と M-m。正規表現で探すときは使わない）
+    migemo: bool,
+    /// 打った文字列 → migemo の正規表現（None なら文字列のまま探す）
+    migemo_cache: HashMap<String, Option<String>>,
 }
 
 impl Isearch {
@@ -67,8 +73,20 @@ impl Isearch {
         self.case_sensitive.map_or(smart, |s| !s)
     }
 
+    /// migemo で探しているか
+    fn migemo_on(&self) -> bool {
+        self.migemo && !self.regex
+    }
+
     /// 探すもの（正規表現が書きかけなら、その理由）
     fn pattern(&self, pat: &str) -> Result<Pattern, String> {
+        if let Some(Some(re)) = self.migemo_cache.get(pat).filter(|_| self.migemo_on()) {
+            // ローマ字は大文字を区切りに使う（kanjiHenkan）ので、大文字があっても区別しない（M-c では区別する）
+            let fold = self.case_sensitive.is_none_or(|s| !s);
+            if let Ok(p) = Pattern::regex(re, fold) {
+                return Ok(p);
+            }
+        }
         if self.regex { Pattern::regex(pat, self.fold(pat)) } else { Ok(Pattern::new(pat, self.fold(pat))) }
     }
 
@@ -89,6 +107,9 @@ impl Isearch {
         }
         if c.wrapped {
             p.push_str("Wrapped ");
+        }
+        if self.migemo_on() {
+            p.push_str("Migemo ");
         }
         p.push_str(if self.regex { "Regexp I-search" } else { "I-search" });
         if !c.forward {
@@ -127,8 +148,26 @@ impl Editor {
             "respect" => Some(true),
             _ => None,
         };
-        v.isearch = Some(Isearch { buf: b, version, start: p, stack: vec![st], case_sensitive, regex, count: None });
+        let migemo = self.global.search_migemo;
+        v.isearch = Some(Isearch {
+            buf: b,
+            version,
+            start: p,
+            stack: vec![st],
+            case_sensitive,
+            regex,
+            count: None,
+            migemo,
+            migemo_cache: HashMap::new(),
+        });
         v.echo.clear();
+    }
+
+    /// 検索を migemo で探すかどうかを決める（M-x isearch-forward-migemo など。始めたばかりの検索に使う）
+    pub(super) fn isearch_set_migemo(&mut self, id: u32, on: bool) {
+        if let Some(is) = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()) {
+            is.migemo = on;
+        }
     }
 
     /// バッファが変わっていれば、覚えている位置を動かす。続けられなければ検索を終える
@@ -206,9 +245,11 @@ impl Editor {
             // M-%: 検索の文字列を置き換える（emacs の isearch-query-replace）。C-M-% は正規表現で
             KeyEv { key: Key::Char('%'), ctrl, alt: true } => {
                 let is = self.views[&id].isearch.as_ref().expect("ある");
-                let regex = ctrl || is.regex;
                 let c = is.cur().clone();
-                let pat = c.pat;
+                // migemo で探していれば、その正規表現で置き換える
+                let mig = is.migemo_cache.get(&c.pat).cloned().flatten().filter(|_| is.migemo_on() && !ctrl);
+                let regex = ctrl || is.regex || mig.is_some();
+                let pat = mig.unwrap_or(c.pat.clone());
                 self.isearch_exit(id);
                 // いまの一致の先頭から置き換える（emacs と同じ）
                 if let Some(r) = c.found.filter(|_| !c.failing) {
@@ -218,6 +259,21 @@ impl Editor {
                     self.query_replace(id, regex);
                 } else {
                     self.replace_from_read(id, pat, regex);
+                }
+            }
+            // M-m: migemo（ローマ字で日本語を探す）を切り替える（emacs の migemo-isearch-toggle-migemo）
+            KeyEv { key: Key::Char('m'), ctrl: false, alt: true } => {
+                let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
+                is.migemo = !is.migemo;
+                let msg = match (is.migemo, is.regex) {
+                    (true, true) => "migemo にした（正規表現で探している間は使わない。M-r で文字列に）",
+                    (true, false) => "migemo で探す（ローマ字で日本語も）",
+                    (false, _) => "migemo をやめた",
+                };
+                self.isearch_add(id, "");
+                let v = self.views.get_mut(&id).expect("ある");
+                if v.echo.is_empty() {
+                    v.echo = msg.into();
                 }
             }
             // M-r: 文字列と正規表現を切り替える（emacs の isearch-toggle-regexp）
@@ -251,11 +307,34 @@ impl Editor {
         true
     }
 
+    /// migemo で探すなら、その文字列の正規表現を拡張に作ってもらう（覚えておく）。拡張がエラーになれば、
+    /// この検索では migemo をやめて知らせる
+    fn isearch_migemo_prepare(&mut self, id: u32, pat: &str) {
+        let is = self.views[&id].isearch.as_ref().expect("ある");
+        if !is.migemo_on() || pat.is_empty() || is.migemo_cache.contains_key(pat) {
+            return;
+        }
+        let r = self.ext_migemo(id, pat);
+        let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
+        match r {
+            Ok(re) => {
+                is.migemo_cache.insert(pat.to_string(), re);
+            }
+            Err(e) => {
+                is.migemo = false;
+                let msg = format!("migemo をやめた（文字列で探す）: {e}");
+                self.log_message(&msg);
+                self.views.get_mut(&id).expect("ある").echo = msg;
+            }
+        }
+    }
+
     /// 文字列を加えて探す（空なら、いまの文字列で同じ位置から探し直す）
     fn isearch_add(&mut self, id: u32, s: &str) {
+        let pat = self.views[&id].isearch.as_ref().expect("ある").cur().pat.clone() + s;
+        self.isearch_migemo_prepare(id, &pat);
         let is = self.views[&id].isearch.as_ref().expect("ある");
         let c = is.cur().clone();
-        let pat = c.pat.clone() + s;
         let p = match is.pattern(&pat) {
             Ok(p) => p,
             Err(e) => {
@@ -267,7 +346,7 @@ impl Editor {
             }
         };
         // 見つからない文字列を延ばしても見つからない（正規表現は `a|` のように見つかることがある）
-        let found = if c.failing && !s.is_empty() && !is.regex {
+        let found = if c.failing && !s.is_empty() && !is.regex && !is.migemo_on() {
             None
         } else {
             let b = &self.cur(id).buf;

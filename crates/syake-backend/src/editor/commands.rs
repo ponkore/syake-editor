@@ -795,6 +795,10 @@ impl Editor {
             IsearchForwardRegexp | IsearchBackwardRegexp => {
                 self.isearch_start(id, cmd == IsearchForwardRegexp, true);
             }
+            IsearchForwardMigemo | IsearchBackwardMigemo => {
+                self.isearch_start(id, cmd == IsearchForwardMigemo, false);
+                self.isearch_set_migemo(id, true);
+            }
             QueryReplace => self.query_replace(id, false),
             QueryReplaceRegexp => self.query_replace(id, true),
             FillParagraph => self.fill_paragraph(id)?,

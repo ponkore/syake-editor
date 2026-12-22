@@ -53,6 +53,8 @@ pub const SCHEME_DIR: &str = "scheme";
 
 /// 起動のたびに読む同梱の拡張（ファイラーの出し方。§5-8）
 const FILER_MODULE: &str = "syake/filer";
+/// 日本語のローマ字での検索（cmigemo を使う）。初めて使うときに読む
+const MIGEMO_MODULE: &str = "syake/migemo";
 
 /// フックの名前（引数）
 const HOOKS: &[&str] = &[
@@ -283,6 +285,12 @@ pub struct Ext {
     mode_line: Option<SteelVal>,
     /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す。§5-8）
     filer_launcher: Option<SteelVal>,
+    /// インクリメンタルサーチの文字列（ローマ字）を正規表現に変える関数（`set-isearch-migemo-function!`。
+    /// 無ければ、初めて使うときに同梱の syake/migemo を読む）
+    migemo: Option<SteelVal>,
+    /// 行で問い合わせるプロセス（`pipe-process-open`。番号 → プロセス）
+    pipes: HashMap<u64, super::pipe::Pipe>,
+    next_pipe: u64,
     /// その関数が `filer-run` / `filer-run-pane` で頼んだ起動（Steel から戻ってから動かす）
     filer_launch: Option<super::filer::FilerLaunch>,
     /// いま `filer_launcher` の関数を動かしている（`filer-run` はその中でだけ使える）
@@ -547,6 +555,7 @@ impl Editor {
         let old_faces = std::mem::take(&mut self.ext.ui_faces);
         let old_mode_line = self.ext.mode_line.take();
         let old_filer_launcher = self.ext.filer_launcher.take();
+        let old_migemo = self.ext.migemo.take();
         let old_era = self.ext.era;
         self.ext.era += 1;
         let first_anchor = self.ext.next_anchor;
@@ -592,6 +601,7 @@ impl Editor {
             drop(old_faces);
             drop(old_mode_line);
             drop(old_filer_launcher);
+            drop(old_migemo);
             drop(old_cmds);
             drop(old_engine);
             // 言語につないだモードのフック（起動の後で拡張を読んだときの、開いているバッファにも）
@@ -624,6 +634,7 @@ impl Editor {
             self.ext.ui_faces = old_faces;
             self.ext.mode_line = old_mode_line;
             self.ext.filer_launcher = old_filer_launcher;
+            self.ext.migemo = old_migemo;
         }
         if let Some(first) = errors.first() {
             let keep = if keep_old { "（前の拡張のまま）" } else { "" };
@@ -696,6 +707,7 @@ impl Editor {
         x.callbacks.retain(|_, (g, _)| *g != era);
         x.timers.retain(|_, (g, ..)| *g != era);
         x.hook_queue.retain(|h| h.era != era);
+        x.pipes.retain(|_, p| p.era != era);
         let old: Vec<u64> = x.procs.iter().filter(|(_, p)| p.era == era).map(|(k, _)| *k).collect();
         for k in old {
             x.procs.remove(&k);
@@ -715,6 +727,7 @@ impl Editor {
     /// バックエンドを止めるとき: 拡張のプロセスを止める
     pub fn ext_shutdown(&mut self) {
         self.ext.procs.clear();
+        self.ext.pipes.clear();
         self.ext.http_cbs.clear();
         if let Some(h) = &mut self.ext.http {
             h.cancel_all();
@@ -1110,6 +1123,9 @@ const PRELUDE: &str = r#"
 ;; (execute-kbd-macro "C-a C-k" [回数]): キーを送る（拡張を動かし終えてから。回数が 0 なら、エラーになるまで）
 (define (execute-kbd-macro spec . n)
   (execute-kbd-macro* spec (if (null? n) 1 (car n))))
+;; 答えを待つ時間（ms）は省ける（1 秒）
+(define (pipe-process-query n line . ms)
+  (pipe-process-query* n line (if (null? ms) 1000 (car ms))))
 
 ;; (read-string "プロンプト: " f '(initial . "") '(default . #f) '(history . "名前") '(category . "名前"))
 (define (read-string prompt f . opts)
@@ -1477,6 +1493,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     install_mode_line(e);
     install_filer(e);
     install_more(e);
+    install_search(e);
     e.compile_and_run_raw_program(PRELUDE).map_err(|e| format!("拡張の準備（prelude）に失敗した: {e}"))?;
     Ok(())
 }
@@ -2760,6 +2777,70 @@ fn install_mode_line(e: &mut Engine) {
     });
 }
 
+/// 検索（migemo）と、行で問い合わせるプロセス
+fn install_search(e: &mut Engine) {
+    e.register_fn("set-isearch-migemo-function!", |f: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.ext.migemo = match f {
+                SteelVal::BoolV(false) => None,
+                f if is_function(&f) => Some(f),
+                _ => {
+                    return Err(
+                        "set-isearch-migemo-function! の引数は、文字列を取って正規表現（か #f）を返す関数か #f".into(),
+                    );
+                }
+            };
+            Ok(())
+        })
+    });
+    // 正規表現の中で、そのままの文字として探す形にする
+    e.register_fn("regex-quote", |s: String| regex::escape(&s));
+    // PATH から実行ファイルを探す（Windows では PATHEXT の拡張子も試す）。無ければ #f
+    e.register_fn("executable-find", |name: String| {
+        crate::lsp::which(&name).map_or(SteelVal::BoolV(false), |p| SteelVal::StringV(p.display().to_string().into()))
+    });
+    // プロセスを動かしたままにして、行で問い合わせる（モードラインや migemo の関数の中でも使える）
+    e.register_fn("pipe-process-open", |argv: Vec<String>| {
+        with_ed(|ed, ctx| {
+            if argv.is_empty() {
+                return Err("pipe-process-open の引数は、プログラムと引数のリスト".into());
+            }
+            let dir = match ctx.view {
+                Some(v) if ed.views.contains_key(&v) => ed.default_directory(v),
+                _ => ed.default_dir.clone(),
+            };
+            let p = super::pipe::Pipe::open(&argv, &dir, ed.ext.era)?;
+            ed.ext.next_pipe += 1;
+            let n = ed.ext.next_pipe;
+            ed.ext.pipes.insert(n, p);
+            Ok(n as isize)
+        })
+    });
+    e.register_fn("pipe-process-query*", |n: isize, line: String, ms: isize| {
+        with_ed(|ed, _| {
+            let p = ed.ext.pipes.get_mut(&(n.max(0) as u64)).ok_or("そのプロセスは無い（閉じたか、終わった）")?;
+            match p.query(&line, Duration::from_millis(ms.clamp(1, 60_000) as u64)) {
+                Ok(Some(s)) => Ok(SteelVal::StringV(s.into())),
+                Ok(None) => Ok(SteelVal::BoolV(false)),
+                Err(e) => {
+                    ed.ext.pipes.remove(&(n as u64));
+                    Err(e)
+                }
+            }
+        })
+    });
+    e.register_fn("pipe-process-live?", |n: isize| {
+        with_ed(|ed, _| Ok(ed.ext.pipes.get_mut(&(n.max(0) as u64)).is_some_and(|p| p.live())))
+    });
+    e.register_fn("pipe-process-close!", |n: isize| {
+        with_ed(|ed, _| {
+            ed.ext.pipes.remove(&(n.max(0) as u64));
+            Ok(())
+        })
+    });
+}
+
 /// ファイラーの出し方（§5-8）と、クライアントの端末（§5-5）
 fn install_filer(e: &mut Engine) {
     e.register_fn("set-filer-launcher!", |f: SteelVal| {
@@ -2834,6 +2915,38 @@ fn filer_run(command: Vec<String>, wait: Wait) -> Result<(), SteelErr> {
 
 impl Editor {
     /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す）
+    /// インクリメンタルサーチの文字列を、migemo の関数で正規表現にする（#f なら None で、文字列のまま探す）。
+    /// 関数が無ければ、同梱の syake/migemo を読んでから呼ぶ
+    pub(super) fn ext_migemo(&mut self, id: u32, pat: &str) -> Result<Option<String>, String> {
+        if !self.ext.ready || self.ext.engine.is_none() {
+            return Ok(None);
+        }
+        if self.ext.migemo.is_none() {
+            self.ext_require(Some(id), MIGEMO_MODULE).map_err(|e| {
+                if e.full != e.short {
+                    self.log_message(&e.full);
+                }
+                e.short
+            })?;
+        }
+        let f = self.ext.migemo.clone().ok_or_else(|| format!("{MIGEMO_MODULE} が migemo の関数を登録しなかった"))?;
+        let arg = SteelVal::StringV(pat.into());
+        self.ext.pure = true;
+        let r = self.ext_run_in(Some(id), None, move |e| e.call_function_with_args(f, vec![arg]));
+        self.ext.pure = false;
+        match r {
+            Ok(SteelVal::StringV(s)) => Ok(Some(s.to_string())),
+            Ok(SteelVal::BoolV(false)) => Ok(None),
+            Ok(v) => Err(format!("migemo の関数が文字列か #f でないものを返した: {}", display(&v))),
+            Err(e) => {
+                if e.full != e.short {
+                    self.log_message(&e.full);
+                }
+                Err(e.short)
+            }
+        }
+    }
+
     pub(super) fn ext_filer_launcher(&self) -> Option<&SteelVal> {
         self.ext.engine.as_ref()?;
         self.ext.filer_launcher.as_ref()

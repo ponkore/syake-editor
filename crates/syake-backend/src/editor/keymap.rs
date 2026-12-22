@@ -105,6 +105,8 @@ commands! {
     FillParagraph = "fill-paragraph", "段落を詰め直す（editor.fill_column の桁に収める。リージョンがあれば、その中の段落をすべて）";
     IsearchForwardRegexp = "isearch-forward-regexp", "正規表現のインクリメンタルサーチ（前へ）";
     IsearchBackwardRegexp = "isearch-backward-regexp", "正規表現のインクリメンタルサーチ（後ろへ）";
+    IsearchForwardMigemo = "isearch-forward-migemo", "migemo（ローマ字で日本語も探す）のインクリメンタルサーチ（前へ。設定の search.migemo によらない）";
+    IsearchBackwardMigemo = "isearch-backward-migemo", "migemo（ローマ字で日本語も探す）のインクリメンタルサーチ（後ろへ。設定の search.migemo によらない）";
     QueryReplaceRegexp = "query-replace-regexp", "正規表現で、尋ねながら置き換える（\\1 などで括弧の中を使える）";
     // 編集
     SelfInsert = "self-insert-command", "打った文字を入れる";

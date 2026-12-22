@@ -7188,3 +7188,127 @@ fn 矩形の選択を画面に見せ_その間のキーは矩形に効く() {
     // 短い 2 行目は、桁 3 まで空白で埋めてから貼る（emacs と同じ）
     assert_eq!(text(&e), "aefa\na  a\naef\n");
 }
+
+// ---------------------------------------------------------------------------
+// migemo（ローマ字で日本語を探す）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn migemo_の関数で検索の文字列を正規表現にする() {
+    // kaki の頭までを打つ間も、同じ正規表現にする（本物の migemo も、打ちかけのローマ字を変える）
+    let scm = r#"(set-isearch-migemo-function!
+                   (lambda (s) (if (member s '("k" "ka" "kak" "kaki")) "(kaki|かき|柿)" #f)))"#;
+    let (mut e, _t) = ext_ed("柿の木\nかきくけこ\nkaki\nx\n", scm);
+    e.resize(1, 60, 10);
+    e.global.search_migemo = true;
+    keys(&mut e, "C-s k a k i");
+    assert_eq!(e.point(1), "柿".len());
+    assert!(echo_line(&mut e).starts_with("1/3 Migemo I-search: kaki"), "{}", echo_line(&mut e));
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), "柿の木\nかき".len());
+    // M-m でやめると、文字列のまま探す
+    keys(&mut e, "M-m");
+    assert_eq!(e.point(1), "柿の木\nかきくけこ\nkaki".len());
+    assert!(echo_line(&mut e).starts_with("1/1 I-search: kaki"), "{}", echo_line(&mut e));
+    keys(&mut e, "RET");
+    // 関数が #f を返せば、文字列のまま
+    keys(&mut e, "M-< C-s x");
+    assert!(echo_line(&mut e).starts_with("1/1 Migemo I-search: x"), "{}", echo_line(&mut e));
+    assert_eq!(e.point(1), "柿の木\nかきくけこ\nkaki\nx".len());
+    keys(&mut e, "C-g C-g");
+    // 正規表現で探すときは使わない
+    keys(&mut e, "C-M-s k a k i");
+    assert!(echo_line(&mut e).starts_with("1/1 Regexp I-search: kaki"), "{}", echo_line(&mut e));
+}
+
+#[test]
+fn 設定によらず_m_x_で_migemo_の検索を始める() {
+    let scm = r#"(set-isearch-migemo-function!
+                   (lambda (s) (if (member s '("k" "ka" "kak" "kaki")) "(kaki|かき|柿)" #f)))"#;
+    let (mut e, _t) = ext_ed("kaki\n柿の木\n", scm);
+    e.resize(1, 60, 10);
+    assert!(!e.global.search_migemo);
+    // 設定が false なら、ふつうの C-s は文字列で探す
+    keys(&mut e, "C-s k a k i");
+    assert!(echo_line(&mut e).starts_with("1/1 I-search: kaki"), "{}", echo_line(&mut e));
+    keys(&mut e, "RET M->");
+    mx(&mut e, "isearch-backward-migemo");
+    keys(&mut e, "k a k i");
+    assert!(echo_line(&mut e).starts_with("2/2 Migemo I-search backward: kaki"), "{}", echo_line(&mut e));
+    assert_eq!(e.point(1), "kaki\n".len());
+    keys(&mut e, "RET M-<");
+    mx(&mut e, "isearch-forward-migemo");
+    keys(&mut e, "k a k i C-s");
+    assert_eq!(e.point(1), "kaki\n柿".len());
+}
+
+#[cfg(unix)]
+#[test]
+fn migemo_は_cmigemo_を動かしたままにして問い合わせる() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new("migemo-fake");
+    // cmigemo の代わり（kaki だけを変える。起動した回数を数える）
+    let script = t.path("fake-cmigemo");
+    let count = t.path("started");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho x >> '{}'\nwhile IFS= read -r l; do case \"$l\" in kaki) echo '(kaki|かき|柿)';; *) echo \"$l\";; esac; done\n",
+            count.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(t.path("dict"), "").unwrap();
+    let scm = format!(
+        "(require \"syake/migemo\")\n(migemo-set-command! \"{}\")\n(migemo-set-dictionary! \"{}\")\n",
+        script.display(),
+        t.path("dict").display()
+    );
+    let (mut e, _t) = ext_ed("柿(x\nかき(\n", &scm);
+    e.resize(1, 60, 10);
+    e.global.search_migemo = true;
+    // 記号は逃がしてつなぐ（kaki だけを cmigemo に渡す）
+    keys(&mut e, "C-s k a k i (");
+    assert_eq!(e.point(1), "柿(".len(), "{}", echo(&e));
+    keys(&mut e, "C-s");
+    assert_eq!(e.point(1), "柿(x\nかき(".len());
+    keys(&mut e, "RET C-s k a k i RET");
+    assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1, "起動は 1 回だけ");
+}
+
+#[test]
+fn migemo_が使えなければ文字列で探す() {
+    let scm = "(require \"syake/migemo\")\n(migemo-set-command! \"no-such-cmigemo-for-syake-test\")\n";
+    let (mut e, _t) = ext_ed("abc kaki\n", scm);
+    e.resize(1, 60, 10);
+    e.global.search_migemo = true;
+    keys(&mut e, "C-s k");
+    assert!(echo(&e).contains("migemo をやめた") && echo(&e).contains("見つからない"), "{}", echo(&e));
+    keys(&mut e, "a k i");
+    assert_eq!(e.point(1), "abc kaki".len());
+    assert!(echo_line(&mut e).starts_with("1/1 I-search: kaki"), "{}", echo_line(&mut e));
+}
+
+/// 本物の cmigemo（PATH に無ければ確かめない）
+#[test]
+fn migemo_本物の_cmigemo_で日本語を探す() {
+    if crate::lsp::which("cmigemo").is_none() {
+        eprintln!("cmigemo が無いので確かめない");
+        return;
+    }
+    let (mut e, _t) = ext_ed("これは日本語の文章です。\nカキと柿(かき)\n", "");
+    e.resize(1, 60, 10);
+    e.global.search_migemo = true;
+    keys(&mut e, "C-s n i h o n g o");
+    assert_eq!(e.point(1), "これは日本語".len(), "{}", echo(&e));
+    keys(&mut e, "C-g C-g M-< C-s k a k i");
+    assert_eq!(e.point(1), "これは日本語の文章です。\nカキ".len(), "{}", echo(&e));
+    // 記号を混ぜても正規表現が壊れない
+    keys(&mut e, "C-g C-g M-< C-s k a k i (");
+    assert_eq!(e.point(1), "これは日本語の文章です。\nカキと柿(".len(), "{}", echo(&e));
+    for s in ["C-g C-g M-< C-s [ k a | ?", "C-g C-g M-< C-s k a k i )"] {
+        keys(&mut e, s);
+        assert!(!echo(&e).contains("migemo をやめた"), "{}", echo(&e));
+    }
+}

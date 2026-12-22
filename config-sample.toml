@@ -201,6 +201,12 @@
 # emacs の isearch-lazy-count）。8 MiB より大きいバッファでは出さない
 # lazy_count = true
 
+# インクリメンタルサーチを migemo（ローマ字で日本語も探す。kaki で「かき」「柿」「書き」なども）で始める。
+# 外部の cmigemo と、その辞書が要る（macOS は brew install cmigemo。同梱の拡張 syake/migemo が使う。
+# 辞書の場所などは init.scm で変えられる）。検索の中の M-m で切り替える。正規表現で探すときは使わない。
+# false のままでも、M-x isearch-forward-migemo / isearch-backward-migemo で migemo の検索を始められる
+# migemo = false
+
 # 大文字と小文字を区別するか。"smart"（大文字を打ったときだけ区別する）、"ignore"（区別しない）、"respect"（区別する）
 # case_fold = "smart"
 

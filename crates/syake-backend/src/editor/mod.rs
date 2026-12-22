@@ -31,6 +31,7 @@
 //! - [`trust`] … プロジェクトの設定を信頼する（§5-10）
 //! - [`highlight`] … 構文のハイライト（tree-sitter。§7-1）
 //! - [`kmacro`] … キーボードマクロ（C-x (、C-x )、C-x e）
+//! - [`pipe`] … 行で問い合わせるプロセス（拡張の pipe-process-open。migemo が使う）
 //! - [`preview`] … Markdown のプレビュー（M-x markdown-preview。§5-9）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
@@ -59,6 +60,7 @@ mod mouse;
 mod overlay;
 mod pair;
 mod paren;
+mod pipe;
 mod preview;
 mod rename;
 mod render;

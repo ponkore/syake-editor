@@ -442,8 +442,13 @@
     - Steel に足したもの: `(column-at 位置)`（表示の桁）、`(pos-at-column 行 桁)`（その桁から始まる文字の位置。行が短ければ行末）、`(current-column)`。`syake/rect` の `rect-bounds`、`rect-for-each!`、`rect-extract`、`rect-insert-lines!`、`(killed-rectangle)` で、自分の矩形のコマンドを作れる（例はファイルの頭に書いた）
   - **ほかのウィンドウのスクロール**（組み込み）: `C-M-v` / `M-<next>`（scroll-other-window）、`M-<prior>`（scroll-other-window-down）。次のウィンドウを 1 画面（数引数があればその行数）スクロールする。ウィンドウが 1 つならエラー
   - **一致の数**（組み込み。設定の `search.lazy_count`。既定は true。emacs の isearch-lazy-count）: インクリメンタルサーチのプロンプトの頭に `3/10 ` のように出す。8 MiB より大きいバッファでは数えない
-  - まだ: マクロのカウンタ（`C-x C-k C-i`）とマクロの履歴（kmacro-ring）、マクロを編集すること（`C-x C-k e`）、日本語のローマ字での検索（migemo）
-  - 確かめたこと: エディタのテスト（記録と実行、`e` での繰り返し、回数、エラーで止めること、M-x で終えること、Steel から読み書きして動かすこと、名前を付けること、矩形の各コマンド、全角とタブの桁、矩形の選択の色と、その間のキー、一致の数、ほかのウィンドウのスクロール）
+  - **migemo**（ローマ字で日本語を探す。外部の cmigemo を使う。2026-12-22。利用者が、外部の cmigemo を使う形に決めた）: 設定の `search.migemo`（既定は false）を true にすると、インクリメンタルサーチを migemo で始める（プロンプトは `Migemo I-search: `）。検索の中の `M-m` で切り替える（emacs の migemo と同じキー）。設定が false のままでも、`M-x isearch-forward-migemo` / `isearch-backward-migemo` で migemo の検索を始められる（キーは割り当てていない。init.scm や設定の keys で割り当てられる）。打ったローマ字を正規表現に変えて探す（`kaki` で「かき」「カキ」「柿」「書き」など）。正規表現で探すとき（C-M-s、M-r）は使わない。大文字と小文字は区別しない（ローマ字は大文字を区切りに使うので。M-c では区別する）。M-% は、変えた正規表現で置き換える
+    - 組み込みは、変える関数を呼ぶところだけ（`set-isearch-migemo-function!`。文字列を取って、正規表現か #f を返す関数。#f なら文字列のまま探す）。結果は検索の間だけ覚える。関数が無ければ、初めて使うときに同梱の `syake/migemo` を読む。関数がエラーになれば、その検索では migemo をやめて、文字列で探す（理由をエコー領域と *Messages* に出す）
+    - 同梱の `syake/migemo`（Steel）: cmigemo を動かしたままにして（初めて使うときに起動する）、行で問い合わせる。打った文字列を、英字の続き（A-Z a-z 0-9 ' -）とほかの文字に分け、英字の続きだけを cmigemo に渡し、ほかの文字はそのままの文字として探す（cmigemo は `(`、`[`、`|`、`?` などを逃がさないので）。辞書（utf-8 の migemo-dict）は、cmigemo の置き場所から探す（Homebrew や apt の `share/cmigemo/utf-8`、KaoriYa の `dict/utf-8`、scoop の `apps/cmigemo/current/dict/utf-8`）。init.scm から `migemo-set-command!`、`migemo-set-dictionary!`、`migemo-set-user-dictionaries!`（cmigemo の -u）で変えられ、`migemo-pattern` を包んだ自分の関数も渡せる
+    - Steel に足したもの: 行で問い合わせるプロセス（`pipe-process-open`、`pipe-process-query`（待つ時間を省けば 1 秒）、`pipe-process-live?`、`pipe-process-close!`。モードラインなどの関数の中でも使える。Engine を作り直したら止める）、`regex-quote`、`executable-find`
+    - 入れ方: macOS は `brew install cmigemo`。Windows は scoop と winget のどちらの bucket にも無いので、KaoriYa の cmigemo（cmigemo-default-win64。辞書も入っている）を PATH に置く（scoop で、URL を書いた manifest から入れると、PATH と消すのを scoop に任せられる。Windows の PC はこの形で入れた）
+  - まだ: マクロのカウンタ（`C-x C-k C-i`）とマクロの履歴（kmacro-ring）、マクロを編集すること（`C-x C-k e`）
+  - 確かめたこと: エディタのテスト（記録と実行、`e` での繰り返し、回数、エラーで止めること、M-x で終えること、Steel から読み書きして動かすこと、名前を付けること、矩形の各コマンド、全角とタブの桁、矩形の選択の色と、その間のキー、migemo（Steel の関数で変える、M-m、設定によらず M-x で始める、正規表現では使わない、cmigemo の代わりのスクリプトを動かしたままにして 1 回だけ起動する、記号を混ぜる、cmigemo が無ければ文字列で探す、本物の cmigemo があれば日本語を探す）、一致の数、ほかのウィンドウのスクロール）
 - **作った内容（Phase 2 から持ち越した編集の機能）**（2026-12-20。§10-4 で Phase 3 の合間に回したもの。細部は【案】）
   - **正規表現の検索**（C-M-s / C-M-r。emacs の isearch-forward-regexp）: インクリメンタルサーチと同じ形で、プロンプトは `Regexp I-search: `。検索の中の M-r で、文字列と正規表現を切り替える（isearch-toggle-regexp）。C-M-s / C-M-r でも次（前）へ。正規表現の書き方は Rust の regex クレートのもの（emacs の `\(` `\)` `\|` ではなく `(` `)` `|`。Steel の正規表現と同じ）。`^` と `$` は行の先頭と末尾
     - 書きかけの正規表現（`(` だけなど）は、ポイントを動かさず、`[正規表現が書きかけ: …]` と知らせる
@@ -476,7 +481,7 @@
   - 検索中にほかのクライアントや外部の変更でバッファが変わったら、覚えている位置（始めた位置、一致、DEL で戻る先）を編集ログで動かす
   - 尋ねながら置き換える（M-%。emacs の query-replace。2026-12-19。§10-4 の 2 で締める前に入れると決めた）: ミニバッファで置き換える文字列と置き換えた後の文字列を読む（何も打たずに RET なら前回の組）。リージョンがあればその中、無ければポイントから末尾まで。一致ごとに y / SPC（置き換えて次へ）、n / DEL（飛ばす）、!（残りをすべて）、.（置き換えて終える）、q / RET（終える）、?（キーの説明）。ほかのキーと C-g は終える（置き換えたものは残す）。大文字と小文字は検索と同じで、区別しないときは置き換えた後の文字列を一致の形に合わせる（case-replace）。検索の途中の M-% は、検索の文字列をいまの一致の先頭から置き換える（isearch-query-replace）。終えたら始めた位置にマークを置き、置き換えた数を知らせる
     - emacs と違うところ: 置き換え全体を 1 回の undo で戻す（emacs は 1 つずつ）。`^`（前の一致に戻る）、`,`（置き換えて留まる）、`C-r`（再帰編集）、`E`（置き換えた後の文字列を直す）は作っていない
-  - まだ作っていないもの: ~~正規表現の検索（C-M-s）と置き換え（C-M-%）~~（2026-12-20 に作った。下の「作った内容（Phase 2 から持ち越した編集の機能）」）、~~一致の数の表示（isearch-lazy-count）~~（2026-12-22 に作った）、日本語のローマ字での検索（migemo）
+  - まだ作っていないもの: ~~正規表現の検索（C-M-s）と置き換え（C-M-%）~~（2026-12-20 に作った。下の「作った内容（Phase 2 から持ち越した編集の機能）」）、~~一致の数の表示（isearch-lazy-count）~~（2026-12-22 に作った）、~~日本語のローマ字での検索（migemo）~~（2026-12-22 に作った）
   - 文字コードを指定して読み直す: `revert-buffer-with-coding-system`（C-x RET r）。名前は emacs に合わせる（`utf-8`、`utf-8-with-signature`、`utf-16le`、`shift_jis`、`cp932`、`euc-jp`、`iso-2022-jp`、`windows-1252` など。`-unix` / `-dos` を付けると改行コードも決める。`sjis`、`latin-1` などの別名も受け付ける）。`revert-buffer`（C-x x g。emacs 28 と同じ）も作った。どちらも差分を編集として適用するので、ポイントが残り、undo できる。未保存の変更があれば尋ねる
   - プロトコルに表示の種類（いまの一致、ほかの一致、選んでいる候補、一致した文字、見つからない部分）を加え、版を 4 にした
 - **作った内容（ミニバッファの履歴をファイルに残す）**（2026-12-21。利用者の要望。調査メモ `docs/notes/steel-minibuffer-and-shell.md` の §7 の 5。どれも【案】）
@@ -1574,7 +1579,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
    - Markdown の端末内のプレビュー（GUI のプレビューは作らない。§5-9）。**2026-12-22 に作った**（§5-9 の「作った内容（Markdown のプレビュー）」）
    - asciidoc と tex の構文のハイライト（tree-sitter。§7-1）。**2026-12-22 に作った**（§7-1 の「作った内容（AsciiDoc と LaTeX のハイライト）」。利用者が、プレビューより先に作ると決めた）
    - asciidoc と tex のプレビュー、csv / tsv の列揃えは、Phase 5 に回した（2026-12-22。利用者が決めた）
-2. **編集の機能を足す**: キーボードマクロ、矩形編集（§5-1）、ほかのウィンドウのスクロール（C-M-v）、検索の一致の数（isearch-lazy-count）、日本語のローマ字での検索（migemo）など（§5-1 の「まだ作っていないもの」）。**2026-12-22 に、migemo のほかを作った**（§5-1 の「作った内容（Phase 4 の編集の機能）」。利用者の方針で、Steel で変えられる余地を残した）
+2. **編集の機能を足す**: キーボードマクロ、矩形編集（§5-1）、ほかのウィンドウのスクロール（C-M-v）、検索の一致の数（isearch-lazy-count）、日本語のローマ字での検索（migemo）など（§5-1 の「まだ作っていないもの」）。**2026-12-22 に作った**（§5-1 の「作った内容（Phase 4 の編集の機能）」。利用者の方針で、Steel で変えられる余地を残した）
 
 **Phase 5 に回したもの**（2026-12-22。利用者が決めた）
 - AI プロバイダと翻訳（§5-12。プロバイダの抽象層、API キーの取り出し方、外に送る内容を確かめること）
@@ -1776,4 +1781,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 60） | 2026-12-22 | Phase 4 の範囲を絞った（利用者が決めた）。Phase 4 は、Markdown のプレビュー、asciidoc と tex のハイライト、編集の機能。AI プロバイダと翻訳、テーマの拡充、asciidoc と tex のプレビュー、csv / tsv の列揃えは Phase 5 に回した（§10 の表、§10-6）。§10-6 に、合間に作るもの、§8 の C のうち Phase 4 以降のもの、配布の段、優先度の低い「まだ」を並べた。§10-5 の持ち越しのうち、yazi をフローティングに出すことを作ったものにした |
 | r4（追記 61） | 2026-12-22 | Phase 4 の最初の作業として、AsciiDoc と LaTeX の構文のハイライトを加えた（§7-1 の「作った内容（AsciiDoc と LaTeX のハイライト）」、§10-6 の 1）。文法は tree-sitter-asciidoc（ブロックと段落の中の 2 つ。Apache-2.0）と、latex-lsp の tree-sitter-latex（crates.io では codebook-tree-sitter-latex。MIT）。問い合わせは adoc-mode と AUCTeX に合わせて自分で書いた。`[source,rust]`、`\begin{minted}{python}`、Markdown の ```latex にも埋め込む。`M-q` の段落の区切りを言語ごとに足した。§4-7 の文法の一覧も直した |
 | r4（追記 62） | 2026-12-22 | Markdown のプレビューを作った（§5-9 の「作った内容（Markdown のプレビュー）」、§10-6 の 1）。`M-x markdown-preview` で隣のウィンドウに出し（分ける向きは `markdown.preview_split`、`M-x markdown-preview-toggle-split` で切り替え）、表はウィンドウの幅に合わせ、打つたびに描き直し（止まってから 300 ms）、元のポイントに追従する（`M-x markdown-preview-toggle-follow` で切り替え）。出す所、描き直す時、追従の切り替えは利用者が決めた。解析は pulldown-cmark（MIT。§4-7 に足した） |
-| r4（追記 63） | 2026-12-22 | Phase 4 の編集の機能を作った（§5-1 の「作った内容（Phase 4 の編集の機能）」、§10-6 の 2）。キーボードマクロ（組み込み。Steel から読み書きして動かせ、同梱の syake/kmacro で名前を付けられる）、矩形編集（同梱の syake/rect。Steel で書いた）、ほかのウィンドウのスクロール（C-M-v）、検索の一致の数（`search.lazy_count`）、矩形の選択（`C-x SPC`。選んだ矩形に色を付け、その間の `C-w` などは矩形に効く）。Steel に `column-at`、`pos-at-column`、`current-column` を足した。利用者の方針で、Steel で変えられる余地を残した。migemo はまだ |
+| r4（追記 63） | 2026-12-22 | Phase 4 の編集の機能を作った（§5-1 の「作った内容（Phase 4 の編集の機能）」、§10-6 の 2）。キーボードマクロ（組み込み。Steel から読み書きして動かせ、同梱の syake/kmacro で名前を付けられる）、矩形編集（同梱の syake/rect。Steel で書いた）、ほかのウィンドウのスクロール（C-M-v）、検索の一致の数（`search.lazy_count`）、矩形の選択（`C-x SPC`。選んだ矩形に色を付け、その間の `C-w` などは矩形に効く）。Steel に `column-at`、`pos-at-column`、`current-column` を足した。利用者の方針で、Steel で変えられる余地を残した。migemo（外部の cmigemo。同梱の syake/migemo で、Steel の `set-isearch-migemo-function!` で変えられる。設定の `search.migemo`、検索の中の M-m）。Steel に行で問い合わせるプロセス（`pipe-process-open` など）、`regex-quote`、`executable-find` を足した |
