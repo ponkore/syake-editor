@@ -71,9 +71,9 @@ impl Editor {
         if !self.global.filer_yazi_ctrl_g || !crate::filer::is_yazi(program) {
             return Vec::new();
         }
-        // テストでは、ふだんの状態のフォルダを使わない
+        // テストでは、ふだんの状態のフォルダを使わない。フォルダを決めたテストだけが作る
         #[cfg(test)]
-        let dest = std::env::temp_dir().join(format!("syake-test-yazi-config-{}", std::process::id()));
+        let Some(dest) = self.test_yazi_config.clone() else { return Vec::new() };
         #[cfg(not(test))]
         let dest = syake_protocol::dirs::state_dir().join("yazi-config");
         match crate::filer::yazi_overlay(crate::filer::yazi_user_config().as_deref(), &dest) {

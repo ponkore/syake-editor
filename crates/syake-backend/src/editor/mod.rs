@@ -380,6 +380,9 @@ pub struct Editor {
     pub filer_requests: Vec<(u32, filer::FilerRequest)>,
     /// いま出そうとしているファイラーに足す環境変数（拡張の `filer-env` で読む）
     filer_env: Vec<(String, String)>,
+    /// テストで、yazi に C-g を足した設定のフォルダを作る場所（無ければ作らない）
+    #[cfg(test)]
+    pub test_yazi_config: Option<std::path::PathBuf>,
     /// 端末のペインで動かすファイラー（拡張の `filer-run`。専用のスレッドで動かす。§5-8）
     pub filer_jobs: crate::filer::FilerJobs,
     /// OS のクリップボード（kill ring とつなぐ）
@@ -455,6 +458,8 @@ impl Editor {
             finished: Vec::new(),
             filer_requests: Vec::new(),
             filer_env: Vec::new(),
+            #[cfg(test)]
+            test_yazi_config: None,
             filer_jobs: Default::default(),
             clipboard: Default::default(),
             osc52: Vec::new(),

@@ -3499,8 +3499,6 @@ fn ファイラーを端末のペインに出す() {
     // 同梱の拡張（syake/filer）が、端末ごとに出し方を決める（init.scm は空）
     let (mut e, _t) = ext_ed("x\n", "");
     e.filer_jobs.record();
-    // yazi に C-g を足すこと（コマンドを syake exec-env で包む）は、別のテストで確かめる
-    e.global.filer_yazi_ctrl_g = false;
     // 端末の中にいなければ、これまでどおりクライアントに端末を明け渡してもらう
     keys(&mut e, "C-x d");
     assert_eq!(e.filer_requests.len(), 1, "クライアントに頼む");
@@ -7325,8 +7323,9 @@ fn migemo_本物の_cmigemo_で日本語を探す() {
 
 #[test]
 fn yazi_には_c_g_を足した設定のフォルダを渡す() {
-    let (mut e, _t) = ext_ed("x\n", "");
+    let (mut e, t) = ext_ed("x\n", "");
     e.filer_jobs.record();
+    e.test_yazi_config = Some(t.path("yazi-config"));
     assert!(e.global.filer_yazi_ctrl_g, "既定で足す");
     // 端末を明け渡す形: クライアントに環境変数を渡す
     keys(&mut e, "C-x d");
@@ -7350,7 +7349,6 @@ fn yazi_には_c_g_を足した設定のフォルダを渡す() {
     in_terminal(&mut e, &[]);
     keys(&mut e, "C-x d");
     assert!(e.filer_requests.pop().unwrap().1.env.is_empty());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[cfg(unix)]
