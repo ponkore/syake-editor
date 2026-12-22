@@ -695,7 +695,8 @@ impl Editor {
         let p = self.point(id);
         self.recenter_if_needed(id, p);
         // Markdown のプレビューの画像の行（行の文字の後ろに、置き場の文字を置く）
-        let img_rows = self.preview_image_rows(id);
+        let (img_direct, img_rows) = self.preview_image_rows(id);
+        let img_style = if img_direct { style::IMAGE_DIRECT } else { style::IMAGE };
         let hl = self.highlight_view(id);
         let face_at = |off: usize| {
             hl.as_ref().and_then(|(start, fs)| fs.get(off.checked_sub(*start)?).copied()).unwrap_or(face::NONE)
@@ -968,7 +969,7 @@ impl Editor {
                     if n > 0 {
                         spans.push(Span::with_face(
                             syake_protocol::image::placeholder_cells(irow, 0, n),
-                            style::IMAGE,
+                            img_style,
                             slot,
                         ));
                     }

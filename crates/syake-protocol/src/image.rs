@@ -51,6 +51,15 @@ pub fn placeholder_cells(row: usize, col0: usize, cols: usize) -> String {
     s
 }
 
+/// 置き場の文字の並びから、画像の（行、最初の桁、桁の数）を読む（[`placeholder_cells`] の逆）
+pub fn decode_cells(s: &str) -> Option<(usize, usize, usize)> {
+    let idx = |c: char| DIACRITICS.iter().position(|&d| d == u32::from(c));
+    let mut it = s.chars();
+    let (first, row, col0) = (it.next()?, idx(it.next()?)?, idx(it.next()?)?);
+    (first == PLACEHOLDER).then_some(())?;
+    Some((row, col0, s.chars().filter(|&c| c == PLACEHOLDER).count()))
+}
+
 /// kitty graphics の命令（APC）。`data` は base64 にした中身。4096 バイトずつに分けて送る（kitty の決まり）。
 /// `tmux` なら、tmux のパススルーで包む（tmux の `allow-passthrough` が要る）
 pub fn kitty_command(params: &str, data: &str, tmux: bool) -> String {
@@ -72,6 +81,13 @@ pub fn kitty_command(params: &str, data: &str, tmux: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 置き場の文字から行と桁を読む() {
+        assert_eq!(decode_cells(&placeholder_cells(3, 5, 7)), Some((3, 5, 7)));
+        assert_eq!(decode_cells("abc"), None);
+        assert_eq!(decode_cells(""), None);
+    }
 
     #[test]
     fn 置き場の文字に行と桁を付ける() {

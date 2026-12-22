@@ -155,7 +155,9 @@ fn tree_to_png(
     let (cw, ch) = cell_px(cell);
     // 箱の画素（細かく描いて、端末に縮めてもらう）
     let k = (2.0f32).min(MAX_SIDE / (cols as f32 * cw)).min(MAX_SIDE / (rows as f32 * ch));
-    let (bw, bh) = ((cols as f32 * cw * k).round() as u32, (rows as f32 * ch * k).round() as u32);
+    // 1 桁と 1 行の画素は整数にする（行ごとの帯に切って置く端末で、帯の境がずれないように）
+    let (ckw, ckh) = ((cw * k).floor().max(1.0) as u32, (ch * k).floor().max(1.0) as u32);
+    let (bw, bh) = (cols as u32 * ckw, rows as u32 * ckh);
     let mut pm = tiny_skia::Pixmap::new(bw.max(1), bh.max(1)).ok_or("画素を用意できない")?;
     // 縦横の比を保って箱に収める（左上にそろえる）
     let s = (bw as f32 / w).min(bh as f32 / h);

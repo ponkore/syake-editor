@@ -6877,14 +6877,14 @@ fn preview_top(e: &mut Editor) -> usize {
 fn 置き場の文字が使える端末ではプレビューの_mermaid_を画像にする() {
     use syake_protocol::msg::ImageCaps;
     let mut e = ed_md("前\n\n```mermaid\nflowchart TD\n  A[エディタ] --> B[保存]\n```\n\n後\n");
-    e.views.get_mut(&1).unwrap().term.image = ImageCaps { placeholder: true, cell: (8, 16) };
+    e.views.get_mut(&1).unwrap().term.image = ImageCaps { placeholder: true, direct: false, cell: (8, 16) };
     mx(&mut e, "markdown-preview");
     let text = preview_text(&e);
     assert!(!text.contains('┌') && text.starts_with("前\n\n  \n") && text.ends_with("\n\n後\n"), "{text}");
     // 描画の前に画像を送り、描画の行に置き場の文字を置く（ID は 1）
     let f = e.frame(1).expect("描く");
     let msgs = e.take_image_msgs(1);
-    let [ImageMsg::Data { id: 1, png, cols, rows }] = msgs.as_slice() else { panic!("{msgs:?}") };
+    let [ImageMsg::Data { id: 1, png, cols, rows, direct: false }] = msgs.as_slice() else { panic!("{msgs:?}") };
     assert!(png.starts_with(b"\x89PNG") && *cols > 0 && *rows > 0);
     let spans: Vec<&syake_protocol::msg::Span> =
         f.rows.iter().flat_map(|(_, r)| r.iter()).filter(|s| s.style == style::IMAGE).collect();
@@ -6903,6 +6903,28 @@ fn 置き場の文字が使える端末ではプレビューの_mermaid_を画�
     assert!(preview_text(&e).contains("│ エディタ │"), "{}", preview_text(&e));
     let f = e.frame(1).expect("描く");
     assert!(f.rows.iter().flat_map(|(_, r)| r.iter()).all(|s| s.style != style::IMAGE));
+}
+
+#[test]
+fn その場に置ける端末ではプレビューの画像をその場に置く() {
+    use syake_protocol::msg::ImageCaps;
+    let mut e = ed_md("```mermaid\nflowchart TD\n  A --> B\n```\n");
+    e.views.get_mut(&1).unwrap().term.image = ImageCaps { placeholder: false, direct: true, cell: (8, 16) };
+    mx(&mut e, "markdown-preview");
+    let f = e.frame(1).expect("描く");
+    let msgs = e.take_image_msgs(1);
+    let [ImageMsg::Data { id: 1, png, rows, direct: true, .. }] = msgs.as_slice() else { panic!("{msgs:?}") };
+    let spans: Vec<_> = f.rows.iter().flat_map(|(_, r)| r.iter()).filter(|s| s.face == 1).collect();
+    assert_eq!(spans.len(), usize::from(*rows));
+    assert!(spans.iter().all(|s| s.style == style::IMAGE_DIRECT));
+    // 画像の高さは行の画素（2 倍の細かさで 32）の整数倍
+    let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+    assert_eq!(h, u32::from(*rows) * 32);
+    // 置き場の文字に切り替えれば、消して送り直す
+    e.global.markdown_preview_images = "placeholder".into();
+    e.frame(1);
+    let msgs = e.take_image_msgs(1);
+    assert!(matches!(msgs.as_slice(), [ImageMsg::Delete(1), ImageMsg::Data { id: 1, direct: false, .. }]), "{msgs:?}");
 }
 
 #[test]

@@ -533,6 +533,8 @@ pub(super) struct ImageSlots {
     /// 画像の key → （ID、最後に使った回）
     by_key: HashMap<u64, (u8, u64)>,
     clock: u64,
+    /// その場に置く出し方で送った
+    direct: bool,
     /// まだ送っていない命令
     pending: Vec<ImageMsg>,
 }
@@ -540,11 +542,20 @@ pub(super) struct ImageSlots {
 /// クライアントに送る画像の命令
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageMsg {
-    Data { id: u8, png: std::sync::Arc<Vec<u8>>, cols: u16, rows: u16 },
+    Data { id: u8, png: std::sync::Arc<Vec<u8>>, cols: u16, rows: u16, direct: bool },
     Delete(u8),
 }
 
 impl ImageSlots {
+    /// 出し方が変わったら（設定を変えたとき）、送った画像を消して送り直す
+    fn set_direct(&mut self, direct: bool) {
+        if self.direct != direct {
+            self.direct = direct;
+            let ids: Vec<u8> = self.by_key.drain().map(|(_, e)| e.0).collect();
+            self.pending.extend(ids.into_iter().map(ImageMsg::Delete));
+        }
+    }
+
     /// 画像の ID（まだ送っていなければ、送る命令を溜める。空きが無ければ、いちばん長く使っていないものを消す）
     fn slot(&mut self, png: &Png) -> u8 {
         self.clock += 1;
@@ -564,7 +575,8 @@ impl ImageSlots {
         };
         self.by_key.insert(png.key, (id, self.clock));
         let n = |x: usize| u16::try_from(x).unwrap_or(u16::MAX);
-        self.pending.push(ImageMsg::Data { id, png: png.data.clone(), cols: n(png.cols), rows: n(png.rows) });
+        let direct = self.direct;
+        self.pending.push(ImageMsg::Data { id, png: png.data.clone(), cols: n(png.cols), rows: n(png.rows), direct });
         id
     }
 }
@@ -1398,24 +1410,23 @@ impl Editor {
 
     /// ビューの選んでいるウィンドウに見えている、プレビューの画像の行（行 → （画像の ID、画像の中の行、桁））。
     /// 見えている画像を、まだ送っていなければ送る命令を溜める
-    pub(super) fn preview_image_rows(&mut self, id: u32) -> HashMap<usize, (u8, usize, usize)> {
+    pub(super) fn preview_image_rows(&mut self, id: u32) -> (bool, HashMap<usize, (u8, usize, usize)>) {
         let mut map = HashMap::new();
-        if self.view_images(id).is_none() {
-            return map;
-        }
+        let Some((direct, _)) = self.view_image_mode(id) else { return (false, map) };
         let v = &self.views[&id];
         let (buf, top, h) = (v.buf, v.top.line, v.text_rows());
-        let Some(pv) = self.bufs.get(&buf).and_then(|e| e.preview.as_ref()) else { return map };
+        let Some(pv) = self.bufs.get(&buf).and_then(|e| e.preview.as_ref()) else { return (direct, map) };
         let shown: Vec<PreviewImage> =
             pv.out.images.iter().filter(|im| im.line < top + h && im.line + im.png.rows > top).cloned().collect();
         let slots = &mut self.views.get_mut(&id).expect("ある").imgs;
+        slots.set_direct(direct);
         for im in shown {
             let slot = slots.slot(&im.png);
             for r in 0..im.png.rows {
                 map.insert(im.line + r, (slot, r, im.png.cols));
             }
         }
-        map
+        (direct, map)
     }
 
     /// 溜めた画像の命令（描画の前に送る）
@@ -1425,13 +1436,22 @@ impl Editor {
 
     /// このビューに画像を出せるなら、端末のセルの画素（設定の `markdown.preview_images`）
     pub(super) fn view_images(&self, id: u32) -> Option<(u16, u16)> {
+        self.view_image_mode(id).map(|(_, cell)| cell)
+    }
+
+    /// このビューの画像の出し方（その場に置くか、セルの画素）。設定が "auto" なら、置き場の文字を先に選ぶ
+    fn view_image_mode(&self, id: u32) -> Option<(bool, (u16, u16))> {
         let v = self.views.get(&id)?;
-        let on = match self.global.markdown_preview_images.as_str() {
-            "placeholder" => true,
-            "none" => false,
-            _ => v.term.image.placeholder,
+        let caps = v.term.image;
+        let direct = match self.global.markdown_preview_images.as_str() {
+            "placeholder" => false,
+            "direct" => true,
+            "none" => return None,
+            _ if caps.placeholder => false,
+            _ if caps.direct => true,
+            _ => return None,
         };
-        on.then_some(v.term.image.cell)
+        Some((direct, caps.cell))
     }
 
     fn preview_draw(&mut self, p: u32, source: u32, width: usize, m: Metrics, img: Option<(u16, u16)>) {

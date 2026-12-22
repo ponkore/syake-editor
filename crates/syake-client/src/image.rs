@@ -3,21 +3,31 @@
 //! - 出し方は、端末の環境変数で決める（問い合わせはしない）。kitty graphics の Unicode の置き場の文字が使えるのは、
 //!   Rex（`TERM_PROGRAM=rex`）と kitty。tmux の中では、tmux に外の端末（`client_termtype`）と
 //!   `allow-passthrough` を尋ね、外が Rex か kitty で、パススルーが有効なときだけ使う
+//! - 置き場の文字が使えず、kitty graphics で画像をその場に置けるのは WezTerm（tmux の外だけ。tmux は置いた画像を
+//!   知らないので、書き直しで崩れる）
 //! - 画像はバックエンドから受け取り（[`S2C::ImageData`]）、kitty graphics の `a=T,U=1` で端末に送る。
 //!   置く場所は、バックエンドが描画の行に入れる置き場の文字（[`syake_protocol::image`]）が決める
+//! - その場に置くとき（`direct`）は送るだけ（`a=t`）にし、描画の [`style::IMAGE_DIRECT`] の所に、
+//!   画像のその行の帯（`x,y,w,h`）を 1 行に置いてから空白を書く。置き方の ID（`p=`）は画面の行ごと。
+//!   WezTerm は、置き方の ID の付いた画像を、上に文字を書いても消さない（kitty の決まり）ので、行を書き直す前に、
+//!   その行に置いたものを消す（`a=d,d=i,i=,p=`）
 //! - 終わるときに、送った画像を端末から消す
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::process::Command;
 
-use syake_protocol::image::kitty_command;
+use syake_protocol::image::{decode_cells, kitty_command};
 use syake_protocol::msg::ImageCaps;
+#[cfg(doc)]
+use syake_protocol::msg::{S2C, style};
 
 /// 端末の画像の出し方を調べる
 pub(crate) fn detect() -> ImageCaps {
     let var = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
     let mut cell = (0, 0);
-    let placeholder = if var("TMUX").is_some() {
+    let tmux = var("TMUX").is_some();
+    let direct = !tmux && var("TERM_PROGRAM").is_some_and(|p| supports_direct(&p));
+    let placeholder = if tmux {
         // 外の端末（XTVERSION の答え）、パススルー、セルの画素を tmux に尋ねる
         match tmux_info() {
             Some((termtype, pass, w, h)) => {
@@ -40,7 +50,12 @@ pub(crate) fn detect() -> ImageCaps {
     {
         cell = (ws.width / ws.columns, ws.height / ws.rows);
     }
-    ImageCaps { placeholder, cell }
+    ImageCaps { placeholder, direct, cell }
+}
+
+/// 端末の名前から、kitty graphics で画像をその場に置けるか（置き場の文字が使えないもの）
+fn supports_direct(name: &str) -> bool {
+    name.trim().to_ascii_lowercase().starts_with("wezterm")
 }
 
 /// 端末の名前（`TERM_PROGRAM` か XTVERSION の答え）から、置き場の文字が使えるか
@@ -73,23 +88,77 @@ fn tmux_info() -> Option<(String, String, u16, u16)> {
 #[derive(Default)]
 pub(crate) struct Images {
     sent: BTreeSet<u8>,
+    /// その場に置く画像の、（画素の幅、高さ、桁、行）
+    direct: HashMap<u8, (u32, u32, u16, u16)>,
+    /// 画面の行 → その行に置いた（画像の ID、置き方の ID）
+    placed: HashMap<u16, Vec<(u8, u32)>>,
     tmux: bool,
 }
 
 impl Images {
     pub(crate) fn new() -> Self {
-        Self { sent: BTreeSet::new(), tmux: std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()) }
+        Self { tmux: std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()), ..Self::default() }
     }
 
-    /// 画像を送る列（置き場の文字で置く。`q=2` で端末の返事を止める）
-    pub(crate) fn data(&mut self, id: u8, png: &[u8], cols: u16, rows: u16) -> String {
+    /// 画像を送る列（置き場の文字で置くなら `a=T,U=1`、その場に置くなら送るだけ。`q=2` で端末の返事を止める）
+    pub(crate) fn data(&mut self, id: u8, png: &[u8], cols: u16, rows: u16, direct: bool) -> String {
         self.sent.insert(id);
-        kitty_command(&format!("a=T,U=1,f=100,i={id},c={cols},r={rows},q=2"), &base64(png), self.tmux)
+        if direct {
+            if let Some((w, h)) = png_size(png) {
+                self.direct.insert(id, (w, h, cols, rows));
+            }
+            kitty_command(&format!("a=t,f=100,i={id},q=2"), &base64(png), self.tmux)
+        } else {
+            self.direct.remove(&id);
+            kitty_command(&format!("a=T,U=1,f=100,i={id},c={cols},r={rows},q=2"), &base64(png), self.tmux)
+        }
+    }
+
+    /// その場に置く所（画面の `y` 行目。`cells` は置き場の文字の並び）に書く列。画像のその行の帯を置き
+    /// （カーソルは動かさない）、空白を書く。画像が分からなければ空白だけ
+    pub(crate) fn place(&mut self, id: u8, cells: &str, y: u16) -> String {
+        let Some((row, col0, n)) = decode_cells(cells) else { return String::new() };
+        let spaces = " ".repeat(n);
+        let Some(&(w, h, cols, rows)) = self.direct.get(&id) else { return spaces };
+        let (cols, rows) = (u32::from(cols.max(1)), u32::from(rows.max(1)));
+        let (row, col0, n32) = (row as u32, col0 as u32, n as u32);
+        if row >= rows || col0 >= cols || n == 0 {
+            return spaces;
+        }
+        // 帯（バックエンドは 1 行と 1 桁の画素を整数にしてある）
+        let c = n32.min(cols - col0);
+        let (x0, x1) = (col0 * w / cols, (col0 + c) * w / cols);
+        let (y0, y1) = (row * h / rows, (row + 1) * h / rows);
+        let p = u32::from(y) + 1;
+        self.placed.entry(y).or_default().push((id, p));
+        let mut s = kitty_command(
+            &format!("a=p,i={id},p={p},x={x0},y={y0},w={},h={},c={c},r=1,C=1,q=2", x1 - x0, y1 - y0),
+            "",
+            self.tmux,
+        );
+        s.push_str(&spaces);
+        s
+    }
+
+    /// 画面の `y` 行目に置いたものを消す列（行を書き直す前）
+    pub(crate) fn clear_row(&mut self, y: u16) -> String {
+        let Some(v) = self.placed.remove(&y) else { return String::new() };
+        v.into_iter().map(|(id, p)| kitty_command(&format!("a=d,d=i,i={id},p={p},q=2"), "", self.tmux)).collect()
+    }
+
+    /// 画面に置いたものをすべて消す列（画面をすべて書き直す前）
+    pub(crate) fn clear_rows(&mut self) -> String {
+        let ys: Vec<u16> = self.placed.keys().copied().collect();
+        ys.into_iter().map(|y| self.clear_row(y)).collect()
     }
 
     /// 画像を消す列
     pub(crate) fn delete(&mut self, id: u8) -> String {
         self.sent.remove(&id);
+        self.direct.remove(&id);
+        for v in self.placed.values_mut() {
+            v.retain(|e| e.0 != id);
+        }
         kitty_command(&format!("a=d,d=I,i={id},q=2"), "", self.tmux)
     }
 
@@ -98,6 +167,13 @@ impl Images {
         let ids: Vec<u8> = self.sent.iter().copied().collect();
         ids.into_iter().map(|id| self.delete(id)).collect()
     }
+}
+
+/// PNG の画素の幅と高さ（IHDR）
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    (png.len() >= 24 && png.starts_with(b"\x89PNG\r\n\x1a\n")).then_some(())?;
+    let be = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+    Some((be(&png[16..20]), be(&png[20..24])))
 }
 
 /// base64（RFC 4648。改行なし）
@@ -130,12 +206,36 @@ mod tests {
         assert!(!supports_placeholder("WezTerm"));
         assert!(!supports_placeholder("WezTerm 20260917-114457-b09b56c2"));
         assert!(!supports_placeholder(""));
+        assert!(supports_direct("WezTerm"));
+        assert!(!supports_direct("rex"));
+    }
+
+    #[test]
+    fn その場に置く画像は行の帯を置く() {
+        let mut im = Images::default();
+        // 80×64 画素、10 桁 × 4 行の画像（1 桁 8 画素、1 行 16 画素）
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend(80u32.to_be_bytes());
+        png.extend(64u32.to_be_bytes());
+        assert_eq!(im.data(3, &png, 10, 4, true).split(';').next(), Some("\x1b_Ga=t,f=100,i=3,q=2,m=0"));
+        let cells = syake_protocol::image::placeholder_cells(2, 4, 6);
+        assert_eq!(im.place(3, &cells, 9), "\x1b_Ga=p,i=3,p=10,x=32,y=32,w=48,h=16,c=6,r=1,C=1,q=2,m=0;\x1b\\      ");
+        // 行を書き直す前に、置いたものを消す
+        assert_eq!(im.clear_row(9), "\x1b_Ga=d,d=i,i=3,p=10,q=2,m=0;\x1b\\");
+        assert_eq!(im.clear_row(9), "");
+        im.place(3, &cells, 9);
+        im.place(3, &cells, 11);
+        assert_eq!(im.clear_rows().matches("a=d,d=i").count(), 2);
+        // 知らない画像は空白だけ
+        assert_eq!(im.place(4, &cells, 9), "      ");
+        im.delete_all();
+        assert_eq!(im.place(3, &cells, 9), "      ");
     }
 
     #[test]
     fn 画像を送って消す() {
-        let mut im = Images { sent: BTreeSet::new(), tmux: false };
-        assert_eq!(im.data(7, b"abc", 4, 2), "\x1b_Ga=T,U=1,f=100,i=7,c=4,r=2,q=2,m=0;YWJj\x1b\\");
+        let mut im = Images::default();
+        assert_eq!(im.data(7, b"abc", 4, 2, false), "\x1b_Ga=T,U=1,f=100,i=7,c=4,r=2,q=2,m=0;YWJj\x1b\\");
         assert_eq!(im.delete_all(), "\x1b_Ga=d,d=I,i=7,q=2,m=0;\x1b\\");
         assert_eq!(im.delete_all(), "");
         assert_eq!(base64(b"fo"), "Zm8=");

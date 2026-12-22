@@ -296,8 +296,8 @@ settings! {
         "Markdown のプレビューを、元のバッファのポイントに追従させる（ポイントのブロックが、元のウィンドウでのポイントの行と同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる";
     markdown_preview_mermaid: bool = true, "markdown.preview_mermaid", Global, Check::Any,
         "Markdown のプレビューで、mermaid のコードブロックを図にする（罫線の文字で描く。描けない図や、ウィンドウに収まらない図は、コードのまま出す）";
-    markdown_preview_images: String = "auto".into(), "markdown.preview_images", Global, Check::OneOf(&["auto", "placeholder", "none"]),
-        "Markdown のプレビューで、mermaid の図と手元の画像のファイルを画像にする（\"auto\": 端末が kitty graphics の Unicode の置き場の文字を使えれば（Rex、kitty、それらの上の tmux）、\"placeholder\": 使えるものとする、\"none\": 画像にしない）。tmux の中では allow-passthrough を on にする";
+    markdown_preview_images: String = "auto".into(), "markdown.preview_images", Global, Check::OneOf(&["auto", "placeholder", "direct", "none"]),
+        "Markdown のプレビューで、mermaid の図と手元の画像のファイルを画像にする（\"auto\": 端末に合わせる。kitty graphics の Unicode の置き場の文字が使えれば（Rex、kitty、それらの上の tmux）それで、WezTerm（tmux の外）ならその場に置く。\"placeholder\" と \"direct\": その出し方を使えるものとする。\"none\": 画像にしない）。tmux の中では allow-passthrough を on にする";
     markdown_preview_delay_ms: u64 = 300, "markdown.preview_delay_ms", Global, Check::Range(0, 10_000),
         "元のバッファの編集が止まってから、Markdown のプレビューを描き直すまでのミリ秒";
     shell_program: Vec<String> = Vec::new(), "shell.program", Global, Check::Program,

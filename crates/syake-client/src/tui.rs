@@ -158,14 +158,21 @@ fn color(c: Rgb) -> Color {
     }
 }
 
-fn paint(out: &mut impl Write, f: &Frame, pal: &Palette) -> io::Result<()> {
+fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images) -> io::Result<()> {
     queue!(out, cursor::Hide)?;
     if f.full {
-        queue!(out, terminal::Clear(ClearType::All))?;
+        queue!(out, Print(images.clear_rows()), terminal::Clear(ClearType::All))?;
     }
     for (y, row) in &f.rows {
+        // その場に置いた画像は、上に文字を書いても消えないので、先に消す
+        queue!(out, Print(images.clear_row(*y)))?;
         queue!(out, cursor::MoveTo(0, *y))?;
         for sp in row {
+            // 画像をその場に置く所（空白を書いてから、画像のその行の帯を置く）
+            if sp.style == style::IMAGE_DIRECT {
+                queue!(out, Print(images.place(sp.face, &sp.text, *y)))?;
+                continue;
+            }
             // 構文の色を付けてから、スタイルの色で上書きする（リージョンは背景だけなので、構文の色が残る）
             if let Some(c) = face_color(sp.face, pal) {
                 queue!(out, SetForegroundColor(c))?;
@@ -435,7 +442,7 @@ async fn run_session(
     loop {
         tokio::select! {
             m = read_msg::<_, S2C>(&mut conn.rd) => match m {
-                Ok((S2C::Frame(f), _)) => paint(out, &f, &palette)?,
+                Ok((S2C::Frame(f), _)) => paint(out, &f, &palette, images)?,
                 Ok((S2C::Palette(p), _)) => palette = p,
                 Ok((S2C::Mouse { enabled }, _)) => {
                     if enabled {
@@ -449,8 +456,8 @@ async fn run_session(
                     out.write_all(osc52(&text).as_bytes())?;
                     out.flush()?;
                 }
-                Ok((S2C::ImageData { id, png, cols, rows }, _)) => {
-                    out.write_all(images.data(id, &png, cols, rows).as_bytes())?;
+                Ok((S2C::ImageData { id, png, cols, rows, direct }, _)) => {
+                    out.write_all(images.data(id, &png, cols, rows, direct).as_bytes())?;
                     out.flush()?;
                 }
                 Ok((S2C::ImageDelete { id }, _)) => {

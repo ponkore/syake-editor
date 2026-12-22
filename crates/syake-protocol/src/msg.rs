@@ -91,6 +91,8 @@ pub struct TermInfo {
 pub struct ImageCaps {
     /// kitty graphics の Unicode の置き場の文字が使える（Rex、kitty、それらの上の tmux）
     pub placeholder: bool,
+    /// kitty graphics で画像をその場に置ける（WezTerm。置き場の文字は使えない。行ごとに帯に切って置く）
+    pub direct: bool,
     /// セルの画素の大きさ（幅、高さ）。分からなければ 0
     pub cell: (u16, u16),
 }
@@ -236,6 +238,9 @@ pub mod style {
     pub const PAREN_MISMATCH: u8 = 28;
     /// 画像の置き場の文字（[`crate::image`]）。`face` は画像の ID（文字の色の 256 色の番号で端末に伝える）
     pub const IMAGE: u8 = 29;
+    /// 画像をその場に置く所（WezTerm）。中身は [`IMAGE`] と同じ置き場の文字（画像の行と桁を伝えるため）で、
+    /// クライアントは空白を書いてから、画像のその行の帯を置く
+    pub const IMAGE_DIRECT: u8 = 30;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
@@ -409,12 +414,14 @@ pub enum S2C {
         text: String,
     },
     /// 画像を端末に送る（kitty graphics の `a=T,U=1`。置き場の文字の並びで置く。[`crate::image`]）。
+    /// `direct` なら送るだけ（`a=t`）で、置くのは描画の [`style::IMAGE_DIRECT`] の所。
     /// `id` は 1〜255（置き場の文字の色の番号）。同じ ID を使い直すときは、先に [`S2C::ImageDelete`] が来る
     ImageData {
         id: u8,
         png: Vec<u8>,
         cols: u16,
         rows: u16,
+        direct: bool,
     },
     /// 送った画像を端末から消す
     ImageDelete {

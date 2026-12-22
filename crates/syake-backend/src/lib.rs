@@ -576,8 +576,8 @@ fn send_frames(ed: &mut Editor, txs: &BTreeMap<u32, UnboundedSender<S2C>>) {
         let Some(tx) = txs.get(&id) else { continue };
         for im in imgs {
             let _ = tx.send(match im {
-                editor::ImageMsg::Data { id, png, cols, rows } => {
-                    S2C::ImageData { id, png: std::sync::Arc::unwrap_or_clone(png), cols, rows }
+                editor::ImageMsg::Data { id, png, cols, rows, direct } => {
+                    S2C::ImageData { id, png: std::sync::Arc::unwrap_or_clone(png), cols, rows, direct }
                 }
                 editor::ImageMsg::Delete(id) => S2C::ImageDelete { id },
             });
