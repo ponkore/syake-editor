@@ -31,7 +31,11 @@ allow = [
 ]
 confidence-threshold = 0.93
 # 個別に認めるもの。理由を必ず書く
-exceptions = []
+exceptions = [
+  # Apache-2.0 の条件を緩めたもの（コピーレフトではない）。psm のビルドスクリプトだけが使い、実行ファイルには
+  # 入らない（mmdflux → pest → pest_stack_guard → psm）。2026-12-22 に決定（docs/concept-r4.md §7-4）
+  { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "ar_archive_writer" },
+]
 
 [licenses.private]
 # publish = false の自分のクレート（et-pty、et-vt など）は対象外

@@ -1327,8 +1327,9 @@
   allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause",
            "ISC", "Zlib", "Unicode-3.0", "CC0-1.0", "MPL-2.0",
            "BSL-1.0"]  # notify 9 が使う xxhash-rust のため（§8 の A7）
-  exceptions = []
+  exceptions = [{ allow = ["Apache-2.0 WITH LLVM-exception"], crate = "ar_archive_writer" }]
   ```
+  - **【決定】**（2026-12-22）`ar_archive_writer`（Apache-2.0 WITH LLVM-exception）は、このクレートだけを例外として認める。mermaid の図の mmdflux が使う pest の先（pest_stack_guard → psm）のビルドスクリプトだけが使い、実行ファイルには入らない。許可リスト全体には加えない（ほかの依存が黙って通らないように）
   - ライセンスのほかに、勧告（RustSec）、同じクレートの複数の版（警告だけ）、出どころ（crates.io 以外を拒否）も検査する
   - 依存の情報だけで検査するので、ビルドは要らない。`[graph] targets` に全 OS を並べれば、1 つの OS で全 OS の依存を検査できる。macOS と Windows で結果がまったく同じだったので、**CI の検査は 1 つの OS で行う**
   - 道具の版は固定する（スパイクでは cargo-deny 0.22.3、cargo-about 0.9.3）。`cargo install cargo-deny@0.22.3 --locked` の形で入れる（Windows では `--version 0.22.3` の形がエラーになった）
@@ -1901,3 +1902,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 70） | 2026-12-22 | 利用者の要望で、バッファの一部を読み取り専用にする仕組みを作った（§4-4-2。emacs の text property の `read-only` に当たる）。コマンドの編集が範囲を変えたら、そのコマンドの編集をすべて戻す。拡張と MCP の編集は前もって断る。拡張の API に `put-read-only!`、`remove-read-only!`、`clear-read-only!`、`read-only-at?`、`with-inhibit-read-only` を足した（§4-5）。`M-x htnblog` の前日分を読み取り専用にした（§5-19） |
 | r4（追記 71） | 2026-12-22 | テーマを拡充した（§5-13 の「作った内容（テーマの拡充）」）。テーマを TOML のファイル（同梱の `runtime/themes/`、設定のフォルダの `themes/`）にし、`inherits`、`[palette]`、`[syntax]`、`[ui]` で、文字の背景、構文の色、モードライン、検索の一致、ガターなど画面のすべての色を決められるようにした。同梱のテーマに Solarized、gruvbox、Nord、Dracula を足した。`M-x load-theme` と `M-x edit-theme`（Steel の同梱の拡張）。プロトコルの色の表を「色と飾り」の表にし、版を 25 にした |
 | r4（追記 72） | 2026-12-22 | 利用者の要望で 3 つを作った。プレビューの左右の余白（`markdown.preview_margin`、`markdown.preview_table_margin`。§5-9）。Nerd Font のアイコン（`display.nerd_font_available`、`icons.toml`。§5-20）。キーバインドの一覧（`C-h b`。Steel の同梱の拡張 `syake/keyhelp`。§5-21）。拡張の API にフック `minibuffer-change`、`key-bindings`、`command-doc`、`file-icon`、`buffer-icon` などを足した（§4-5、§5-1）。バッファの一覧が、名前が日本語のバッファの所で止まる不具合を直した |
+| r4（追記 73） | 2026-12-22 | CI の cargo-deny が、mmdflux の先のビルド用の依存 `ar_archive_writer`（Apache-2.0 WITH LLVM-exception）で失敗したので、このクレートだけを例外として認めた（利用者が決めた。§7-4） |
