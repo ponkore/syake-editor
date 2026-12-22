@@ -521,7 +521,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         // ファイラーの起動をクライアントに頼む
         for (id, r) in std::mem::take(&mut ed.filer_requests) {
             if let Some(tx) = txs.get(&id) {
-                let _ = tx.send(S2C::RunFiler { program: r.program, start: r.start.display().to_string() });
+                let _ = tx.send(S2C::RunFiler { program: r.program, start: r.start.display().to_string(), env: r.env });
             }
         }
         // kill した内容を、クライアントの端末のクリップボードに書いてもらう（OSC 52）
@@ -762,7 +762,7 @@ mod tests {
             write_msg(&mut c, &C2S::Key { seq, ev }).await.unwrap();
         }
         let start = loop {
-            if let S2C::RunFiler { program, start } = recv(&mut c).await {
+            if let S2C::RunFiler { program, start, .. } = recv(&mut c).await {
                 assert!(!program.is_empty());
                 break start;
             }

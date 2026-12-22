@@ -368,6 +368,8 @@ pub enum S2C {
         program: String,
         /// 始める場所（ファイルなら、そのフォルダでそのファイルにカーソルを置く）
         start: String,
+        /// ファイラーに足す環境変数（名前、値。yazi の中の C-g で閉じるための `YAZI_CONFIG_HOME` など。版 22）
+        env: Vec<(String, String)>,
     },
     /// 描くときに使う色（設定で変えられるもの）。最初の描画の前と、設定で変わったときに送る
     Palette(Palette),

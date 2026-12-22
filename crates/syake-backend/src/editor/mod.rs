@@ -378,6 +378,8 @@ pub struct Editor {
     pub finished: Vec<(u32, bool)>,
     /// クライアントに頼むファイラーの起動（ビューと頼み。編集スレッドがクライアントに送る）
     pub filer_requests: Vec<(u32, filer::FilerRequest)>,
+    /// いま出そうとしているファイラーに足す環境変数（拡張の `filer-env` で読む）
+    filer_env: Vec<(String, String)>,
     /// 端末のペインで動かすファイラー（拡張の `filer-run`。専用のスレッドで動かす。§5-8）
     pub filer_jobs: crate::filer::FilerJobs,
     /// OS のクリップボード（kill ring とつなぐ）
@@ -452,6 +454,7 @@ impl Editor {
             highlighter: Highlighter::new(Vec::new()),
             finished: Vec::new(),
             filer_requests: Vec::new(),
+            filer_env: Vec::new(),
             filer_jobs: Default::default(),
             clipboard: Default::default(),
             osc52: Vec::new(),
@@ -1355,6 +1358,10 @@ impl Editor {
 
     /// C-g: 打ちかけのキー、数引数、ミニバッファ、リージョンをやめる
     pub fn keyboard_quit(&mut self, id: u32) {
+        // 端末のペインのファイラーを出していれば、閉じる
+        if self.filer_cancel(id) {
+            return;
+        }
         // シェルのコマンド（M-! と M-|）を待っていれば、止める
         if self.shell_cancel_view(id) {
             self.echo(id, "シェルのコマンドを止めた");

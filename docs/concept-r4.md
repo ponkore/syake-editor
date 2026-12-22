@@ -435,6 +435,9 @@
     - 記録するのはキーそのもの（ミニバッファの入力、インクリメンタルサーチ、数引数も）。動かすときは、同じキーを同じビューに順に送る。コマンドがエラーになったとき、未定義のキーのとき、インクリメンタルサーチが見つからなかったときに止める（emacs と同じ）。マクロはクライアントで共有し、1 つだけ持つ。M-x で記録を終えても、M-x の分は記録しない
     - Steel から: `(last-kbd-macro)`（キーの表記。無ければ #f）、`(set-last-kbd-macro! "C-a C-k")`、`(execute-kbd-macro "C-a C-k" [回数])`（拡張を動かし終えてから送る。拡張のコマンドを含むキーも動かせるように）、`(kbd-macro-recording?)`
     - 同梱の `syake/kmacro`（Steel）: `C-x C-k n`（kmacro-name-last-macro）で名前を入れて、最後のマクロをコマンドにする（このセッションの間だけ。init.scm に書く形を kill ring にも入れる）。`M-x insert-kbd-macro` は、書く形をポイントに入れる
+    - **カウンタ、リング、編集**（2026-12-22。利用者の要望。同梱の `syake/kmacro` に Steel で書き、組み込みはリングの入れ物とフック `kmacro-start` だけ）: カウンタは `C-x C-k C-i`（入れて 1 足す。数引数はその数を足す）、`C-x C-k C-c`（決める）、`C-x C-k C-a`（足す）、`C-x C-k C-f`（書式。`%d`、`%03d`、`%x`、`%X`、`%o`）。記録を始めると 0 に戻り（`C-u 5 C-x (` なら 5 から）、記録の前に決めた値と書式は次の記録の始めに使う（emacs と同じ）。リングは、新しく記録したときに前のマクロを 8 つまで残し、`C-x C-k C-n` / `C-p`（回す）、`C-x C-k C-v`（見せる）、`C-x C-k C-d`（最後のものを消す）、`C-x C-k C-t`（入れ替える）。`C-x C-k e` / `C-x C-k RET` で、最後のマクロを `*Edit Macro*` バッファで直す（キーを空白か改行で区切って書き、`;;` で始まる行は注記。`C-c C-c` で決め、`C-c C-k` でやめる。読めないキーなら決めずにとどまる）
+      - Steel に足したもの: `(kbd-macro-ring)`、`(set-kbd-macro-ring! '(…))`、フック `kmacro-start`（数引数か #f）。`(set-last-kbd-macro! "")` でマクロを無くす。`syake/kmacro` の `(kmacro-counter)`、`(kmacro-set-counter-value! n)`、`(kmacro-format-counter 書式 n)`
+      - emacs と違うところ: F3 / F4 は割り当てていない（キーの表記にファンクションキーが無い）。`C-u C-x C-k C-i`（前の値を入れる）は、数引数 4 として 4 を足す
   - **矩形編集**（同梱の `syake/rect`。Steel で書いた。emacs の rect.el と同じキー）: `C-x r k`（kill-rectangle）、`C-x r M-w`（copy-rectangle-as-kill）、`C-x r d`（delete-rectangle）、`C-x r y`（yank-rectangle）、`C-x r o`（open-rectangle）、`C-x r c`（clear-rectangle）、`C-x r t`（string-rectangle）、`C-x r N`（rectangle-number-lines。数引数は最初の番号）
     - ポイントとマークを向かい合う角とする。桁は表示の幅（タブと全角の文字も数える。全角の文字が右の端をまたげば、その文字も矩形に入れる。emacs と同じ）。覚えた矩形は、幅のそろうように右を空白で埋め、kill ring にも行を改行でつないだものを入れる（`C-y` でふつうの文字として貼れ、OS のクリップボードにも入る）
     - **矩形の選択**（組み込み。`C-x SPC`。emacs の rectangle-mark-mode）: リージョンを矩形として選び、選んでいる矩形に色を付ける（短い行は、矩形の右の端まで色を伸ばす）。ポイントの桁は、上下に動いて保っている桁も見る（短い行を通っても、矩形の幅を保つ。emacs と同じ）。選んでいる間は `C-w`（kill）、`M-w`（覚える）、`DEL` / `C-d`（消す）、`C-t`（置き換え）、`C-o`（開く）が矩形に効き、`C-x r` のコマンドも同じ矩形に効く。矩形のコマンドを使うか、`C-g` でやめる。もう一度 `C-x SPC` で、ふつうのリージョンに戻す
@@ -447,7 +450,7 @@
     - 同梱の `syake/migemo`（Steel）: cmigemo を動かしたままにして（初めて使うときに起動する）、行で問い合わせる。打った文字列を、英字の続き（A-Z a-z 0-9 ' -）とほかの文字に分け、英字の続きだけを cmigemo に渡し、ほかの文字はそのままの文字として探す（cmigemo は `(`、`[`、`|`、`?` などを逃がさないので）。辞書（utf-8 の migemo-dict）は、cmigemo の置き場所から探す（Homebrew や apt の `share/cmigemo/utf-8`、KaoriYa の `dict/utf-8`、scoop の `apps/cmigemo/current/dict/utf-8`）。init.scm から `migemo-set-command!`、`migemo-set-dictionary!`、`migemo-set-user-dictionaries!`（cmigemo の -u）で変えられ、`migemo-pattern` を包んだ自分の関数も渡せる
     - Steel に足したもの: 行で問い合わせるプロセス（`pipe-process-open`、`pipe-process-query`（待つ時間を省けば 1 秒）、`pipe-process-live?`、`pipe-process-close!`。モードラインなどの関数の中でも使える。Engine を作り直したら止める）、`regex-quote`、`executable-find`
     - 入れ方: macOS は `brew install cmigemo`。Windows は scoop と winget のどちらの bucket にも無いので、KaoriYa の cmigemo（cmigemo-default-win64。辞書も入っている）を PATH に置く（scoop で、URL を書いた manifest から入れると、PATH と消すのを scoop に任せられる。Windows の PC はこの形で入れた）
-  - まだ: マクロのカウンタ（`C-x C-k C-i`）とマクロの履歴（kmacro-ring）、マクロを編集すること（`C-x C-k e`）
+  - まだ: ~~マクロのカウンタ（`C-x C-k C-i`）とマクロの履歴（kmacro-ring）、マクロを編集すること（`C-x C-k e`）~~（2026-12-22 に作った。上の「カウンタ、リング、編集」）
   - 確かめたこと: エディタのテスト（記録と実行、`e` での繰り返し、回数、エラーで止めること、M-x で終えること、Steel から読み書きして動かすこと、名前を付けること、矩形の各コマンド、全角とタブの桁、矩形の選択の色と、その間のキー、migemo（Steel の関数で変える、M-m、設定によらず M-x で始める、正規表現では使わない、cmigemo の代わりのスクリプトを動かしたままにして 1 回だけ起動する、記号を混ぜる、cmigemo が無ければ文字列で探す、本物の cmigemo があれば日本語を探す）、一致の数、ほかのウィンドウのスクロール）
 - **作った内容（Phase 2 から持ち越した編集の機能）**（2026-12-20。§10-4 で Phase 3 の合間に回したもの。細部は【案】）
   - **正規表現の検索**（C-M-s / C-M-r。emacs の isearch-forward-regexp）: インクリメンタルサーチと同じ形で、プロンプトは `Regexp I-search: `。検索の中の M-r で、文字列と正規表現を切り替える（isearch-toggle-regexp）。C-M-s / C-M-r でも次（前）へ。正規表現の書き方は Rust の regex クレートのもの（emacs の `\(` `\)` `\|` ではなく `(` `)` `|`。Steel の正規表現と同じ）。`^` と `$` は行の先頭と末尾
@@ -793,7 +796,12 @@
   - ファイラーが終わったら、**syake のペインにフォーカスを戻す**（本体が、端末のアダプタの `focus` で自分のペインを選ぶ。tmux / Rex / WezTerm のどれでも）。Rex は、分けたブロックが閉じたあと、フォーカスが syake のブロックに戻らなかった（2026-12-22。利用者が確かめた）
   - 端末を調べる関数も足した（§4-5 の「作った内容（ファイラーの出し方と、端末の問い合わせ）」）
   - 確かめたこと: Rex の実機（macOS。フローティングのレイヤーに yazi が出て、選んだファイルを開き、レイヤーが閉じて、フォーカスが syake のブロックに戻る）。テスト（tmux / Rex / WezTerm のコマンドの形と待ち方、Rex の JSON（大きさ、コマンド、PATH）、出力の JSON からペインの ID を取ること、知らない端末では明け渡すこと、init.scm で出し方を変えられること、`#f` で戻せること、関数のエラーのときは明け渡すこと、コマンドを動かして一時ファイルを読むこと、起動できないときと失敗したときの知らせ）
-  - まだ: ファイラーのペインを C-g で閉じること、ペインを閉じずに開いたままにしておく形（開いたままだと、選んだファイルを受け取る合図が無い）
+  - **C-g で閉じる**（2026-12-22。利用者が、yazi の中と syake の側の両方で閉じると決めた。細部は【案】）
+    - **yazi の中の C-g**: 本体が、利用者の yazi の設定のフォルダ（`YAZI_CONFIG_HOME`、無ければ Windows は `%APPDATA%\yazi\config`、ほかは `~/.config/yazi`）を写した設定のフォルダを状態のフォルダ（`yazi-config`）に作り直し、keymap.toml の各層（mgr は `quit`、input、pick、confirm、tasks、spot、cmp、help は `close`）の `prepend_keymap` の後ろに `<C-g>` を足して、`YAZI_CONFIG_HOME` で渡す。keymap.toml のほかは、Unix はシンボリックリンク、Windows は写し（シンボリックリンクに開発者モードが要るので）。利用者がその層で C-g を割り当てていれば足さない。古い層の名前（`manager`）にも足す。設定の `filer.yazi_ctrl_g`（既定は true）。yazi でないファイラーには足さない
+    - 渡し方: 端末を明け渡す形は、プロトコルの `RunFiler` に環境変数を加え（版を 22 にした）、クライアントが付けて動かす。端末のペインは、同梱の `syake/filer` が `(filer-wrap-env cmd)` でコマンドを `syake exec-env 名前=値 … -- cmd`（内部用のサブコマンド。Unix では置き換わる）で包む（WezTerm の `split-pane` には環境変数を渡す手段が無いので、どの端末でも同じ形にした）。`(filer-env)` で足す環境変数を読める
+    - **syake の側の C-g**: ファイラーを端末のペインに出している間に、syake のペインで C-g を押すと、ファイラーのペインを閉じる（選ばずに戻る。「ファイルを選ばなかった」）。`filer-run` / `filer-run-pane` の 2 つ目の引数に閉じるコマンドを渡せばそれを動かし、無ければ、出力からペインの ID が分かるもの（WezTerm の `split-pane`、Rex の `session.new_layer` と `run --wait --json`）は端末のアダプタで閉じ、分からないものはコマンドを止めるだけ。Rex の分けたブロックは、ブロックの ID を先に出させるため `--json` を付けた。tmux のポップアップは、出ている間 syake にキーが来ないので、yazi の中の C-g で閉じる
+    - 確かめたこと: テスト（keymap.toml に足すこと、利用者の割り当てを残すこと、層の古い名前、設定のフォルダの作り直し、yazi かどうか、環境変数を渡すこと（クライアントとペイン）、閉じるコマンドを動かすこと、JSON の頭からペインの ID を取ること、exec-env の引数）。専用の tmux で、`syake exec-env` で包んだ yazi が C-g で終わること（選んだファイルなし、終了コード 0）、tmux に pty のクライアントをつないで、`C-x d` のポップアップの yazi を C-g で閉じて戻ること
+  - まだ: ペインを閉じずに開いたままにしておく形（開いたままだと、選んだファイルを受け取る合図が無い）
 
 ### 5-9. major mode
 - 対象:
@@ -1588,7 +1596,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 
 **Phase 4 の合間に作るもの**（日常の使用で困ったものから）
 - Phase 3 から持ち越したもの（§10-5 の「Phase 3 を締めた」の一覧）: MCP の続き、`M-&` の出力の色、文字の範囲を読み取り専用にする仕組み、カレンダーとモードラインの続き、マウスの続き、括弧の構造編集、Windows でのファイル監視の挙動。yazi をフローティングに出すことは、2026-12-22 に作った
-- ファイラーの続き（§5-8 の「まだ」。2026-12-22 に出た）: ファイラーのペインを C-g で閉じること、ペインを開いたままにしておく形
+- ファイラーの続き（§5-8 の「まだ」。2026-12-22 に出た）: ~~ファイラーのペインを C-g で閉じること~~（2026-12-22 に作った。§5-8 の「C-g で閉じる」）、ペインを開いたままにしておく形
 
 **§8 の C のうち、Phase 4 以降のもの**: C2（ホスト API。使いながら足す）、C3（undo tree、マルチカーソル、プロジェクト全体の検索と置換）、C4（Claude Code の IDE 連携）、C7 と C8（SSH 越しのターミナルアダプタと、描画の転送のスクロールの命令）、C9（WezTerm から出力を取り込むときの折り返し）、C10（Ghostty、kitty などのアダプタ）。どの Phase で行うかは、まだ決めていない
 
@@ -1782,3 +1790,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 61） | 2026-12-22 | Phase 4 の最初の作業として、AsciiDoc と LaTeX の構文のハイライトを加えた（§7-1 の「作った内容（AsciiDoc と LaTeX のハイライト）」、§10-6 の 1）。文法は tree-sitter-asciidoc（ブロックと段落の中の 2 つ。Apache-2.0）と、latex-lsp の tree-sitter-latex（crates.io では codebook-tree-sitter-latex。MIT）。問い合わせは adoc-mode と AUCTeX に合わせて自分で書いた。`[source,rust]`、`\begin{minted}{python}`、Markdown の ```latex にも埋め込む。`M-q` の段落の区切りを言語ごとに足した。§4-7 の文法の一覧も直した |
 | r4（追記 62） | 2026-12-22 | Markdown のプレビューを作った（§5-9 の「作った内容（Markdown のプレビュー）」、§10-6 の 1）。`M-x markdown-preview` で隣のウィンドウに出し（分ける向きは `markdown.preview_split`、`M-x markdown-preview-toggle-split` で切り替え）、表はウィンドウの幅に合わせ、打つたびに描き直し（止まってから 300 ms）、元のポイントに追従する（`M-x markdown-preview-toggle-follow` で切り替え）。出す所、描き直す時、追従の切り替えは利用者が決めた。解析は pulldown-cmark（MIT。§4-7 に足した） |
 | r4（追記 63） | 2026-12-22 | Phase 4 の編集の機能を作った（§5-1 の「作った内容（Phase 4 の編集の機能）」、§10-6 の 2）。キーボードマクロ（組み込み。Steel から読み書きして動かせ、同梱の syake/kmacro で名前を付けられる）、矩形編集（同梱の syake/rect。Steel で書いた）、ほかのウィンドウのスクロール（C-M-v）、検索の一致の数（`search.lazy_count`）、矩形の選択（`C-x SPC`。選んだ矩形に色を付け、その間の `C-w` などは矩形に効く）。Steel に `column-at`、`pos-at-column`、`current-column` を足した。利用者の方針で、Steel で変えられる余地を残した。migemo（外部の cmigemo。同梱の syake/migemo で、Steel の `set-isearch-migemo-function!` で変えられる。設定の `search.migemo`、検索の中の M-m）。Steel に行で問い合わせるプロセス（`pipe-process-open` など）、`regex-quote`、`executable-find` を足した |
+| r4（追記 64） | 2026-12-22 | 利用者の要望で 2 つを作った。ファイラーを C-g で閉じる（§5-8 の「C-g で閉じる」。yazi の中の C-g は、本体が C-g を足した yazi の設定のフォルダを作って `YAZI_CONFIG_HOME` で渡す（設定の `filer.yazi_ctrl_g`）。syake の側の C-g は、端末のペインのファイラーを閉じる。プロトコルの `RunFiler` に環境変数を加え、版を 22 にした。内部用の `syake exec-env` を足した）。キーボードマクロのカウンタ、リング、編集（§5-1。同梱の syake/kmacro に Steel で書いた。組み込みはリングの入れ物とフック `kmacro-start`） |

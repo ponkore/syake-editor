@@ -8,6 +8,9 @@
 //! - Steel から: `(last-kbd-macro)`（キーの表記。無ければ #f）、`(set-last-kbd-macro! "C-a C-k")`、
 //!   `(execute-kbd-macro "C-a C-k" [回数])`、`(kbd-macro-recording?)`。名前を付けて残すのは、同梱の
 //!   syake/kmacro の `M-x kmacro-name-last-macro`（init.scm に書く形を、そのまま入れる）
+//! - 前に記録したマクロは、リング（emacs の kmacro-ring）に 8 つまで残す。回すのは同梱の syake/kmacro
+//!   （`C-x C-k C-n` / `C-p` など）。Steel から `(kbd-macro-ring)`、`(set-kbd-macro-ring! '("C-a" …))`
+//! - 記録を始めたら、拡張のフック `kmacro-start`（数引数か #f）を動かす（syake/kmacro がカウンタを戻す）
 
 use syake_protocol::msg::{Key, KeyEv};
 
@@ -18,12 +21,16 @@ use super::keymap;
 const MAX_DEPTH: usize = 8;
 /// `C-u 0 C-x e`（エラーになるまで）の上限の回数
 const MAX_REPEAT: usize = 10_000;
+/// リングに残す数（emacs の kmacro-ring-max）
+const RING_MAX: usize = 8;
 
 /// キーボードマクロの状態（エディタに 1 つ。マクロはクライアントで共有する。emacs と同じく 1 つだけ）
 #[derive(Default)]
 pub(super) struct Kmacro {
     /// 最後に記録したマクロ
     pub last: Option<Vec<KeyEv>>,
+    /// その前に記録したもの（新しい順）
+    ring: Vec<Vec<KeyEv>>,
     /// 動かしている深さ（動かしている間は記録しない）
     playing: usize,
     /// 動かしている間に、コマンドがエラーになった
@@ -87,7 +94,7 @@ impl Editor {
     }
 
     /// C-x (: 記録を始める
-    pub(super) fn kmacro_start(&mut self, id: u32) -> Result<(), String> {
+    pub(super) fn kmacro_start(&mut self, id: u32, arg: Option<i64>) -> Result<(), String> {
         if self.kmacro.playing > 0 {
             return Ok(());
         }
@@ -97,7 +104,10 @@ impl Editor {
         }
         v.kmacro.keys = Some(Vec::new());
         v.kmacro.start = 0;
+        let b = v.buf;
         self.echo(id, "キーボードマクロを記録する（C-x ) で終える）");
+        let arg = arg.map_or(steel::SteelVal::BoolV(false), |n| steel::SteelVal::IntV(n as isize));
+        self.ext_hook(Some(id), b, "kmacro-start", vec![arg]);
         Ok(())
     }
 
@@ -113,7 +123,10 @@ impl Editor {
             return Err("キーを記録していないので、マクロは前のまま".into());
         }
         let n = keys.len();
-        self.kmacro.last = Some(keys);
+        if let Some(old) = self.kmacro.last.replace(keys) {
+            self.kmacro.ring.insert(0, old);
+            self.kmacro.ring.truncate(RING_MAX);
+        }
         self.echo(id, format!("キーボードマクロを記録した（{n} キー。C-x e で動かす）"));
         Ok(())
     }
@@ -191,8 +204,27 @@ impl Editor {
         self.kmacro.last.as_ref().map(|k| keymap::keys_name(k))
     }
 
+    /// 拡張の `kbd-macro-ring`（新しい順のキーの表記）
+    pub(super) fn kmacro_ring_specs(&self) -> Vec<String> {
+        self.kmacro.ring.iter().map(|k| keymap::keys_name(k)).collect()
+    }
+
+    /// 拡張の `set-kbd-macro-ring!`（空のものは除く。多ければ切り詰める）
+    pub(super) fn kmacro_set_ring(&mut self, specs: &[String]) -> Result<(), String> {
+        let mut ring = specs.iter().map(|s| keymap::parse_keys(s)).collect::<Result<Vec<_>, _>>()?;
+        ring.retain(|k| !k.is_empty());
+        ring.truncate(RING_MAX);
+        self.kmacro.ring = ring;
+        Ok(())
+    }
+
     /// 拡張の `set-last-kbd-macro!`
     pub(super) fn kmacro_set_last(&mut self, spec: &str) -> Result<(), String> {
+        // 空ならマクロを無くす
+        if spec.trim().is_empty() {
+            self.kmacro.last = None;
+            return Ok(());
+        }
         let keys = keymap::parse_keys(spec)?;
         self.kmacro.last = (!keys.is_empty()).then_some(keys);
         Ok(())

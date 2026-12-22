@@ -677,7 +677,7 @@ impl Editor {
                     self.echo(id, "矩形を選ぶ（C-w で kill、M-w で覚える、C-x r t で置き換え。C-g でやめる）");
                 }
             }
-            KmacroStartMacro => self.kmacro_start(id)?,
+            KmacroStartMacro => self.kmacro_start(id, arg.map(|a| a.count()))?,
             KmacroEndMacro => self.kmacro_end(id)?,
             KmacroEndAndCallMacro => self.kmacro_end_and_call(id, arg.map_or(1, |a| a.count()))?,
             MarkdownPreview => self.markdown_preview(id)?,

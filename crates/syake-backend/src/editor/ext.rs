@@ -80,6 +80,8 @@ const HOOKS: &[&str] = &[
     "comint-exit",
     // シェルのディレクトリが変わった後（バッファ、ディレクトリ）
     "comint-directory",
+    // キーボードマクロの記録を始めた後（数引数か #f）
+    "kmacro-start",
 ];
 
 /// 待たせたフック
@@ -1124,6 +1126,8 @@ const PRELUDE: &str = r#"
 (define (execute-kbd-macro spec . n)
   (execute-kbd-macro* spec (if (null? n) 1 (car n))))
 ;; 答えを待つ時間（ms）は省ける（1 秒）
+(define (filer-run command . cancel) (filer-run* command (if (null? cancel) #f (car cancel))))
+(define (filer-run-pane command . cancel) (filer-run-pane* command (if (null? cancel) #f (car cancel))))
 (define (pipe-process-query n line . ms)
   (pipe-process-query* n line (if (null? ms) 1000 (car ms))))
 
@@ -1182,6 +1186,8 @@ fn install(e: &mut Engine) -> Result<(), String> {
     // キーボードマクロ（kmacro.rs）
     e.register_fn("last-kbd-macro", || with_ed(|ed, _| Ok(ed.kmacro_last_spec())));
     e.register_fn("set-last-kbd-macro!", |spec: String| with_ed(|ed, _| ed.kmacro_set_last(&spec)));
+    e.register_fn("kbd-macro-ring", || with_ed(|ed, _| Ok(ed.kmacro_ring_specs())));
+    e.register_fn("set-kbd-macro-ring!", |specs: Vec<String>| with_ed(|ed, _| ed.kmacro_set_ring(&specs)));
     e.register_fn("kbd-macro-recording?", || {
         with_ed(|ed, ctx| Ok(ctx.view.and_then(|id| ed.views.get(&id)).is_some_and(|v| v.kmacro.keys.is_some())))
     });
@@ -2859,8 +2865,27 @@ fn install_filer(e: &mut Engine) {
             Ok(())
         })
     });
-    e.register_fn("filer-run", |command: Vec<String>| filer_run(command, Wait::Exit));
-    e.register_fn("filer-run-pane", |command: Vec<String>| filer_run(command, Wait::Pane));
+    e.register_fn("filer-run*", |command: Vec<String>, cancel: SteelVal| filer_run(command, Wait::Exit, cancel));
+    e.register_fn("filer-run-pane*", |command: Vec<String>, cancel: SteelVal| filer_run(command, Wait::Pane, cancel));
+    // ファイラーに足す環境変数（((名前 値) …)。yazi の中の C-g で閉じるための YAZI_CONFIG_HOME など）
+    e.register_fn("filer-env", || {
+        with_ed(|ed, _| Ok(ed.filer_env.iter().map(|(k, v)| vec![k.clone(), v.clone()]).collect::<Vec<_>>()))
+    });
+    // コマンドを、ファイラーに足す環境変数を付けて動かす形にする（syake exec-env 名前=値 … -- コマンド。
+    // 環境変数を渡す手段の無い端末（WezTerm の split-pane など）のため。足すものが無ければ、そのまま）
+    e.register_fn("filer-wrap-env", |command: Vec<String>| {
+        with_ed(|ed, _| {
+            if ed.filer_env.is_empty() {
+                return Ok(command);
+            }
+            let exe = std::env::current_exe().map_err(|e| format!("syake の実行ファイルが分からない: {e}"))?;
+            let mut out = vec![exe.display().to_string(), "exec-env".into()];
+            out.extend(ed.filer_env.iter().map(|(k, v)| format!("{k}={v}")));
+            out.push("--".into());
+            out.extend(command);
+            Ok(out)
+        })
+    });
     e.register_fn("term-kind", || {
         with_ed(|ed, ctx| {
             let Some(id) = ctx.view.filter(|v| ed.views.contains_key(v)) else {
@@ -2899,8 +2924,22 @@ fn install_filer(e: &mut Engine) {
     e.register_fn("json-quote", |text: String| serde_json::Value::String(text).to_string());
 }
 
-/// `filer-run` / `filer-run-pane`（ファイラーの出し方を決める関数の中でだけ使える）
-fn filer_run(command: Vec<String>, wait: Wait) -> Result<(), SteelErr> {
+/// `filer-run` / `filer-run-pane`（ファイラーの出し方を決める関数の中でだけ使える）。`cancel` は C-g で閉じる
+/// コマンド（プログラムと引数のリスト）か #f
+fn filer_run(command: Vec<String>, wait: Wait, cancel: SteelVal) -> Result<(), SteelErr> {
+    let cancel = match cancel {
+        SteelVal::BoolV(false) => None,
+        SteelVal::ListV(l) => Some(
+            l.iter()
+                .map(|v| match v {
+                    SteelVal::StringV(s) => Ok(s.to_string()),
+                    _ => Err(err("filer-run の 2 つ目の引数（閉じるコマンド）は、文字列のリストか #f")),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+        .filter(|c| !c.is_empty()),
+        _ => return Err(err("filer-run の 2 つ目の引数（閉じるコマンド）は、文字列のリストか #f")),
+    };
     with_ed(|ed, _| {
         if !ed.ext.in_filer_launcher {
             return Err("filer-run は、set-filer-launcher! に渡した関数の中でだけ使える".into());
@@ -2908,13 +2947,12 @@ fn filer_run(command: Vec<String>, wait: Wait) -> Result<(), SteelErr> {
         if command.is_empty() {
             return Err("filer-run に渡すのは、プログラムと引数のリスト（例: '(\"yazi\" \"--chooser-file\" f)）".into());
         }
-        ed.ext.filer_launch = Some(super::filer::FilerLaunch { command, wait });
+        ed.ext.filer_launch = Some(super::filer::FilerLaunch { command, wait, cancel });
         Ok(())
     })
 }
 
 impl Editor {
-    /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す）
     /// インクリメンタルサーチの文字列を、migemo の関数で正規表現にする（#f なら None で、文字列のまま探す）。
     /// 関数が無ければ、同梱の syake/migemo を読んでから呼ぶ
     pub(super) fn ext_migemo(&mut self, id: u32, pat: &str) -> Result<Option<String>, String> {
@@ -2947,6 +2985,7 @@ impl Editor {
         }
     }
 
+    /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す）
     pub(super) fn ext_filer_launcher(&self) -> Option<&SteelVal> {
         self.ext.engine.as_ref()?;
         self.ext.filer_launcher.as_ref()

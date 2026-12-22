@@ -358,12 +358,13 @@ fn run_filer(
     reader: &Reader,
     program: &str,
     start: &str,
+    env: &[(String, String)],
     mouse: bool,
 ) -> io::Result<Result<Vec<String>, String>> {
     reader.gate.pause(reader.alive.load(Ordering::SeqCst));
     execute!(out, event::DisableMouseCapture, event::DisableFocusChange, terminal::LeaveAlternateScreen, cursor::Show)?;
     terminal::disable_raw_mode()?;
-    let result = filer::choose_files(program, start);
+    let result = filer::choose_files(program, start, env);
     terminal::enable_raw_mode()?;
     execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange, terminal::Clear(ClearType::All))?;
     if mouse {
@@ -457,8 +458,8 @@ async fn run_session(
                     let _ = write_msg(&mut conn.wr, &C2S::Detach).await;
                     return Ok(End::WaitDone { aborted });
                 }
-                Ok((S2C::RunFiler { program, start }, _)) => {
-                    let (paths, error) = match run_filer(out, reader, &program, &start, mouse)? {
+                Ok((S2C::RunFiler { program, start, env }, _)) => {
+                    let (paths, error) = match run_filer(out, reader, &program, &start, &env, mouse)? {
                         Ok(p) => (p, None),
                         Err(e) => (Vec::new(), Some(e)),
                     };

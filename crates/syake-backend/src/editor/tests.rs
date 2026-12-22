@@ -3499,6 +3499,8 @@ fn ファイラーを端末のペインに出す() {
     // 同梱の拡張（syake/filer）が、端末ごとに出し方を決める（init.scm は空）
     let (mut e, _t) = ext_ed("x\n", "");
     e.filer_jobs.record();
+    // yazi に C-g を足すこと（コマンドを syake exec-env で包む）は、別のテストで確かめる
+    e.global.filer_yazi_ctrl_g = false;
     // 端末の中にいなければ、これまでどおりクライアントに端末を明け渡してもらう
     keys(&mut e, "C-x d");
     assert_eq!(e.filer_requests.len(), 1, "クライアントに頼む");
@@ -3574,7 +3576,11 @@ fn ファイラーを端末のペインに出す() {
     let reqs = e.filer_jobs.recorded();
     let req = &reqs[0].1;
     assert_eq!(req.wait, crate::filer::Wait::Exit);
-    assert_eq!(&req.command[..3], ["rex", "run", "--wait"]);
+    assert_eq!(
+        &req.command[..4],
+        ["rex", "run", "--wait", "--json"],
+        "作ったブロックを先に出させる（C-g で閉じるため）"
+    );
     let pos = |a: &str| req.command.iter().position(|x| x == a);
     assert_eq!(pos("--split").map(|i| req.command[i + 1].clone()), Some("above".to_string()), "{:?}", req.command);
     assert!(pos("--ratio").is_some(), "{:?}", req.command);
@@ -7311,4 +7317,142 @@ fn migemo_本物の_cmigemo_で日本語を探す() {
         keys(&mut e, s);
         assert!(!echo(&e).contains("migemo をやめた"), "{}", echo(&e));
     }
+}
+
+// ---------------------------------------------------------------------------
+// ファイラーを C-g で閉じる（yazi の中と、syake の側）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn yazi_には_c_g_を足した設定のフォルダを渡す() {
+    let (mut e, _t) = ext_ed("x\n", "");
+    e.filer_jobs.record();
+    assert!(e.global.filer_yazi_ctrl_g, "既定で足す");
+    // 端末を明け渡す形: クライアントに環境変数を渡す
+    keys(&mut e, "C-x d");
+    let req = e.filer_requests.pop().expect("クライアントに頼む").1;
+    let (k, dir) = &req.env[0];
+    assert_eq!(k, "YAZI_CONFIG_HOME");
+    let keymap = std::fs::read_to_string(std::path::Path::new(dir).join("keymap.toml")).unwrap();
+    assert!(keymap.contains("<C-g>") && keymap.contains("quit"), "{keymap}");
+    e.filer_done(1, vec![], None);
+    // 端末のペイン: コマンドを syake exec-env で包む（どの端末でも同じように渡せる）
+    in_terminal(&mut e, &[("TERM_PROGRAM", "WezTerm"), ("WEZTERM_PANE", "3")]);
+    keys(&mut e, "C-x d");
+    let req = e.filer_jobs.recorded().pop().unwrap().1;
+    let i = req.command.iter().position(|a| a == "exec-env").expect("包む");
+    assert_eq!(req.command[i + 1], format!("YAZI_CONFIG_HOME={dir}"));
+    assert_eq!(req.command[i + 2], "--");
+    assert_eq!(req.command[i + 3], "yazi");
+    e.filer_done(1, vec![], None);
+    // yazi でなければ足さない
+    e.global.filer_program = "my-filer".into();
+    in_terminal(&mut e, &[]);
+    keys(&mut e, "C-x d");
+    assert!(e.filer_requests.pop().unwrap().1.env.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn syake_の側の_c_g_でファイラーを閉じる() {
+    let t = Tmp::new("filer-cancel");
+    let marker = t.path("closed");
+    let scm = format!(
+        "(set-filer-launcher! (lambda (p s c d) (filer-run '(\"sleep\" \"30\") '(\"touch\" \"{}\"))))",
+        marker.display()
+    );
+    let (mut e, _t) = ext_ed("x\n", &scm);
+    keys(&mut e, "C-x d");
+    assert!(e.views[&1].filer_pending.is_some());
+    let t0 = std::time::Instant::now();
+    keys(&mut e, "C-g");
+    assert!(echo(&e).contains("ファイラーを閉じる"), "{}", echo(&e));
+    while e.views[&1].filer_pending.is_some() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10), "閉じない");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        e.poll_filer();
+    }
+    assert!(marker.exists(), "閉じるコマンドを動かした");
+    assert!(echo(&e).contains("選ばなかった"), "{}", echo(&e));
+    // 動かしていなければ、C-g はふつうの Quit
+    keys(&mut e, "C-g");
+    assert!(!echo(&e).contains("ファイラー"), "{}", echo(&e));
+}
+
+// ---------------------------------------------------------------------------
+// キーボードマクロのカウンタ、リング、編集（同梱の syake/kmacro）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn キーボードマクロのカウンタを入れて足す() {
+    let (mut e, _t) = ext_ed("", "");
+    // 記録の間にも入れる（0）。動かすたびに 1 ずつ足す
+    keys(&mut e, "C-x ( C-x C-k C-i RET C-x )");
+    keys(&mut e, "C-u 3 C-x e");
+    assert_eq!(text(&e), "0\n1\n2\n3\n", "{}", echo(&e));
+    // 記録の前に書式を決めると、次の記録から使う。C-u 8 C-x ( なら 8 から
+    keys(&mut e, "C-x C-k C-f");
+    typing(&mut e, 1, "[%03d]");
+    keys(&mut e, "RET C-u 8 C-x ( C-x C-k C-i C-x ) C-x e e");
+    assert!(text(&e).ends_with("[008][009][010]"), "{:?} {}", text(&e), echo(&e));
+    // 数引数で足す数を決め、C-x C-k C-c で値を決める
+    keys(&mut e, "C-u 1 0 0 C-x C-k C-c C-u 5 C-x C-k C-i C-x C-k C-i");
+    assert!(text(&e).ends_with("[100][105]"), "{:?}", text(&e));
+    keys(&mut e, "C-x C-k C-a");
+    typing(&mut e, 1, "-200");
+    keys(&mut e, "RET C-x C-k C-i");
+    assert!(text(&e).ends_with("[-94]"), "{:?}", text(&e));
+}
+
+#[test]
+fn キーボードマクロのリングを回す() {
+    let (mut e, _t) = ext_ed("", "");
+    keys(&mut e, "C-x ( a C-x ) C-x ( b C-x ) C-x ( c C-x )");
+    assert_eq!(text(&e), "abc");
+    keys(&mut e, "C-x C-k C-v");
+    assert!(echo(&e).contains("マクロ: c") && echo(&e).contains("ほか 2 個"), "{}", echo(&e));
+    // 次へ回すと、1 つ前に記録したもの
+    keys(&mut e, "C-x C-k C-n C-x e");
+    assert!(text(&e).ends_with('b'), "{:?}", text(&e));
+    keys(&mut e, "C-x C-k C-n C-x e");
+    assert!(text(&e).ends_with('a'), "{:?}", text(&e));
+    // 前へ戻す
+    keys(&mut e, "C-x C-k C-p C-x e");
+    assert!(text(&e).ends_with('b'), "{:?}", text(&e));
+    // 入れ替え、消す
+    keys(&mut e, "C-x C-k C-t C-x e");
+    assert!(text(&e).ends_with('a'), "{:?}", text(&e));
+    keys(&mut e, "C-x C-k C-d C-x C-k C-d C-x C-k C-d");
+    keys(&mut e, "C-x C-k C-v");
+    assert!(echo(&e).contains("マクロが無い"), "{}", echo(&e));
+    keys(&mut e, "C-x C-k C-n");
+    assert!(echo(&e).contains("無い"), "{}", echo(&e));
+}
+
+#[test]
+fn キーボードマクロを直す() {
+    let (mut e, _t) = ext_ed("x\n", "");
+    keys(&mut e, "C-x ( C-a a C-x )");
+    keys(&mut e, "C-x C-k e");
+    assert!(text(&e).starts_with(";; キーボードマクロを直す"), "{:?}", text(&e));
+    assert!(text(&e).ends_with("C-a a\n"), "{:?}", text(&e));
+    // 本文を書き換えて C-c C-c
+    keys(&mut e, "C-k");
+    typing(&mut e, 1, "C-e b");
+    keys(&mut e, "C-c C-c");
+    assert!(echo(&e).contains("マクロを直した: C-e b"), "{}", echo(&e));
+    assert_eq!(text(&e), "ax\n", "元のバッファに戻る");
+    keys(&mut e, "C-x e");
+    assert_eq!(text(&e), "axb\n");
+    // 読めないキーなら決めずにとどまる。C-c C-k でやめる
+    keys(&mut e, "C-x C-k e C-k");
+    typing(&mut e, 1, "C-zz");
+    keys(&mut e, "C-c C-c");
+    assert!(echo(&e).contains("キーの表記が不正"), "{}", echo(&e));
+    assert!(text(&e).starts_with(";;"));
+    keys(&mut e, "C-c C-k");
+    assert_eq!(text(&e), "axb\n");
+    keys(&mut e, "C-x C-k C-v");
+    assert!(echo(&e).contains("マクロ: C-e b"), "{}", echo(&e));
 }

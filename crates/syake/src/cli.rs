@@ -22,6 +22,12 @@ pub enum Command {
     Kill,
     KillAll,
     Mcp,
+    /// `syake exec-env 名前=値 … -- プログラム 引数…`（内部用）。環境変数を足してプログラムを動かす
+    /// （環境変数を渡す手段の無い端末で、ファイラーに YAZI_CONFIG_HOME などを渡すため）
+    ExecEnv {
+        env: Vec<(OsString, OsString)>,
+        command: Vec<OsString>,
+    },
     Help,
     Version,
 }
@@ -54,6 +60,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
         Some("kill-all") => simple(Command::KillAll),
         Some("mcp") => simple(Command::Mcp),
         Some("backend") => parse_backend(rest),
+        Some("exec-env") => parse_exec_env(rest),
         _ => parse_client(&args),
     }
 }
@@ -64,6 +71,23 @@ fn parse_backend(rest: &[OsString]) -> Result<Command, String> {
         [flag] if flag == "--no-project" => Ok(Command::Backend { project: None }),
         _ => Err("backend には --project DIR か --no-project を指定してください".into()),
     }
+}
+
+fn parse_exec_env(rest: &[OsString]) -> Result<Command, String> {
+    let sep = rest.iter().position(|a| a == "--").ok_or("exec-env には -- とプログラムを指定してください")?;
+    let env = rest[..sep]
+        .iter()
+        .map(|a| {
+            let s = a.to_str().ok_or("exec-env の環境変数は UTF-8 で")?;
+            let (k, v) = s.split_once('=').filter(|(k, _)| !k.is_empty()).ok_or(format!("名前=値 でない: {s}"))?;
+            Ok((OsString::from(k), OsString::from(v)))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let command = rest[sep + 1..].to_vec();
+    if command.is_empty() {
+        return Err("exec-env の -- の後ろにプログラムを指定してください".into());
+    }
+    Ok(Command::ExecEnv { env, command })
 }
 
 fn parse_client(args: &[OsString]) -> Result<Command, String> {
@@ -123,6 +147,16 @@ mod tests {
         assert_eq!(p(&["backend", "--project", "/p"]), Ok(Command::Backend { project: Some("/p".into()) }));
         assert_eq!(p(&["backend", "--no-project"]), Ok(Command::Backend { project: None }));
         assert!(p(&["backend"]).is_err());
+        assert_eq!(
+            p(&["exec-env", "A=1", "B=x=y", "--", "yazi", "--chooser-file", "f"]),
+            Ok(Command::ExecEnv {
+                env: vec![("A".into(), "1".into()), ("B".into(), "x=y".into())],
+                command: ["yazi", "--chooser-file", "f"].iter().map(OsString::from).collect(),
+            })
+        );
+        assert!(p(&["exec-env", "A=1"]).is_err());
+        assert!(p(&["exec-env", "A=1", "--"]).is_err());
+        assert!(p(&["exec-env", "=1", "--", "x"]).is_err());
     }
 
     #[test]

@@ -286,6 +286,8 @@ settings! {
         "行の左に、git の HEAD からの変更の印（+ 加えた、~ 変えた、- 消した）の列を出す（git のリポジトリのファイルだけ）";
     gutter_line_numbers: bool = false, "gutter.line_numbers", View, Check::Any,
         "行の左に、行番号の列を出す（M-x display-line-numbers-mode で、バッファごとに切り替えられる）";
+    filer_yazi_ctrl_g: bool = true, "filer.yazi_ctrl_g", Global, Check::Any,
+        "yazi の中の C-g で、選ばずに閉じる（利用者の yazi の設定に C-g を足した設定のフォルダを作り、YAZI_CONFIG_HOME で渡す。~/.config/yazi はそのまま使う）";
     filer_program: String = "yazi".into(), "filer.program", Global, Check::Program,
         "C-x d で使うファイラー（yazi）の実行ファイル。PATH から探す。yazi と同じく --chooser-file を受け付けるもの";
     markdown_preview_split: String = "right".into(), "markdown.preview_split", Global, Check::OneOf(&["right", "below"]),

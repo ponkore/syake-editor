@@ -45,5 +45,26 @@ fn run(cmd: Command) -> std::io::Result<()> {
         Command::Kill => syake_client::kill(false),
         Command::KillAll => syake_client::kill(true),
         Command::Mcp => syake_client::mcp(),
+        Command::ExecEnv { env, command } => exec_env(env, command),
+    }
+}
+
+/// 環境変数を足してプログラムを動かす（Unix では置き換わり、ほかでは終わるまで待って同じ終了コードで終わる）
+fn exec_env(
+    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    command: Vec<std::ffi::OsString>,
+) -> std::io::Result<()> {
+    let (program, args) = command.split_first().expect("cli が確かめた");
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args).envs(env);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(cmd.exec())
+    }
+    #[cfg(not(unix))]
+    {
+        let status = cmd.status()?;
+        std::process::exit(status.code().unwrap_or(1));
     }
 }

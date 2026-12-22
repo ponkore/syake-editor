@@ -602,6 +602,17 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-x r N", "rectangle-number-lines"),
     // キーボードマクロに名前を付ける（syake/kmacro）
     ("C-x C-k n", "kmacro-name-last-macro"),
+    ("C-x C-k C-i", "kmacro-insert-counter"),
+    ("C-x C-k C-c", "kmacro-set-counter"),
+    ("C-x C-k C-a", "kmacro-add-counter"),
+    ("C-x C-k C-f", "kmacro-set-format"),
+    ("C-x C-k C-n", "kmacro-cycle-ring-next"),
+    ("C-x C-k C-p", "kmacro-cycle-ring-previous"),
+    ("C-x C-k C-v", "kmacro-view-macro"),
+    ("C-x C-k C-d", "kmacro-delete-ring-head"),
+    ("C-x C-k C-t", "kmacro-swap-ring"),
+    ("C-x C-k e", "kmacro-edit-macro"),
+    ("C-x C-k RET", "kmacro-edit-macro"),
 ];
 
 impl Default for Keymap {

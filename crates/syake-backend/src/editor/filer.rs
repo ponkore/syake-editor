@@ -22,6 +22,8 @@ use crate::filer::{FilerReq, Wait};
 pub struct FilerRequest {
     pub program: String,
     pub start: PathBuf,
+    /// ファイラーに足す環境変数（[`Editor::filer_env`]）
+    pub env: Vec<(String, String)>,
 }
 
 /// 拡張が `filer-run` / `filer-run-pane` で頼んだ起動（ホスト関数の中では動かせないので、
@@ -30,6 +32,8 @@ pub struct FilerRequest {
 pub(crate) struct FilerLaunch {
     pub command: Vec<String>,
     pub wait: Wait,
+    /// C-g で閉じるときのコマンド（`filer-run` の 2 つ目の引数。無ければ、ペインの ID でアダプタが閉じる）
+    pub cancel: Option<Vec<String>>,
 }
 
 impl Editor {
@@ -53,10 +57,41 @@ impl Editor {
     /// 拡張が決めた出し方（端末のペイン）があればそれで、無ければクライアントに端末を明け渡してもらう
     fn request_filer(&mut self, id: u32, program: String, start: PathBuf) {
         self.views.get_mut(&id).expect("ある").filer_pending = Some(start.clone());
+        self.filer_env = self.filer_env(&program);
         if self.filer_launch(id, &program, &start) {
             return;
         }
-        self.filer_requests.push((id, FilerRequest { program, start }));
+        let env = self.filer_env.clone();
+        self.filer_requests.push((id, FilerRequest { program, start, env }));
+    }
+
+    /// ファイラーに足す環境変数。yazi なら、中の C-g で閉じられるように、C-g を足した設定のフォルダを作って
+    /// `YAZI_CONFIG_HOME` で渡す（設定の filer.yazi_ctrl_g。作れなければ足さない）
+    pub(super) fn filer_env(&mut self, program: &str) -> Vec<(String, String)> {
+        if !self.global.filer_yazi_ctrl_g || !crate::filer::is_yazi(program) {
+            return Vec::new();
+        }
+        // テストでは、ふだんの状態のフォルダを使わない
+        #[cfg(test)]
+        let dest = std::env::temp_dir().join(format!("syake-test-yazi-config-{}", std::process::id()));
+        #[cfg(not(test))]
+        let dest = syake_protocol::dirs::state_dir().join("yazi-config");
+        match crate::filer::yazi_overlay(crate::filer::yazi_user_config().as_deref(), &dest) {
+            Ok(()) => vec![("YAZI_CONFIG_HOME".into(), dest.display().to_string())],
+            Err(e) => {
+                self.log_message(&format!("yazi に C-g を足した設定を作れない（そのまま動かす）: {e}"));
+                Vec::new()
+            }
+        }
+    }
+
+    /// C-g: 端末のペインのファイラーを動かしていれば閉じる（選ばずに戻る）。閉じたなら true
+    pub(super) fn filer_cancel(&mut self, id: u32) -> bool {
+        if self.views.get(&id).is_none_or(|v| v.filer_pending.is_none()) || !self.filer_jobs.cancel(id) {
+            return false;
+        }
+        self.echo(id, "ファイラーを閉じる");
+        true
     }
 
     /// 拡張の launcher（`set-filer-launcher!`）を呼び、頼まれたコマンドを動かし始める。
@@ -82,7 +117,15 @@ impl Editor {
         };
         let env = self.term_env(id);
         let kind = detect::candidates(&env).first().map(|c| c.kind);
-        let req = FilerReq { command: launch.command, cwd: dir, env, kind, wait: launch.wait, chooser };
+        let req = FilerReq {
+            command: launch.command,
+            cwd: dir,
+            env,
+            kind,
+            wait: launch.wait,
+            chooser,
+            cancel: launch.cancel,
+        };
         self.filer_jobs.start(id, req);
         true
     }

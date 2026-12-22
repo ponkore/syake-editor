@@ -69,9 +69,14 @@ pub(crate) const POLL_SLOW: Duration = Duration::from_millis(500);
 pub(crate) const FAST_WINDOW: Duration = Duration::from_secs(3);
 
 /// ファイラーを動かし、選んだファイル（絶対パス）を返す。端末の明け渡しは呼ぶ側がする
-pub(crate) fn choose_files(program: &str, start: &str) -> Result<Vec<String>, String> {
+pub(crate) fn choose_files(program: &str, start: &str, env: &[(String, String)]) -> Result<Vec<String>, String> {
     let chooser = chooser_file().map_err(|e| format!("一時ファイルを作れない: {e}"))?;
-    let status = std::process::Command::new(program).arg("--chooser-file").arg(&chooser).arg(start).status();
+    let status = std::process::Command::new(program)
+        .arg("--chooser-file")
+        .arg(&chooser)
+        .arg(start)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .status();
     let chosen = std::fs::read_to_string(&chooser).unwrap_or_default();
     let _ = std::fs::remove_file(&chooser);
     let status = status.map_err(|e| match e.kind() {
@@ -118,7 +123,7 @@ mod tests {
 
     #[test]
     fn 見つからないファイラー() {
-        let e = choose_files("syake-no-such-filer", "/").unwrap_err();
+        let e = choose_files("syake-no-such-filer", "/", &[]).unwrap_err();
         assert!(e.contains("が見つからない"), "{e}");
     }
 
@@ -134,14 +139,18 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\nprintf '%s/a.txt\\nb.txt\\n' \"$3\" > \"$2\"\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let start = dir.display().to_string();
-        let got = choose_files(&script.display().to_string(), &start).unwrap();
+        let got = choose_files(&script.display().to_string(), &start, &[]).unwrap();
         assert_eq!(got, [format!("{start}/a.txt"), dir.join("b.txt").display().to_string()]);
         // 何も選ばずに終わった（0 で終わる）
         std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
-        assert_eq!(choose_files(&script.display().to_string(), &start).unwrap(), Vec::<String>::new());
+        assert_eq!(choose_files(&script.display().to_string(), &start, &[]).unwrap(), Vec::<String>::new());
+        // 足す環境変数を付けて動かす（yazi の中の C-g のための YAZI_CONFIG_HOME など）
+        std::fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$SYAKE_TEST_ENV\" > \"$2\"\n").unwrap();
+        let env = [("SYAKE_TEST_ENV".to_string(), "/x/y".to_string())];
+        assert_eq!(choose_files(&script.display().to_string(), &start, &env).unwrap(), ["/x/y"]);
         // 失敗した
         std::fs::write(&script, "#!/bin/sh\nexit 3\n").unwrap();
-        assert!(choose_files(&script.display().to_string(), &start).unwrap_err().contains("が失敗した"));
+        assert!(choose_files(&script.display().to_string(), &start, &[]).unwrap_err().contains("が失敗した"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

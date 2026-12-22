@@ -8,6 +8,9 @@
 ;;;   WezTerm … 上に分けたペイン（wezterm cli split-pane --top。そのペインが閉じるまで待つ）
 ;;;   （分ける向きは set-filer-split-direction! で変えられる。フローティングの大きさは set-filer-float-size!）
 ;;;   ファイラーが終わったら、本体が syake のペインにフォーカスを戻す
+;;;   ファイラーを出している間に syake のペインで C-g を押すと、ファイラーのペインを閉じる（WezTerm と Rex。
+;;;   tmux のポップアップは、出ている間 syake にキーが来ない）。yazi の中の C-g でも閉じる（設定の
+;;;   filer.yazi_ctrl_g。本体が C-g を足した yazi の設定を作り、YAZI_CONFIG_HOME で渡す）
 ;;;   どれでもない（端末の中にいない、ほかの端末） … 端末を一時的に明け渡して出す（組み込み）
 ;;;
 ;;; 変えるには、設定のフォルダに scheme/syake/filer.scm を置く。この同梱の拡張の代わりに読まれるので、
@@ -21,8 +24,15 @@
 ;;;   dir     … コマンドを動かすフォルダ（start がファイルならその親）
 ;;;
 ;;; その中で次のどちらかを呼ぶ。どちらも呼ばなければ、端末を明け渡す形になる:
-;;;   (filer-run '("プログラム" "引数"…))      … コマンドが終わるまで待つ
-;;;   (filer-run-pane '("プログラム" …))        … コマンドが出したペインの ID の、そのペインが閉じるまで待つ
+;;;   (filer-run '("プログラム" "引数"…) [閉じるコマンド])  … コマンドが終わるまで待つ
+;;;   (filer-run-pane '("プログラム" …) [閉じるコマンド])    … コマンドが出したペインの ID の、そのペインが閉じるまで待つ
+;;; 閉じるコマンド（プログラムと引数のリスト）は、syake の側の C-g で動かす。省けば、出力からペインの ID が
+;;; 分かれば（filer-run-pane、Rex の run --json）、端末のアダプタで閉じ、分からなければコマンドを止めるだけ。
+;;;
+;;; ファイラーに渡す環境変数（yazi の中の C-g のための YAZI_CONFIG_HOME など）:
+;;;   (filer-env)            … ((名前 値) …)
+;;;   (filer-wrap-env cmd)   … cmd を、環境変数を足して動かす形にする（syake exec-env 名前=値 … -- cmd。
+;;;                            足すものが無ければ cmd のまま）。どの端末でも同じように渡せる
 ;;;
 ;;; 端末を調べる関数:
 ;;;   (term-kind)      … "tmux" / "rex" / "wezterm" / #f（クライアントが入っている端末。入れ子は内側）
@@ -132,7 +142,7 @@
 ;; 端末ごとの出し方
 (define (filer-launcher program start chooser dir)
   (let ([kind (term-kind)]
-        [cmd (filer-command program start chooser)])
+        [cmd (filer-wrap-env (filer-command program start chooser))])
     (cond
       ;; tmux: フローティングのポップアップ。-E で、コマンドが終わったら閉じる
       [(equal? kind "tmux")
@@ -147,13 +157,14 @@
       [(and (equal? kind "rex") rex-float (term-pane))
        (filer-run-pane (list "rex" "api" "call" "-s" (term-pane) "session.new_layer" (rex-layer-json cmd dir)))]
       ;; Rex（(set-filer-rex-float! #f) のとき）: 自分のブロックを分けたブロック（向きは split-direction。--wait で、中のコマンドが終わるまで待つ）。
+      ;; --json で、作ったブロックを先に出させる（syake の側の C-g で、そのブロックを閉じるため）。
       ;; -b（分割の起点）は --split と一緒でないと使えない。新しいウィンドウに出すなら、
       ;; --split / --ratio / -b を外して (list "rex" "run" "--wait" "--shell=none" "--env" "PATH" "-c" dir "--") にする。
       ;; --shell=none のコマンドは Rex のサーバーの環境で動き、その PATH は短い（macOS で launchd から
       ;; 起動した Rex は /usr/bin:/bin:/usr/sbin:/sbin だけで、Homebrew の yazi が見つからない）ので、
       ;; --env PATH でバックエンドの PATH を写す（yazi の中から呼ぶツールも、同じ PATH で見つかる）
       [(equal? kind "rex")
-       (filer-run (append (list "rex" "run" "--wait" "--shell=none" "--env" "PATH" "-c" dir
+       (filer-run (append (list "rex" "run" "--wait" "--json" "--shell=none" "--env" "PATH" "-c" dir
                                 "--split" split-direction "--ratio" (number->string split-percent))
                           (if (term-pane) (list "-b" (term-pane)) '())
                           (list "--")
