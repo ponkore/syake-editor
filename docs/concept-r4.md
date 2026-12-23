@@ -1794,8 +1794,8 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 
 **方式**
 1. `cargo xtask dist` で、OS ごとの書庫（macOS と Linux は .tar.gz、Windows は .zip）を 1 つ作る。中身は、実行ファイル、文法のライブラリ、`THIRD_PARTY_LICENSES`、README、LICENSE、Windows では再配布版の ConPTY（C13）。SHA256 も出す。**2026-12-23 に作った**（下の「作った内容」）
-2. 書庫は GitHub Releases に置く（まだ）
-3. 入れるのは（公開してから。まだ）、macOS（と Linux）は自分の Homebrew の tap、Windows は自分の scoop の bucket。どちらも Releases の書庫を指す。private の間は認証が要るので、`gh release download` で取って置く小さなスクリプトにする
+2. 書庫は GitHub Releases に置く。**2026-12-23 に、private のリポジトリに v0.1.0 を作った**（macOS の arm64 と Windows の x64）
+3. 入れるのは（公開してから。まだ）、macOS（と Linux）は自分の Homebrew の tap、Windows は自分の scoop の bucket。どちらも Releases の書庫を指す。private の間は認証が要るので、`gh release download` で取って置く小さなスクリプトにする。スクリプトは**作った**（`scripts/install.sh`、`scripts/install.ps1`。下の「作った内容（取って置くスクリプト）」）
 4. Linux の書庫（まだ）。BSD は要望が出てから
 
 **作った内容（`cargo xtask dist` と `cargo xtask licenses`）**（2026-12-23）
@@ -1804,6 +1804,12 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 - Windows: VC++ のランタイムの入っていない PC でも動くように、静的に組み込む（`crt-static`）。再配布版の ConPTY を同梱する（C13）
 - ライセンス: リポジトリに `LICENSE`（MIT）を置いた。`cargo xtask licenses` が、cargo-about の文書と手作業の部分（`third-party/manual.md`）から `THIRD_PARTY_LICENSES.md` を作る。すべての OS のターゲットを並べてあるので 1 つで足り、リポジトリに入れる。1 行目に Cargo.lock と manual.md のハッシュを書き、古ければ `dist` が失敗する。手作業の部分に、同梱のテーマの配色（Solarized、gruvbox、Nord、Dracula）を加え、uucode に含まれる UTF-8 のデコーダが MIT であることを確かめた
 - 書庫には、ビルドした OS と CPU のものだけができる（macOS は arm64、Windows は x64 で確かめた）
+
+**作った内容（取って置くスクリプト）**（2026-12-23）
+- `scripts/install.sh`（macOS と Linux）と `scripts/install.ps1`（Windows。PowerShell 7）。`gh` で最新の版（か、引数の版）の書庫を取り、SHA256 を確かめ、`--version` が動くことを見てから置く
+- 置き場所: macOS と Linux は `~/.local/share/syake/<書庫の名前>/` で、`~/.local/bin/syake` からリンクを張る（リンクでないものがあれば書き換えない）。Windows は `%LOCALAPPDATA%\Programs\syake\<書庫の名前>\` で、`current`（ジャンクション）を向ける。設定と状態のフォルダとは重ならない。前の版は消さない
+- PATH は書き換えずに知らせる（Windows で、`%…%` を含む PATH を書き戻すと壊すことがあるので）。PATH の先に別の syake があれば、それも知らせる
+- 動いている syake は止めない（`syake kill-all` を案内する）。Windows では、使っている最中のフォルダも名前は変えられるが消せないので、残りを `.old.*` にして、次のときに消す
 ---
 
 ## 11. 参考プロジェクト
@@ -2002,4 +2008,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 76） | 2026-12-23 | AI プロバイダの層と翻訳を作った（§5-12。§10-7 の 2）。Steel の同梱の拡張 `syake/ai`、`syake/plamo`（手元の llama-server）、`syake/deepl`、`syake/translate`（`C-c T` のキー）。拡張の API に、行の下の注記、コメントの範囲、文字列の正規表現などを足した（§4-5） |
 | r4（追記 77） | 2026-12-23 | 埋め込みの端末（`M-x vterm`）を作った（§5-23。§5-6 の「作らない（後回し）」を改めた）。設定 `[terminal]` に、既定のシェルと候補を OS ごとに書く。`C-u M-x vterm` でシェルを選ぶ。M-x に付けた数引数を、選んだコマンドに渡すようにした。F キーと `<insert>` をキーバインドに使えるようにした。プロトコルの版は 26 |
 | r4（追記 78） | 2026-12-23 | 埋め込みの端末の中のアプリ（yazi など）が kitty graphics で出す画像を、見せるようにした（§5-23 の「画像」。§2 の「やらない」に書き足した）。設定の `terminal.images`。Windows では再配布版の ConPTY が要るので、取って置く `cargo xtask fetch-conpty` を作った |
-| r4（追記 79） | 2026-12-23 | Phase 5 を締め、配布の段を Phase 6 にした（利用者が決めた。§10 の表、§10-7、§10-8）。§10-8 に、配るものの大きさ、残るパス（C19）、シンボリックリンクから起動したときの文法のライブラリの探し方を調べた結果と、配布の方式を書いた。`cargo xtask dist` と `cargo xtask licenses` を作り、`LICENSE` と `THIRD_PARTY_LICENSES.md` を置いた。§8 の C13 と C19 を決めた |
+| r4（追記 79） | 2026-12-23 | Phase 5 を締め、配布の段を Phase 6 にした（利用者が決めた。§10 の表、§10-7、§10-8）。§10-8 に、配るものの大きさ、残るパス（C19）、シンボリックリンクから起動したときの文法のライブラリの探し方を調べた結果と、配布の方式を書いた。`cargo xtask dist` と `cargo xtask licenses` を作り、`LICENSE` と `THIRD_PARTY_LICENSES.md` を置いた。§8 の C13 と C19 を決めた。private のリポジトリに v0.1.0 の Release を作り、取って置く `scripts/install.sh` と `scripts/install.ps1` を作った |

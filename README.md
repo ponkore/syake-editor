@@ -99,6 +99,25 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 | `tools/bench/` | 計測の道具（構想書 §7-1 の目標と比べる）。独立した Cargo プロジェクトで、ワークスペースには入れていない。使い方は `tools/bench/README.md` |
 | `spikes/` | Phase 0 の技術検証。それぞれ独立した Cargo プロジェクトで、ワークスペースには入れていない |
 
+## 入れ方
+
+配布物は GitHub Releases に置いてある（macOS の arm64 と、Windows の x64）。リポジトリが private の間は、GitHub CLI（`gh auth login` 済み）で取る。
+
+```sh
+# macOS（~/.local/share/syake/ に展開し、~/.local/bin/syake からリンクを張る）
+gh api repos/ponkore/syake-editor/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
+```
+
+```powershell
+# Windows（PowerShell 7.4 以降。%LOCALAPPDATA%\Programs\syake\ に展開する。その中の current を PATH に加える）
+gh api repos/ponkore/syake-editor/contents/scripts/install.ps1 -H 'Accept: application/vnd.github.raw' > $env:TEMP\install-syake.ps1
+& $env:TEMP\install-syake.ps1
+```
+
+- 新しい版にするときも同じ。どちらも SHA256 を確かめてから置く。その後、`syake kill-all` で古いバックエンドを止める
+- 手元にリポジトリがあれば、`scripts/install.sh`（`scripts/install.ps1`）をそのまま動かせる。`v0.1.0` の形で版を選べる
+- 消すときは、上のフォルダと、リンク（Windows は PATH の項目）を消す
+
 ## 使い方（いまできること）
 
 ```sh
