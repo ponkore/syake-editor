@@ -10,9 +10,15 @@
 //!     空から作ると 2〜4 分かかる。できていれば何もしない（作り直すなら --force）
 //! cargo xtask ghostty-vt-prefix
 //!     ビルドの置き場所を表示する
+//! cargo xtask fetch-conpty [--force] [--dir <フォルダ>]（Windows だけ）
+//!     再配布版の ConPTY（NuGet の Microsoft.Windows.Console.ConPTY）を取り、SHA256 と署名を確かめて、
+//!     target/release（か <フォルダ>）の syake.exe の隣に置く（conpty.dll と x64/OpenConsole.exe）。
+//!     M-x vterm の中のアプリの画像などは、OS 同梱の ConPTY では出ない（conpty.rs）
 //! ```
 //!
 //! 外部のクレートは使わない（取得と検証は OS のコマンドで行う）。
+
+mod conpty;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -35,8 +41,17 @@ fn main() -> ExitCode {
             println!("{}", prefix().display());
             Ok(())
         }
+        Some("fetch-conpty") => match args.iter().position(|a| a == "--dir") {
+            Some(i) => match args.get(i + 1) {
+                Some(d) => conpty::fetch(force, Some(d.into())),
+                None => Err("--dir の後にフォルダを書く".into()),
+            },
+            None => conpty::fetch(force, None),
+        },
         _ => {
-            eprintln!("使い方: cargo xtask ghostty-vt [--force] | ghostty-vt-prefix");
+            eprintln!(
+                "使い方: cargo xtask ghostty-vt [--force] | ghostty-vt-prefix | fetch-conpty [--force] [--dir <フォルダ>]"
+            );
             return ExitCode::from(2);
         }
     };
