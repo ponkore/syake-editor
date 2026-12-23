@@ -264,6 +264,13 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images, co
 pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool) -> io::Result<()> {
     let mut conn = connect_with_restart(ep, exe).await?;
 
+    if cfg!(windows) {
+        terminal::enable_raw_mode()?;
+        let asked = image::ask_cell();
+        terminal::disable_raw_mode()?;
+        asked?;
+    }
+
     let (tx, mut rx) = unbounded_channel::<Input>();
     let reader =
         Reader { gate: Arc::new(Gate::default()), alive: Arc::new(AtomicBool::new(true)), raw: Arc::default() };

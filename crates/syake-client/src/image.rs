@@ -1,6 +1,6 @@
 //! 端末に画像を出す（Markdown のプレビューの画像と mermaid の図。docs/concept-r4.md §5-9 の「画像と mermaid の図」）。
 //!
-//! - 出し方は、端末の環境変数で決める（問い合わせはしない）。kitty graphics の Unicode の置き場の文字が使えるのは、
+//! - 出し方は、端末の環境変数で決める（問い合わせはしない。Windows では、セルの画素だけを尋ねる。[`ask_cell`]）。kitty graphics の Unicode の置き場の文字が使えるのは、
 //!   Rex（`TERM_PROGRAM=rex`）と kitty。tmux の中では、tmux に外の端末（`client_termtype`）と
 //!   `allow-passthrough` を尋ね、外が Rex か kitty で、パススルーが有効なときだけ使う
 //! - 置き場の文字が使えず、kitty graphics で画像をその場に置けるのは WezTerm（tmux の外だけ。tmux は置いた画像を
@@ -14,12 +14,56 @@
 //! - 終わるときに、送った画像を端末から消す
 
 use std::collections::{BTreeSet, HashMap};
+use std::io::Write;
 use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use syake_protocol::image::{decode_cells, kitty_command};
 use syake_protocol::msg::ImageCaps;
 #[cfg(doc)]
 use syake_protocol::msg::{S2C, style};
+
+/// 端末が答えたセルの画素（[`ask_cell`]）
+static ASKED: OnceLock<(u16, u16)> = OnceLock::new();
+/// 答えを待つ上限
+const ASK_WAIT: Duration = Duration::from_millis(500);
+
+/// セルの画素を端末に尋ねる（`CSI 16 t`）。Windows では、コンソールの API で画素が分からないため。答えが打ったキーに
+/// 混ざらないように、キーを読むスレッドを動かす前に呼ぶ。答えると分かっている端末（画像を出せるもの）にだけ尋ねる
+pub(crate) fn ask_cell() -> std::io::Result<()> {
+    let caps = detect();
+    if !(caps.placeholder || caps.direct) || caps.cell != (0, 0) {
+        return Ok(());
+    }
+    let mut out = std::io::stdout();
+    out.write_all(b"\x1b[16t")?;
+    out.flush()?;
+    let (end, mut got) = (Instant::now() + ASK_WAIT, String::new());
+    while event::poll(end.saturating_duration_since(Instant::now()))? {
+        // 答えは、文字のキーとして 1 つずつ届く
+        if let Event::Key(k) = event::read()?
+            && k.kind != KeyEventKind::Release
+            && let KeyCode::Char(c) = k.code
+        {
+            got.push(c);
+            if let Some(cell) = parse_cell(&got) {
+                let _ = ASKED.set(cell);
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `CSI 16 t` の答え（`[6;高さ;幅t`）で終わっていれば、セルの幅と高さ
+fn parse_cell(s: &str) -> Option<(u16, u16)> {
+    let body = s.strip_suffix('t')?;
+    let mut f = body[body.rfind("[6;")? + 3..].split(';');
+    let (h, w) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+    (f.next().is_none() && w > 0 && h > 0).then_some((w, h))
+}
 
 /// 端末の画像の出し方を調べる
 pub(crate) fn detect() -> ImageCaps {
@@ -49,6 +93,11 @@ pub(crate) fn detect() -> ImageCaps {
         && ws.width > 0
     {
         cell = (ws.width / ws.columns, ws.height / ws.rows);
+    }
+    if cell == (0, 0)
+        && let Some(c) = ASKED.get()
+    {
+        cell = *c;
     }
     ImageCaps { placeholder, direct, cell }
 }
@@ -211,6 +260,15 @@ mod tests {
         assert!(!supports_placeholder(""));
         assert!(supports_direct("WezTerm"));
         assert!(!supports_direct("rex"));
+    }
+
+    #[test]
+    fn セルの画素の答えを読む() {
+        assert_eq!(parse_cell("[6;34;16t"), Some((16, 34)));
+        assert_eq!(parse_cell("x\u{1b}[6;20;9t"), Some((9, 20)), "先に打ったキーがあっても");
+        for s in ["", "t", "[6;34;16", "[4;384;640t", "[6;34t", "[6;0;0t", "[6;1;2;3t"] {
+            assert_eq!(parse_cell(s), None, "{s}");
+        }
     }
 
     #[test]
