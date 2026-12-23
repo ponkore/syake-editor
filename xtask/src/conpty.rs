@@ -20,11 +20,6 @@ pub fn fetch(force: bool, dir: Option<PathBuf>) -> Result<(), String> {
     if !cfg!(windows) {
         return Err("fetch-conpty は Windows だけ（ConPTY は Windows の仕組み）".into());
     }
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        a => return Err(format!("{a} の ConPTY は無い")),
-    };
     let dest = match dir {
         Some(d) if d.is_dir() => d,
         Some(d) => return Err(format!("{} というフォルダが無い", d.display())),
@@ -33,16 +28,27 @@ pub fn fetch(force: bool, dir: Option<PathBuf>) -> Result<(), String> {
             target.join("release")
         }
     };
-    let store = root().join(".tools").join("conpty").join(VERSION).join(arch);
-    let files = [PathBuf::from("conpty.dll"), Path::new(arch).join("OpenConsole.exe")];
-    if force || files.iter().any(|f| !store.join(f).exists()) {
-        extract(arch, &store, &files)?;
-    }
+    let (store, files) = store(force)?;
     for f in &files {
         install(&store.join(f), &dest.join(f))?;
     }
     eprintln!("置いた: {}（ConPTY {VERSION}）。動いている syake は、起動し直すと使う", dest.display());
     Ok(())
+}
+
+/// 確かめたものを .tools/conpty/ に用意して、その場所と、置くファイルを返す
+pub fn store(force: bool) -> Result<(PathBuf, [PathBuf; 2]), String> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        a => return Err(format!("{a} の ConPTY は無い")),
+    };
+    let store = root().join(".tools").join("conpty").join(VERSION).join(arch);
+    let files = [PathBuf::from("conpty.dll"), Path::new(arch).join("OpenConsole.exe")];
+    if force || files.iter().any(|f| !store.join(f).exists()) {
+        extract(arch, &store, &files)?;
+    }
+    Ok((store, files))
 }
 
 /// 取って、SHA256 と署名を確かめ、`store` に置く

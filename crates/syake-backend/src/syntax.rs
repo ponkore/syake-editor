@@ -595,6 +595,13 @@ pub struct Highlighter {
     reported: HashSet<&'static str>,
 }
 
+/// 実行ファイルのあるフォルダ。リンクはたどる（Homebrew は `bin/` にリンクを張り、macOS の `current_exe` は
+/// リンクの側のパスを返す）
+fn dir_of(exe: &Path) -> Option<PathBuf> {
+    let real = exe.canonicalize().map(|p| syake_protocol::project::simplify(&p));
+    real.as_deref().unwrap_or(exe).parent().map(Path::to_path_buf)
+}
+
 impl Highlighter {
     /// 文法のライブラリを `dirs` から探す
     pub fn new(dirs: Vec<PathBuf>) -> Self {
@@ -617,7 +624,7 @@ impl Highlighter {
 
     /// 文法のライブラリの置き場所: 実行ファイルと同じフォルダ（`cargo build` でそこにできる。配布するときも同梱する）
     pub fn default_dirs() -> Vec<PathBuf> {
-        std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).into_iter().collect()
+        std::env::current_exe().ok().and_then(|p| dir_of(&p)).into_iter().collect()
     }
 
     pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -1332,6 +1339,20 @@ fn f() {}
             assert_eq!(h.finish(&mut new, p, &mut buf), Ok(!stale), "古い方の結果は使わない");
         }
         assert!(new.is_ready());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 実行ファイルのリンクをたどって文法を探す() {
+        let t = std::env::temp_dir().join(format!("syake-exe-link-{}", std::process::id()));
+        let (cellar, bin) = (t.join("cellar"), t.join("bin"));
+        std::fs::create_dir_all(&cellar).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(cellar.join("syake"), "").unwrap();
+        std::os::unix::fs::symlink("../cellar/syake", bin.join("syake")).unwrap();
+        assert_eq!(dir_of(&bin.join("syake")), Some(cellar.canonicalize().unwrap()));
+        assert_eq!(dir_of(&t.join("nai").join("syake")), Some(t.join("nai")), "たどれなければそのまま");
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     /// `cargo build` で作った文法のライブラリ（target/debug など）を、テストの実行ファイルの上のフォルダから探す

@@ -181,7 +181,9 @@ cargo fmt --all --check
 - 文法のライブラリ（`libsyake_grammar_rust.dylib`、Windows は `syake_grammar_rust.dll` など）は、ワークスペースのルートで `cargo build` すると実行ファイルと同じフォルダにできる。`cargo build -p syake` や `cargo run` だけでは作られない（無ければ「文法を読み込めないので、色を付けない」と出て、色を付けずに動く）
 - 文法のライブラリを読み込むテストは `#[ignore]` にしてある。`cargo build` の後に `cargo test -- --include-ignored` で実行する（CI はそうしている）
 
-ライセンスの検査（docs/concept-r4.md §7-4）。依存を加えたら必ず通す。
+配布物は `cargo xtask dist` で作る。この OS の書庫が `target/dist/` にできる（.tar.gz、Windows は .zip）。展開したフォルダの `syake` を、PATH の通った所からリンクするか、フォルダを PATH に加えて使う。文法のライブラリは `syake` と同じフォルダから探すので、`syake` だけを移さない。更新するときは、先に `syake kill-all` で止める。
+
+ライセンスの検査（docs/concept-r4.md §7-4）。依存を加えたら必ず通す。`cargo xtask licenses` で `THIRD_PARTY_LICENSES.md` も作り直す。
 
 ```sh
 cargo install cargo-deny@0.22.3 --locked   # 初回だけ

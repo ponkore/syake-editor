@@ -14,11 +14,17 @@
 //!     再配布版の ConPTY（NuGet の Microsoft.Windows.Console.ConPTY）を取り、SHA256 と署名を確かめて、
 //!     target/release（か <フォルダ>）の syake.exe の隣に置く（conpty.dll と x64/OpenConsole.exe）。
 //!     M-x vterm の中のアプリの画像などは、OS 同梱の ConPTY では出ない（conpty.rs）
+//! cargo xtask licenses
+//!     第三者のライセンスの文書（THIRD_PARTY_LICENSES.md）を cargo-about で作り直す（無ければ .tools/ に入れる）。
+//!     依存を変えたら（Cargo.lock が変わったら）作り直してコミットする
+//! cargo xtask dist
+//!     この OS の配布物を target/dist/ に作る（.tar.gz、Windows は .zip と、その SHA256。dist.rs）
 //! ```
 //!
 //! 外部のクレートは使わない（取得と検証は OS のコマンドで行う）。
 
 mod conpty;
+mod dist;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -48,9 +54,11 @@ fn main() -> ExitCode {
             },
             None => conpty::fetch(force, None),
         },
+        Some("licenses") => dist::licenses(),
+        Some("dist") => dist::dist(),
         _ => {
             eprintln!(
-                "使い方: cargo xtask ghostty-vt [--force] | ghostty-vt-prefix | fetch-conpty [--force] [--dir <フォルダ>]"
+                "使い方: cargo xtask ghostty-vt [--force] | ghostty-vt-prefix | fetch-conpty [--force] [--dir <フォルダ>] | licenses | dist"
             );
             return ExitCode::from(2);
         }
@@ -103,9 +111,9 @@ fn system_tool(name: &str) -> PathBuf {
     }
 }
 
-/// SHA256 を求めて照合する
-fn verify_sha256(file: &Path, expected: &str) -> Result<(), String> {
-    let actual: String = if cfg!(windows) {
+/// SHA256 を求める
+fn sha256(file: &Path) -> Result<String, String> {
+    let hash: String = if cfg!(windows) {
         let out = output(Command::new("certutil").arg("-hashfile").arg(file).arg("SHA256"))?;
         // 2 行目がハッシュ（古い certutil は 2 桁ごとに空白を入れる）
         out.lines().nth(1).unwrap_or_default().chars().filter(|c| c.is_ascii_hexdigit()).collect()
@@ -114,6 +122,12 @@ fn verify_sha256(file: &Path, expected: &str) -> Result<(), String> {
             .or_else(|_| output(Command::new("shasum").args(["-a", "256"]).arg(file)))?;
         out.split_whitespace().next().unwrap_or_default().to_string()
     };
+    if hash.len() == 64 { Ok(hash) } else { Err(format!("{} の SHA256 を求められない", file.display())) }
+}
+
+/// SHA256 を求めて照合する
+fn verify_sha256(file: &Path, expected: &str) -> Result<(), String> {
+    let actual = sha256(file)?;
     if actual.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
