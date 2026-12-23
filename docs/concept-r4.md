@@ -564,7 +564,7 @@
   - kill と yank: C-k、M-d、M-DEL、C-w、M-w、C-y、M-y。マーク: C-SPC、C-x C-x、C-x h
   - undo: C-/（C-_、C-x u）、redo: C-M-_（C-M-/）
   - ファイルとバッファ: C-x C-f、C-x C-s、C-x C-w、C-x s、C-x b、C-x k、C-x C-b、C-x x g（revert-buffer）、C-x RET r（revert-buffer-with-coding-system）
-  - その他: M-x、C-g、C-u、M--、M-数字、C-x =、C-h k、C-h b。C-x C-c はクライアントで処理する（クライアントを閉じる。バックエンドは残る）
+  - その他: M-x、C-g、C-u、M--、M-数字、C-x =、C-h k、C-h b。C-x C-c はクライアントで処理する（クライアントを閉じる。バックエンドは残る）。M-x kill-syake も同じ（2026-12-23。M-x vterm の中で動かした syake を、C-x を使わずに終えるため）
   - `--wait` で開いたファイルを終える（Phase 2 の手順 2）: C-x #（server-edit）
   - 端末のほかのペインへ送る（Phase 2 の手順 3）: C-c C-a（send-context-to-agent。C-u を付けると send-region-to-agent）、C-c C-r（send-region）、C-c C-s（select-send-target。はじめは C-c C-t にしたが、WezTerm などの端末が C-t を使うので移した）。emacs のメジャーモードのキーの慣習（C-c C-文字）に合わせた。C-c と 1 文字は利用者のために空けておく
   - 差分（Phase 2 の手順 1）: C-x C-d（diff-since-reviewed）。差分のバッファの中では n、p、RET、r、g、q、SPC、DEL（§5-3 の 2 の「作った内容」）

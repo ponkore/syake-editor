@@ -699,7 +699,7 @@ impl Editor {
             QuitWindow => self.quit_window(id),
             ServerEdit => self.server_edit(id)?,
             ServerEditAbort => self.server_edit_abort(id)?,
-            SaveBuffersKillTerminal => self.kill_terminal(id),
+            SaveBuffersKillTerminal | KillSyake => self.kill_terminal(id),
             // C-u C-c C-a は参照ではなく、リージョンの中身を送る
             SendContextToAgent if arg.is_some_and(|a| a.universal > 0) => {
                 self.send_region(id, crate::term::Target::Agent)?

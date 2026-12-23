@@ -154,7 +154,7 @@ impl Editor {
         Ok(())
     }
 
-    /// C-x C-c（`--wait` のクライアントから届く）: 編集を取りやめるか尋ねる。待っていなければ、クライアントを終える
+    /// C-x C-c（`--wait` のクライアントから届く）と M-x kill-syake: 編集を取りやめるか尋ねる。待っていなければ、クライアントを終える
     pub(super) fn kill_terminal(&mut self, id: u32) {
         if self.views.get(&id).is_some_and(View::waiting) {
             self.ask(id, "変更をとりやめますか？ (y / n) ", YesNo::AbortWait);

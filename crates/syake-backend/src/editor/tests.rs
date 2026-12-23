@@ -2943,6 +2943,26 @@ fn wait_の_c_x_c_c_は取りやめるか尋ねる() {
 }
 
 #[test]
+fn kill_syake_は_c_x_c_c_と同じく終える() {
+    let mut e = ed("");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "kill-syake\n");
+    assert_eq!(e.finished, [(1, false)]);
+    // --wait では、取りやめるか尋ねる
+    let t = Tmp::new("kill-syake");
+    let p = t.path("a.txt");
+    std::fs::write(&p, "a\n").unwrap();
+    let mut e = ed("");
+    e.open_file(1, &p, true);
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "kill-syake\n");
+    assert!(e.finished.is_empty());
+    assert!(echo_line(&mut e).contains("変更をとりやめますか？"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "y");
+    assert_eq!(e.finished, [(1, true)]);
+}
+
+#[test]
 fn 外部で変わっていれば上書きするか尋ね_答えてから終える() {
     let t = Tmp::new("wait-conflict");
     let p = t.path("a.txt");

@@ -66,6 +66,36 @@ fn map_mouse(m: event::MouseEvent) -> Option<MouseEv> {
     Some(MouseEv { kind, button, x: m.column, y: m.row })
 }
 
+/// クライアントで処理する C-x C-c の、打ちかけの状態
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum QuitKeys {
+    #[default]
+    None,
+    /// C-x を打った
+    Cx,
+    /// 次のキーは、前のキーの続き（C-c C-x）か、そのまま入れる文字（C-q C-x）なので、C-x の打ち始めと数えない。
+    /// M-x vterm では、どちらも中のアプリに C-x を送る。続けて C-c を打っても、終わってはいけない。
+    /// 数え間違えて C-x C-c を見落としても、バックエンドが save-buffers-kill-terminal として終える
+    Next,
+}
+
+impl QuitKeys {
+    /// キーを 1 つ進める。C-x C-c がそろったら true
+    fn push(&mut self, ev: &KeyEv) -> bool {
+        let is = |c: char| ev.ctrl && !ev.alt && ev.key == Key::Char(c);
+        let prev = *self;
+        *self = match prev {
+            QuitKeys::Cx if is('c') => return true,
+            _ if is('q') => QuitKeys::Next,
+            QuitKeys::Next => QuitKeys::None,
+            _ if is('c') => QuitKeys::Next,
+            _ if is('x') => QuitKeys::Cx,
+            _ => QuitKeys::None,
+        };
+        false
+    }
+}
+
 fn map_key(k: KeyEvent) -> Option<KeyEv> {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -277,7 +307,7 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     let (gate, alive, raw) = (reader.gate.clone(), reader.alive.clone(), reader.raw.clone());
     let waiting = wait;
     std::thread::spawn(move || {
-        let mut prev_cx = false;
+        let mut quit = QuitKeys::default();
         let mut last_key = Instant::now();
         loop {
             // ファイラーが端末を使う間は読まない。待つ時間を区切って、止めてほしいと言われたかを確かめる
@@ -295,7 +325,7 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
                     let Some(kev) = map_key(k) else { continue };
                     let shift = !matches!(kev.key, Key::Char(_)) && k.modifiers.contains(KeyModifiers::SHIFT);
                     if raw.load(Ordering::SeqCst) {
-                        prev_cx = false;
+                        quit = QuitKeys::default();
                         if tx.send(Input::Key(kev, shift)).is_err() {
                             break;
                         }
@@ -304,11 +334,10 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
                     let is = |c: char| kev.ctrl && kev.key == Key::Char(c);
                     // C-x C-c はクライアントで処理する（バックエンドが止まっていても終われるように）。
                     // --wait では、編集を取りやめるかをバックエンドが尋ねるので、そのまま送る
-                    if prev_cx && is('c') && !waiting {
+                    if quit.push(&kev) && !waiting {
                         let _ = tx.send(Input::Quit);
                         break;
                     }
-                    prev_cx = is('x');
                     if is('g') { Input::Interrupt } else { Input::Key(kev, shift) }
                 }
                 Event::Resize(c, r) => Input::Resize(c, r),
@@ -524,6 +553,26 @@ mod tests {
         assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), Some(KeyEv::plain(Key::F(1))));
         assert_eq!(k(KeyCode::CapsLock, KeyModifiers::NONE), None);
         assert_eq!(k(KeyCode::BackTab, KeyModifiers::SHIFT), Some(KeyEv::plain(Key::BackTab)));
+    }
+
+    #[test]
+    fn c_x_c_c_で終えるのは_c_x_が打ち始めのときだけ() {
+        // 終える所までのキーの数（終えなければ None）
+        let quit = |keys: &str| {
+            let mut q = QuitKeys::default();
+            keys.chars().position(|c| q.push(&if c == '.' { KeyEv::ch('a') } else { KeyEv::ctrl(c) })).map(|i| i + 1)
+        };
+        assert_eq!(quit("xc"), Some(2));
+        assert_eq!(quit(".xc"), Some(3));
+        assert_eq!(quit("x.c"), None);
+        // C-c C-c の後の C-x C-c
+        assert_eq!(quit("ccxc"), Some(4));
+        // C-g で取りやめた後
+        assert_eq!(quit("cgxc"), Some(4));
+        // C-c C-x C-c C-c と C-c C-q C-x C-c C-c は、中のアプリに C-x C-c を送る
+        assert_eq!(quit("cxcc"), None);
+        assert_eq!(quit("cqxcc"), None);
+        assert_eq!(quit("qxc"), None);
     }
 
     /// 文字の前の、最後の前景の色の列
