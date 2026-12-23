@@ -9,7 +9,7 @@
 //! - emacs モードは、出力を写し続けながら、ふつうのバッファとして読む。コピーモードは、写すのを止めて読む
 //! - 色とプロンプトの印は、論理行ごとに持つ（[`LineMeta`]。バッファの行と 1 対 1）
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -216,22 +216,47 @@ fn common_prefix(a: &str, b: &str) -> usize {
     n
 }
 
-/// 端末の行を、画面の行にする（幅 `cols` まで）
-fn paint_row(r: &Row, cols: usize) -> SpanRow {
+/// 画像を置く所（画面の桁、桁の数、置き場の文字）
+type Cells = (usize, usize, Span);
+
+/// 端末の行を、画面の行にする（幅 `cols` まで）。`cells` は、文字の代わりに画像を置く所
+fn paint_row(r: &Row, cols: usize, cells: Option<&Vec<Cells>>) -> SpanRow {
     let mut out: SpanRow = Vec::new();
     let (mut w, mut ci) = (0, 0);
-    for (i, c) in r.text.char_indices() {
+    let mut cells = cells.into_iter().flatten().peekable();
+    // 文字のある所より右の画像も置けるように、行の後ろに空白を補う
+    let end = cells.clone().map(|c| c.0 + c.1).max().unwrap_or(0);
+    let used: usize = r.text.chars().map(|c| syake_vt::codepoint_width(c) as usize).sum();
+    let tail = std::iter::repeat_n((r.text.len(), ' '), end.saturating_sub(used));
+    let mut chars: VecDeque<(usize, char)> = VecDeque::new();
+    let mut rest = r.text.char_indices().chain(tail);
+    // 画像を置いた所の終わり
+    let mut covered = 0;
+    while let Some((i, c)) = chars.pop_front().or_else(|| rest.next()) {
         let cw = syake_vt::codepoint_width(c) as usize;
         if w + cw > cols {
             break;
         }
+        // 2 桁の文字の途中から（途中まで）が画像なら、文字の代わりに空白を置く
+        if cw > 1 && (cells.peek().is_some_and(|c| c.0 > w && c.0 < w + cw) || (w < covered && covered < w + cw)) {
+            chars.extend(std::iter::repeat_n((i, ' '), cw));
+            continue;
+        }
+        if cells.peek().is_some_and(|c| c.0 <= w) {
+            let (x, n, span) = cells.next().expect("ある");
+            covered = x + n;
+            out.push(span.clone());
+        }
         w += cw;
+        if w <= covered {
+            continue;
+        }
         while r.colors.get(ci).is_some_and(|(rg, _)| rg.end <= i) {
             ci += 1;
         }
         let a = r.colors.get(ci).filter(|(rg, _)| rg.contains(&i)).map(|x| x.1);
         match out.last_mut() {
-            Some(s) if s.attr == a => s.text.push(c),
+            Some(s) if s.attr == a && s.style == style::TEXT => s.text.push(c),
             _ => out.push(Span { text: c.to_string(), style: style::TEXT, face: face::NONE, attr: a }),
         }
     }
@@ -278,7 +303,8 @@ impl Editor {
         env.extend(self.comint_env.iter().cloned());
         let (cols, rows) = self.vterm_size(id);
         let req = SpawnReq { argv: argv_os, env, cwd: cwd.clone(), cols, rows };
-        let session = Session::spawn(req, self.global.terminal_scrollback, self.comint_wake_fn())
+        let images = self.vterm_images(id);
+        let session = Session::spawn(req, self.global.terminal_scrollback, images, self.comint_wake_fn())
             .map_err(|e| format!("{program} を起動できない: {e}"))?;
         self.log_message(&format!("端末で {} を起動した（{}）", argv.join(" "), cwd.display()));
         Ok(self.vterm_attach(id, name, session, argv.join(" "), cwd, kill))
@@ -442,11 +468,10 @@ impl Editor {
                     return;
                 }
                 seen.push(b);
-                let (cols, rows) = ed.vterm_size(w);
+                let ((cols, rows), images) = (ed.vterm_size(w), ed.vterm_images(w));
                 let t = ed.bufs.get_mut(&b).and_then(|e| e.vterm.as_mut()).expect("ある");
                 let s = t.session.as_mut().expect("動いている");
-                if !reading && s.size() != (cols, rows) {
-                    s.resize(cols, rows);
+                if !reading && s.resize(cols, rows, images) {
                     t.due = Some(now);
                 }
             });
@@ -660,12 +685,45 @@ impl Editor {
         }
     }
 
-    /// 端末の画面を描く（行と、カーソルの桁と行）
-    pub(super) fn vterm_rows(&self, id: u32) -> (Vec<SpanRow>, (u16, u16)) {
+    /// このウィンドウの端末のアプリに、画像を使わせるか（使わせるなら、クライアントの端末のセルの画素）
+    fn vterm_images(&self, id: u32) -> Option<(u16, u16)> {
+        if !self.global.terminal_images {
+            return None;
+        }
+        self.terminal_image_mode(id).map(|(_, cell)| cell)
+    }
+
+    /// 端末の画面に見えている画像の置き場（端末の画面の行 → 置く所）。まだ送っていない画像は、送る命令を溜める
+    pub(super) fn vterm_image_cells(&mut self, id: u32) -> HashMap<usize, Vec<Cells>> {
+        let mut map: HashMap<usize, Vec<Cells>> = HashMap::new();
+        let Some((direct, _)) = self.terminal_image_mode(id).filter(|_| self.global.terminal_images) else {
+            return map;
+        };
+        let cols = self.term_cols(id);
+        let Some(t) = self.cur(id).vterm.as_ref().filter(|t| !t.snap.images.is_empty()) else { return map };
+        let shown = t.snap.images.clone();
+        let st = if direct { style::IMAGE_DIRECT } else { style::IMAGE };
+        let slots = &mut self.views.get_mut(&id).expect("ある").imgs;
+        slots.set_direct(direct);
+        for im in shown {
+            let slot = slots.slot_for_terminal(&im.png);
+            for r in im.runs.iter().filter(|r| r.x < cols) {
+                let n = r.n.min(cols - r.x);
+                let text = syake_protocol::image::placeholder_cells(r.row, r.col, n);
+                map.entry(r.y).or_default().push((r.x, n, Span::with_face(text, st, slot)));
+            }
+        }
+        map.values_mut().for_each(|v| v.sort_by_key(|c| c.0));
+        map
+    }
+
+    /// 端末の画面を描く（行と、カーソルの桁と行）。`cells` は [`Editor::vterm_image_cells`]
+    pub(super) fn vterm_rows(&self, id: u32, cells: &HashMap<usize, Vec<Cells>>) -> (Vec<SpanRow>, (u16, u16)) {
         let t = self.cur(id).vterm.as_ref().expect("端末のバッファ");
         let (cols, h) = (self.term_cols(id), self.views[&id].text_rows());
         let y0 = self.vterm_first_row(id, t);
-        let mut rows: Vec<SpanRow> = t.snap.screen.iter().skip(y0).take(h).map(|r| paint_row(r, cols)).collect();
+        let shown = t.snap.screen.iter().enumerate().skip(y0).take(h);
+        let mut rows: Vec<SpanRow> = shown.map(|(y, r)| paint_row(r, cols, cells.get(&y))).collect();
         rows.resize(h, Vec::new());
         let (cx, cy) = t.snap.cursor;
         (rows, (cx.min(cols as u16 - 1), cy - y0 as u16))
@@ -1217,6 +1275,22 @@ mod tests {
         assert_eq!(j.lines[0], LineMeta { colors: vec![(5..6, red)], prompt: Some(2), prompt_start: true });
         let j = join(&rows[..2], false);
         assert_eq!((j.text.as_str(), j.lines.len()), ("$ あbc", 1));
+    }
+
+    #[test]
+    fn 画像を置く所は文字の代わりに置く() {
+        let row = Row { text: "ab日本c".into(), ..Row::default() };
+        let cell = |x, n| (x, n, Span::with_face("#".repeat(n), style::IMAGE, 1));
+        let paint = |cols, cells: Vec<Cells>| -> String {
+            paint_row(&row, cols, Some(&cells)).iter().map(|s| s.text.as_str()).collect()
+        };
+        assert_eq!(paint(20, vec![]), "ab日本c");
+        assert_eq!(paint(20, vec![cell(0, 2), cell(6, 1)]), "##日本#");
+        assert_eq!(paint(20, vec![cell(2, 2)]), "ab##本c");
+        assert_eq!(paint(20, vec![cell(9, 2)]), "ab日本c  ##", "文字のない所");
+        assert_eq!(paint(20, vec![cell(3, 2)]), "ab ## c", "2 桁の文字の途中から途中まで");
+        assert_eq!(paint(7, vec![]), "ab日本c");
+        assert_eq!(paint(5, vec![]), "ab日");
     }
 
     #[test]

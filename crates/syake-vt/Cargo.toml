@@ -10,3 +10,4 @@ publish = false
 links = "ghostty-vt"
 
 [dependencies]
+png.workspace = true

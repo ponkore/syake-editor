@@ -63,6 +63,8 @@ mmdflux = { version = "2.6", default-features = false }
 # Markdown のプレビューの画像と mermaid の図を PNG にする（§5-9）。SVG、PNG、JPEG、GIF、WebP を読む
 resvg = "0.51"
 imagesize = "0.15"
+# M-x vterm のアプリが出す画像を読み書きする（§5-23。resvg も使っているので、依存は増えない）
+png = "0.18"
 # git（§5-7）。HEAD の内容、ファイルの履歴、blame を読む。git のコマンドは使わない
 gix = { version = "0.91", default-features = false, features = ["sha1", "blame"] }
 # 設定（TOML。コメントを保ったまま書き換えられる。§4-6）

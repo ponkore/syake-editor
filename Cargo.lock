@@ -3486,6 +3486,7 @@ dependencies = [
  "libloading",
  "mmdflux",
  "notify",
+ "png",
  "pulldown-cmark",
  "regex",
  "resvg",
@@ -3771,6 +3772,9 @@ dependencies = [
 [[package]]
 name = "syake-vt"
 version = "0.1.0"
+dependencies = [
+ "png",
+]
 
 [[package]]
 name = "syn"

@@ -7061,7 +7061,7 @@ fn その場に置ける端末ではプレビューの画像をその場に置�
     e.global.markdown_preview_images = "placeholder".into();
     e.frame(1);
     let msgs = e.take_image_msgs(1);
-    assert!(matches!(msgs.as_slice(), [ImageMsg::Delete(1), ImageMsg::Data { id: 1, direct: false, .. }]), "{msgs:?}");
+    assert!(matches!(msgs.as_slice(), [ImageMsg::Delete(1), ImageMsg::Data { id: 2, direct: false, .. }]), "{msgs:?}");
 }
 
 #[test]
@@ -8502,6 +8502,58 @@ fn vterm_feed(e: &mut Editor, b: u32, s: &str) {
 fn vterm_sent(e: &Editor, b: u32) -> String {
     let s = e.vterm_session(b).unwrap();
     String::from_utf8(std::mem::take(&mut s.info.lock().unwrap().sent)).unwrap()
+}
+
+#[test]
+fn vterm_のアプリの画像を出す() {
+    use syake_protocol::msg::ImageCaps;
+    let spans = |rows: &[(u16, syake_protocol::msg::Row)]| -> Vec<(u16, u8, u8, usize)> {
+        let it = rows.iter().flat_map(|(y, r)| r.iter().map(move |s| (*y, s)));
+        let it = it.filter(|(_, s)| s.style == style::IMAGE || s.style == style::IMAGE_DIRECT);
+        it.map(|(y, s)| (y, s.style, s.face, s.text.matches('\u{10EEEE}').count())).collect()
+    };
+    let show = |e: &mut Editor, b: u32, rgb: &str| {
+        let px = rgb.repeat(16 * 32);
+        vterm_feed(e, b, &format!("\x1b[1;1H\x1b_Ga=T,i=5,f=24,s=16,v=32,C=1,q=2;{px}\x1b\\"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        e.vterm_refresh(b);
+    };
+    let (mut e, b) = vterm_ed();
+    // 画像を出せない端末なら、アプリに使わせない
+    e.vterm_tick(std::time::Instant::now());
+    show(&mut e, b, "/wAA");
+    assert!(spans(&e.frame(1).unwrap().rows).is_empty());
+    assert!(e.take_image_msgs(1).is_empty());
+
+    e.views.get_mut(&1).unwrap().term.image = ImageCaps { placeholder: true, direct: false, cell: (8, 16) };
+    e.vterm_tick(std::time::Instant::now());
+    show(&mut e, b, "/wAA");
+    let f = e.frame(1).unwrap();
+    assert_eq!(spans(&f.rows), [(0, style::IMAGE, 1, 2), (1, style::IMAGE, 1, 2)]);
+    let msgs = e.take_image_msgs(1);
+    assert!(matches!(msgs.as_slice(), [ImageMsg::Data { id: 1, cols: 2, rows: 2, direct: false, .. }]), "{msgs:?}");
+    // 別の画像に差し替えると、前のものを消し、ID を変えて描き直す
+    show(&mut e, b, "AAD/");
+    let f = e.frame(1).unwrap();
+    assert_eq!(spans(&f.rows), [(0, style::IMAGE, 2, 2), (1, style::IMAGE, 2, 2)]);
+    let msgs = e.take_image_msgs(1);
+    assert!(matches!(msgs.as_slice(), [ImageMsg::Data { id: 2, .. }, ImageMsg::Delete(1)]), "{msgs:?}");
+    // その場に置く端末
+    e.global.markdown_preview_images = "direct".into();
+    e.views.get_mut(&1).unwrap().echo = "x".into();
+    assert!(e.render(1).unwrap().0[0].iter().any(|s| s.style == style::IMAGE_DIRECT));
+    e.take_image_msgs(1);
+    // 端末の画面をそのまま描いていなければ（コピーモード）出さない
+    mx(&mut e, "vterm-copy-mode");
+    e.frame(1);
+    assert!(matches!(e.take_image_msgs(1).as_slice(), [ImageMsg::Delete(_)]));
+    // 設定で切る
+    mx(&mut e, "vterm-copy-mode-done");
+    e.global.terminal_images = false;
+    e.vterm_tick(std::time::Instant::now());
+    show(&mut e, b, "/wAA");
+    e.frame(1);
+    assert!(e.take_image_msgs(1).is_empty());
 }
 
 #[test]

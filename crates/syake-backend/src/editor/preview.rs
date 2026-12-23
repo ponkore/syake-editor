@@ -601,6 +601,10 @@ pub(super) struct ImageSlots {
     /// 画像の key → （ID、最後に使った回）
     by_key: HashMap<u64, (u8, u64)>,
     clock: u64,
+    /// 最後に割り当てた ID
+    last: u8,
+    /// 埋め込みの端末の画像の key → 最後に使った回（見えなくなったら、すぐに消す）
+    terminal: HashMap<u64, u64>,
     /// その場に置く出し方で送った
     direct: bool,
     /// まだ送っていない命令
@@ -616,11 +620,35 @@ pub enum ImageMsg {
 
 impl ImageSlots {
     /// 出し方が変わったら（設定を変えたとき）、送った画像を消して送り直す
-    fn set_direct(&mut self, direct: bool) {
+    pub(super) fn set_direct(&mut self, direct: bool) {
         if self.direct != direct {
             self.direct = direct;
+            self.terminal.clear();
             let ids: Vec<u8> = self.by_key.drain().map(|(_, e)| e.0).collect();
             self.pending.extend(ids.into_iter().map(ImageMsg::Delete));
+        }
+    }
+
+    /// 埋め込みの端末の画像の ID
+    pub(super) fn slot_for_terminal(&mut self, png: &Png) -> u8 {
+        let id = self.slot(png);
+        self.terminal.insert(png.key, self.clock);
+        id
+    }
+
+    /// 画面を描き始める（描き終わったら、返した値を [`ImageSlots::sweep_terminal`] に渡す）
+    pub(super) fn clock(&self) -> u64 {
+        self.clock
+    }
+
+    /// `since` の後に使わなかった、埋め込みの端末の画像を消す（アプリが次々に出すので、溜めない）
+    pub(super) fn sweep_terminal(&mut self, since: u64) {
+        let old: Vec<u64> = self.terminal.iter().filter(|(_, used)| **used <= since).map(|(k, _)| *k).collect();
+        for k in old {
+            self.terminal.remove(&k);
+            if let Some((id, _)) = self.by_key.remove(&k) {
+                self.pending.push(ImageMsg::Delete(id));
+            }
         }
     }
 
@@ -632,7 +660,9 @@ impl ImageSlots {
             return e.0;
         }
         let used: HashSet<u8> = self.by_key.values().map(|e| e.0).collect();
-        let id = match (1..=255u8).find(|i| !used.contains(i)) {
+        // 消したばかりの ID は、なるべく使い直さない（同じ ID の置き場が画面に残っていると、描き直されない）
+        let next = (1..=255u8).map(|i| ((u16::from(self.last) + u16::from(i) - 1) % 255 + 1) as u8);
+        let id = match next.clone().find(|i| !used.contains(i)) {
             Some(id) => id,
             None => {
                 let (&k, &(id, _)) = self.by_key.iter().min_by_key(|(_, e)| e.1).expect("255 個ある");
@@ -641,6 +671,7 @@ impl ImageSlots {
                 id
             }
         };
+        self.last = id;
         self.by_key.insert(png.key, (id, self.clock));
         let n = |x: usize| u16::try_from(x).unwrap_or(u16::MAX);
         let direct = self.direct;
@@ -1571,9 +1602,18 @@ impl Editor {
 
     /// このビューの画像の出し方（その場に置くか、セルの画素）。設定が "auto" なら、置き場の文字を先に選ぶ
     fn view_image_mode(&self, id: u32) -> Option<(bool, (u16, u16))> {
-        let v = self.views.get(&id)?;
-        let caps = v.term.image;
-        let direct = match self.global.markdown_preview_images.as_str() {
+        self.image_mode(id, &self.global.markdown_preview_images)
+    }
+
+    /// 埋め込みの端末の画像の出し方（プレビューと同じ。プレビューで切っていれば "auto"）
+    pub(super) fn terminal_image_mode(&self, id: u32) -> Option<(bool, (u16, u16))> {
+        let how = self.global.markdown_preview_images.as_str();
+        self.image_mode(id, if how == "none" { "auto" } else { how })
+    }
+
+    fn image_mode(&self, id: u32, how: &str) -> Option<(bool, (u16, u16))> {
+        let caps = self.views.get(&id)?.term.image;
+        let direct = match how {
             "placeholder" => false,
             "direct" => true,
             "none" => return None,

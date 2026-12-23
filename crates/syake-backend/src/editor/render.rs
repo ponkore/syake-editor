@@ -669,6 +669,7 @@ impl Editor {
         let sel = v.wins.sel;
         let mut out: Vec<Row> = vec![Vec::new(); area.h];
         let mut cursor = (0u16, 0u16);
+        let since = v.imgs.clock();
         for (w, r) in v.wins.layout.rects(area) {
             let active = w == sel;
             let v = self.views.get_mut(&id).expect("ある");
@@ -698,6 +699,7 @@ impl Editor {
                 splice(&mut out[r.y + i], r.x, row, r.w + sep as usize, mt);
             }
         }
+        self.views.get_mut(&id).expect("ある").imgs.sweep_terminal(since);
         // 拡張が候補に付ける注記（見えている候補のぶんだけ。§5-1）
         let annots = self.ext_annotations(id, cand_rows);
         let icons = self.cand_icons(id, cand_rows);
@@ -784,6 +786,7 @@ impl Editor {
         // Markdown のプレビューの画像の行（行の文字の後ろに、置き場の文字を置く）
         let (img_direct, img_rows) = self.preview_image_rows(id);
         let img_style = if img_direct { style::IMAGE_DIRECT } else { style::IMAGE };
+        let vt_images = if live { self.vterm_image_cells(id) } else { Default::default() };
         let hl = self.highlight_view(id);
         let face_at = |off: usize| {
             hl.as_ref().and_then(|(start, fs)| fs.get(off.checked_sub(*start)?).copied()).unwrap_or(face::NONE)
@@ -906,7 +909,7 @@ impl Editor {
         }
         let h = h + out.len();
         if live {
-            (out, cursor) = self.vterm_rows(id);
+            (out, cursor) = self.vterm_rows(id, &vt_images);
         }
         while out.len() < h {
             if line >= total {

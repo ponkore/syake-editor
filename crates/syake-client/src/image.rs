@@ -129,8 +129,11 @@ impl Images {
         let c = n32.min(cols - col0);
         let (x0, x1) = (col0 * w / cols, (col0 + c) * w / cols);
         let (y0, y1) = (row * h / rows, (row + 1) * h / rows);
-        let p = u32::from(y) + 1;
-        self.placed.entry(y).or_default().push((id, p));
+        // 同じ行に同じ画像を分けて置くとき（小窓や文字で途切れた所）は、置き方の ID も分ける
+        let on_row = self.placed.entry(y).or_default();
+        let nth = on_row.iter().filter(|e| e.0 == id).count() as u32;
+        let p = u32::from(y) + 1 + (nth << 16);
+        on_row.push((id, p));
         let mut s = kitty_command(
             &format!("a=p,i={id},p={p},x={x0},y={y0},w={},h={},c={c},r=1,C=1,q=2", x1 - x0, y1 - y0),
             "",
@@ -220,6 +223,10 @@ mod tests {
         assert_eq!(im.data(3, &png, 10, 4, true).split(';').next(), Some("\x1b_Ga=t,f=100,i=3,q=2,m=0"));
         let cells = syake_protocol::image::placeholder_cells(2, 4, 6);
         assert_eq!(im.place(3, &cells, 9), "\x1b_Ga=p,i=3,p=10,x=32,y=32,w=48,h=16,c=6,r=1,C=1,q=2,m=0;\x1b\\      ");
+        // 同じ行にもう 1 つ置けば、別の置き方の ID にする
+        assert!(im.place(3, &cells, 9).contains(",p=65546,"));
+        assert_eq!(im.clear_row(9).matches("a=d,d=i").count(), 2);
+        im.place(3, &cells, 9);
         // 行を書き直す前に、置いたものを消す
         assert_eq!(im.clear_row(9), "\x1b_Ga=d,d=i,i=3,p=10,q=2,m=0;\x1b\\");
         assert_eq!(im.clear_row(9), "");

@@ -1,9 +1,8 @@
 //! syake-vt: libghostty-vt（VT の解釈）の FFI と安全なラッパ。
 //!
 //! EmbTerm（同じ作者）の `crates/vt`（et-vt、be92697）を取り込んだもの（docs/concept-r4.md §4-7）。
-//! 取り込むときに、画像（Kitty graphics）の PNG のデコーダ（WIC、ImageIO）を外した（comint では使わない。
-//! 登録しなければ、PNG で送られた画像を libghostty-vt が受け付けないだけ）。コメントの「T-xxx」は EmbTerm の
-//! docs/TODO.md の項目。
+//! 画像（Kitty graphics）の PNG のデコーダは、EmbTerm の OS ごとのもの（WIC、ImageIO）ではなく、png クレートで
+//! 書いた（`png.rs`）。コメントの「T-xxx」は EmbTerm の docs/TODO.md の項目。
 //!
 //! - [`Terminal`]: 端末の状態。PTY から読んだバイト列を [`Terminal::vt_write`] で渡す。
 //!   端末からの知らせ（PTY への応答・ベル・タイトル・カレントディレクトリ）は [`Effects`] で受ける
@@ -17,6 +16,7 @@
 //! 複数のスレッドから使うときは呼ぶ側が `Mutex` で守る（[`Terminal`] は `Send` だが `Sync` ではない）。
 
 pub mod ffi;
+mod png;
 
 use std::ffi::{CStr, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -294,6 +294,7 @@ unsafe impl Send for Terminal {}
 impl Terminal {
     /// 端末を作る。`effects` が端末からの知らせを受ける
     pub fn new(cols: u16, rows: u16, effects: Box<dyn Effects>) -> Result<Self> {
+        png::install();
         let mut raw = ptr::null_mut();
         check(unsafe { ffi::ghostty_terminal_new(ptr::null(), &mut raw, cols.max(1), rows.max(1)) })?;
         let inner = Box::into_raw(Box::new(Inner {
@@ -473,7 +474,6 @@ impl Terminal {
         })
     }
 
-    /// Kitty graphics のファイルでの転送（`t=f`）を許すか。既定は不許可
     /// Kitty graphics の一時ファイル（`t=t`）を `dir` の中のものに限って読む（`None` なら読まない。T-093）。
     /// libghostty-vt は読んだあとそのファイルを消す（Kitty の決まり）
     pub fn set_kitty_medium_temp_file(&mut self, dir: Option<&str>) -> Result<()> {
@@ -482,6 +482,7 @@ impl Terminal {
         check(unsafe { ffi::ghostty_terminal_set(self.raw, ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE, p) })
     }
 
+    /// Kitty graphics のファイルでの転送（`t=f`）を許すか。既定は不許可
     pub fn set_kitty_medium_file(&mut self, allow: bool) -> Result<()> {
         check(unsafe {
             ffi::ghostty_terminal_set(

@@ -59,7 +59,7 @@
 | 区分 | 内容 |
 |---|---|
 | **やる** | emacs ライクな編集、M-x、completion、インクリメンタルサーチ、モードラインとミニバッファ、LSP、tree-sitter、外部変更への追従、エージェント連携、ターミナルアダプタ（WezTerm 優先）、comint 方式のシェル、shell-command、編集中ファイルの git 差分と履歴、MCP、AI プロバイダの抽象層（翻訳など）、日本語と文字コードへの対応、TOML による設定（ホットリロード、プロファイル）、Steel による拡張、カラーテーマ、editorconfig、マルチプラットフォーム |
-| **やらない** | 画像系のプレビュー（kitty graphics、PDF、mermaid。ただし Markdown のプレビューの中の画像と mermaid の図は出す（2026-12-22 に利用者が決めた。§5-9 の「画像と mermaid の図」）。PNG や JPEG のファイル、PDF は、外部のビューワーか別のペインで見る）、GUI のプレビュー、チャット UI、magit 相当の git クライアント、凝ったファイラー（yazi に任せる）、ブラウザの組み込み、文字単位のフォント指定、認証情報の統一的な管理 |
+| **やらない** | 画像系のプレビュー（kitty graphics、PDF、mermaid。ただし Markdown のプレビューの中の画像と mermaid の図は出す（2026-12-22 に利用者が決めた。§5-9 の「画像と mermaid の図」）。PNG や JPEG のファイル、PDF は、外部のビューワーか別のペインで見る。`M-x vterm` の中のアプリ（yazi など）が出す画像は、端末の働きとして見せる（2026-12-23 に利用者が決めた。§5-23 の「画像」））、GUI のプレビュー、チャット UI、magit 相当の git クライアント、凝ったファイラー（yazi に任せる）、ブラウザの組み込み、文字単位のフォント指定、認証情報の統一的な管理 |
 | **後回し** | CRDT、GB 級ファイルへの最適化、複数プロジェクトの同時管理、自作の Clojure ライクな Lisp |
 
 ---
@@ -357,7 +357,7 @@
 | Anchor | 自作 | — |
 | 端末の入出力と描画 | クライアント: crossterm で行を書く（スパイクのクライアントは crossterm だけで描画した）。バックエンド: 画面の組み立ては自作のセルのグリッドで行う。ratatui の `Buffer` などを使うかは実装時に判断する | crossterm、ratatui ともに MIT（2026-12-14 確認） |
 | IPC のメッセージ | **postcard**（serde）。「長さ ＋ postcard」で送る | MIT OR Apache-2.0（2026-12-14 確認） |
-| VT エンジン | **libghostty-vt 1.1.0**（2026-12-20 に 1.0.0 から上げた。ヘッダの違いは足されたものだけ）。FFI とラッパは **EmbTerm の `crates/vt`（et-vt）を取り込む**（`crates/syake-vt`。画像の PNG のデコーダは外した）。各 OS で、ソースから Zig 0.17 でビルドする（`cargo xtask ghostty-vt`。§8 の C1） | Ghostty 本体は MIT。静的ライブラリに入っている部品もすべて §7-4 の範囲（2026-12-14 確認。一覧は §7-4）。et-vt は自作（MIT OR Apache-2.0。作者が同じなので MIT として取り込める） |
+| VT エンジン | **libghostty-vt 1.1.0**（2026-12-20 に 1.0.0 から上げた。ヘッダの違いは足されたものだけ）。FFI とラッパは **EmbTerm の `crates/vt`（et-vt）を取り込む**（`crates/syake-vt`。画像の PNG のデコーダは、OS ごとのものを外し、png クレートで書き直した）。各 OS で、ソースから Zig 0.17 でビルドする（`cargo xtask ghostty-vt`。§8 の C1） | Ghostty 本体は MIT。静的ライブラリに入っている部品もすべて §7-4 の範囲（2026-12-14 確認。一覧は §7-4）。et-vt は自作（MIT OR Apache-2.0。作者が同じなので MIT として取り込める） |
 | PTY | **EmbTerm の `crates/pty`（et-pty）を取り込む**（`crates/syake-pty`）。Windows は ConPTY（再配布版の `conpty.dll` を優先し、無ければ OS 同梱）＋ Job Object、Unix は `openpty` ＋ プロセスグループ。portable-pty は使わない（ConPTY のフラグや `OpenConsole.exe` の差し替えに手が届きにくいため。EmbTerm ADR 0003） | et-pty は自作（同上）。依存は windows クレートと libc（どちらも MIT OR Apache-2.0。2026-12-14 確認）。再配布版の ConPTY は MIT（同） |
 | ターミナルアダプタ | ライブラリは使わず、各端末の CLI（`wezterm cli`、`tmux`、`rex`）を外部コマンドとして呼ぶ（使用中。`crates/syake-term`）。CLI の出す JSON は serde_json で読む | 外部コマンドを呼ぶだけなので、ライセンスの影響を受けない。serde_json は MIT OR Apache-2.0（2026-12-17。cargo-deny で確認） |
 | 構文解析 | tree-sitter 0.27（使用中。文法は libloading 0.9 で動的にロード）。キー入力のたびには差分の再解析と画面の範囲の問い合わせだけを行う（§7-1）。同梱する文法: tree-sitter-rust 0.24、tree-sitter-toml-ng 0.7、tree-sitter-json 0.24、tree-sitter-python 0.25、tree-sitter-javascript 0.25、tree-sitter-typescript 0.23、tree-sitter-scheme 0.25、tree-sitter-elisp 1.7、tree-sitter-md 0.5（Markdown のブロックと段落の中の 2 つ）、tree-sitter-bash 0.25、tree-sitter-php 0.25（php と php_only の 2 つ）、tree-sitter-html 0.23、tree-sitter-css 0.25、tree-sitter-c-sharp 0.25、tree-sitter-scss 1.0（git）、tree-sitter-yaml 0.7、tree-sitter-sequel 0.3（SQL）、tree-sitter-asciidoc 0.9（AsciiDoc のブロックと段落の中の 2 つ）、codebook-tree-sitter-latex 0.6（LaTeX） | 本体と tree-sitter-language は MIT（2026-12-14 確認）、libloading は ISC。同梱する文法は、AsciiDoc の 2 つ（Apache-2.0。2026-12-22 確認）のほかは、どれも MIT（2026-12-16、JavaScript と TypeScript は 2026-12-19、Scheme、Emacs Lisp、Markdown、bash、PHP、HTML、CSS、C#、SCSS、YAML、SQL は 2026-12-20、LaTeX は 2026-12-22 確認。ハイライトの問い合わせは文法のクレートに含まれるもの。Scheme、Markdown、AsciiDoc、LaTeX は自分で書き、Emacs Lisp、bash、HTML、CSS は足した。C# は順を入れ替えた） |
@@ -1173,7 +1173,15 @@
   - **終わったら**: バッファを閉じる（`terminal.kill_buffer_on_exit`）。起動して 2 秒以内に失敗したときと、コピーモードの間は残す。動いている端末を閉じるときは尋ねる。バックエンドは残るので、クライアントを閉じても端末は動き続ける
   - **ホスト関数**: `start-terminal!`、`terminal-shells`、`terminal-buffer?`、`terminal-running?`、`terminal-command`、`terminal-title`、`terminal-directory`、`terminal-exit-code`、`terminal-mode`、`set-terminal-mode!`、`terminal-send-string`、`terminal-paste`、`terminal-send-key`。合わせて `default-directory`、`project-root`、`file-name-nondirectory` も足した。フックは `terminal-start`、`terminal-exit`、`terminal-title`、`terminal-directory`
   - **プロトコル**（版 26）: F1〜F24 と Insert、文字ではないキーの Shift、貼り付け、カーソルの見せ方、キーの行き先を足した。F キーと `<insert>` は、ふつうのキーバインドにも使える。貼り付けを 1 つにまとめて受け取るのは Unix だけ（Windows では、打ったキーとして届く）
-  - 分かっている制限: 画像のデータ（kitty graphics など）は出さず、アプリには使えないと答える（yazi は chafa で色付きの文字にして見せる）。リンク（OSC 8）は開けない。幅が曖昧な文字を 2 桁にする設定（`editor.ambiguous_width = 2`）では、端末の中の桁がずれることがある。全画面のアプリの間に大きさを変えると、折り返しの途中だった行が、スクロールバックで重なることがある
+  - **画像**（2026-12-23。利用者の要望。`terminal.images`、既定は使う）: アプリが kitty graphics で出す画像を、きれいに見せる
+    - クライアントの端末が画像を出せるとき（§5-9 と同じ。Rex と kitty は置き場の文字、WezTerm はその場に置く）だけ、アプリの問い合わせに「使える」と答え、セルの本当の画素を伝える（`CSI 16 t`、`TIOCGWINSZ`）。出せない端末では、これまでどおり「使えない」と答える（yazi は chafa で色付きの文字にして見せる）。出し方は `markdown.preview_images` に従う
+    - yazi 26.9 は、知らない名前の端末で kitty graphics が使えると、画像を RGB で送り、セル 1 つずつの数百の配置に分けて置く（PTY で動かして確かめた）。そのまま外の端末に写さず、重なっているか、同じ画像で隣り合っている配置を 1 枚の PNG にまとめて送る（`src/vtimage.rs`）。同じ絵は、流れて位置が変わっても送り直さない
+    - 置き終わるのを待ってから絵にする（画像の置き方が変わったときだけ、出力が 8 ms 途切れるまで。長くても 100 ms）
+    - 文字の下に置く画像（z が負）は、文字のあるセルでは文字を見せる。見えなくなった画像は、すぐに外の端末から消す。画像の ID は順に使い、消したばかりのものを使い直さない
+    - 1 枚は 400 万画素まで（超えたら縮める。1 つのメッセージの上限 16 MiB に収めるため）。受け取る量の上限は 128 MB
+    - 確かめたこと: テスト（まとめ方、文字を避けること、はみ出し、縮小と拡大、問い合わせの答え、置き場の文字で置くアプリ、差し替えと消去、設定）。外の端末を Rex と WezTerm に見立てた PTY で、yazi と chafa の画像を動かした（macOS）。選んでから画像が届き始めるまで 0.14〜0.18 秒。利用者が macOS の Rex と WezTerm で、yazi の画像の見え方を確かめた
+    - まだ: Windows（ConPTY が画像の列を通すか）。コピーモードと emacs モードでは画像を出さない（空白になる）。動く画像は最初の 1 枚だけ。ファイルと共有メモリでの受け渡し、sixel、iTerm2 の形式は受け付けない
+  - 分かっている制限: リンク（OSC 8）は開けない。幅が曖昧な文字を 2 桁にする設定（`editor.ambiguous_width = 2`）では、端末の中の桁がずれることがある。全画面のアプリの間に大きさを変えると、折り返しの途中だった行が、スクロールバックで重なることがある
 
 ---
 
@@ -1764,6 +1772,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
    - 2026-12-22: csv / tsv の列揃えを**作った**（§5-22）
    - 2026-12-23: AI プロバイダと翻訳を**作った**（§5-12。利用者の希望で、可能な限り Steel で）
    - 2026-12-23: 後回しにしていた、埋め込みの端末（`M-x vterm`）を**作った**（§5-23。利用者の要望）
+   - 2026-12-23: 埋め込みの端末の中のアプリの画像を**出すようにした**（§5-23 の「画像」。利用者の要望）
 
 **Phase 5 の合間に作るもの**: §10-6 の「Phase 4 を締めた」の持ち越し（困ったものから）
 ---
@@ -1963,3 +1972,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 75） | 2026-12-23 | `markdown.preview_split` に `"auto"`（端末の画面が縦長なら下に、横長なら右に）を足し、既定にした（利用者の要望。§5-9） |
 | r4（追記 76） | 2026-12-23 | AI プロバイダの層と翻訳を作った（§5-12。§10-7 の 2）。Steel の同梱の拡張 `syake/ai`、`syake/plamo`（手元の llama-server）、`syake/deepl`、`syake/translate`（`C-c T` のキー）。拡張の API に、行の下の注記、コメントの範囲、文字列の正規表現などを足した（§4-5） |
 | r4（追記 77） | 2026-12-23 | 埋め込みの端末（`M-x vterm`）を作った（§5-23。§5-6 の「作らない（後回し）」を改めた）。設定 `[terminal]` に、既定のシェルと候補を OS ごとに書く。`C-u M-x vterm` でシェルを選ぶ。M-x に付けた数引数を、選んだコマンドに渡すようにした。F キーと `<insert>` をキーバインドに使えるようにした。プロトコルの版は 26 |
+| r4（追記 78） | 2026-12-23 | 埋め込みの端末の中のアプリ（yazi など）が kitty graphics で出す画像を、見せるようにした（§5-23 の「画像」。§2 の「やらない」に書き足した）。設定の `terminal.images` |

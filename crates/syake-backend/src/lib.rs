@@ -40,6 +40,7 @@ mod term;
 mod theme;
 mod trust;
 mod vterm;
+mod vtimage;
 mod watch;
 
 use std::collections::BTreeMap;

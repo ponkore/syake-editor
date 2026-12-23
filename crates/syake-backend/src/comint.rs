@@ -364,6 +364,8 @@ fn new_vt(cols: u16, rows: u16, slot: Arc<Mutex<WriterSlot>>, info: Arc<Mutex<In
     let mut term = Terminal::new(cols, rows, Box::new(Fx { slot, info, wake })).expect("libghostty-vt の端末を作れる");
     // 写すまでの間に行を落とさないよう、スクロールバックの上限を既定（10,000 バイト）より広げる
     let _ = term.set_scrollback_max_bytes(SCROLLBACK_BYTES);
+    // 画像は見せられないので、使えないと答える
+    let _ = term.set_kitty_image_storage_limit(0);
     Vt::new(term, rows)
 }
 
@@ -379,6 +381,7 @@ impl Session {
             env: req.env,
             cols: req.cols,
             rows: req.rows,
+            cell: (0, 0),
             conpty_search: syake_pty::default_conpty_search(None),
             flags: 0,
         };
@@ -438,7 +441,7 @@ impl Session {
         }
         self.size = (cols, rows);
         if let Some(p) = &self.pty {
-            let _ = p.resize(cols, rows);
+            let _ = p.resize(cols, rows, (0, 0));
         }
         self.vt.lock().expect("毒されない").resize(cols, rows);
     }

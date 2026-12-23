@@ -60,6 +60,8 @@ pub struct PtyOptions {
     pub env: Vec<(OsString, Option<OsString>)>,
     pub cols: u16,
     pub rows: u16,
+    /// セル 1 つの画素の幅と高さ（`TIOCGWINSZ` の答え。分からなければ 0）
+    pub cell: (u16, u16),
     /// **Unix では使わない**（ConPTY を探すディレクトリ。呼ぶ側を OS で分けずに済むよう欄だけ残す）
     pub conpty_search: Vec<PathBuf>,
     /// **Unix では使わない**（`CreatePseudoConsole` のフラグ）
@@ -74,6 +76,7 @@ impl Default for PtyOptions {
             env: Vec::new(),
             cols: 80,
             rows: 24,
+            cell: (0, 0),
             conpty_search: Vec::new(),
             flags: 0,
         }
@@ -121,8 +124,9 @@ fn set_cloexec(fd: RawFd) -> Result<()> {
     Ok(())
 }
 
-fn winsize(cols: u16, rows: u16) -> libc::winsize {
-    libc::winsize { ws_row: rows.max(1), ws_col: cols.max(1), ws_xpixel: 0, ws_ypixel: 0 }
+fn winsize(cols: u16, rows: u16, cell: (u16, u16)) -> libc::winsize {
+    let (ws_col, ws_row) = (cols.max(1), rows.max(1));
+    libc::winsize { ws_row, ws_col, ws_xpixel: ws_col.saturating_mul(cell.0), ws_ypixel: ws_row.saturating_mul(cell.1) }
 }
 
 /// 「止まれ」を読みのスレッドに伝えるパイプ（`poll` で待てるようにするため）
@@ -189,7 +193,7 @@ impl Pty {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "コマンドが空です"));
         }
         let (mut master_fd, mut slave_fd) = (-1 as RawFd, -1 as RawFd);
-        let mut ws = winsize(opts.cols, opts.rows);
+        let mut ws = winsize(opts.cols, opts.rows, opts.cell);
         // 大きさは、macOS では *mut、Linux では *const で受け取る（生ポインタにすれば、どちらにも渡せる）
         if unsafe { libc::openpty(&mut master_fd, &mut slave_fd, ptr::null_mut(), ptr::null_mut(), &raw mut ws) } != 0 {
             return last_error();
@@ -314,9 +318,9 @@ impl Pty {
         group_pids(self.pid)
     }
 
-    /// 端末の大きさを変える
-    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        let ws = winsize(cols, rows);
+    /// 端末の大きさを変える（`cell` はセル 1 つの画素。分からなければ 0）
+    pub fn resize(&self, cols: u16, rows: u16, cell: (u16, u16)) -> Result<()> {
+        let ws = winsize(cols, rows, cell);
         if unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) } < 0 {
             return last_error();
         }

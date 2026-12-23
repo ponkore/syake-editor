@@ -352,6 +352,8 @@ settings! {
         "M-x vterm で、画面から流れた行をいくつまで残すか";
     terminal_kill_buffer_on_exit: bool = true, "terminal.kill_buffer_on_exit", Global, Check::Any,
         "M-x vterm のシェルが終わったら、バッファを閉じる（起動してすぐに失敗したときと、コピーモードの間は残す）";
+    terminal_images: bool = true, "terminal.images", Global, Check::Any,
+        "M-x vterm のアプリ（yazi など）に、画像（kitty graphics）を使わせる。画像を出せる端末（Rex、kitty、WezTerm）でだけ効く。出し方は markdown.preview_images に従う（\"none\" なら \"auto\" とみなす）";
     mcp_exclude: Vec<String> = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ecdsa*", "id_ed25519*", ".git/**"].map(String::from).to_vec(),
         "mcp.exclude", Global, Check::Guarded,
         "MCP（syake mcp）でエージェントに見せないファイルのパターン（* は / をまたがず、** はまたぐ。/ を含まないパターンはファイルやフォルダの名前と比べる）";

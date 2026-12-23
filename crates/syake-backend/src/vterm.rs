@@ -9,13 +9,16 @@
 //! - 編集スレッドは、起こされたら [`Vt::snapshot`] で、写し取った行と、いまの画面を受け取る。画面は libghostty-vt の
 //!   render state で、変わった行だけ読む
 //! - 同期出力（DEC 2026）の間は、画面を渡さない（描きかけを見せない）
+//! - アプリが出した画像（kitty graphics）は、画面に見えているものを絵にして渡す（[`crate::vtimage`]）。クライアントの
+//!   端末が画像を出せないときは、アプリに「使えない」と答える
 //!
 //! ロックの順番は comint と同じ: 端末（`vt`）→ 知らせ（`info`）。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use syake_protocol::image::PLACEHOLDER;
 use syake_protocol::msg::{Attr, CursorLook, KeyEv, Rgb, attr};
 use syake_pty::{ExitStatus, Pty, PtyOptions};
 use syake_vt::{
@@ -24,6 +27,7 @@ use syake_vt::{
 };
 
 use crate::comint::{Row, SpawnReq, Wake, WriterSlot, read_row, style_attr};
+use crate::vtimage::{self, Shown, Under};
 
 /// 端末に一度に渡すバイト数（そのたびに、押し出された行を写す）
 const FEED_CHUNK: usize = 1024;
@@ -33,8 +37,14 @@ const SCROLLBACK_BYTES: usize = 4 * 1024 * 1024;
 const LONG_LINE: usize = 500;
 /// 同期出力（DEC 2026）を待つ上限
 const HOLD_MAX: Duration = Duration::from_millis(150);
-/// アプリに伝えるセルの大きさ（画素。マウスの位置の計算にも使う）
-const CELL: (u32, u32) = (8, 16);
+/// アプリに伝えるセルの大きさ（画素。マウスの位置の計算にも使う）の既定。画像を出せるなら、本当の大きさを伝える
+const CELL: (u16, u16) = (8, 16);
+/// 画像を置ける量（バイト。主画面と代替画面でそれぞれ）
+const IMAGE_BYTES: u64 = 128 << 20;
+/// 画像の置き方が変わったら、出力がこれだけ途切れるまで待ってから絵にする（数百の配置に分けて置くアプリが、置き終わる
+/// のを待つ）。待つのは [`IMAGE_WAIT`] まで
+const IMAGE_GAP: Duration = Duration::from_millis(8);
+const IMAGE_WAIT: Duration = Duration::from_millis(100);
 
 /// 端末の状態
 pub struct Vt {
@@ -60,6 +70,13 @@ pub struct Vt {
     full: bool,
     rows: u16,
     dirty: bool,
+    /// 画像を受け取る
+    images: bool,
+    /// いま見せている絵（同じ絵を作り直さないため）
+    shown: Vec<Shown>,
+    /// 最後に出力が届いた時刻と、画像の置き終わりを待ち始めた時刻
+    fed_at: Instant,
+    image_wait: Option<Instant>,
 }
 
 // TrackedRef は生ポインタを持つので Send ではない。Vt は Mutex の中でだけ使う
@@ -82,6 +99,8 @@ pub struct Snapshot {
     pub cursor: (u16, u16),
     pub look: CursorLook,
     pub alternate: bool,
+    /// 画面に見えている画像
+    pub images: Vec<Shown>,
     /// アプリがマウスの報告を使っている
     pub mouse: bool,
     /// 代替画面でのホイールを、矢印のキーとして送る（DEC 1007）
@@ -177,6 +196,10 @@ fn screen_row(rows: &mut syake_vt::Rows<'_>, palette: &[syake_vt::Rgb; 256], wra
         let mut a = style_attr(&style);
         let start = text.len();
         cells.graphemes(&mut chars);
+        // 画像の置き場の文字は、画像として別に渡す（文字のまま出すと、外の端末がほかの画像の置き場と取り違える）
+        if chars.first() == Some(&PLACEHOLDER) {
+            chars.clear();
+        }
         let hidden = style.flags & syake_vt::ffi::GHOSTTY_STYLE_FLAG_INVISIBLE != 0;
         if chars.is_empty() || hidden {
             text.push(' ');
@@ -215,16 +238,58 @@ fn screen_row(rows: &mut syake_vt::Rows<'_>, palette: &[syake_vt::Rgb; 256], wra
     Row { text, wraps, prompt_cols: 0, prompt_start: false, colors }
 }
 
+/// アプリに伝えるセルの大きさ（`images` は、画像を出せるときの本当の大きさ。分からなければ 0）
+fn cell_of(images: Option<(u16, u16)>) -> (u16, u16) {
+    images.filter(|c| c.0 > 0 && c.1 > 0).unwrap_or(CELL)
+}
+
+/// 置き場の文字を空白にし、それに付いた結合文字（行と桁）を除く
+fn without_placeholders(s: &str) -> String {
+    let mut after = false;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == PLACEHOLDER {
+            after = true;
+            out.push(' ');
+        } else if !(after && syake_vt::codepoint_width(c) == 0) {
+            after = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// 画面の行の、セルごとの中身（文字の下に置く画像が、文字と重ならないように）
+fn under(r: &Row) -> Vec<Under> {
+    let mut out: Vec<Under> = Vec::new();
+    let mut ci = 0;
+    for (i, c) in r.text.char_indices() {
+        while r.colors.get(ci).is_some_and(|(rg, _)| rg.end <= i) {
+            ci += 1;
+        }
+        let bg = r.colors.get(ci).is_some_and(|(rg, a)| rg.contains(&i) && a.bg.is_some());
+        let u = Under { text: !c.is_whitespace(), bg };
+        out.extend(std::iter::repeat_n(u, syake_vt::codepoint_width(c) as usize));
+    }
+    out
+}
+
 impl Vt {
-    fn new(cols: u16, rows: u16, limit: usize, effects: Box<dyn Effects>) -> syake_vt::Result<Vt> {
+    fn new(
+        (cols, rows): (u16, u16),
+        limit: usize,
+        images: Option<(u16, u16)>,
+        effects: Box<dyn Effects>,
+    ) -> syake_vt::Result<Vt> {
         let mut term = Terminal::new(cols, rows, effects)?;
         term.set_scrollback_max_bytes(SCROLLBACK_BYTES)?;
         // 写した行を、画面に戻さない（広げたら下が空く）
         term.set_resize_pull_scrollback(false)?;
-        // 画像は見せられないので、使えないと答える
-        term.set_kitty_image_storage_limit(0)?;
+        // 画像を見せられないなら、使えないと答える
+        term.set_kitty_image_storage_limit(if images.is_some() { IMAGE_BYTES } else { 0 })?;
         term.set_xtversion(&format!("syake {}", env!("CARGO_PKG_VERSION")))?;
-        term.resize(cols, rows, CELL.0, CELL.1)?;
+        let (cw, ch) = cell_of(images);
+        term.resize(cols, rows, cw.into(), ch.into())?;
         Ok(Vt {
             term,
             render: RenderState::new()?,
@@ -241,6 +306,10 @@ impl Vt {
             full: true,
             rows,
             dirty: true,
+            images: images.is_some(),
+            shown: Vec::new(),
+            fed_at: Instant::now(),
+            image_wait: None,
         })
     }
 
@@ -256,6 +325,7 @@ impl Vt {
             }
         }
         self.dirty = true;
+        self.fed_at = Instant::now();
     }
 
     /// まだ写していない最初の行の位置を求める。スクロールバックが消されていれば、写したものを捨てる
@@ -288,6 +358,10 @@ impl Vt {
             }
             let mut row = read_row(&self.term, y, true);
             row.wraps &= self.open < LONG_LINE;
+            if row.text.contains(PLACEHOLDER) {
+                row.text = without_placeholders(&row.text);
+                row.colors.clear();
+            }
             self.open = if row.wraps { self.open + 1 } else { 0 };
             self.committed.push_back(row);
         }
@@ -303,13 +377,17 @@ impl Vt {
         if let Some(d) = self.term.render_hold(HOLD_MAX) {
             return Taken::Hold(d);
         }
-        self.dirty = false;
         // 同期出力の始まりで写した render state があれば、変わった行の印はそちらが持っているので、乗り換える
         if let Some(r) = self.term.take_held_render_state() {
             self.render = r;
             self.full = true;
         }
         let _ = self.render.update(&self.term);
+        let images = if self.images { self.render.images() } else { Vec::new() };
+        if let Some(d) = self.wait_images(&images) {
+            return Taken::Hold(d);
+        }
+        self.dirty = false;
         let (cols, rows) = self.render.size();
         let full = std::mem::take(&mut self.full)
             || self.render.dirty() == syake_vt::Dirty::Full
@@ -333,6 +411,7 @@ impl Vt {
             }
         }
         self.render.clean();
+        self.shown = self.show_images(images);
         let c = self.render.cursor();
         let cursor = c.pos.unwrap_or_else(|| self.term.cursor());
         let look = match c.shape {
@@ -352,13 +431,60 @@ impl Vt {
             cursor,
             look,
             alternate,
+            images: self.shown.clone(),
             mouse: self.term.mouse_tracking(),
             alt_scroll: self.term.mode(Mode::MOUSE_ALTERNATE_SCROLL),
             at_prompt: !alternate && self.term.row_prompt(top + cursor.1 as u32) != RowPrompt::None,
         }))
     }
 
-    fn resize(&mut self, cols: u16, rows: u16) {
+    /// 画面に見えている画像の配置を、絵ごとにまとめる
+    fn image_groups(&self, list: Vec<syake_vt::ImagePlacement>, under: &[Vec<Under>]) -> Vec<vtimage::Group> {
+        let (cols, rows) = self.render.size();
+        let at = |y: usize, x: usize| under.get(y).and_then(|r| r.get(x)).copied().unwrap_or_default();
+        vtimage::plan(list, (cols.into(), rows.into()), self.term.cell_px(), at)
+    }
+
+    /// アプリが画像を置いている途中なら、次に見るまでの時間
+    fn wait_images(&mut self, list: &[syake_vt::ImagePlacement]) -> Option<Duration> {
+        let fresh = !list.is_empty()
+            && self.fed_at.elapsed() < IMAGE_GAP
+            && self.image_groups(list.to_vec(), &[]).iter().any(|g| self.shown.iter().all(|s| s.png.key != g.key));
+        if !fresh {
+            self.image_wait = None;
+            return None;
+        }
+        let since = *self.image_wait.get_or_insert_with(Instant::now);
+        if since.elapsed() < IMAGE_WAIT {
+            return Some(IMAGE_GAP);
+        }
+        self.image_wait = None;
+        None
+    }
+
+    /// 画面に見えている画像を絵にする（前と同じ絵は、作ってあるものを使う）
+    fn show_images(&self, list: Vec<syake_vt::ImagePlacement>) -> Vec<Shown> {
+        if list.is_empty() {
+            return Vec::new();
+        }
+        let under: Vec<Vec<Under>> = self.screen.iter().map(under).collect();
+        let groups = self.image_groups(list, &under);
+        groups
+            .into_iter()
+            .filter_map(|g| {
+                let old = self.shown.iter().find(|s| s.png.key == g.key).map(|s| s.png.clone());
+                let png = old.or_else(|| vtimage::compose(&self.term, &g, self.term.cell_px()))?;
+                Some(g.shown(png))
+            })
+            .collect()
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16, images: Option<(u16, u16)>) {
+        if self.images != images.is_some() {
+            self.images = images.is_some();
+            let _ = self.term.set_kitty_image_storage_limit(if self.images { IMAGE_BYTES } else { 0 });
+        }
+        let (cw, ch) = cell_of(images);
         // 折り返しの途中まで写していれば、その論理行の始めから写し直す（折り返しの位置が変わるため）
         if self.open > 0 && !self.term.is_alternate_screen() {
             let start = self.sync_next().saturating_sub(self.open as u32);
@@ -368,7 +494,7 @@ impl Vt {
                 self.reopen |= self.committed.pop_back().is_none();
             }
         }
-        if self.term.resize(cols, rows, CELL.0, CELL.1).is_ok() {
+        if self.term.resize(cols, rows, cw.into(), ch.into()).is_ok() {
             self.rows = rows;
             self.full = true;
             self.dirty = true;
@@ -448,6 +574,8 @@ pub struct Session {
     pub info: Arc<Mutex<Info>>,
     pty: Option<Pty>,
     size: (u16, u16),
+    /// 画像を出せるときの、セルの画素
+    images: Option<(u16, u16)>,
 }
 
 fn vt_error(e: syake_vt::Error) -> std::io::Error {
@@ -455,18 +583,20 @@ fn vt_error(e: syake_vt::Error) -> std::io::Error {
 }
 
 impl Session {
-    /// コマンドを PTY で起動する。`limit` は、渡すまでに溜める行の上限
-    pub fn spawn(req: SpawnReq, limit: usize, wake: Wake) -> std::io::Result<Session> {
+    /// コマンドを PTY で起動する。`limit` は、渡すまでに溜める行の上限。`images` は、画像を出せるなら、セルの画素
+    pub fn spawn(req: SpawnReq, limit: usize, images: Option<(u16, u16)>, wake: Wake) -> std::io::Result<Session> {
         let info = Arc::new(Mutex::new(Info::default()));
         let slot = Arc::new(Mutex::new(WriterSlot::default()));
         let fx = Fx { slot: slot.clone(), info: info.clone() };
-        let vt = Arc::new(Mutex::new(Vt::new(req.cols, req.rows, limit, Box::new(fx)).map_err(vt_error)?));
+        let vt = Vt::new((req.cols, req.rows), limit, images, Box::new(fx)).map_err(vt_error)?;
+        let vt = Arc::new(Mutex::new(vt));
         let opts = PtyOptions {
             argv: req.argv,
             cwd: Some(req.cwd),
             env: req.env,
             cols: req.cols,
             rows: req.rows,
+            cell: cell_of(images),
             conpty_search: syake_pty::default_conpty_search(None),
             flags: 0,
         };
@@ -487,7 +617,7 @@ impl Session {
         for warning in pty.warnings() {
             log!("vterm: {warning}");
         }
-        Ok(Session { vt, info, pty: Some(pty), size: (req.cols, req.rows) })
+        Ok(Session { vt, info, pty: Some(pty), size: (req.cols, req.rows), images })
     }
 
     /// テスト: PTY を使わない（[`Session::feed`] で出力を渡し、書いたものは [`Info::sent`] に溜まる）
@@ -495,8 +625,8 @@ impl Session {
     pub fn detached(cols: u16, rows: u16, limit: usize) -> Session {
         let info = Arc::new(Mutex::new(Info::default()));
         let fx = Fx { slot: Arc::default(), info: info.clone() };
-        let vt = Arc::new(Mutex::new(Vt::new(cols, rows, limit, Box::new(fx)).unwrap()));
-        Session { vt, info, pty: None, size: (cols, rows) }
+        let vt = Arc::new(Mutex::new(Vt::new((cols, rows), limit, None, Box::new(fx)).unwrap()));
+        Session { vt, info, pty: None, size: (cols, rows), images: None }
     }
 
     #[cfg(test)]
@@ -535,14 +665,15 @@ impl Session {
     pub fn mouse(&self, action: MouseAction, button: MouseButton, at: (u16, u16)) {
         let bytes = {
             let mut vt = self.vt.lock().expect("毒されない");
+            let (cw, ch) = vt.term.cell_px();
             let g = MouseGeometry {
-                screen_width: self.size.0 as u32 * CELL.0,
-                screen_height: self.size.1 as u32 * CELL.1,
-                cell_width: CELL.0,
-                cell_height: CELL.1,
+                screen_width: self.size.0 as u32 * cw,
+                screen_height: self.size.1 as u32 * ch,
+                cell_width: cw,
+                cell_height: ch,
                 padding: 0,
             };
-            let pos = ((at.0 as u32 * CELL.0 + CELL.0 / 2) as f32, (at.1 as u32 * CELL.1 + CELL.1 / 2) as f32);
+            let pos = ((at.0 as u32 * cw + cw / 2) as f32, (at.1 as u32 * ch + ch / 2) as f32);
             let Vt { mouse, term, .. } = &mut *vt;
             mouse.encode(term, g, action, Some(button), action != MouseAction::Release, pos, Mods::default())
         };
@@ -573,15 +704,18 @@ impl Session {
         self.size
     }
 
-    pub fn resize(&mut self, cols: u16, rows: u16) {
-        if self.size == (cols, rows) {
-            return;
+    /// 大きさと、画像を出せるか（出せるなら、セルの画素）を変える。変わったら true
+    pub fn resize(&mut self, cols: u16, rows: u16, images: Option<(u16, u16)>) -> bool {
+        if (self.size, self.images) == ((cols, rows), images) {
+            return false;
         }
         self.size = (cols, rows);
+        self.images = images;
         if let Some(p) = &self.pty {
-            let _ = p.resize(cols, rows);
+            let _ = p.resize(cols, rows, cell_of(images));
         }
-        self.vt.lock().expect("毒されない").resize(cols, rows);
+        self.vt.lock().expect("毒されない").resize(cols, rows, images);
+        true
     }
 
     /// 閉じる（子と子孫を止めるまで待つことがあるので、別のスレッドで）。閉じ終わったら値を送る
@@ -730,7 +864,7 @@ mod tests {
         let mut all: Vec<Row> = snap(&s).committed;
         let mut last = Vec::new();
         for (c, r) in [(10, 2), (10, 6), (20, 6), (6, 3), (30, 5)] {
-            s.resize(c, r);
+            s.resize(c, r, None);
             let x = snap(&s);
             assert!(!x.cleared, "{c}x{r}");
             if x.reopen {
@@ -776,6 +910,97 @@ mod tests {
         // その後の差分も取りこぼさない
         s.feed(b"\x1b[1;1Hz");
         assert_eq!(texts(&snap(&s).screen), ["z", "c"]);
+    }
+
+    /// 画像を使える端末（セルは 8×16 画素）に、32×32 画素の画像 5 を送る
+    fn with_image() -> Session {
+        let mut s = Session::detached(10, 4, 100);
+        s.resize(10, 4, Some((8, 16)));
+        let px = "/wAA".repeat(32 * 32);
+        for (i, c) in px.as_bytes().chunks(2048).enumerate() {
+            let more = u8::from((i + 1) * 2048 < px.len());
+            let head = if i == 0 { "a=t,i=5,f=24,s=32,v=32,q=2," } else { "" };
+            s.feed(format!("\x1b_G{head}m={more};{}\x1b\\", std::str::from_utf8(c).unwrap()).as_bytes());
+        }
+        s
+    }
+
+    /// 出力が途切れるのを待ってから受け取る
+    fn settled(s: &Session) -> Snapshot {
+        std::thread::sleep(IMAGE_GAP * 2);
+        snap(s)
+    }
+
+    #[test]
+    fn アプリの画像を絵にして渡す() {
+        let s = with_image();
+        assert!(settled(&s).images.is_empty(), "送っただけでは出さない");
+        // yazi のように、セル 1 つずつに分けて置く
+        for i in 0..8 {
+            let (x, y) = (i % 4, i / 4);
+            let at = format!("\x1b[{};{}H", y + 2, x + 3);
+            s.feed(
+                format!("{at}\x1b_Ga=p,i=5,p={},x={},y={},w=8,h=16,c=1,r=1,z=-1,C=1,q=2\x1b\\", i + 1, x * 8, y * 16)
+                    .as_bytes(),
+            );
+        }
+        assert!(matches!(s.vt.lock().unwrap().snapshot(), Taken::Hold(_)), "置き終わるのを待つ");
+        let x = settled(&s);
+        let [im] = x.images.as_slice() else { panic!("{:?}", x.images) };
+        assert_eq!((im.png.cols, im.png.rows), (4, 2));
+        assert_eq!(
+            im.runs.iter().map(|r| (r.y, r.x, r.n, r.row, r.col)).collect::<Vec<_>>(),
+            [(1, 2, 4, 0, 0), (2, 2, 4, 1, 0)]
+        );
+        assert_eq!(&im.png.data[16..24], [0, 0, 0, 32, 0, 0, 0, 32]);
+        // 上に文字を書けば、そこは文字を見せる。絵は作り直さない（待たない）
+        s.feed(b"\x1b[2;4HX");
+        let y = snap(&s);
+        assert!(Arc::ptr_eq(&y.images[0].png.data, &im.png.data));
+        assert_eq!(
+            y.images[0].runs.iter().filter(|r| r.y == 1).map(|r| (r.x, r.n)).collect::<Vec<_>>(),
+            [(2, 1), (4, 2)]
+        );
+        // 1 行流れても同じ絵
+        s.feed(b"\x1b[4;1H\r\n");
+        let y = snap(&s);
+        assert!(Arc::ptr_eq(&y.images[0].png.data, &im.png.data));
+        assert_eq!(y.images[0].runs[0].y, 0);
+        s.feed(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+        assert!(snap(&s).images.is_empty());
+    }
+
+    #[test]
+    fn 画像を使えるかの問い合わせに答える() {
+        const ASK: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[16t";
+        let replies = |images| {
+            let sent: Arc<Mutex<Vec<u8>>> = Arc::default();
+            struct W(Arc<Mutex<Vec<u8>>>);
+            impl Effects for W {
+                fn write_pty(&mut self, d: &[u8]) {
+                    self.0.lock().unwrap().extend_from_slice(d);
+                }
+            }
+            let mut vt = Vt::new((10, 4), 100, images, Box::new(W(sent.clone()))).unwrap();
+            vt.feed(ASK);
+            String::from_utf8(std::mem::take(&mut sent.lock().unwrap())).unwrap()
+        };
+        assert_eq!(replies(Some((9, 20))), "\x1b_Gi=31;OK\x1b\\\x1b[6;20;9t");
+        assert!(!replies(None).contains("OK"), "{:?}", replies(None));
+        assert!(replies(Some((0, 0))).ends_with("\x1b[6;16;8t"), "セルの大きさが分からない");
+    }
+
+    #[test]
+    fn 置き場の文字で置く画像() {
+        let s = with_image();
+        // kitty graphics の Unicode の置き場（画像の ID は文字の色）
+        s.feed(b"\x1b_Ga=p,U=1,i=5,c=2,r=1,q=2\x1b\\\x1b[38;5;5m");
+        s.feed("a\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}\x1b[mb".as_bytes());
+        let x = settled(&s);
+        assert_eq!(x.screen[0].text, "a  b");
+        let runs: Vec<_> = x.images.iter().flat_map(|i| &i.runs).map(|r| (r.y, r.x, r.n)).collect();
+        assert_eq!(runs, [(0, 1, 2)]);
+        assert_eq!(without_placeholders("a\u{10EEEE}\u{0305}\u{030D}b\u{3099}"), "a b\u{3099}");
     }
 
     #[test]

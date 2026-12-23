@@ -176,6 +176,8 @@ pub struct PtyOptions {
     pub env: Vec<(OsString, Option<OsString>)>,
     pub cols: u16,
     pub rows: u16,
+    /// **Windows では使わない**（セル 1 つの画素。擬似コンソールには渡せない）
+    pub cell: (u16, u16),
     /// `conpty.dll` を探すディレクトリ（前から順に）。[`default_conpty_search`] を参照
     pub conpty_search: Vec<PathBuf>,
     /// `CreatePseudoConsole` のフラグ。既定は 0（書記素クラスタで数え、eaw は 1 桁。docs/research/conpty.md §1.3）
@@ -190,6 +192,7 @@ impl Default for PtyOptions {
             env: Vec::new(),
             cols: 80,
             rows: 24,
+            cell: (0, 0),
             conpty_search: default_conpty_search(None),
             flags: 0,
         }
@@ -606,7 +609,7 @@ impl Pty {
     }
 
     /// 擬似コンソールの大きさを変える（ピクセルは渡さない）
-    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+    pub fn resize(&self, cols: u16, rows: u16, _cell: (u16, u16)) -> Result<()> {
         self.console.resize(cols, rows)
     }
 

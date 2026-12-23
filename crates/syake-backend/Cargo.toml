@@ -29,6 +29,7 @@ pulldown-cmark.workspace = true
 mmdflux.workspace = true
 resvg.workspace = true
 imagesize.workspace = true
+png.workspace = true
 gix.workspace = true
 toml_edit.workspace = true
 serde_json.workspace = true

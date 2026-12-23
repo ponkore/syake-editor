@@ -63,6 +63,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
   - `M-x vterm`: バッファの中で動く端末（vim、less、claude などの全画面のアプリも動く）。`C-u M-x vterm` で、シェルを候補から選ぶ。既定のシェルと候補は、設定の `[terminal]` に OS ごとに書く
     - `C-c`、`C-x`、`C-u`、`C-h`、`M-x`、`M-:` のほかのキーは、端末に送る。`C-c C-c` で C-c を送る
     - `C-c C-t` でコピーモード（`M-w` で写して戻る）、`C-c C-y` で貼り付け、`C-c M-d` ですべてのキーを送る（`M-RET` で戻る）、`C-c C-p` / `C-c C-n` でプロンプトの間を移る
+    - 画像を出せる端末（Rex、kitty、WezTerm）では、yazi などのアプリの画像（kitty graphics）も出る（設定の `terminal.images`）
 - **Steel（Scheme）による拡張**
   - `init.scm` に、コマンド、フック、ミニバッファやプロセスの非同期のコールバック、ウィンドウの操作、言語ごとのモードを書ける
   - Steel で書いた同梱の拡張: カレンダー（`M-x calendar`）、バッファの一覧（`C-x C-b`）、キーバインドの一覧（`C-h b`。`/` で打つたびに絞り込む）、はてなブログへの投稿（`M-x htnblog`）、翻訳（`C-c T`。手元の llama-server で動かす PLaMo か、DeepL）
