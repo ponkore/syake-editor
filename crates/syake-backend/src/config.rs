@@ -333,6 +333,25 @@ settings! {
         "M-! と M-| の標準エラーを入れるバッファ（emacs の shell-command-default-error-buffer）。空なら、標準出力と混ぜる";
     shell_coding: String = String::new(), "shell.coding", Global, Check::Coding { allow_empty: true },
         "シェルのコマンドの入出力の文字コード。空なら、出力が UTF-8 として読めれば UTF-8、読めなければ OS の既定（Windows は OEM のコードページ。日本語なら CP932）で読み、入力は UTF-8 で渡す。入力の改行は Windows は CRLF、ほかは LF（-unix / -dos を付けるとそれに従う）";
+    terminal_macos_shell: String = String::new(), "terminal.macos_shell", Global, Check::Program,
+        "macOS の M-x vterm で動かす既定のシェル（\"zsh -l\" のように引数も書ける。空白を含むパスは \\\" で囲む）。空なら候補の最初のもの。候補も空なら $SHELL（無ければ zsh）";
+    terminal_macos_shells: Vec<String> = Vec::new(), "terminal.macos_shells", Global, Check::Program,
+        "macOS の C-u M-x vterm で選ぶ、シェルの候補（[\"zsh -l\", \"bash\", \"nu\"] など）。空なら、PATH にあるもの（zsh、bash、fish、nu、sh）";
+    terminal_linux_shell: String = String::new(), "terminal.linux_shell", Global, Check::Program,
+        "Linux（とほかの Unix）の M-x vterm で動かす既定のシェル。書き方と、空のときは macos_shell と同じ";
+    terminal_linux_shells: Vec<String> = Vec::new(), "terminal.linux_shells", Global, Check::Program,
+        "Linux（とほかの Unix）の C-u M-x vterm で選ぶ、シェルの候補";
+    terminal_windows_shell: String = String::new(), "terminal.windows_shell", Global, Check::Program,
+        "Windows の M-x vterm で動かす既定のシェル。空なら候補の最初のもの。候補も空なら pwsh（PATH に無ければ cmd.exe）";
+    terminal_windows_shells: Vec<String> = Vec::new(), "terminal.windows_shells", Global, Check::Program,
+        "Windows の C-u M-x vterm で選ぶ、シェルの候補。空なら、PATH にあるもの（pwsh、powershell、cmd、nyagos、nu）";
+    terminal_editor_keys: Vec<String> = ["C-c", "C-x", "C-u", "C-h", "M-x", "M-:"].map(String::from).to_vec(),
+        "terminal.editor_keys", Global, Check::Any,
+        "M-x vterm で、端末に送らずにエディタが受けるキー（C-c は、一覧に無くてもエディタが受ける）";
+    terminal_scrollback: usize = 10_000, "terminal.scrollback", Global, Check::Range(100, 1_000_000),
+        "M-x vterm で、画面から流れた行をいくつまで残すか";
+    terminal_kill_buffer_on_exit: bool = true, "terminal.kill_buffer_on_exit", Global, Check::Any,
+        "M-x vterm のシェルが終わったら、バッファを閉じる（起動してすぐに失敗したときと、コピーモードの間は残す）";
     mcp_exclude: Vec<String> = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ecdsa*", "id_ed25519*", ".git/**"].map(String::from).to_vec(),
         "mcp.exclude", Global, Check::Guarded,
         "MCP（syake mcp）でエージェントに見せないファイルのパターン（* は / をまたがず、** はまたぐ。/ を含まないパターンはファイルやフォルダの名前と比べる）";
@@ -819,7 +838,7 @@ mod tests {
         let d = Dir::new("errors");
         let p = d.write(
             "c.toml",
-            "[editor]\ntab_width = 99\nno_such = 1\n\n[files]\ncharset = \"sjis-x\"\n\n[keys]\n\"C-x <f5>\" = \"undo\"\n\"C-z\" = \"no-such-command\"\n\n\
+            "[editor]\ntab_width = 99\nno_such = 1\n\n[files]\ncharset = \"sjis-x\"\n\n[keys]\n\"C-x <f99>\" = \"undo\"\n\"C-z\" = \"no-such-command\"\n\n\
              [profile.p]\nwhen = { term = \"wezterm\" }\n[profile.p.autosave]\nenabled = false\n",
         );
         let e = errors(&[p]);
@@ -829,7 +848,7 @@ mod tests {
                 "2:13: editor.tab_width: 1 から 16 までの整数を書く（99 が書いてある）",
                 "3:1: editor.no_such という設定は無い",
                 "6:11: files.charset: \"sjis-x\" という文字コードは無い（\"utf-8\"、\"shift_jis\"、\"euc-jp\" など）",
-                "9:1: キーの表記が不正: \"C-x <f5>\"（例: \"C-x C-f\"、\"M-<\"、\"<f5>\" は使えない）",
+                "9:1: キーの表記が不正: \"C-x <f99>\"（例: \"C-x C-f\"、\"M-<\"、\"<f5>\"）",
                 "15:1: autosave.enabled は全体で 1 つの設定なので、term の条件のあるプロファイルには書けない",
             ]
         );

@@ -62,7 +62,7 @@ pub fn byte_at_col(s: &str, cols: usize) -> usize {
 }
 
 /// 空白で `cols` 桁まで埋める
-fn pad_to(s: &mut String, cols: usize) {
+pub(crate) fn pad_to(s: &mut String, cols: usize) {
     let w = width(s);
     if w < cols {
         s.extend(std::iter::repeat_n(' ', cols - w));
@@ -70,7 +70,7 @@ fn pad_to(s: &mut String, cols: usize) {
 }
 
 /// 端末の色（SGR）を、表示の色にする。既定の見た目なら None
-fn style_attr(st: &Style) -> Option<Attr> {
+pub(crate) fn style_attr(st: &Style) -> Option<Attr> {
     let color = |c: &syake_vt::ffi::GhosttyStyleColor| match c.tag {
         syake_vt::ffi::GHOSTTY_STYLE_COLOR_PALETTE => Some(Rgb::Index(c.value[0])),
         syake_vt::ffi::GHOSTTY_STYLE_COLOR_RGB => Some(Rgb::Rgb(c.value[0], c.value[1], c.value[2])),
@@ -90,7 +90,18 @@ fn style_attr(st: &Style) -> Option<Attr> {
     if f & syake_vt::ffi::GHOSTTY_STYLE_UNDERLINE_MASK != 0 {
         flags |= attr::UNDERLINE;
     }
-    let a = Attr { fg: color(&st.fg_color), bg: color(&st.bg_color), flags };
+    if f & syake_vt::ffi::GHOSTTY_STYLE_FLAG_FAINT != 0 {
+        flags |= attr::DIM;
+    }
+    if f & syake_vt::ffi::GHOSTTY_STYLE_FLAG_STRIKETHROUGH != 0 {
+        flags |= attr::STRIKE;
+    }
+    // Attr の色は「見える文字の色と背景」なので、反転のセルは入れ替える（クライアントが反転の飾りと合わせて戻す）
+    let (mut fg, mut bg) = (color(&st.fg_color), color(&st.bg_color));
+    if flags & attr::REVERSE != 0 {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    let a = Attr { fg, bg, flags };
     (a != Attr::default()).then_some(a)
 }
 
@@ -117,12 +128,19 @@ fn row_colors(t: &Terminal, y: u32, text: &str) -> Vec<(Range<usize>, Attr)> {
 }
 
 /// 画面の座標の行 `y` を読む（`colors` なら色も）
-fn read_row(t: &Terminal, y: u32, colors: bool) -> Row {
+pub(crate) fn read_row(t: &Terminal, y: u32, colors: bool) -> Row {
     let (cols, _) = t.size();
     let mut text = t.text_range((0, y), (cols.saturating_sub(1), y), false).unwrap_or_default();
     let wraps = t.row_wraps(y);
     if wraps {
-        pad_to(&mut text, cols as usize);
+        // 右端に入らなかった 2 桁の文字が次の行へ送られたら、その空きは文字ではない（つなぐときに空白にしない）
+        let pushed = || {
+            let next = t.text_range((0, y + 1), (1, y + 1), false).unwrap_or_default();
+            next.chars().next().is_some_and(|c| syake_vt::codepoint_width(c) == 2)
+        };
+        if width(&text) + 1 != cols as usize || !pushed() {
+            pad_to(&mut text, cols as usize);
+        }
     }
     let prompt_cols = (0..cols).rev().find(|&x| t.cell_semantic(x, y) == CellSemantic::Prompt).map_or(0, |x| x + 1);
     let colors = if colors { row_colors(t, y, &text) } else { Vec::new() };
@@ -280,9 +298,9 @@ pub struct Info {
 
 /// 端末が PTY に書き戻したいもの（DA・CPR などへの応答）を書く口。PTY ができる前に届いた応答は溜めておく
 #[derive(Default)]
-struct WriterSlot {
-    writer: Option<PtyWriter>,
-    pending: Vec<u8>,
+pub(crate) struct WriterSlot {
+    pub(crate) writer: Option<PtyWriter>,
+    pub(crate) pending: Vec<u8>,
 }
 
 struct Fx {
@@ -291,15 +309,28 @@ struct Fx {
     wake: Option<Wake>,
 }
 
-impl Effects for Fx {
-    fn write_pty(&mut self, data: &[u8]) {
-        let mut s = self.slot.lock().expect("毒されない");
-        match &s.writer {
+impl WriterSlot {
+    pub(crate) fn write(&mut self, data: &[u8]) {
+        match &self.writer {
             Some(w) => {
                 w.write(data);
             }
-            None => s.pending.extend_from_slice(data),
+            None => self.pending.extend_from_slice(data),
         }
+    }
+
+    /// PTY ができたので、口を渡して、溜めたものを書く
+    pub(crate) fn connect(&mut self, w: PtyWriter) {
+        if !self.pending.is_empty() {
+            w.write(&std::mem::take(&mut self.pending));
+        }
+        self.writer = Some(w);
+    }
+}
+
+impl Effects for Fx {
+    fn write_pty(&mut self, data: &[u8]) {
+        self.slot.lock().expect("毒されない").write(data);
     }
     fn pwd_changed(&mut self, pwd: &str) {
         self.info.lock().expect("毒されない").pwd = Some(pwd.to_string());
@@ -364,14 +395,7 @@ impl Session {
                 w2();
             },
         )?;
-        {
-            let mut s = slot.lock().expect("毒されない");
-            let w = pty.writer();
-            if !s.pending.is_empty() {
-                w.write(&std::mem::take(&mut s.pending));
-            }
-            s.writer = Some(w);
-        }
+        slot.lock().expect("毒されない").connect(pty.writer());
         for warning in pty.warnings() {
             log!("comint: {warning}");
         }
@@ -443,6 +467,8 @@ impl Session {
 // ---------------------------------------------------------------------------
 
 const ZSHENV: &str = include_str!("../shell-integration/zsh/.zshenv");
+const ZPROFILE: &str = include_str!("../shell-integration/zsh/.zprofile");
+const ZLOGIN: &str = include_str!("../shell-integration/zsh/.zlogin");
 const ZSHRC: &str = include_str!("../shell-integration/zsh/.zshrc");
 const BASHRC: &str = include_str!("../shell-integration/bashrc");
 const PWSH: &str = include_str!("../shell-integration/integration.ps1");
@@ -461,7 +487,7 @@ pub fn default_program() -> String {
     }
 }
 
-fn find_in_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
@@ -496,7 +522,9 @@ pub fn shell_type(program: &str) -> ShellType {
 fn write_integration(dir: &Path) -> std::io::Result<()> {
     for (name, text) in [
         ("zsh/.zshenv", ZSHENV),
+        ("zsh/.zprofile", ZPROFILE),
         ("zsh/.zshrc", ZSHRC),
+        ("zsh/.zlogin", ZLOGIN),
         ("bashrc", BASHRC),
         ("integration.ps1", PWSH),
         ("integration.lua", NYAGOS),
@@ -517,13 +545,37 @@ pub type EnvChanges = Vec<(OsString, Option<OsString>)>;
 /// シェルの引数と環境変数。ふだんの設定を読んだうえで、OSC 133（プロンプト・入力・出力の区切りと終了コード）と
 /// OSC 7（カレントディレクトリ）を出す設定を足す。`dir` はシェル統合のファイルを置くフォルダ
 pub fn launch(program: &str, dir: &Path) -> std::io::Result<(Vec<OsString>, EnvChanges)> {
-    write_integration(dir)?;
-    let mut env = syake_pty::terminal_env();
+    let (argv, mut env) = launch_terminal(&[program.to_string()], dir)?;
     // ページャは使わない（comint では画面を切り替えるアプリを扱えない）
     env.push(("PAGER".into(), Some("cat".into())));
     env.push(("GIT_PAGER".into(), Some("cat".into())));
+    Ok((argv, env))
+}
+
+/// 埋め込みの端末（M-x vterm）で動かすコマンドの引数と環境変数。シェルを（ログインシェルなどの、決まった引数だけで）
+/// 対話で動かすなら、[`launch`] と同じシェル統合を足す。ほかのコマンドや引数なら、そのまま動かす
+pub fn launch_terminal(argv: &[String], dir: &Path) -> std::io::Result<(Vec<OsString>, EnvChanges)> {
+    let mut env = syake_pty::terminal_env();
+    let raw = || argv.iter().map(OsString::from).collect::<Vec<_>>();
+    let Some((program, args)) = argv.split_first() else {
+        return Err(std::io::Error::other("動かすコマンドが無い"));
+    };
+    let ty = shell_type(program);
+    let only = |xs: &[&str]| args.iter().all(|a| xs.iter().any(|x| x.eq_ignore_ascii_case(a)));
+    let login = args.iter().any(|a| matches!(a.as_str(), "-l" | "--login" | "-il" | "-li"));
+    let plain = match ty {
+        ShellType::Zsh | ShellType::Bash => only(&["-l", "--login", "-i", "-il", "-li"]),
+        ShellType::Pwsh => only(&["-NoLogo", "-NoProfile", "-Login", "-l"]),
+        ShellType::Cmd => true,
+        ShellType::Nyagos => args.is_empty(),
+        ShellType::Other => false,
+    };
+    if !plain {
+        return Ok((raw(), env));
+    }
+    write_integration(dir)?;
     let p = OsString::from(program);
-    let argv = match shell_type(program) {
+    let argv = match ty {
         ShellType::Zsh => {
             // ZDOTDIR を統合のフォルダにする。利用者の ZDOTDIR（無ければ HOME）は SYAKE_USER_ZDOTDIR で渡し、
             // 統合の .zshenv と .zshrc が利用者のものを読む
@@ -533,22 +585,27 @@ pub fn launch(program: &str, dir: &Path) -> std::io::Result<(Vec<OsString>, EnvC
                 env.push(("SYAKE_USER_ZDOTDIR".into(), Some(u)));
             }
             env.push(("ZDOTDIR".into(), Some(dir.join("zsh").into())));
-            vec![p, "-i".into()]
+            if login { vec![p, "-l".into(), "-i".into()] } else { vec![p, "-i".into()] }
         }
-        ShellType::Bash => vec![p, "--rcfile".into(), dir.join("bashrc").into(), "-i".into()],
-        ShellType::Pwsh => vec![
-            p,
-            "-NoLogo".into(),
-            "-NoExit".into(),
-            "-ExecutionPolicy".into(),
-            "Bypass".into(),
-            "-File".into(),
-            dir.join("integration.ps1").into(),
-        ],
+        ShellType::Bash => {
+            // ログインシェルの bash は --rcfile を読まないので、統合の設定の側で profile を読む
+            if login {
+                env.push(("SYAKE_BASH_LOGIN".into(), Some("1".into())));
+            }
+            vec![p, "--rcfile".into(), dir.join("bashrc").into(), "-i".into()]
+        }
+        ShellType::Pwsh => {
+            let mut v = vec![p];
+            // -Login は最初の引数でなければならない
+            v.extend(args.iter().filter(|a| !a.eq_ignore_ascii_case("-NoLogo")).map(OsString::from));
+            v.extend(["-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File"].map(OsString::from));
+            v.push(dir.join("integration.ps1").into());
+            v
+        }
         ShellType::Cmd => {
             let base = std::env::var("PROMPT").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "$P$G".into());
             env.push(("PROMPT".into(), Some(format!("{CMD_BEFORE}{base}{CMD_AFTER}").into())));
-            vec![p]
+            raw()
         }
         ShellType::Nyagos => {
             // ふだんの設定を読んだ後に、統合の Lua を読む（-k はコマンドを動かしてから続ける）。nyagos は \ を

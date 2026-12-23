@@ -150,7 +150,7 @@ impl Editor {
     }
 
     /// シェルのスレッドに渡す口（起こすのは、前に起こしてから poll_comint を呼ぶまでに 1 回だけ）
-    fn comint_wake_fn(&self) -> Wake {
+    pub(super) fn comint_wake_fn(&self) -> Wake {
         let pending = self.comint_pending.clone();
         let wake = self.comint_wake.clone();
         Arc::new(move || {

@@ -382,6 +382,40 @@
 
 
 # ---------------------------------------------------------------------------
+# 埋め込みの端末（M-x vterm）
+# ---------------------------------------------------------------------------
+# [terminal]
+
+# シェルは OS ごとに決める（ほかの OS の設定は見ないので、同じファイルを何台もの PC で使える）。
+#   …_shell  : M-x vterm で動かす、既定のシェル。空なら、候補の最初のもの
+#   …_shells : C-u M-x vterm で選ぶ、シェルの候補。空なら、PATH にあるもの
+# どちらも空なら、macOS と Linux は $SHELL（無ければ zsh、bash など）、Windows は pwsh（無ければ cmd.exe）。
+# コマンドの行として書く（"zsh -l" のように引数も書ける。空白を含むパスは " で囲む）。zsh、bash、pwsh、cmd は、
+# ふだんの設定を読んだうえで、シェル統合（プロンプトの間の移動、カレントディレクトリの追跡）を足して起動する
+# 例:
+#   macos_shell = "zsh -l"
+#   macos_shells = ["zsh -l", "bash", "/opt/homebrew/bin/nu"]
+#   windows_shell = "pwsh -NoLogo"
+#   windows_shells = ["pwsh -NoLogo", "cmd", '"C:\Program Files\Git\bin\bash.exe" -l']
+# ※ プログラムを動かす（プロジェクトの設定に書いたものは、信頼するまで使わない）
+# macos_shell = ""
+# macos_shells = []
+# linux_shell = ""
+# linux_shells = []
+# windows_shell = ""
+# windows_shells = []
+
+# 端末に送らずに、エディタが受けるキー（C-c は、一覧に無くてもエディタが受ける。そのまま送るには C-c C-c など）
+# editor_keys = ["C-c", "C-x", "C-u", "C-h", "M-x", "M-:"]
+
+# 画面から流れた行を、いくつまで残すか
+# scrollback = 10000
+
+# シェルが終わったら、バッファを閉じる（起動してすぐに失敗したときと、コピーモードの間は残す）
+# kill_buffer_on_exit = true
+
+
+# ---------------------------------------------------------------------------
 # MCP（syake mcp。エージェントにエディタの状態を見せ、バッファを編集させる）
 # ---------------------------------------------------------------------------
 # [mcp]
@@ -447,7 +481,7 @@
 # キーの書き方（emacs と同じ）: C- は Ctrl、M- は Alt（Meta）。キーを空白で区切って並べる（"C-x C-f"）。
 #   特別なキー: RET、TAB、SPC、DEL（BackSpace）、ESC、<left> <right> <up> <down>、<prior>（PageUp）、
 #   <next>（PageDown）、<home>、<end>、<delete>、<backtab>（S-TAB とも書ける）
-#   ファンクションキー（<f5> など）は、まだ使えない。
+#   <insert>、ファンクションキー（<f1>〜<f24>）
 # コマンドの名前は M-x で並ぶもの（キーに割り当てられているものは C-h k でも分かる）。
 # 拡張（設定のフォルダの init.scm）で define-command! したコマンドも割り当てられる。組み込みにも拡張にも
 # 無い名前は、拡張を読んだ後で *Messages* に知らせる。

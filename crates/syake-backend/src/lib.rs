@@ -39,6 +39,7 @@ mod syntax;
 mod term;
 mod theme;
 mod trust;
+mod vterm;
 mod watch;
 
 use std::collections::BTreeMap;
@@ -441,7 +442,10 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     check(&mut ed);
                     ed.poll_filer();
                 }
-                Ev::Comint => ed.poll_comint(),
+                Ev::Comint => {
+                    ed.poll_comint();
+                    ed.poll_vterm();
+                }
                 Ev::Ext => ed.poll_ext(),
                 Ev::Mcp { tx, req, tool, args } => {
                     log!("MCP: {tool}");
@@ -463,6 +467,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     ed.shell_shutdown();
                     ed.ext_shutdown();
                     ed.comint_shutdown();
+                    ed.vterm_shutdown();
                     let n = ed.autosave_all();
                     if n > 0 {
                         log!("未保存のバッファ {n} 個を自動保存した");
@@ -482,7 +487,8 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     }
                     C2S::Open { path, wait } => ed.open_file(id, std::path::Path::new(&path), wait),
                     C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
-                    C2S::Key { seq, ev } => ed.key(id, seq, &ev),
+                    C2S::Key { seq, ev, shift } => ed.key_shift(id, seq, &ev, shift),
+                    C2S::Paste { seq, text } => ed.paste(id, seq, &text),
                     C2S::Mouse { seq, ev } => ed.mouse(id, seq, &ev),
                     C2S::Command { seq, name, arg } => {
                         ed.ack(id, seq);
@@ -547,6 +553,8 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
             ed.hover_tick(now),
             ed.ext_tick(now),
             ed.preview_tick(now),
+            // 埋め込みの端末（大きさを合わせ、待たせた出力を写す）
+            ed.vterm_tick(now),
         ]
         .into_iter()
         .flatten()
@@ -668,7 +676,7 @@ mod tests {
         assert!(matches!(recv(&mut c).await, S2C::HelloOk { client_id: 1, .. }));
         let S2C::Frame(f) = recv(&mut c).await else { panic!("フレームではない") };
         assert!(f.full);
-        write_msg(&mut c, &C2S::Key { seq: 1, ev: KeyEv::ch('a') }).await.unwrap();
+        write_msg(&mut c, &C2S::Key { seq: 1, ev: KeyEv::ch('a'), shift: false }).await.unwrap();
         let S2C::Frame(f) = recv(&mut c).await else { panic!("フレームではない") };
         assert_eq!(f.ack, 1);
         assert!(!f.full);
@@ -683,7 +691,7 @@ mod tests {
         write_msg(&mut c, &C2S::Command { seq: 1, name: "debug-busy".into(), arg: 5000 }).await.unwrap();
         // コマンドの後ろにキー入力を溜める。C-g はその後ろに並ばずに効く
         for seq in 2..200 {
-            write_msg(&mut c, &C2S::Key { seq, ev: KeyEv::plain(Key::Right) }).await.unwrap();
+            write_msg(&mut c, &C2S::Key { seq, ev: KeyEv::plain(Key::Right), shift: false }).await.unwrap();
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         let t = Instant::now();
@@ -720,7 +728,7 @@ mod tests {
         drop(a);
         // 次のクライアントの seq は 1 から。C-x の後の C-g は Quit になる
         let mut b = connect(&core, 2).await;
-        write_msg(&mut b, &C2S::Key { seq: 1, ev: KeyEv::ctrl('x') }).await.unwrap();
+        write_msg(&mut b, &C2S::Key { seq: 1, ev: KeyEv::ctrl('x'), shift: false }).await.unwrap();
         write_msg(&mut b, &C2S::Interrupt { seq: 2 }).await.unwrap();
         loop {
             match recv(&mut b).await {
@@ -751,7 +759,7 @@ mod tests {
         let open = C2S::Open { path: path.display().to_string(), wait: true };
         write_msg(&mut c, &open).await.unwrap();
         for (seq, ev) in [(1, KeyEv::ctrl('x')), (2, KeyEv::ch('#'))] {
-            write_msg(&mut c, &C2S::Key { seq, ev }).await.unwrap();
+            write_msg(&mut c, &C2S::Key { seq, ev, shift: false }).await.unwrap();
         }
         loop {
             if let S2C::WaitDone { aborted } = recv(&mut c).await {
@@ -771,7 +779,7 @@ mod tests {
         let (core, _rx) = Core::start(String::new(), false).unwrap();
         let mut c = connect(&core, 1).await;
         for (seq, ev) in [(1, KeyEv::ctrl('x')), (2, KeyEv::ch('d'))] {
-            write_msg(&mut c, &C2S::Key { seq, ev }).await.unwrap();
+            write_msg(&mut c, &C2S::Key { seq, ev, shift: false }).await.unwrap();
         }
         let start = loop {
             if let S2C::RunFiler { program, start, .. } = recv(&mut c).await {

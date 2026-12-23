@@ -8481,3 +8481,401 @@ fn 拡張の正規表現と環境変数() {
         ext_wait_for(&mut e, "環境変数", |e| text(e) == "v1!");
     }
 }
+
+// ---------------------------------------------------------------------------
+// 埋め込みの端末（M-x vterm）
+// ---------------------------------------------------------------------------
+
+/// PTY を使わない端末を出したエディタ（ウィンドウは 20 桁 × 5 行）
+fn vterm_ed() -> (Editor, u32) {
+    let mut e = ed("scratch");
+    e.resize(1, 20, 7);
+    let b = e.vterm_test_open(1, crate::vterm::Session::detached(20, 5, 1000));
+    (e, b)
+}
+
+fn vterm_feed(e: &mut Editor, b: u32, s: &str) {
+    e.vterm_session(b).unwrap().feed(s.as_bytes());
+    e.vterm_refresh(b);
+}
+
+fn vterm_sent(e: &Editor, b: u32) -> String {
+    let s = e.vterm_session(b).unwrap();
+    String::from_utf8(std::mem::take(&mut s.info.lock().unwrap().sent)).unwrap()
+}
+
+#[test]
+fn vterm_の画面をそのまま描き_キーを送る() {
+    let (mut e, b) = vterm_ed();
+    vterm_feed(&mut e, b, "\x1b[31mred\x1b[0m\r\n\r\n$ ab\x1b[1;2H");
+    let (rows, cursor) = e.render(1).unwrap();
+    assert_eq!(rows[0][0].text, "red");
+    assert_eq!(rows[0][0].attr.unwrap().fg, Some(syake_protocol::msg::Rgb::Index(1)));
+    assert_eq!(rows[2][0].text, "$ ab");
+    assert_eq!(cursor, (1, 0));
+    assert_eq!(text(&e), "red\n\n$ ab");
+    assert_eq!(e.point(1), 1, "ポイントは端末のカーソルの位置");
+    // ふつうのキー、制御文字、ESC、C-g は端末へ
+    typing(&mut e, 1, "ls\n");
+    keys(&mut e, "C-a C-n C-y M-y ESC <up> C-/ <f5>");
+    e.keyboard_quit(1);
+    assert_eq!(vterm_sent(&e, b), "ls\r\x01\x0e\x19\x1by\x1b\x1b[A\x1f\x1b[15~\x07");
+    // C-c に続けて送る。未定義のものは送らない
+    keys(&mut e, "C-c C-c C-c C-z C-c C-x C-c C-q C-x");
+    assert_eq!(vterm_sent(&e, b), "\x03\x1a\x18\x18");
+    // C-x、M-x などはエディタへ。取りやめの C-g は送らない
+    keys(&mut e, "C-x");
+    e.keyboard_quit(1);
+    keys(&mut e, "M-x");
+    assert!(e.views[&1].mini.is_some());
+    e.keyboard_quit(1);
+    keys(&mut e, "C-u 3");
+    e.keyboard_quit(1);
+    assert_eq!(vterm_sent(&e, b), "");
+    // Shift の付いたキー
+    e.key_shift(1, 0, &KeyEv::plain(Key::Right), true);
+    assert_eq!(vterm_sent(&e, b), "\x1b[1;2C");
+    keys(&mut e, "C-h k C-n");
+    assert_eq!(echo(&e), "C-n は端末に送る");
+    assert_eq!(vterm_sent(&e, b), "");
+}
+
+#[test]
+fn vterm_の_char_モードはすべてのキーを送る() {
+    use syake_protocol::msg::{CursorLook, KeyMode};
+    let (mut e, b) = vterm_ed();
+    assert_eq!(e.frame(1).unwrap().keys, KeyMode::Term);
+    keys(&mut e, "C-c M-d");
+    assert_eq!(e.frame(1).unwrap().keys, KeyMode::TermRaw);
+    keys(&mut e, "C-x C-c M-x C-g C-u");
+    assert_eq!(vterm_sent(&e, b), "\x18\x03\x1bx\x07\x15");
+    keys(&mut e, "M-RET");
+    assert_eq!(e.frame(1).unwrap().keys, KeyMode::Term);
+    assert_eq!(vterm_sent(&e, b), "");
+    // カーソルの見せ方だけが変わっても、フレームを送る
+    vterm_feed(&mut e, b, "\x1b[6 q");
+    assert_eq!(e.frame(1).unwrap().look, CursorLook::Bar);
+    vterm_feed(&mut e, b, "\x1b[?25l");
+    assert_eq!(e.frame(1).unwrap().look, CursorLook::Hidden);
+    // ミニバッファにいる間は、エディタのもの
+    keys(&mut e, "M-x");
+    let f = e.frame(1).unwrap();
+    assert_eq!((f.look, f.keys), (CursorLook::Default, KeyMode::Editor));
+}
+
+#[test]
+fn vterm_のスクロールバックは論理行で持ち_コピーモードで写す() {
+    let (mut e, b) = vterm_ed();
+    let long = "0123456789".repeat(3);
+    vterm_feed(&mut e, b, &format!("a\r\n{long}\r\n\x1b[32mc\x1b[0m\r\nd\r\ne\r\n$ "));
+    assert_eq!(text(&e), format!("a\n{long}\nc\nd\ne\n$ "));
+    let live = screen_trim(&mut e);
+    assert_eq!(live[..5], ["0123456789", "c", "d", "e", "$"]);
+    // コピーモードに入っても、画面は変わらない（折り返しに \\ を出さない）
+    keys(&mut e, "C-c C-t");
+    assert_eq!(screen_trim(&mut e)[..5], live[..5]);
+    assert_eq!(e.vterm_label(b).unwrap(), "  (VTerm:copy)");
+    // 止めている間は、写さない
+    vterm_feed(&mut e, b, "x\r\ny");
+    assert!(text(&e).ends_with("e\n$ "));
+    keys(&mut e, "M-<");
+    assert_eq!(screen_trim(&mut e)[..4], ["a", "01234567890123456789", "0123456789", "c"]);
+    let (rows, _) = e.render(1).unwrap();
+    assert_eq!(rows[3][0].attr.unwrap().fg, Some(syake_protocol::msg::Rgb::Index(2)), "色も残る");
+    // 折り返した行は、改行なしで写る。写したら端末に戻る
+    keys(&mut e, "C-n C-a C-SPC C-e M-w");
+    assert_eq!(e.kill_ring[0], long);
+    assert!(text(&e).ends_with("$ x\ny"));
+    assert_eq!(vterm_sent(&e, b), "");
+    assert_eq!(e.point(1), text(&e).len());
+    // q で戻る。文字を打てば、戻って送る
+    keys(&mut e, "C-c C-k q");
+    assert_eq!(vterm_sent(&e, b), "");
+    keys(&mut e, "C-c C-k z");
+    assert_eq!(vterm_sent(&e, b), "z");
+    assert!(e.vterm_live(b));
+    // 端末の中でポイントを動かすコマンド（C-x h）は、コピーモードに入る
+    keys(&mut e, "C-x h");
+    assert!(!e.vterm_live(b));
+    assert!(e.cur(1).mark_active);
+}
+
+#[test]
+fn vterm_のスクロールとマウス() {
+    use syake_protocol::msg::MouseKind::*;
+    let (mut e, b) = vterm_ed();
+    let lines: Vec<String> = (1..=20).map(|i| format!("l{i}")).collect();
+    vterm_feed(&mut e, b, &lines.join("\r\n"));
+    assert_eq!(screen_trim(&mut e)[0], "l16");
+    // ホイールで前へ: 止まって、先へ戻りきると端末に戻る
+    click(&mut e, WheelUp, 0, 0);
+    assert!(!e.vterm_live(b));
+    assert_eq!(screen_trim(&mut e)[0], "l13");
+    click(&mut e, WheelDown, 0, 0);
+    assert!(e.vterm_live(b));
+    assert_eq!(screen_trim(&mut e)[0], "l16");
+    e.key_shift(1, 0, &KeyEv::plain(Key::PageUp), true);
+    assert!(!e.vterm_live(b));
+    keys(&mut e, "q");
+    // 押しただけでは止まらない。動かすとリージョンになる
+    click(&mut e, Down, 1, 1);
+    click(&mut e, Up, 1, 1);
+    assert!(e.vterm_live(b));
+    click(&mut e, Down, 1, 1);
+    click(&mut e, Drag, 2, 2);
+    click(&mut e, Up, 2, 2);
+    assert!(!e.vterm_live(b));
+    keys(&mut e, "M-w");
+    assert_eq!(e.kill_ring[0], "17\nl1");
+    assert_eq!(vterm_sent(&e, b), "");
+    // マウスの報告を使うアプリには、送る
+    vterm_feed(&mut e, b, "\x1b[?1002h\x1b[?1006h");
+    click(&mut e, Down, 1, 1);
+    click(&mut e, Drag, 2, 2);
+    click(&mut e, Up, 2, 2);
+    click(&mut e, WheelUp, 0, 0);
+    assert_eq!(vterm_sent(&e, b), "\x1b[<0;2;2M\x1b[<32;3;3M\x1b[<0;3;3m\x1b[<64;1;1M");
+    // 全画面のアプリのホイールは、矢印
+    vterm_feed(&mut e, b, "\x1b[?1002l\x1b[?1049h");
+    click(&mut e, WheelDown, 0, 0);
+    assert_eq!(vterm_sent(&e, b), "\x1b[B\x1b[B\x1b[B");
+}
+
+#[test]
+fn vterm_に貼り付ける() {
+    let (mut e, b) = vterm_ed();
+    vterm_feed(&mut e, b, "\x1b[?2004h");
+    e.kill_new(None, "one\ntwo".into());
+    keys(&mut e, "C-c C-y");
+    assert_eq!(vterm_sent(&e, b), "\x1b[200~one\rtwo\x1b[201~");
+    e.paste(1, 0, "x\ny");
+    assert_eq!(vterm_sent(&e, b), "\x1b[200~x\ry\x1b[201~");
+    // アプリがクリップボードに書いた（OSC 52）
+    vterm_feed(&mut e, b, "\x1b]52;c;Y2xpcA==\x07");
+    assert_eq!(e.kill_ring[0], "clip");
+    // 端末でなければ、打ったものとして入れる
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "*scratch*\n");
+    keys(&mut e, "M->");
+    e.paste(1, 0, " p\nq");
+    assert!(text(&e).ends_with(" p\nq"));
+}
+
+#[test]
+fn vterm_のプロンプトの間を移り_出力を写す() {
+    let (mut e, b) = vterm_ed();
+    let cmd = |c: &str, out: &str| format!("{PROMPT}{c}\r\n\x1b]133;C\x07{out}\x1b]133;D;0\x07");
+    vterm_feed(&mut e, b, &format!("{}{}{PROMPT}", cmd("one", "1\r\n"), cmd("two", "2\r\n22\r\n")));
+    assert_eq!(text(&e), "$ one\n1\n$ two\n2\n22\n$ ");
+    keys(&mut e, "C-c C-o");
+    assert_eq!(e.kill_ring[0], "2\n22\n");
+    assert!(e.vterm_live(b));
+    keys(&mut e, "C-c C-p");
+    assert_eq!(lc(&e), (2, 2));
+    keys(&mut e, "C-c C-p");
+    assert_eq!(lc(&e), (0, 2));
+    keys(&mut e, "C-c C-p");
+    assert_eq!(echo(&e), "最初のプロンプト");
+    keys(&mut e, "C-c C-n");
+    assert_eq!(lc(&e), (2, 2));
+    // 動いている途中のコマンドの出力
+    keys(&mut e, "C-c C-j");
+    vterm_feed(&mut e, b, "sleep\r\n\x1b]133;C\x07so far");
+    keys(&mut e, "C-c C-o");
+    assert_eq!(e.kill_ring[0], "so far");
+}
+
+#[test]
+fn vterm_の_emacs_モードは写し続け_ポイントを動かさない() {
+    let (mut e, b) = vterm_ed();
+    vterm_feed(&mut e, b, "one\r\ntwo\r\n$ ");
+    keys(&mut e, "C-c C-e C-p");
+    assert_eq!(lc(&e), (1, 2));
+    vterm_feed(&mut e, b, "x\r\n3\r\n4\r\n5\r\n6");
+    assert_eq!(text(&e), "one\ntwo\n$ x\n3\n4\n5\n6");
+    assert_eq!(lc(&e), (1, 2));
+    typing(&mut e, 1, "q");
+    assert!(echo(&e).contains("読み取り専用"));
+    assert_eq!(vterm_sent(&e, b), "");
+    // 拡張などがバッファを変えても、壊れない
+    e.bufs.get_mut(&b).unwrap().buf.edit(0..4, "");
+    vterm_feed(&mut e, b, "\r\n7");
+    assert!(text(&e).starts_with("two\n"));
+    keys(&mut e, "C-c C-j");
+    assert!(e.vterm_live(b));
+    screen(&mut e);
+}
+
+#[test]
+fn vterm_の行の上限と消去と代替画面() {
+    let (mut e, b) = vterm_ed();
+    e.global.terminal_scrollback = 100;
+    for i in 0..300 {
+        vterm_feed(&mut e, b, &format!("n{i}\r\n"));
+    }
+    assert!((100..=116).contains(&e.bufs[&b].buf.line_count()), "{}", e.bufs[&b].buf.line_count());
+    assert!(text(&e).ends_with("n299\n"));
+    assert_eq!(screen_trim(&mut e)[..5], ["n296", "n297", "n298", "n299", ""]);
+    keys(&mut e, "C-c M-l");
+    assert_eq!(vterm_sent(&e, b), "\x0c");
+    assert_eq!(text(&e), "n296\nn297\nn298\nn299\n", "画面はアプリが描き直す");
+    // 代替画面の間は、その画面が見える。戻れば元のまま
+    vterm_feed(&mut e, b, "\x1b[?1049h\x1b[Hvim");
+    assert!(text(&e).starts_with("vim"));
+    vterm_feed(&mut e, b, "\x1b[?1049l");
+    assert_eq!(text(&e), "n296\nn297\nn298\nn299\n");
+}
+
+#[test]
+fn vterm_は低いウィンドウではカーソルの行を見せ_大きさを合わせる() {
+    let (mut e, b) = vterm_ed();
+    vterm_feed(&mut e, b, "1\r\n2\r\n3\r\n4\r\n5");
+    keys(&mut e, "C-x 2");
+    assert_eq!(screen_trim(&mut e)[..2], ["4", "5"], "低いウィンドウでは、カーソルの行まで");
+    e.vterm_tick(std::time::Instant::now());
+    let (w, h) = e.vterm_session(b).unwrap().size();
+    assert_eq!((w as usize, h as usize), (20, e.views[&1].text_rows()));
+    keys(&mut e, "C-x 1 C-x 3");
+    e.vterm_tick(std::time::Instant::now());
+    let r = e.views[&1].win_rect();
+    assert_eq!(e.vterm_session(b).unwrap().size().0 as usize, r.w);
+    assert!(text(&e).starts_with("1\n2\n3\n4\n5"));
+}
+
+#[test]
+fn vterm_のバッファを閉じるときは尋ねる() {
+    let (mut e, b) = vterm_ed();
+    vterm_feed(&mut e, b, "\x1b]2;my title\x07\x1b]7;file:///tmp\x07");
+    assert!(mode_line(&mut e).contains("(VTerm my title)"));
+    #[cfg(unix)]
+    assert_eq!(e.default_directory(1), PathBuf::from("/tmp"));
+    keys(&mut e, "C-x k RET");
+    assert!(e.views[&1].mini.is_some());
+    typing(&mut e, 1, "y");
+    assert!(!e.bufs.contains_key(&b));
+}
+
+#[cfg(unix)]
+fn vterm_wait(e: &mut Editor, what: &str, cond: impl Fn(&Editor) -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !cond(e) {
+        assert!(std::time::Instant::now() < until, "{what}: {} / {}", text(e), echo(e));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        e.poll_vterm();
+        e.vterm_tick(std::time::Instant::now());
+        e.poll_ext();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn vterm_でシェルを選んで動かす() {
+    let (mut e, t) = ext_ed(
+        "",
+        "(define log '()) (add-hook! 'terminal-exit (lambda (b c) (message (string-append \"exit \" (number->string c)))))",
+    );
+    ext_wait(&mut e);
+    e.resize(1, 60, 12);
+    e.comint_files = t.path("si");
+    e.comint_env = vec![("HOME".into(), Some(t.0.clone().into())), ("ENV".into(), None)];
+    for (d, l) in [
+        (&mut e.global.terminal_macos_shell, &mut e.global.terminal_macos_shells),
+        (&mut e.global.terminal_linux_shell, &mut e.global.terminal_linux_shells),
+    ] {
+        *d = "/bin/sh".into();
+        *l = vec!["/bin/bash --norc".into(), "/bin/sh".into()];
+    }
+    // C-u 無し: 既定のシェル
+    mx(&mut e, "vterm");
+    assert_eq!(e.cur(1).name, "*vterm*");
+    let b = e.views[&1].buf;
+    assert_eq!(e.vterm_command_line(b).unwrap(), "/bin/sh");
+    typing(&mut e, 1, "echo $((40+2))\n");
+    vterm_wait(&mut e, "出力", |e| text(e).contains("\n42\n"));
+    // もう一度なら、同じものを表示する
+    keys(&mut e, "C-x b RET");
+    assert_ne!(e.views[&1].buf, b);
+    mx(&mut e, "vterm");
+    assert_eq!(e.views[&1].buf, b);
+    // C-u: 候補から選んで、新しいもの。RET だけなら既定
+    keys(&mut e, "C-u");
+    mx(&mut e, "vterm");
+    let m = e.views[&1].mini.as_ref().unwrap_or_else(|| panic!("シェルを尋ねる: {}", echo(&e)));
+    let c = m.comp.as_ref().expect("候補");
+    assert_eq!(c.shown.len(), 2);
+    typing(&mut e, 1, "bash");
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "*vterm*<2>");
+    let b2 = e.views[&1].buf;
+    assert_eq!(e.vterm_command_line(b2).unwrap(), "/bin/bash --norc");
+    keys(&mut e, "C-u");
+    mx(&mut e, "vterm");
+    keys(&mut e, "RET");
+    let b3 = e.views[&1].buf;
+    assert_eq!(e.vterm_command_line(b3).unwrap(), "/bin/sh");
+    // 終わると閉じる（フックも動く）
+    typing(&mut e, 1, "exit\n");
+    vterm_wait(&mut e, "終わる", |e| !e.bufs.contains_key(&b3));
+    assert!(e.bufs.values().any(|x| x.name == "*Messages*" && x.buf.text().contains("exit 0")));
+    // vterm-run は、終わっても残す
+    mx(&mut e, "vterm-run");
+    typing(&mut e, 1, "/bin/echo \"a  b\"\n");
+    vterm_wait(&mut e, "残す", |e| text(e).contains("終了した"));
+    assert!(text(&e).starts_with("a  b\n"), "{}", text(&e));
+    keys(&mut e, "q");
+    e.vterm_shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn vterm_のシェル統合_ログインの_zsh_と_bash() {
+    for (sh, rc) in [("zsh -l", ".zprofile"), ("bash -l", ".bash_profile")] {
+        let program = sh.split(' ').next().unwrap();
+        if crate::comint::find_in_path(program).is_none() {
+            continue;
+        }
+        let t = Tmp::new(&format!("vterm-{program}"));
+        std::fs::write(t.path(rc), "FROM_PROFILE=yes\n").unwrap();
+        std::fs::write(t.path(".zshrc"), "PS1='%# '\n").unwrap();
+        let mut e = ed("");
+        e.resize(1, 60, 12);
+        e.comint_files = t.path("si");
+        e.comint_env = vec![("HOME".into(), Some(t.0.clone().into())), ("ZDOTDIR".into(), None)];
+        if program == "zsh" {
+            // 利用者の ZDOTDIR（統合が、元の場所として読む）
+            e.comint_env = vec![
+                ("HOME".into(), Some(t.0.clone().into())),
+                ("SYAKE_USER_ZDOTDIR".into(), Some(t.0.clone().into())),
+            ];
+        }
+        let b = e.vterm_open(1, "*vterm*", &crate::vterm::split_command(sh), Some(t.0.clone()), None).unwrap();
+        vterm_wait(&mut e, &format!("プロンプト {sh}"), |e| !text(e).trim().is_empty());
+        typing(&mut e, 1, "echo \"[$FROM_PROFILE]\"; mkdir -p sub; cd sub; pwd\n");
+        vterm_wait(&mut e, "ディレクトリ", |e| e.vterm_dir(b).is_some_and(|d| d.ends_with("sub")));
+        assert!(text(&e).contains("\n[yes]\n"), "{sh}: {}", text(&e));
+        vterm_wait(&mut e, "直前の出力", |e| e.poll_ready_for_test(b));
+        keys(&mut e, "C-c C-o");
+        assert!(e.kill_ring.first().is_some_and(|k| k.starts_with("[yes]\n")), "{sh}: {:?}", echo(&e));
+        e.vterm_shutdown();
+    }
+}
+
+#[test]
+fn m_x_に付けた数引数は_選んだコマンドに渡る() {
+    let (mut e, _t) = ext_ed(
+        "abcdefghij\n",
+        r#"(define-command! "my-arg" "x" (lambda () (message (if (prefix-arg) (number->string (prefix-arg)) "none"))))"#,
+    );
+    keys(&mut e, "C-u M-x");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().prompt, "C-u M-x ");
+    typing(&mut e, 1, "forward-char\n");
+    assert_eq!(lc(&e), (0, 4));
+    keys(&mut e, "M-3");
+    mx(&mut e, "my-arg");
+    assert_eq!(echo(&e), "3");
+    // 取りやめた後の M-x には残らない
+    keys(&mut e, "C-u M-x");
+    e.keyboard_quit(1);
+    mx(&mut e, "my-arg");
+    assert_eq!(echo(&e), "none");
+}

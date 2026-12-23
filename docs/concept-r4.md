@@ -60,7 +60,7 @@
 |---|---|
 | **やる** | emacs ライクな編集、M-x、completion、インクリメンタルサーチ、モードラインとミニバッファ、LSP、tree-sitter、外部変更への追従、エージェント連携、ターミナルアダプタ（WezTerm 優先）、comint 方式のシェル、shell-command、編集中ファイルの git 差分と履歴、MCP、AI プロバイダの抽象層（翻訳など）、日本語と文字コードへの対応、TOML による設定（ホットリロード、プロファイル）、Steel による拡張、カラーテーマ、editorconfig、マルチプラットフォーム |
 | **やらない** | 画像系のプレビュー（kitty graphics、PDF、mermaid。ただし Markdown のプレビューの中の画像と mermaid の図は出す（2026-12-22 に利用者が決めた。§5-9 の「画像と mermaid の図」）。PNG や JPEG のファイル、PDF は、外部のビューワーか別のペインで見る）、GUI のプレビュー、チャット UI、magit 相当の git クライアント、凝ったファイラー（yazi に任せる）、ブラウザの組み込み、文字単位のフォント指定、認証情報の統一的な管理 |
-| **後回し** | 完全な埋め込みターミナル、CRDT、GB 級ファイルへの最適化、複数プロジェクトの同時管理、自作の Clojure ライクな Lisp |
+| **後回し** | CRDT、GB 級ファイルへの最適化、複数プロジェクトの同時管理、自作の Clojure ライクな Lisp |
 
 ---
 
@@ -683,7 +683,7 @@
 - **【要検討】** Ghostty、kitty などのアダプタ（スパイクでは試していない。§8 の C10）。
 
 ### 5-6. シェル連携
-- **【決定】** フル機能の埋め込みターミナルは作らない（後回し）。重要な作業は別ペインで行う。
+- **【決定】** フル機能の埋め込みターミナルは作らない（後回し）。重要な作業は別ペインで行う。 → 2026-12-23 に改め、作った（§5-23）
 - **【決定】** M-x shell 相当（comint 風）を作る。**基盤は PTY（Windows は ConPTY）＋ libghostty-vt** とする。以前、パイプ接続の comint 方式では powershell と nyagos が動かなかったため。
   - 【調査結果】スパイク（`spikes/comint-pty/`）で、macOS の zsh / bash と、Windows の pwsh / cmd / nyagos が動くことを確認した。Windows は、再配布版と OS 同梱のどちらの ConPTY でも動いた
   - Unix でも同じ PTY ＋ libghostty-vt の経路を使い、OS ごとの処理の分岐をなくす（`openpty` で確認済み）
@@ -1151,6 +1151,29 @@
 | macOS | ファイル監視は FSEvents。Rex も対象 |
 | Linux | ファイル監視は inotify |
 | BSD | ファイル監視は kqueue。libghostty-vt のビルドを確認する（§8 の C1） |
+
+### 5-23. 埋め込みの端末（M-x vterm）
+- **【決定】** バッファの中で動く、ちゃんとした端末を作る（2026-12-23。利用者が決めた。§5-6 の「作らない（後回し）」を改めた）。利用者の要望は、emacs の ghostel のように使えること、libghostty-vt を使うこと、既定のシェルを設定に OS ごとに書けること、`C-u M-x` で起動するとシェルを候補から選べること。名前の `vterm` は仮
+- **作った内容**（2026-12-23。細部は【案】）
+  - **M-x shell との使い分け**: `M-x shell`（comint）は、入力をエディタで編集して 1 行ずつ送る。`M-x vterm` は、キーを 1 つずつアプリに送り、画面のすべて（代替画面、カーソルの形、マウス）を扱う。vim、less、lazygit、claude などの全画面のアプリが動く
+  - **分担**: 端末（PTY、画面、キー、コピーモード、描画）は Rust（`src/vterm.rs` が裏側、`src/editor/vterm.rs` がエディタの側）。何を、どこで、どの名前で開くかは Steel の同梱の拡張 `syake/vterm`
+  - **コマンド**: `M-x vterm`（`*vterm*` が動いていれば表示する）、`C-u M-x vterm`（シェルを選んで、新しく開く。RET だけなら既定のもの。一覧に無いコマンドを打ってもよい）、`vterm-other-window`、`vterm-project`（ルートで）、`vterm-run`（コマンドを 1 つ動かし、終わっても出力を残す）。このために、M-x に付けた数引数を、選んだコマンドに渡すようにした（emacs と同じ。これまでは捨てていた）
+  - **シェルの設定**（`[terminal]`）: 既定は `macos_shell` / `linux_shell` / `windows_shell`、候補は `macos_shells` / `linux_shells` / `windows_shells`。`"zsh -l"` のように引数も書ける。空なら、候補の最初のもの、`$SHELL`、zsh や pwsh の順。候補が空なら PATH にあるもの。プログラムを動かすので、プロジェクトの設定に書いたものは信頼するまで使わない
+  - **キーの 4 つのモード**（ghostel に合わせた）:
+    - semi-char（ふだん）: `C-c`、`C-x`、`C-u`、`C-h`、`M-x`、`M-:`（`terminal.editor_keys`）のほかは、`ESC` も `C-g` も端末に送る。`C-c` に続けて `C-c`、`C-z`、`C-d`、`C-\`、`C-x`、`C-u`、`C-h`、`ESC` を打つと、そのキーを送る。ほかのキーは `C-c C-q` に続けて打つ
+    - char（`C-c M-d`）: すべてのキーを送る。`M-RET` で戻る
+    - emacs（`C-c C-e`）: 送らず、ふつうのバッファとして読む。出力は写し続ける
+    - コピー（`C-c C-t` か `C-c C-k`）: 出力を止めて選ぶ。`M-w` と `C-w` で写して戻る。`q` で戻る。文字を打っても戻る（打った文字は送る）。ホイールで前へ動かすか、S-PageUp、ドラッグ、検索などのポイントを動かすコマンドでも入る。ホイールで入ったときは、末尾まで戻ると端末に戻る
+    - どのモードからも `C-c C-j` で semi-char に戻る。ghostel の line モードは、`M-x shell` があるので作らない
+  - **そのほかのキー**: `C-c C-y` と S-Insert で貼り付け（ブラケットペースト）、`C-c C-p` / `C-c C-n` でプロンプトの間を移る、`C-c C-o` で直前のコマンドの出力を写す、`C-c M-w` ですべてを写す、`C-c M-l` で消す。`C-y` は端末に送る（ghostel は貼り付けるが、利用者の EmbTerm に合わせた。シェルや claude は自分の kill ring を持つため）
+  - **バッファ**: 画面から流れた行（`terminal.scrollback`、既定 10000 行）と、いまの画面を持つ、読み取り専用のバッファ。端末が折り返した行は 1 つの論理行につなぐので、写したものに余計な改行が入らない。検索、`C-x h`、Steel からの読み取りも、そのまま使える
+  - **描画**: キーを端末に送っている間は、バッファではなく端末の画面をそのまま描き、カーソルの位置と形も端末のものにする。続けて届く出力は 16 ms に 1 回にまとめ、キーを打った直後だけは待たない。同期出力（DEC 2026）の途中は描かない。大きさは、最近キーを打ったウィンドウに合わせる
+  - **マウス**: アプリがマウスの報告を使っていれば、アプリに送る。全画面のアプリのホイールは、矢印のキーにする（DEC 1007）
+  - **シェル統合**: zsh、bash、pwsh、cmd、nyagos を、決まった引数だけで動かすときは、M-x shell と同じもの（OSC 133、OSC 7）を足す。`PAGER=cat` は付けない。ログインシェル（`-l`）でも効くようにした
+  - **終わったら**: バッファを閉じる（`terminal.kill_buffer_on_exit`）。起動して 2 秒以内に失敗したときと、コピーモードの間は残す。動いている端末を閉じるときは尋ねる。バックエンドは残るので、クライアントを閉じても端末は動き続ける
+  - **ホスト関数**: `start-terminal!`、`terminal-shells`、`terminal-buffer?`、`terminal-running?`、`terminal-command`、`terminal-title`、`terminal-directory`、`terminal-exit-code`、`terminal-mode`、`set-terminal-mode!`、`terminal-send-string`、`terminal-paste`、`terminal-send-key`。合わせて `default-directory`、`project-root`、`file-name-nondirectory` も足した。フックは `terminal-start`、`terminal-exit`、`terminal-title`、`terminal-directory`
+  - **プロトコル**（版 26）: F1〜F24 と Insert、文字ではないキーの Shift、貼り付け、カーソルの見せ方、キーの行き先を足した。F キーと `<insert>` は、ふつうのキーバインドにも使える。貼り付けを 1 つにまとめて受け取るのは Unix だけ（Windows では、打ったキーとして届く）
+  - 分かっている制限: 画像のデータ（kitty graphics など）は出さず、アプリには使えないと答える（yazi は chafa で色付きの文字にして見せる）。リンク（OSC 8）は開けない。幅が曖昧な文字を 2 桁にする設定（`editor.ambiguous_width = 2`）では、端末の中の桁がずれることがある。全画面のアプリの間に大きさを変えると、折り返しの途中だった行が、スクロールバックで重なることがある
 
 ---
 
@@ -1740,6 +1763,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
    - 2026-12-22: 利用者の要望で、プレビューの左右の余白（§5-9）、アイコン（§5-20）、キーバインドの一覧（§5-21）を**作った**
    - 2026-12-22: csv / tsv の列揃えを**作った**（§5-22）
    - 2026-12-23: AI プロバイダと翻訳を**作った**（§5-12。利用者の希望で、可能な限り Steel で）
+   - 2026-12-23: 後回しにしていた、埋め込みの端末（`M-x vterm`）を**作った**（§5-23。利用者の要望）
 
 **Phase 5 の合間に作るもの**: §10-6 の「Phase 4 を締めた」の持ち越し（困ったものから）
 ---
@@ -1938,3 +1962,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 74） | 2026-12-22 | CSV / TSV の列揃えを作った（§5-22。§10-7 の 2）。見た目だけをそろえ、折り返さずに横にスクロールし、1 行目を上に固定する。設定 `csv.align`、`csv.header_line`、`csv.max_width`、`csv.separator`。コマンドは Steel の同梱の拡張 `syake/csv` |
 | r4（追記 75） | 2026-12-23 | `markdown.preview_split` に `"auto"`（端末の画面が縦長なら下に、横長なら右に）を足し、既定にした（利用者の要望。§5-9） |
 | r4（追記 76） | 2026-12-23 | AI プロバイダの層と翻訳を作った（§5-12。§10-7 の 2）。Steel の同梱の拡張 `syake/ai`、`syake/plamo`（手元の llama-server）、`syake/deepl`、`syake/translate`（`C-c T` のキー）。拡張の API に、行の下の注記、コメントの範囲、文字列の正規表現などを足した（§4-5） |
+| r4（追記 77） | 2026-12-23 | 埋め込みの端末（`M-x vterm`）を作った（§5-23。§5-6 の「作らない（後回し）」を改めた）。設定 `[terminal]` に、既定のシェルと候補を OS ごとに書く。`C-u M-x vterm` でシェルを選ぶ。M-x に付けた数引数を、選んだコマンドに渡すようにした。F キーと `<insert>` をキーバインドに使えるようにした。プロトコルの版は 26 |

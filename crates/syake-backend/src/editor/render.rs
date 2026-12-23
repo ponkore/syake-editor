@@ -132,6 +132,15 @@ struct How<'a> {
     cols: usize,
     m: Metrics,
     csv: Option<&'a super::csv::Fmt<'a>>,
+    /// 右端の桁まで使い、折り返しの `\` を出さない（埋め込みの端末のバッファ。端末と同じ所で折り返す）
+    full: bool,
+}
+
+impl How<'_> {
+    /// [`Layout::new`] に渡す幅（右端の 1 桁を `\` のために空ける分を足す）
+    fn wrap_cols(&self) -> usize {
+        self.cols + usize::from(self.full)
+    }
 }
 
 impl Layout {
@@ -217,13 +226,13 @@ impl Disp {
     ) -> Self {
         let lay = |t: &String| match how.csv {
             Some(f) => Layout::aligned(t, usize::MAX - 1, f, None),
-            None => Layout::new(t, how.cols, how.m),
+            None => Layout::new(t, how.wrap_cols(), how.m),
         };
         let pre = virt.and_then(|v| v.before.get(&line)).map_or_else(Vec::new, |ls| ls.iter().map(lay).collect());
         let post = virt.filter(|_| last).map_or_else(Vec::new, |v| v.after_last.iter().map(lay).collect());
         let main = match how.csv {
             Some(f) => Layout::aligned(text, line, f, point),
-            None => Layout::new(text, how.cols, how.m),
+            None => Layout::new(text, how.wrap_cols(), how.m),
         };
         // CSV は 1 行に 1 つの画面の行と決めているので、注記は出さない
         let notes = notes.filter(|_| how.csv.is_none()).and_then(|n| n.get(&line)).map_or_else(Vec::new, |ns| {
@@ -440,7 +449,7 @@ impl Editor {
         let last = line + 1 == b.line_count();
         let m = self.metrics(id);
         let csv = self.csv_fmt(v.buf, m);
-        let how = How { cols: self.cols(id), m, csv: csv.as_ref() };
+        let how = How { cols: self.cols(id), m, csv: csv.as_ref(), full: self.is_vterm(v.buf) };
         let p = self.point(id);
         let point = (b.line_of(p) == line).then(|| p - b.line_start(line));
         let notes = self.notes(v.buf);
@@ -575,6 +584,7 @@ impl Editor {
 
     /// C-v / M-v: 画面の行で `delta` だけ表示を動かし、ポイントを画面の中に入れる
     pub(super) fn scroll(&mut self, id: u32, delta: isize) -> Result<(), String> {
+        self.vterm_before_scroll(id, delta)?;
         let v = &self.views[&id];
         let (top, h) = (v.top, v.text_rows());
         let new_top = if delta >= 0 {
@@ -603,6 +613,7 @@ impl Editor {
             let off = b.line_start(t.line) + self.layout(id, t.line).byte_at(t.row, col, len);
             self.set_point(id, off);
         }
+        self.vterm_after_scroll(id, delta);
         Ok(())
     }
 
@@ -756,9 +767,16 @@ impl Editor {
     /// モードライン。カーソルの位置はウィンドウの中のもの。`active` でなければ、リージョンや検索の一致、
     /// 小窓は出さず、モードラインを暗くする
     fn render_window(&mut self, id: u32, active: bool) -> (Vec<Row>, (u16, u16)) {
-        let p = self.point(id);
         self.csv_sync(id);
-        self.recenter_if_needed(id, p);
+        // 埋め込みの端末にキーを送っている間は、端末の画面をそのまま描く
+        let live = self.vterm_live(self.views[&id].buf);
+        if live {
+            self.vterm_align(id);
+        } else {
+            let p = self.point(id);
+            self.recenter_if_needed(id, p);
+        }
+        let p = self.point(id);
         if self.csv_fmt(self.views[&id].buf, self.metrics(id)).is_some() {
             let (cols, (_, _, c)) = (self.cols(id), self.screen_pos(id, p));
             self.hscroll_to(id, c, cols);
@@ -779,7 +797,7 @@ impl Editor {
         let h = v.text_rows();
         // CSV の列をそろえる（折り返さず、横にスクロールする）
         let csv = self.csv_fmt(v.buf, mt);
-        let how = How { cols, m: mt, csv: csv.as_ref() };
+        let how = How { cols, m: mt, csv: csv.as_ref(), full: self.is_vterm(v.buf) };
         let hs = v.hscroll;
         // ガター。画面に入りうる行（折り返しが無ければ h 行）の印と blame を先に決める
         let gut = self.gutter(id);
@@ -868,6 +886,8 @@ impl Editor {
         // シェルの出力の色
         let term_colors = if e.comint.is_some() {
             self.comint_colors(v.buf, b.line_start(shown.start)..b.line_start(shown.end))
+        } else if e.vterm.is_some() && !live {
+            self.vterm_colors(v.buf, shown.clone())
         } else {
             Vec::new()
         };
@@ -885,6 +905,9 @@ impl Editor {
             out.push(vec![Span::with_face(text, style::GUTTER, face::HEADING)]);
         }
         let h = h + out.len();
+        if live {
+            (out, cursor) = self.vterm_rows(id);
+        }
         while out.len() < h {
             if line >= total {
                 out.push(vec![]);
@@ -1043,7 +1066,9 @@ impl Editor {
                 }
                 let mut push = |text: &str, st: u8, f: u8| push_attr(text, st, f, None);
                 let w: usize = shown_cells.iter().map(|c| c.width).sum();
-                if r + 1 < lay.rows.len() {
+                if r + 1 < lay.rows.len() && how.full {
+                    // 続きは次の行（端末と同じく、印は出さない）
+                } else if r + 1 < lay.rows.len() {
                     push(&" ".repeat(cols - 1 - w.min(cols - 1)), plain, face::NONE);
                     push("\\", style::DIM, face::NONE);
                 } else if let Some((left, right, _, end)) = rect_line.as_ref().filter(|x| x.3 < x.1) {
@@ -1130,7 +1155,7 @@ impl Editor {
         let lang = lang
             + &self.lsp_label(e.id).unwrap_or_default()
             + self.overlay_label(e.id).unwrap_or("")
-            + &self.comint_label(e.id).unwrap_or_default();
+            + &self.comint_label(e.id).or_else(|| self.vterm_label(e.id)).unwrap_or_default();
         let position = self.position_label(id);
         // プロジェクトの名前は、emacs の project-mode-line と同じく後ろに
         let proj = project.as_deref().map(|p| format!("  {p}")).unwrap_or_default();
@@ -1166,7 +1191,7 @@ impl Editor {
                 errors,
                 warnings,
                 overlay: self.overlay_label(bid).map(str::to_string).and_then(strip),
-                shell: self.comint_label(bid).and_then(strip),
+                shell: self.comint_label(bid).or_else(|| self.vterm_label(bid)).and_then(strip),
                 git: self.git_status(bid),
                 project: project.clone(),
                 active,
@@ -1191,18 +1216,20 @@ impl Editor {
     /// 前回からの差分のフレームを作る。変化が無ければ None
     pub fn frame(&mut self, id: u32) -> Option<Frame> {
         let (rows, cursor) = self.render(id)?;
+        let hint = self.vterm_frame(id);
         let v = self.views.get_mut(&id)?;
         let (full, changed) = match &v.last {
             None => (true, rows.iter().enumerate().map(|(y, r)| (y as u16, r.clone())).collect::<Vec<_>>()),
             Some(old) => (false, diff_rows(old, &rows)),
         };
-        if !full && changed.is_empty() && v.ack == v.sent_ack && v.last_cursor == Some(cursor) {
+        if !full && changed.is_empty() && v.ack == v.sent_ack && v.last_cursor == Some(cursor) && v.last_hint == hint {
             return None;
         }
         v.last = Some(rows);
         v.sent_ack = v.ack;
         v.last_cursor = Some(cursor);
-        Some(Frame { ack: v.ack, full, cursor, rows: changed })
+        v.last_hint = hint;
+        Some(Frame { ack: v.ack, full, cursor, look: hint.0, keys: hint.1, rows: changed })
     }
 
     /// 表示の先頭（テスト用）

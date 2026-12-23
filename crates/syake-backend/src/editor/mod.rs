@@ -79,6 +79,7 @@ mod snippet;
 mod tests;
 mod trust;
 mod vc;
+mod vterm;
 mod window;
 mod xref;
 
@@ -87,7 +88,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use syake_buffer::{AnchorId, Bias, Buffer, Version};
-use syake_protocol::msg::{Key, KeyEv, Palette, Rgb, Row, TermInfo, face};
+use syake_protocol::msg::{CursorLook, Key, KeyEv, KeyMode, Palette, Rgb, Row, TermInfo, face};
 
 pub use files::{FileState, Recheck};
 use keymap::{Cmd, Keymap, Lookup};
@@ -174,6 +175,8 @@ pub struct BufEntry {
     lsp_foreign: Option<lsp::ServerKey>,
     /// comint（M-x shell）のバッファなら、その状態
     comint: Option<comint::ShellBuf>,
+    /// 埋め込みの端末（M-x vterm）のバッファなら、その状態
+    vterm: Option<vterm::TermBuf>,
     /// 拡張のモード（`set-buffer-mode!`。そのバッファだけのキーと、モードラインの名前）
     ext_mode: Option<String>,
     /// モードラインに出すモードの名前（`set-buffer-mode-line-name!`。無ければ、モードの名前）
@@ -246,6 +249,8 @@ pub struct View {
     pub ack: u64,
     sent_ack: u64,
     last_cursor: Option<(u16, u16)>,
+    /// 前に送った、カーソルの見せ方とキーの行き先（埋め込みの端末）
+    last_hint: (CursorLook, KeyMode),
     /// 打ちかけのキー（プレフィックス）
     keys: Vec<KeyEv>,
     /// ESC を押した（次のキーを M- にする）
@@ -257,6 +262,8 @@ pub struct View {
     /// C-h k を押した（次のキーのコマンドを見せる）
     describing: bool,
     arg: Option<Arg>,
+    /// M-x に付けた数引数（選んだコマンドに渡す）
+    mx_arg: Option<Arg>,
     /// 直前のコマンド（kill の追記、yank-pop、C-l の繰り返しなどに使う）
     last_cmd: Option<Cmd>,
     /// C-l を続けて押した回数
@@ -341,6 +348,11 @@ pub struct Editor {
     log_keymap: Keymap,
     /// comint（M-x shell）のバッファの中だけで使うキー
     shell_keymap: Keymap,
+    /// 埋め込みの端末のバッファのキー（いつも、コピーモード、終わった後）
+    vterm_keymaps: [Keymap; 3],
+    /// 埋め込みの端末: いま届いたキーに Shift が付いているかと、最後に届いたキー
+    vterm_shift: bool,
+    vterm_last: (KeyEv, bool),
     /// 場所の一覧（`*xref*`、診断の一覧）のバッファの中だけで使うキー
     locs_keymap: Keymap,
     preview_keymap: Keymap,
@@ -479,6 +491,10 @@ impl Editor {
             csv_keymap: Keymap::from_ext_table(keymap::CSV_KEYS),
             rect_keymap: Keymap::from_ext_table(keymap::RECT_MARK_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
+            vterm_keymaps: [keymap::VTERM_KEYS, keymap::VTERM_COPY_KEYS, keymap::VTERM_EXITED_KEYS]
+                .map(Keymap::from_table),
+            vterm_shift: false,
+            vterm_last: (KeyEv::ch(' '), false),
             ext: ext::Ext::default(),
             comint_wake: None,
             comint_pending: Default::default(),
@@ -578,6 +594,7 @@ impl Editor {
             lsp: None,
             lsp_foreign: None,
             comint: None,
+            vterm: None,
             ext_mode: None,
             ext_label: None,
             mode_ran: None,
@@ -642,6 +659,7 @@ impl Editor {
         let p = self.point(id);
         self.csv_sync(id);
         self.recenter_if_needed(id, p);
+        self.vterm_shown(id);
     }
 
     /// 別のバッファ（直前に表示していたもの、無ければ最近作ったもの）
@@ -659,6 +677,7 @@ impl Editor {
         self.shell_buffer_killed(b);
         // comint のシェルを止める
         self.comint_buffer_killed(b);
+        self.vterm_buffer_killed(b);
         self.ext_buffer_killed(b);
         // そのファイルを --wait で待っているクライアントには、終わったことにする
         self.wait_buffer_killed(b);
@@ -724,12 +743,14 @@ impl Editor {
             palette: Palette::default(),
             theme: None,
             last_cursor: None,
+            last_hint: Default::default(),
             keys: Vec::new(),
             meta: false,
             quoted: false,
             kmacro: Default::default(),
             describing: false,
             arg: None,
+            mx_arg: None,
             last_cmd: None,
             recenter_cycle: 0,
             mini: None,
@@ -1306,9 +1327,14 @@ impl Editor {
         self.ack(id, seq);
         self.tick += 1;
         self.views.get_mut(&id).expect("上で確かめた").last_input = self.tick;
-        let ev = keymap::normalize(*ev);
+        let raw = *ev;
+        let ev = keymap::normalize(raw);
         // キーボードマクロ（直前に動かしたマクロの `e` と、記録）
         if self.kmacro_key(id, ev) {
+            return;
+        }
+        // 埋め込みの端末に送るキー
+        if self.vterm_key(id, raw, ev) {
             return;
         }
         let v = self.views.get_mut(&id).expect("上で確かめた");
@@ -1457,6 +1483,16 @@ impl Editor {
             maps.push(("log-mode".into(), &self.log_keymap));
         } else if e.comint.is_some() {
             maps.push(("comint-mode".into(), &self.shell_keymap));
+        } else if let Some(t) = &e.vterm {
+            let [term, copy, exited] = &self.vterm_keymaps;
+            if !self.vterm_running(b) {
+                maps.push(("vterm-exited".into(), exited));
+            } else {
+                if matches!(t.mode, vterm::Mode::Copy { .. }) {
+                    maps.push(("vterm-copy-mode".into(), copy));
+                }
+                maps.push(("vterm-mode".into(), term));
+            }
         } else if e.locs.is_some() {
             maps.push(("xref-mode".into(), &self.locs_keymap));
         } else if e.preview.is_some() {
@@ -1493,6 +1529,7 @@ impl Editor {
         }
         let b = v.buf;
         let version = self.bufs[&b].buf.version();
+        let term_live = self.vterm_live(b);
         self.before_command(id, cmd);
         let point = self.point(id);
         // 読み取り専用の範囲（buffer の guard）: コマンドの編集を確かめ、範囲を変えたなら、そのコマンドの編集を
@@ -1533,6 +1570,7 @@ impl Editor {
         {
             e.mark_active = false;
         }
+        self.vterm_after_command(id, b, term_live);
         let changed = self.bufs.get(&b).is_some_and(|e| e.buf.version() != version);
         self.snippet_after(id);
         self.capf_after_command(id, cmd, ch, changed);
@@ -1586,6 +1624,10 @@ impl Editor {
         if v.popup.is_some() && v.keys.is_empty() && v.mini.is_none() {
             self.capf_close(id);
             self.echo(id, "Quit（補完）");
+            return;
+        }
+        // 埋め込みの端末にキーを送っていれば、C-g も送る
+        if self.vterm_quit(id) {
             return;
         }
         let Some(v) = self.views.get_mut(&id) else { return };

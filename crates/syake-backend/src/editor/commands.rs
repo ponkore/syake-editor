@@ -254,7 +254,7 @@ impl Editor {
     }
 
     /// C-y の前に: ほかのアプリでコピーしたものが OS のクリップボードにあれば、kill ring の先頭に入れる
-    fn clipboard_in(&mut self) {
+    pub(super) fn clipboard_in(&mut self) {
         if self.global.clipboard_os
             && let Some(t) = self.clipboard.take_new()
             && self.kill_ring.first() != Some(&t)
@@ -385,6 +385,10 @@ impl Editor {
             ComintDeleteOutput => self.comint_delete_output(id, raw)?,
             ComintShowOutput => self.comint_show_output(id)?,
             ComintClearBuffer => self.comint_clear_buffer(id)?,
+            VtermSemiChar | VtermChar | VtermEmacs | VtermCopy | VtermCopyDone | VtermSendKey | VtermSendNextKey
+            | VtermYank | VtermClear | VtermPreviousPrompt | VtermNextPrompt | VtermCopyOutput | VtermCopyAll => {
+                self.vterm_command(id, cmd, n)?
+            }
             SplitWindowBelow | SplitWindowRight => self.split_window(id, cmd == SplitWindowRight)?,
             OtherWindow => self.other_window(id, n)?,
             DeleteWindow => self.delete_window(id)?,
@@ -807,7 +811,15 @@ impl Editor {
             FillParagraph => self.fill_paragraph(id)?,
 
             // --- その他 ---
-            ExecuteExtendedCommand => self.read(id, "M-x ", "", None, Read::Command),
+            ExecuteExtendedCommand => {
+                // 数引数は、選んだコマンドに渡す（emacs と同じく、プロンプトの前に見せる）
+                let prompt = arg.map_or("M-x ".to_string(), |a| match (a.value, a.universal) {
+                    (None, 1) if !a.neg => "C-u M-x ".into(),
+                    _ => format!("{} M-x ", a.count()),
+                });
+                self.read(id, &prompt, "", None, Read::Command);
+                self.views.get_mut(&id).expect("ある").mx_arg = arg;
+            }
             KeyboardQuit => self.keyboard_quit(id),
             UniversalArgument => {
                 let v = self.views.get_mut(&id).expect("ある");

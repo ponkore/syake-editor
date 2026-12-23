@@ -62,7 +62,7 @@ mod tests {
         let (mut a, mut b) = tokio::io::duplex(1 << 16);
         write_handshake(&mut a, Handshake { version: 7 }).await.unwrap();
         assert_eq!(read_handshake(&mut b).await.unwrap().version, 7);
-        let msg = C2S::Key { seq: 42, ev: KeyEv::ctrl('g') };
+        let msg = C2S::Key { seq: 42, ev: KeyEv::ctrl('g'), shift: false };
         let n = write_msg(&mut a, &msg).await.unwrap();
         let (got, m) = read_msg::<_, C2S>(&mut b).await.unwrap();
         assert_eq!(n, m);

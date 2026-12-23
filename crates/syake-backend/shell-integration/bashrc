@@ -1,6 +1,16 @@
 # syake の comint（M-x shell）のシェル統合: bash（docs/concept-r4.md §5-6）。
 # syake は bash --rcfile このファイル -i で起動する。利用者の ~/.bashrc を読んでから、OSC 133 と OSC 7 を出す
-[ -f ~/.bashrc ] && . ~/.bashrc
+if [ -n "$SYAKE_BASH_LOGIN" ]; then
+  # ログインシェル（M-x vterm で "bash -l" としたとき）: profile を読む（bash と同じ順で、最初にあるもの）
+  unset SYAKE_BASH_LOGIN
+  [ -f /etc/profile ] && . /etc/profile
+  for __syake_f in ~/.bash_profile ~/.bash_login ~/.profile; do
+    if [ -f "$__syake_f" ]; then . "$__syake_f"; break; fi
+  done
+  unset __syake_f
+else
+  [ -f ~/.bashrc ] && . ~/.bashrc
+fi
 
 __syake_first=1
 # 終了コードを覚え、そのまま返す（後に続く PROMPT_COMMAND も同じ $? を見る）

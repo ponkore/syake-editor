@@ -24,6 +24,9 @@ pub enum Key {
     Delete,
     /// Shift ＋ TAB（S-TAB。emacs の表記は `<backtab>`）
     BackTab,
+    Insert,
+    /// F1〜F24（1 から）
+    F(u8),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,9 +144,17 @@ pub enum C2S {
         /// 終われば [`S2C::WaitDone`] が届く
         wait: bool,
     },
+    /// キー。`shift` は、文字ではないキー（矢印、PageUp など）に Shift が付いていたか。キーバインドでは使わず、
+    /// 埋め込みの端末（M-x vterm）に送るときだけ見る
     Key {
         seq: u64,
         ev: KeyEv,
+        shift: bool,
+    },
+    /// 端末からの貼り付け（ブラケットペースト）。[`Frame::keys`] が端末のときだけ、クライアントが有効にする
+    Paste {
+        seq: u64,
+        text: String,
     },
     /// C-g。バックエンドは受け取ったタスクの中ですぐに中断フラグを立てる（編集スレッドを待たない。§4-3）
     Interrupt {
@@ -340,9 +351,34 @@ pub mod attr {
     pub const REVERSE: u8 = 8;
     /// 打ち消し線（テーマの色と飾りだけ）
     pub const STRIKE: u8 = 16;
+    /// 暗い文字（SGR 2。埋め込みの端末の出力だけ）
+    pub const DIM: u8 = 32;
 }
 
 pub type Row = Vec<Span>;
+
+/// カーソルの見せ方（埋め込みの端末のアプリが決めたもの。ふだんは端末の既定のまま）
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorLook {
+    #[default]
+    Default,
+    Hidden,
+    Block,
+    Bar,
+    Underline,
+}
+
+/// キーの行き先
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyMode {
+    /// エディタ
+    #[default]
+    Editor,
+    /// 埋め込みの端末（C-x などの例外のキーは、エディタが受ける）
+    Term,
+    /// 埋め込みの端末にすべてのキーを送る。クライアントは C-g と C-x C-c を特別に扱わず、ただのキーとして送る
+    TermRaw,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -351,6 +387,8 @@ pub struct Frame {
     /// true なら画面全体（rows はすべての行）
     pub full: bool,
     pub cursor: (u16, u16),
+    pub look: CursorLook,
+    pub keys: KeyMode,
     /// 変わった行だけ（行番号、内容）
     pub rows: Vec<(u16, Row)>,
 }

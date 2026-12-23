@@ -13,10 +13,13 @@ use crossterm::style::{
 use crossterm::terminal::{self, ClearType};
 use crossterm::{cursor, execute, queue};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use unicode_width::UnicodeWidthStr;
 
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
-use syake_protocol::msg::{C2S, Frame, Key, KeyEv, Look, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, attr, style};
+use syake_protocol::msg::{
+    C2S, CursorLook, Frame, Key, KeyEv, KeyMode, Look, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, attr, style,
+};
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
@@ -29,10 +32,14 @@ struct Reader {
     gate: Arc<Gate>,
     /// 読むスレッドが動いている（終わっていれば、止めるのを待たない）
     alive: Arc<AtomicBool>,
+    /// すべてのキーを埋め込みの端末に送る（[`KeyMode::TermRaw`]。C-g と C-x C-c も、ただのキーとして送る）
+    raw: Arc<AtomicBool>,
 }
 
 enum Input {
-    Key(KeyEv),
+    /// キーと、文字ではないキーに Shift が付いていたか
+    Key(KeyEv, bool),
+    Paste(String),
     Mouse(MouseEv),
     Interrupt,
     Resize(u16, u16),
@@ -78,6 +85,8 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
         KeyCode::Esc => Key::Esc,
         KeyCode::Delete => Key::Delete,
         KeyCode::BackTab => Key::BackTab,
+        KeyCode::Insert => Key::Insert,
+        KeyCode::F(n) => Key::F(n),
         _ => return None,
     };
     Some(KeyEv { key, ctrl, alt })
@@ -141,6 +150,7 @@ fn apply(out: &mut impl Write, l: &Look, swap: bool) -> io::Result<()> {
         (attr::UNDERLINE, Attribute::Underlined),
         (attr::REVERSE, Attribute::Reverse),
         (attr::STRIKE, Attribute::CrossedOut),
+        (attr::DIM, Attribute::Dim),
     ] {
         if l.flags & flag != 0 {
             queue!(out, SetAttribute(at))?;
@@ -157,7 +167,49 @@ fn text_bg(out: &mut impl Write, pal: &Palette) -> io::Result<()> {
     Ok(())
 }
 
-fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images) -> io::Result<()> {
+/// 端末に伝えてある、カーソルの形とブラケットペースト
+#[derive(Default)]
+struct TermHint {
+    look: CursorLook,
+    paste: bool,
+}
+
+impl TermHint {
+    /// 変わっていれば端末に伝える。ブラケットペーストは、埋め込みの端末にキーを送る間だけ使う（Windows では、
+    /// crossterm が貼り付けの印を読めないので使わない。貼り付けはキーとして届く）
+    fn apply(&mut self, out: &mut impl Write, f: &Frame) -> io::Result<()> {
+        // 隠すのは paint が受け持つ（形は変えない）
+        if f.look != self.look && f.look != CursorLook::Hidden {
+            self.look = f.look;
+            queue!(
+                out,
+                match f.look {
+                    CursorLook::Block => cursor::SetCursorStyle::SteadyBlock,
+                    CursorLook::Bar => cursor::SetCursorStyle::SteadyBar,
+                    CursorLook::Underline => cursor::SetCursorStyle::SteadyUnderScore,
+                    CursorLook::Default | CursorLook::Hidden => cursor::SetCursorStyle::DefaultUserShape,
+                }
+            )?;
+        }
+        let paste = cfg!(unix) && f.keys != KeyMode::Editor;
+        if paste != self.paste {
+            self.paste = paste;
+            if paste {
+                queue!(out, event::EnableBracketedPaste)?;
+            } else {
+                queue!(out, event::DisableBracketedPaste)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 端末の幅 `cols` いっぱいに書いた行は、行の残りを消さない（端末によっては、右端の文字が消える）
+fn fills(row: &[syake_protocol::msg::Span], cols: u16) -> bool {
+    row.iter().map(|s| UnicodeWidthStr::width(s.text.as_str())).sum::<usize>() >= cols as usize
+}
+
+fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images, cols: u16) -> io::Result<()> {
     queue!(out, cursor::Hide)?;
     let text = pal.style(style::TEXT);
     if f.full {
@@ -196,10 +248,15 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images) ->
             }
             queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;
         }
-        text_bg(out, pal)?;
-        queue!(out, terminal::Clear(ClearType::UntilNewLine), ResetColor)?;
+        if !fills(row, cols) {
+            text_bg(out, pal)?;
+            queue!(out, terminal::Clear(ClearType::UntilNewLine), ResetColor)?;
+        }
     }
-    queue!(out, cursor::MoveTo(f.cursor.0, f.cursor.1), cursor::Show)?;
+    queue!(out, cursor::MoveTo(f.cursor.0, f.cursor.1))?;
+    if f.look != CursorLook::Hidden {
+        queue!(out, cursor::Show)?;
+    }
     out.flush()
 }
 
@@ -208,8 +265,9 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     let mut conn = connect_with_restart(ep, exe).await?;
 
     let (tx, mut rx) = unbounded_channel::<Input>();
-    let reader = Reader { gate: Arc::new(Gate::default()), alive: Arc::new(AtomicBool::new(true)) };
-    let (gate, alive) = (reader.gate.clone(), reader.alive.clone());
+    let reader =
+        Reader { gate: Arc::new(Gate::default()), alive: Arc::new(AtomicBool::new(true)), raw: Arc::default() };
+    let (gate, alive, raw) = (reader.gate.clone(), reader.alive.clone(), reader.raw.clone());
     let waiting = wait;
     std::thread::spawn(move || {
         let mut prev_cx = false;
@@ -228,6 +286,14 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
             let msg = match ev {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     let Some(kev) = map_key(k) else { continue };
+                    let shift = !matches!(kev.key, Key::Char(_)) && k.modifiers.contains(KeyModifiers::SHIFT);
+                    if raw.load(Ordering::SeqCst) {
+                        prev_cx = false;
+                        if tx.send(Input::Key(kev, shift)).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     let is = |c: char| kev.ctrl && kev.key == Key::Char(c);
                     // C-x C-c はクライアントで処理する（バックエンドが止まっていても終われるように）。
                     // --wait では、編集を取りやめるかをバックエンドが尋ねるので、そのまま送る
@@ -236,10 +302,11 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
                         break;
                     }
                     prev_cx = is('x');
-                    if is('g') { Input::Interrupt } else { Input::Key(kev) }
+                    if is('g') { Input::Interrupt } else { Input::Key(kev, shift) }
                 }
                 Event::Resize(c, r) => Input::Resize(c, r),
                 Event::FocusGained => Input::Focus,
+                Event::Paste(s) => Input::Paste(s),
                 Event::Mouse(m) => match map_mouse(m) {
                     Some(ev) => Input::Mouse(ev),
                     None => continue,
@@ -265,6 +332,11 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
         let _ = out.write_all(rest.as_bytes());
         let _ = out.flush();
     }
+    // 埋め込みの端末のために変えたもの（カーソルの形、ブラケットペースト）を戻す
+    if cfg!(unix) {
+        execute!(out, event::DisableBracketedPaste)?;
+    }
+    execute!(out, cursor::SetCursorStyle::DefaultUserShape, cursor::Show)?;
     // マウスの報告は、使っていなくても止める（止めるだけなら害は無い）
     execute!(out, event::DisableMouseCapture, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
     terminal::disable_raw_mode()?;
@@ -362,10 +434,16 @@ async fn run_session(
     let mut palette = Palette::default();
     // マウスの報告（バックエンドが使うと言ったら有効にする）
     let mut mouse = false;
+    // 埋め込みの端末のための、カーソルの形とブラケットペースト
+    let mut hint = TermHint::default();
     loop {
         tokio::select! {
             m = read_msg::<_, S2C>(&mut conn.rd) => match m {
-                Ok((S2C::Frame(f), _)) => paint(out, &f, &palette, images)?,
+                Ok((S2C::Frame(f), _)) => {
+                    reader.raw.store(f.keys == KeyMode::TermRaw, Ordering::SeqCst);
+                    hint.apply(out, &f)?;
+                    paint(out, &f, &palette, images, terminal::size().map_or(u16::MAX, |s| s.0))?
+                }
                 Ok((S2C::Palette(p), _)) => palette = p,
                 Ok((S2C::Mouse { enabled }, _)) => {
                     if enabled {
@@ -413,7 +491,8 @@ async fn run_session(
                 }
             },
             i = rx.recv() => match i {
-                Some(Input::Key(ev)) => { seq += 1; write_msg(&mut conn.wr, &C2S::Key { seq, ev }).await?; }
+                Some(Input::Key(ev, shift)) => { seq += 1; write_msg(&mut conn.wr, &C2S::Key { seq, ev, shift }).await?; }
+                Some(Input::Paste(text)) => { seq += 1; write_msg(&mut conn.wr, &C2S::Paste { seq, text }).await?; }
                 Some(Input::Mouse(ev)) if mouse => { seq += 1; write_msg(&mut conn.wr, &C2S::Mouse { seq, ev }).await?; }
                 Some(Input::Mouse(_)) => {}
                 Some(Input::Interrupt) => { seq += 1; write_msg(&mut conn.wr, &C2S::Interrupt { seq }).await?; }
@@ -435,7 +514,8 @@ mod tests {
         assert_eq!(k(KeyCode::Char('G'), KeyModifiers::CONTROL), Some(KeyEv::ctrl('g')));
         assert_eq!(k(KeyCode::Char('<'), KeyModifiers::ALT), Some(KeyEv::alt('<')));
         assert_eq!(k(KeyCode::Char('日'), KeyModifiers::NONE), Some(KeyEv::ch('日')));
-        assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), None);
+        assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), Some(KeyEv::plain(Key::F(1))));
+        assert_eq!(k(KeyCode::CapsLock, KeyModifiers::NONE), None);
         assert_eq!(k(KeyCode::BackTab, KeyModifiers::SHIFT), Some(KeyEv::plain(Key::BackTab)));
     }
 
@@ -459,9 +539,16 @@ mod tests {
             Span::new("plain", style::TEXT),
             Span::with_face("sel", style::REGION, face::KEYWORD),
         ];
-        let f = Frame { ack: 0, full: false, cursor: (0, 0), rows: vec![(0, row)] };
+        let f = Frame {
+            ack: 0,
+            full: false,
+            cursor: (0, 0),
+            look: CursorLook::Default,
+            keys: KeyMode::Editor,
+            rows: vec![(0, row)],
+        };
         let mut out = Vec::new();
-        paint(&mut out, &f, &pal, &mut Images::default()).unwrap();
+        paint(&mut out, &f, &pal, &mut Images::default(), 80).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert_eq!(last_fg_before(&out, "kw"), "\x1b[38;5;5", "構文の色が勝つ: {out:?}");
         assert_eq!(last_fg_before(&out, "plain"), "\x1b[38;5;7", "構文の色が無ければ文字の色: {out:?}");

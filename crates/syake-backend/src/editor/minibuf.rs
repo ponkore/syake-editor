@@ -146,7 +146,7 @@ pub enum YesNo {
     WriteOver(u32, PathBuf),
     /// 未保存の変更があるバッファを閉じる
     KillModified(u32),
-    /// プロセスが動いているバッファ（comint）を閉じる
+    /// プロセスが動いているバッファ（comint、埋め込みの端末）を閉じる
     KillProcess(u32),
     /// 未保存のバッファを順に保存する（先頭が、いま尋ねているもの）
     SaveSome(Vec<u32>),
@@ -808,6 +808,7 @@ impl Editor {
                     let name = text.trim().to_string();
                     let keys = self.keymap.keys_for_ext(&name);
                     self.ext.next = Some(name);
+                    self.mx_take_arg(id);
                     self.run_with(id, Cmd::ExtCommand, None);
                     if let Some(keys) = keys
                         && self.views.get(&id).is_some_and(|v| v.echo.is_empty() && v.mini.is_none())
@@ -816,6 +817,7 @@ impl Editor {
                     }
                 }
                 Some(cmd) => {
+                    self.mx_take_arg(id);
                     self.run_with(id, cmd, None);
                     if let Some(keys) = self.keymap.keys_for(cmd)
                         && self.views.get(&id).is_some_and(|v| v.echo.is_empty() && v.mini.is_none())
@@ -887,6 +889,12 @@ impl Editor {
         }
     }
 
+    /// M-x に付けた数引数を、これから動かすコマンドのものにする
+    fn mx_take_arg(&mut self, id: u32) {
+        let v = self.views.get_mut(&id).expect("ある");
+        v.arg = v.mx_arg.take();
+    }
+
     /// バッファを閉じる。未保存の変更があれば尋ねる
     pub(super) fn kill_buffer(&mut self, id: u32, b: u32) {
         let e = &self.bufs[&b];
@@ -895,6 +903,9 @@ impl Editor {
             self.ask(id, q, YesNo::KillModified(b));
         } else if self.comint_running(b) {
             let q = format!("{} のシェルは動いている。止めて閉じる？ (y / n) ", e.name);
+            self.ask(id, q, YesNo::KillProcess(b));
+        } else if self.vterm_running(b) {
+            let q = format!("{} の端末は動いている。止めて閉じる？ (y / n) ", e.name);
             self.ask(id, q, YesNo::KillProcess(b));
         } else {
             self.kill_buffer_now(b);

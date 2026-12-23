@@ -22,6 +22,10 @@ const WHEEL_LINES: isize = 3;
 pub(super) enum Drag {
     /// 本文。押した位置と、マークを置いたか
     Text { start: usize, marked: bool },
+    /// 埋め込みの端末の画面。押した (行, 桁)。動かしたら、コピーモードに入って [`Drag::Text`] にする
+    Term { from: (usize, usize) },
+    /// 埋め込みの端末のアプリに送っている（離すまで、同じウィンドウの端末に送る）
+    TermApp,
     /// 分割の境目。分割への道、押したウィンドウ（区切りの線なら無い）、動かしたか
     Border { path: Vec<bool>, win: Option<usize>, moved: bool },
 }
@@ -40,6 +44,9 @@ impl Editor {
             return;
         }
         let (x, y) = (ev.x as usize, ev.y as usize);
+        if self.mouse_to_term(id, ev, x, y) {
+            return;
+        }
         match ev.kind {
             MouseKind::WheelUp => self.mouse_wheel(id, x, y, -WHEEL_LINES),
             MouseKind::WheelDown => self.mouse_wheel(id, x, y, WHEEL_LINES),
@@ -47,6 +54,47 @@ impl Editor {
             MouseKind::Drag if ev.button == 0 => self.mouse_drag(id, x, y),
             MouseKind::Up if ev.button == 0 => self.mouse_up(id),
             _ => {}
+        }
+    }
+
+    /// 埋め込みの端末のアプリに送るマウスの操作（マウスの報告を使うアプリと、全画面のアプリのホイール）
+    fn mouse_to_term(&mut self, id: u32, ev: &MouseEv, x: usize, y: usize) -> bool {
+        if self.mouse_busy(id) {
+            return false;
+        }
+        match ev.kind {
+            MouseKind::Drag | MouseKind::Up => {
+                if self.views[&id].drag != Some(Drag::TermApp) {
+                    return false;
+                }
+                let r = self.views[&id].win_rect();
+                let at = (x.saturating_sub(r.x), y.saturating_sub(r.y));
+                self.vterm_mouse(id, ev, at);
+                if ev.kind == MouseKind::Up {
+                    self.views.get_mut(&id).expect("ある").drag = None;
+                }
+                true
+            }
+            kind => {
+                let Some((w, r)) = self.window_at(id, x, y) else { return false };
+                // モードラインと、左右の区切りの線は除く
+                if y + 1 >= r.y + r.h || x >= r.x + r.w {
+                    return false;
+                }
+                let at = (x - r.x, y - r.y);
+                let sent = if w == self.views[&id].wins.sel {
+                    self.vterm_mouse(id, ev, at)
+                } else {
+                    self.in_window(id, w, |ed, id| ed.vterm_mouse(id, ev, at))
+                };
+                if sent && kind == MouseKind::Down {
+                    self.mouse_select(id, w);
+                    let v = self.views.get_mut(&id).expect("ある");
+                    v.keys.clear();
+                    v.drag = Some(Drag::TermApp);
+                }
+                sent
+            }
         }
     }
 
@@ -87,6 +135,12 @@ impl Editor {
         if self.views[&id].isearch.is_some() {
             self.isearch_exit(id);
         }
+        // 埋め込みの端末は、押しただけならウィンドウを選ぶだけ（コピーモードには、動かしたら入る）
+        self.mouse_select_term(id, w);
+        if self.views[&id].wins.sel == w && self.vterm_live(self.views[&id].buf) {
+            self.views.get_mut(&id).expect("ある").drag = Some(Drag::Term { from: (y - r.y, x - r.x) });
+            return;
+        }
         let v = self.views.get_mut(&id).expect("ある");
         v.mouse_at = Some((w, y - r.y, x - r.x));
         self.run_with(id, Cmd::MouseSetPoint, None);
@@ -104,7 +158,10 @@ impl Editor {
                     *moved = true;
                 }
             }
-            Some(Drag::Text { .. }) => {
+            Some(d @ (Drag::Text { .. } | Drag::Term { .. })) => {
+                if let Drag::Term { from } = d {
+                    self.vterm_drag_start(id, from);
+                }
                 // 選んでいるウィンドウの中に収める（外へ出たら、端の行と桁）
                 let v = self.views.get_mut(&id).expect("ある");
                 let r = v.win_rect();
@@ -113,7 +170,7 @@ impl Editor {
                 v.mouse_at = Some((v.wins.sel, row, col));
                 self.run_with(id, Cmd::MouseDragRegion, None);
             }
-            None => {}
+            Some(Drag::TermApp) | None => {}
         }
     }
 
@@ -127,6 +184,13 @@ impl Editor {
     /// ウィンドウを選ぶ（モードラインを押したとき）
     fn mouse_select(&mut self, id: u32, w: usize) {
         if self.views[&id].wins.sel != w {
+            self.select_window(id, w);
+        }
+    }
+
+    /// ウィンドウ `w` が、キーを端末に送っている埋め込みの端末なら、選ぶ
+    fn mouse_select_term(&mut self, id: u32, w: usize) {
+        if self.views[&id].wins.sel != w && self.in_window(id, w, |ed, id| ed.vterm_live(ed.views[&id].buf)) {
             self.select_window(id, w);
         }
     }

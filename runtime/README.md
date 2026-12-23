@@ -12,6 +12,7 @@
 | `scheme/syake/htnblog.scm` | `syake/htnblog` | はてなブログへの投稿（`M-x htnblog`。§5-19） |
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
 | `scheme/syake/shell.scm` | `syake/shell` | シェルのモードと履歴（`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |
+| `scheme/syake/vterm.scm` | `syake/vterm` | 埋め込みの端末を開くコマンド（`M-x vterm`、`vterm-other-window`、`vterm-project`、`vterm-run`）と、init.scm から使う `vterm-app`（§5-23） |
 | `scheme/syake/filer.scm` | `syake/filer` | ファイラー（`C-x d`）を端末のペインに出す形（§5-8） |
 | `scheme/syake/keyhelp.scm` | `syake/keyhelp` | キーバインドの一覧（`C-h b`、`M-x describe-bindings`。§5-21） |
 | `scheme/syake/csv.scm` | `syake/csv` | CSV / TSV のコマンド（`TAB`、`M-x csv-align-mode`、`M-x csv-set-separator`。§5-22） |

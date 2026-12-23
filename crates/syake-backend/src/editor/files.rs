@@ -113,6 +113,9 @@ impl Editor {
         if let Some(d) = self.comint_dir(self.views[&id].buf) {
             return d;
         }
+        if let Some(d) = self.vterm_dir(self.views[&id].buf) {
+            return d;
+        }
         self.cur(id)
             .file
             .as_ref()

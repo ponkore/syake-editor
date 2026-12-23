@@ -82,6 +82,14 @@ const HOOKS: &[&str] = &[
     "comint-exit",
     // シェルのディレクトリが変わった後（バッファ、ディレクトリ）
     "comint-directory",
+    // 埋め込みの端末（M-x vterm）を起動した後（バッファ、コマンド）
+    "terminal-start",
+    // 端末のコマンドが終わった後（バッファ、終了コードか #f）。この後でバッファを閉じる
+    "terminal-exit",
+    // 端末のタイトルが変わった後（バッファ、タイトル）
+    "terminal-title",
+    // 端末のシェルのディレクトリが変わった後（バッファ、ディレクトリ）
+    "terminal-directory",
     // キーボードマクロの記録を始めた後（数引数か #f）
     "kmacro-start",
 ];
@@ -2330,6 +2338,9 @@ fn install_modes(e: &mut Engine) {
             if e.comint.is_some() {
                 return Err(format!("{} はシェルのバッファなので閉じない（C-x k で閉じる）", e.name));
             }
+            if ed.vterm_running(b) {
+                return Err(format!("{} の端末は動いているので閉じない（C-x k で閉じる）", e.name));
+            }
             ed.kill_buffer_now(b);
             // いまのバッファを閉じたら、ビューのバッファにする
             if ctx.buf == b {
@@ -3360,6 +3371,8 @@ impl Editor {
         }
         let name = if e.comint.is_some() {
             "Shell"
+        } else if e.vterm.is_some() {
+            "VTerm"
         } else if e.diff.is_some() {
             "Diff"
         } else if e.log.is_some() {
@@ -3578,6 +3591,67 @@ fn install_more(e: &mut Engine) {
             Ok(BufRef(ctx.buf))
         })
     });
+    // --- 埋め込みの端末（M-x vterm。§5-23）
+    // シェルの候補（コマンドの行。先頭が既定のもの。設定の [terminal] の、この OS の分）
+    e.register_fn("terminal-shells", || with_ed(|ed, _| Ok(ed.vterm_shells().0)));
+    e.register_fn("terminal-buffer?", |b: BufRef| {
+        with_ed(|ed, _| Ok(ed.bufs.get(&b.id()).is_some_and(|e| e.vterm.is_some())))
+    });
+    e.register_fn("terminal-running?", |b: BufRef| with_ed(|ed, _| Ok(ed.vterm_running(ed.ext_buffer(b)?))));
+    e.register_fn("terminal-command", |b: BufRef| with_ed(|ed, _| ed.vterm_command_line(ed.ext_buffer(b)?)));
+    e.register_fn("terminal-title", |b: BufRef| with_ed(|ed, _| ed.vterm_title(ed.ext_buffer(b)?)));
+    e.register_fn("terminal-directory", |b: BufRef| {
+        with_ed(|ed, _| Ok(ed.vterm_dir(ed.ext_buffer(b)?).map(|d| d.display().to_string())))
+    });
+    e.register_fn("terminal-exit-code", |b: BufRef| with_ed(|ed, _| ed.vterm_exit_code(ed.ext_buffer(b)?)));
+    // "semi-char"、"char"、"emacs"、"copy"
+    e.register_fn("terminal-mode", |b: BufRef| with_ed(|ed, _| ed.vterm_mode_name(ed.ext_buffer(b)?)));
+    e.register_fn("set-terminal-mode!", |mode: String| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = ctx.view.filter(|v| ed.views.get(v).is_some_and(|v| v.buf == ctx.buf));
+            ed.vterm_ext_mode(id.ok_or("端末のバッファを出しているコマンドの中でだけ使える")?, &mode)
+        })
+    });
+    // そのまま書く、貼り付ける（ブラケットペースト）、キーを送る（"C-c"、"<up>"、"RET" など）
+    e.register_fn("terminal-send-string", |b: BufRef, text: String| {
+        with_ed(|ed, _| ed.vterm_ext_send(ed.ext_buffer(b)?, &text, false))
+    });
+    e.register_fn("terminal-paste", |b: BufRef, text: String| {
+        with_ed(|ed, _| ed.vterm_ext_send(ed.ext_buffer(b)?, &text, true))
+    });
+    e.register_fn("terminal-send-key", |b: BufRef, keys: String| {
+        with_ed(|ed, _| ed.vterm_ext_key(ed.ext_buffer(b)?, &keys))
+    });
+    // (start-terminal! 名前 コマンド ディレクトリか #f 終わったら閉じるか)。コマンドは "zsh -l" か ("zsh" "-l")。
+    // 最後は #t / #f / 'default（設定に従う）。いまのウィンドウに出して、バッファを返す
+    e.register_fn("start-terminal!", |name: String, command: SteelVal, dir: SteelVal, kill: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = ctx.view.ok_or("端末は、コマンドの中でだけ開ける")?;
+            let argv = match &command {
+                SteelVal::StringV(s) => crate::vterm::split_command(s),
+                SteelVal::ListV(l) => l
+                    .iter()
+                    .map(|v| match v {
+                        SteelVal::StringV(s) => Ok(s.to_string()),
+                        _ => Err("コマンドは、文字列か文字列のリスト".to_string()),
+                    })
+                    .collect::<Result<_, _>>()?,
+                _ => return Err("コマンドは、文字列か文字列のリスト".into()),
+            };
+            let dir = match &dir {
+                SteelVal::StringV(s) => Some(ed.ext_path(ctx, s)),
+                _ => None,
+            };
+            let kill = match kill {
+                SteelVal::BoolV(k) => Some(k),
+                _ => None,
+            };
+            ctx.buf = ed.vterm_open(id, &name, &argv, dir, kill)?;
+            Ok(BufRef(ctx.buf))
+        })
+    });
     // kill ring の先頭に入れる（OS と端末のクリップボードにも書く。emacs の kill-new）
     e.register_fn("kill-new", |text: String| {
         with_ed(|ed, ctx| {
@@ -3585,6 +3659,25 @@ fn install_more(e: &mut Engine) {
             ed.kill_new(ctx.view.filter(|v| ed.views.contains_key(v)), text);
             Ok(())
         })
+    });
+    // 既定のディレクトリ（ファイルのフォルダ、シェルや端末のカレントディレクトリ）と、そのプロジェクトのルート（無ければ #f）
+    e.register_fn("default-directory", || {
+        with_ed(|ed, ctx| {
+            let d = ctx.view.filter(|v| ed.views.contains_key(v)).map(|v| ed.default_directory(v));
+            Ok(d.unwrap_or_else(|| ed.default_dir.clone()).display().to_string())
+        })
+    });
+    e.register_fn("project-root", || {
+        with_ed(|ed, ctx| {
+            let d = ctx.view.filter(|v| ed.views.contains_key(v)).map(|v| ed.default_directory(v));
+            let p = syake_protocol::project::Project::detect(&d.unwrap_or_else(|| ed.default_dir.clone()));
+            Ok(p.root().map(|r| r.display().to_string()))
+        })
+    });
+    // 最後の区切りより後ろ（emacs と同じ名前）
+    e.register_fn("file-name-nondirectory", |path: String| {
+        let cut = path.rfind(|c| c == '/' || (cfg!(windows) && c == '\\')).map_or(0, |i| i + 1);
+        path[cut..].to_string()
     });
     // 末尾の区切りは、渡したものに付いていたときだけ残す（"~" → "/home/me"。emacs と同じ）
     e.register_fn("expand-file-name", |path: String| {

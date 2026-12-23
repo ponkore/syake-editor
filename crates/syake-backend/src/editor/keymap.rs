@@ -79,6 +79,19 @@ commands! {
     ComintDeleteOutput = "comint-delete-output", "直前のコマンドの出力を消す（C-u なら kill ring に入れる）";
     ComintShowOutput = "comint-show-output", "直前のコマンドの出力の始まりを、ウィンドウの先頭に出す";
     ComintClearBuffer = "comint-clear-buffer", "いまのプロンプトより前を、すべて消す";
+    VtermSemiChar = "vterm-semi-char-mode", "端末: 決まったキー（terminal.editor_keys と C-c）のほかを、端末に送る（ふだんのモード）";
+    VtermChar = "vterm-char-mode", "端末: すべてのキーを端末に送る（M-RET で戻る）";
+    VtermEmacs = "vterm-emacs-mode", "端末: キーを送らず、ふつうのバッファとして読む（出力は写し続ける）";
+    VtermCopy = "vterm-copy-mode", "端末: 出力を止めて、選んで写す（もう一度で端末に戻る）";
+    VtermCopyDone = "vterm-copy-mode-done", "端末: リージョンを kill ring に入れて、コピーモードを終える";
+    VtermSendKey = "vterm-send-key", "端末: 最後に打ったキー（C-c C-z なら C-z）を、端末に送る";
+    VtermSendNextKey = "vterm-send-next-key", "端末: 次のキーを、そのまま端末に送る";
+    VtermYank = "vterm-yank", "端末: kill ring の先頭を、端末に貼り付ける";
+    VtermClear = "vterm-clear", "端末: スクロールバックと画面を消す";
+    VtermPreviousPrompt = "vterm-previous-prompt", "端末: 前のプロンプトへ（コピーモードに入る）";
+    VtermNextPrompt = "vterm-next-prompt", "端末: 次のプロンプトへ";
+    VtermCopyOutput = "vterm-copy-last-output", "端末: 直前のコマンドの出力を kill ring に入れる";
+    VtermCopyAll = "vterm-copy-all", "端末: スクロールバックと画面のすべてを kill ring に入れる";
     SplitWindowBelow = "split-window-below", "ウィンドウを上下に分ける";
     SplitWindowRight = "split-window-right", "ウィンドウを左右に分ける";
     OtherWindow = "other-window", "次のウィンドウを選ぶ（数引数で、その数だけ先へ。負なら前へ）";
@@ -422,6 +435,37 @@ pub const SHELL_KEYS: &[(&str, Cmd)] = &[
     ("C-c M-o", Cmd::ComintClearBuffer),
 ];
 
+/// 埋め込みの端末（M-x vterm）のバッファのキー（ghostel に合わせる。C-c C-k、C-c C-o は EmbTerm と同じ）
+pub const VTERM_KEYS: &[(&str, Cmd)] = &[
+    ("C-c C-c", Cmd::VtermSendKey),
+    ("C-c C-z", Cmd::VtermSendKey),
+    ("C-c C-d", Cmd::VtermSendKey),
+    ("C-c C-\\", Cmd::VtermSendKey),
+    ("C-c C-x", Cmd::VtermSendKey),
+    ("C-c C-u", Cmd::VtermSendKey),
+    ("C-c C-h", Cmd::VtermSendKey),
+    ("C-c ESC", Cmd::VtermSendKey),
+    ("C-c C-q", Cmd::VtermSendNextKey),
+    ("C-c C-j", Cmd::VtermSemiChar),
+    ("C-c M-d", Cmd::VtermChar),
+    ("C-c C-e", Cmd::VtermEmacs),
+    ("C-c C-t", Cmd::VtermCopy),
+    ("C-c C-k", Cmd::VtermCopy),
+    ("C-c C-y", Cmd::VtermYank),
+    ("C-c M-w", Cmd::VtermCopyAll),
+    ("C-c C-o", Cmd::VtermCopyOutput),
+    ("C-c M-l", Cmd::VtermClear),
+    ("C-c C-p", Cmd::VtermPreviousPrompt),
+    ("C-c C-n", Cmd::VtermNextPrompt),
+];
+
+/// 埋め込みの端末の、コピーモードの間のキー
+pub const VTERM_COPY_KEYS: &[(&str, Cmd)] =
+    &[("M-w", Cmd::VtermCopyDone), ("C-w", Cmd::VtermCopyDone), ("q", Cmd::VtermSemiChar)];
+
+/// 埋め込みの端末の、コマンドが終わった後のキー
+pub const VTERM_EXITED_KEYS: &[(&str, Cmd)] = &[("q", Cmd::QuitWindow)];
+
 pub const DIFF_KEYS: &[(&str, Cmd)] = &[
     ("n", Cmd::DiffHunkNext),
     ("p", Cmd::DiffHunkPrev),
@@ -501,6 +545,8 @@ pub fn key_name(ev: &KeyEv) -> String {
         Key::End => "<end>".into(),
         Key::Delete => "<delete>".into(),
         Key::BackTab => "<backtab>".into(),
+        Key::Insert => "<insert>".into(),
+        Key::F(n) => format!("<f{n}>"),
     };
     format!("{}{}{base}", if ev.ctrl { "C-" } else { "" }, if ev.alt { "M-" } else { "" })
 }
@@ -519,7 +565,7 @@ pub fn parse_keys(spec: &str) -> Result<Vec<KeyEv>, String> {
     let keys: Option<Vec<KeyEv>> = spec.split_whitespace().map(|k| try_parse_key(k).map(normalize)).collect();
     match keys {
         Some(k) if !k.is_empty() => Ok(k),
-        _ => Err(format!("キーの表記が不正: \"{spec}\"（例: \"C-x C-f\"、\"M-<\"、\"<f5>\" は使えない）")),
+        _ => Err(format!("キーの表記が不正: \"{spec}\"（例: \"C-x C-f\"、\"M-<\"、\"<f5>\"）")),
     }
 }
 
@@ -551,6 +597,11 @@ fn try_parse_key(s: &str) -> Option<KeyEv> {
         "<end>" => Key::End,
         "<delete>" => Key::Delete,
         "<backtab>" | "S-TAB" => Key::BackTab,
+        "<insert>" => Key::Insert,
+        s if s.starts_with("<f") && s.ends_with('>') => match s[2..s.len() - 1].parse() {
+            Ok(n @ 1..=24) => Key::F(n),
+            _ => return None,
+        },
         s => {
             let mut cs = s.chars();
             match (cs.next(), cs.next()) {
@@ -805,7 +856,8 @@ mod tests {
         }
         assert_eq!(m.lookup(&k("M-g")), Lookup::None);
         assert_eq!(parse_keys("C-_").unwrap(), k("C-/"));
-        assert!(parse_keys("C-x <f5>").is_err());
+        assert_eq!(parse_keys("<f5>").unwrap(), vec![KeyEv::plain(Key::F(5))]);
+        assert!(parse_keys("C-x <f99>").is_err());
         assert!(parse_keys("").is_err());
     }
 
