@@ -15,6 +15,10 @@
 | `scheme/syake/filer.scm` | `syake/filer` | ファイラー（`C-x d`）を端末のペインに出す形（§5-8） |
 | `scheme/syake/keyhelp.scm` | `syake/keyhelp` | キーバインドの一覧（`C-h b`、`M-x describe-bindings`。§5-21） |
 | `scheme/syake/csv.scm` | `syake/csv` | CSV / TSV のコマンド（`TAB`、`M-x csv-align-mode`、`M-x csv-set-separator`。§5-22） |
+| `scheme/syake/ai.scm` | `syake/ai` | AI プロバイダの層（足し方はファイルの先頭。§5-12） |
+| `scheme/syake/plamo.scm` | `syake/plamo` | 手元の llama-server で動かす PLaMo 3 Translate（§5-12） |
+| `scheme/syake/deepl.scm` | `syake/deepl` | DeepL の API（§5-12） |
+| `scheme/syake/translate.scm` | `syake/translate` | 翻訳（`C-c T` のキー。§5-12） |
 | `scheme/syake/theme.scm` | `syake/theme` | テーマを選ぶ、作る（`M-x load-theme`、`M-x edit-theme`。§5-13） |
 
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く

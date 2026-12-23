@@ -31,6 +31,8 @@ pub struct ShellReq {
     pub cwd: PathBuf,
     /// 標準入力に渡すもの（無ければ空の入力）
     pub input: Option<Vec<u8>>,
+    /// 足す環境変数
+    pub env: Vec<(String, String)>,
     /// 標準エラーを [`ShellEv::Err`] で分けて知らせる（false なら標準出力と混ぜる）
     pub split_stderr: bool,
 }
@@ -162,7 +164,8 @@ fn run(req: ShellReq, cancel: Arc<AtomicBool>, sink: Sink) {
         // 端末ではないので、ページャや色を使わせない
         .env("PAGER", "cat")
         .env("GIT_PAGER", "cat")
-        .env("TERM", "dumb");
+        .env("TERM", "dumb")
+        .envs(req.env.iter().map(|(k, v)| (k, v)));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -415,6 +418,7 @@ mod tests {
             input: input.map(|s| s.as_bytes().to_vec()),
             split_stderr: false,
             direct: false,
+            env: Vec::new(),
         };
         jobs.start(req("echo hello", None));
         let evs = wait(&mut jobs);

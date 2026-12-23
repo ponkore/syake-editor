@@ -31,6 +31,16 @@ impl Editor {
         }
     }
 
+    /// ファイルではないバッファの言語を決める（拡張の `set-buffer-language!`）
+    pub(super) fn set_scratch_language(&mut self, b: u32, lang: Option<&'static syntax::Lang>) {
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        if e.lang != lang {
+            e.lang = lang;
+            self.restart_syntax(b);
+            self.ext_mode_changed(b);
+        }
+    }
+
     /// 設定と言語に合わせて、構文の解析を始めるか、やめる
     fn restart_syntax(&mut self, b: u32) {
         let enabled = self.global.syntax;

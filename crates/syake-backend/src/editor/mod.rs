@@ -19,6 +19,7 @@
 //! - [`send`] … 端末のほかのペインへ送る（`@path#L10-20` の文脈送り、リージョンの send。§5-3 の 3、§5-5）
 //! - [`vc`] … git の差分マーカー、ファイルの履歴、blame（§5-7）
 //! - [`marks`] … 基準といまの内容の差分の塊を Anchor に載せたもの（git の差分マーカーと、重ねる差分が使う）
+//! - [`annot`] … 行の下に挟む注記（拡張の put-annotation!。§5-12）
 //! - [`overlay`] … 差分をファイルの中に重ねる表示（§5-3 の 2）
 //! - [`pair`] … 括弧と引用符の自動補完（smartparens。§5-1）
 //! - [`sexp`] … S 式の移動と編集（C-M-f など。§5-1）
@@ -35,6 +36,7 @@
 //! - [`preview`] … Markdown のプレビュー（M-x markdown-preview。§5-9）
 //! - [`render`] … 折り返し、ガター、モードライン、差分の描画
 
+mod annot;
 mod capf;
 mod comint;
 mod commands;
@@ -182,6 +184,8 @@ pub struct BufEntry {
     indent_ec: (Option<bool>, Option<usize>),
     /// 拡張が付けた色（`put-face!`）
     ext_faces: Option<ext::Faces>,
+    /// 拡張が行の下に挟んだ注記（`put-annotation!`）
+    notes: Option<annot::Notes>,
     /// 場所の一覧（`*xref*`、診断の一覧）なら、その項目
     locs: Option<loclist::LocList>,
     /// Markdown のプレビューなら、その状態
@@ -582,6 +586,7 @@ impl Editor {
             preview: None,
             csv: None,
             ext_faces: None,
+            notes: None,
         };
         self.bufs.insert(id, e);
         id

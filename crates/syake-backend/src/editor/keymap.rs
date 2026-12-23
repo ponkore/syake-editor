@@ -601,6 +601,15 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-x C-b", "list-buffers"),
     // キーバインドの一覧（syake/keyhelp）
     ("C-h b", "describe-bindings"),
+    // 翻訳（syake/translate）
+    ("C-c T t", "translate-dwim"),
+    ("C-c T c", "translate-comments"),
+    ("C-c T m", "translate-markdown"),
+    ("C-c T x", "translate-clear"),
+    ("C-c T q", "translate-cancel"),
+    ("C-c T p", "translate-select-provider"),
+    ("C-c T s", "translate-status"),
+    ("C-c T k", "translate-stop-server"),
     // 矩形編集（syake/rect。emacs の rect.el と同じキー）
     ("C-x r k", "kill-rectangle"),
     ("C-x r d", "delete-rectangle"),

@@ -288,6 +288,12 @@
     - 位置は**バイト**で数える。文字の数（`string-length`）を足すと、日本語でずれるか、「文字の境界ではない」のエラーになる。入れる前と後の `(point)` を使う
   - **バッファのキーとアイコン**（2026-12-22。§5-20、§5-21）: `(key-bindings b)`（`(キー コマンド 表の名前 効いているか)` のリスト。先に引く表から）、`(command-doc "名前")`（コマンドの説明。無ければ `#f`）、`(set-buffer-mode-line-name! b "名前")`（モードラインに出すモードの名前を、そのバッファだけ変える。`#f` で戻す）、`(nerd-font-available?)`、`(file-icon "名前")`（後ろが `/` ならフォルダ）、`(buffer-icon b)`（どちらも `(文字 色)` か、出さないなら `#f`。色は `put-face!` に `(list 'face 色)` で渡す）
   - **読み取り専用の範囲**（2026-12-22。§4-4-2）: `(put-read-only! 始め 終わり)`、`(remove-read-only! 始め 終わり)`（重なる所だけ外す）、`(clear-read-only!)`、`(read-only-at? 位置)`（いまのバッファ）。`(with-inhibit-read-only 式 ...)` の中では、範囲も変えられる（`(inhibit-read-only?)`、`(set-inhibit-read-only! #t)`。拡張の呼び出しごとに #f に戻る）名前は構文の色（`comment`、`string`、`keyword`、`function`、`type`、`constant`、`attribute`）、診断と差分の色（`error`、`warning`、`info`、`added`、`removed`）、文書の色（`heading`、`bold`、`italic`、`link`、`strike`、`markup`。2026-12-20 に Markdown のために足した）、スタイル（`underline`、`highlight`、`region`、`dim`）。後から付けたものが勝ち、構文の色にも勝つ（emacs のオーバーレイと同じ）。プロトコルは変えていない（今ある色の番号を使う）。テーマ（§5-13）ができたら、名前の色を決め直す
+- **翻訳のための API**（2026-12-23。§5-12。どれも【案】）
+  - **行の下の注記**: `(put-annotation! 始め 終わり 文字列 色 字下げの桁)` で、範囲の終わりのある行の下に、バッファの中身ではない行を挟む（emacs のオーバーレイの after-string）。幅で折り返し、編集に追従し、範囲の中身が消えれば出さない。`(remove-annotations! 始め 終わり)` で消す（消した数を返す）。CSV の列をそろえている間は出さない
+  - **コメント**: `(comment-ranges 始め 終わり)` は、構文木から、範囲に掛かるコメントの `(始め 終わり)` のリストを返す（構文木が無ければ #f）
+  - **文字列の正規表現**（Rust の regex）: `(regex-match 式 文字列)`（グループのリストか #f）、`(regex-match-all 式 文字列)`、`(regex-replace-all 式 文字列 "$1")`
+  - `(set-buffer-language! b "markdown")`（ファイルではないバッファの言語。ハイライトとプレビューに使う）、`(getenv "名前")`、`(system-type)`（`"macos"`、`"linux"`、`"windows"`）。`start-process` は、4 つ目の引数で環境変数を足せる
+  - `http-request` は、この機械の中（localhost、127.0.0.1 など）へは、プロキシの設定があっても直につなぐ（手元のサーバーへ送るものが、プロキシに出ていかないように）
 - **モードライン**（2026-12-20。利用者の要望。§5-16。どれも【案】）
   - `(set-mode-line! 関数)` で、モードラインを関数の返す部品のリストで作る。`#f` で組み込みのものに戻す。init.scm に書かなければ、組み込みのまま。関数はウィンドウごと、描くたびに、そのウィンドウのバッファで呼ぶ（100 桁で 1 回 20 µs ほど）
   - 要素は `(mode-line-element 'buffer-name)` で読む（関数の中でだけ）: `state`（`--` / `**` / `%%` / `%*`）、`modified?`、`read-only?`、`buffer-name`、`flags`（`外部の変更と衝突` など）、`position`（All / Top / Bot / NN%）、`line`、`column`、`coding`（`UTF-8 LF`）、`mode`（`Rust`、`Calendar`）、`lsp`（`rust-analyzer E1`）、`lsp-name`、`errors`、`warnings`、`overlay`、`shell`、`git-branch`、`git-added`、`git-changed`、`git-removed`（HEAD から加えた、変えた、消した行の数）、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）。無いものは `#f`。`modified?` は組み込みの `**` と同じく、ファイルの無いバッファでは `*scratch*` のほかは `#f`
@@ -911,13 +917,22 @@
 ### 5-12. AI プロバイダ（翻訳など）
 - **【決定】** AI による翻訳（PLaMo などの LLM、DeepL などの API）。AI プロバイダの抽象層を作り、翻訳以外（要約、補完など）にも使えるようにする。
 - **【案】** API キーは設定で取り出し方を指定するだけにする。エディタには保存しない。
-  ```toml
-  [ai.provider.deepl]
-  api_key_env = "DEEPL_API_KEY"
-  # または
-  api_key_cmd = ["gpg", "-dq", "~/.secrets/deepl.gpg"]
-  ```
 - **【案】** 外部に送る内容を確認できるようにする（機密情報が意図せず送られないように）。
+- **作った内容**（2026-12-23。Phase 5。§10-7。可能な限り Steel で作ると利用者が決めた。細部は【案】）
+  - 利用者の emacs の設定（`my-translate.el`。PLaMo 3 Translate を手元の llama-server で動かす）と、その調査（`docs/translate/plamo-3-translate-study.md`）の考え方を引き継いだ。モデルの置き場（`~/.local/share/plamo-models`）、`llama-server` の探し方、ポート（18080、18081）も同じにしたので、置き直さずに使え、どちらかが起動したサーバーをもう一方も使う
+  - Steel の同梱の拡張 4 つに分けた
+    - `syake/ai`: プロバイダの層。`(ai-define-provider! "名前" (hash 'label … 'remote … 'ready … 'translate …))` で足す。仕事の関数は `(lambda (text opts k) …)` の形で、`(k 結果 #f)` か `(k #f 理由)` を呼ぶ。`'translate` のほかの仕事（要約など）も、同じ形の関数を好きな名前で置ける（まだ使うコマンドは無い）。順に処理すること、途中でやめること、続けて 3 回失敗したら残りをやめること、API キーの取り出し、送る前の確かめを受け持つ
+    - `syake/plamo`: 手元の llama-server（既定。文章は機械の外に出ない）。初めて使うときに起動し、30 分使わなければ止める。バックエンドが終わるときも止める。止まっていれば、次に使うときに起動し直す。つなぐ前に、そのポートが使いたいモデルを動かしているかを確かめる。Windows では `GGML_VK_DISABLE_COOPMAT=1` を付ける（Intel の GPU で落ちるため）
+    - `syake/deepl`: DeepL の API（`/v2/translate`）。`:fx` で終わるキーなら無料の方につなぐ
+    - `syake/translate`: コマンド。`C-c T t`（リージョンか段落を訳して `*translation*` に）、`C-c T c`（コメントの訳を、そのコメントの下に）、`C-c T m`（Markdown を構造を保って別のバッファに）、`C-c T x`（コメントの訳を消す）、`C-c T q`（やめる）、`C-c T p`（プロバイダを選ぶ）、`C-c T s`（状態）、`C-c T k`（サーバーを止める）。`C-u` を付けると丁寧なモデル（2b）
+  - 設定は TOML ではなく init.scm に書く（`(translate-set! 'form "polite")`、`(plamo-set! 'model-dir "…")` など。htnblog と同じ形。プロバイダの定義は関数を含むので、TOML では書けない）。API キーは `(deepl-set! 'key '(env "DEEPL_API_KEY"))` か `'(command "gpg" "-dq" "~/.secrets/deepl.gpg")`。取り出した値はメモリの中だけに置き、画面にもログにも出さない
+  - 外に送るプロバイダでは、送る文章のすべてを `*ai-send*` に出し、送り先と文字の数を見せて、y で送る。毎回確かめるのをやめるには `(ai-set! 'confirm-remote #f)`
+  - 守ること: 元のバッファは書き換えない。Markdown の記法、コードブロック、HTML、リンクだけの行はモデルに渡さない（構造は頼まずに、作りで守る）。原文の `` `コード` `` と URL が訳文に残っているかを、そのままの文字列で確かめ、消えていれば知らせる（Markdown では原文のまま残す）。訳す先が日本語なら、もう日本語のものは訳さない。見出しには原文を添える（目次のリンクのため）。表は、訳した後に桁をそろえ直す
+  - コメントは構文木から取る（文字列の中の `//` を取り違えない）。続いた行は 1 つにまとめ、空のコメントの行、箇条書き、見出しで分ける。ドキュメントのコメントの ``` の中は訳さない。構文木の無い言語では使えない
+  - Rust に足したのは、ほかの拡張でも使える道具だけ（§4-5 の「翻訳のための API」）
+  - 測ったこと（M1 Max、0.8b、release ビルド）: ureq の README（131 件）が、サーバーの起動も含めて約 30 秒、ureq の proxy.rs のコメント（129 件）が約 22 秒
+  - 確かめたこと: テスト（偽の llama-server と DeepL を手元に立てて）。専用の tmux の中で、本物の llama-server と 0.8b、2b のモデルで（macOS）。元のファイルが変わらないこと、サーバーが落ちた後の復帰、終わったときにサーバーが残らないこと。**本物の DeepL にはつないでいない**（キーが無いため）。Windows では確かめていない
+  - まだ: 要約や補完などのほかの仕事、チャット型の LLM の API（OpenAI 互換、Claude など）のプロバイダ、用語集、hover の訳、コメントの訳を編集に合わせて訳し直すこと
 
 ### 5-13. その他
 - 色の設定（2026-12-19。利用者の要望）: 補完の小窓とスニペットの欄の色を、設定の `[colors]`（`popup_bg`、`popup_selected_bg`、`popup_selected_fg`、`popup_annotation_fg`、`popup_match_fg`、`snippet_field_bg`）で変えられるようにした。値は `"#rrggbb"` か 256 色の番号。端末のプロファイルごとに変えられる。バックエンドがビューごとに色の表（プロトコルの `Palette`）を作り、クライアントに送ったものから変わったときだけ、描画の前に送る（クライアントは既定の色から始める。プロトコルは 14）。24 ビットの色を使えない端末では、クライアントが 256 色の近い色にする（灰色に近い色だけ灰色の段を使い、色合いを残す）。テーマができたら、ガターなどの色もここに足す
@@ -1724,6 +1739,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 
    - 2026-12-22: 利用者の要望で、プレビューの左右の余白（§5-9）、アイコン（§5-20）、キーバインドの一覧（§5-21）を**作った**
    - 2026-12-22: csv / tsv の列揃えを**作った**（§5-22）
+   - 2026-12-23: AI プロバイダと翻訳を**作った**（§5-12。利用者の希望で、可能な限り Steel で）
 
 **Phase 5 の合間に作るもの**: §10-6 の「Phase 4 を締めた」の持ち越し（困ったものから）
 ---
@@ -1921,3 +1937,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 73） | 2026-12-22 | CI の cargo-deny が、mmdflux の先のビルド用の依存 `ar_archive_writer`（Apache-2.0 WITH LLVM-exception）で失敗したので、このクレートだけを例外として認めた（利用者が決めた。§7-4） |
 | r4（追記 74） | 2026-12-22 | CSV / TSV の列揃えを作った（§5-22。§10-7 の 2）。見た目だけをそろえ、折り返さずに横にスクロールし、1 行目を上に固定する。設定 `csv.align`、`csv.header_line`、`csv.max_width`、`csv.separator`。コマンドは Steel の同梱の拡張 `syake/csv` |
 | r4（追記 75） | 2026-12-23 | `markdown.preview_split` に `"auto"`（端末の画面が縦長なら下に、横長なら右に）を足し、既定にした（利用者の要望。§5-9） |
+| r4（追記 76） | 2026-12-23 | AI プロバイダの層と翻訳を作った（§5-12。§10-7 の 2）。Steel の同梱の拡張 `syake/ai`、`syake/plamo`（手元の llama-server）、`syake/deepl`、`syake/translate`（`C-c T` のキー）。拡張の API に、行の下の注記、コメントの範囲、文字列の正規表現などを足した（§4-5） |

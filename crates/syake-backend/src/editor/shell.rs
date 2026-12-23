@@ -148,8 +148,15 @@ impl Editor {
         let cwd = self.default_directory(id);
         let waits = !matches!(target, Target::Async { .. });
         let split_stderr = waits && !self.global.shell_error_buffer.is_empty();
-        let job =
-            self.shell.start(ShellReq { program, command: command.clone(), cwd, input, split_stderr, direct: false });
+        let job = self.shell.start(ShellReq {
+            program,
+            command: command.clone(),
+            cwd,
+            input,
+            split_stderr,
+            direct: false,
+            env: Vec::new(),
+        });
         let run = ShellRun { view: id, command: command.clone(), target, out: Vec::new(), err: Vec::new(), enc };
         self.shell_runs.insert(job, run);
         if waits {

@@ -250,6 +250,47 @@ fn autoloads(src: &str) -> Vec<(String, String)> {
     re.captures_iter(src).map(|c| (c[1].to_string(), c[2].to_string())).collect()
 }
 
+/// 決まった名前、define-face! で決めた名前、(face 文字の色 背景 飾り…) のどれか →
+/// （構文の色の番号、スタイルの番号、直に決めた色）
+fn look_of(ed: &Editor, name: &SteelVal) -> Result<super::annot::Look, String> {
+    Ok(match name_of(name) {
+        Some(n) => match (face_named(&n), ed.ext.ui_faces.get(&n)) {
+            (Some((f, st)), _) => (f, st, None),
+            (None, Some(a)) => (0, 0, Some(*a)),
+            (None, None) => {
+                return Err(format!("{n} という色は無い（{FACE_NAMES}、define-face! で決めた名前）"));
+            }
+        },
+        None => match face_ref(name)? {
+            FaceRef::Inline(a) => (0, 0, Some(a)),
+            FaceRef::Named(_) => return Err("色の名前は文字列か記号".into()),
+        },
+    })
+}
+
+/// 拡張の文字列の正規表現（regex-match など）。同じものを何度も使うので、コンパイルしたものを覚えておく
+fn cached_regex(re: &str) -> Result<regex::Regex, String> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<String, regex::Regex>> = Default::default();
+    }
+    CACHE.with_borrow_mut(|c| {
+        if let Some(r) = c.get(re) {
+            return Ok(r.clone());
+        }
+        let r = regex::Regex::new(re).map_err(|e| format!("正規表現の誤り: {e}"))?;
+        if c.len() >= 200 {
+            c.clear();
+        }
+        c.insert(re.to_string(), r.clone());
+        Ok(r)
+    })
+}
+
+/// 一致したグループ（0 が全体）の文字列のリスト。一致しなかったグループは #f
+fn groups_of(c: &regex::Captures) -> Vec<SteelVal> {
+    c.iter().map(|m| m.map_or(SteelVal::BoolV(false), |m| SteelVal::StringV(m.as_str().into()))).collect()
+}
+
 /// 拡張の状態（エディタに 1 つ）
 #[derive(Default)]
 pub struct Ext {
@@ -1144,6 +1185,10 @@ const PRELUDE: &str = r#"
        (if (and (pair? v) (null? (cdr v))) (car v) v))]
     [else (minibuffer-option (cdr opts) key default)]))
 
+;; (start-process '("プログラム" "引数") 出力を受け取る関数 終わったら呼ぶ関数 ['(("環境変数" . "値") ...)])
+(define (start-process argv filter sentinel . env)
+  (start-process* argv filter sentinel (if (null? env) #f (car env))))
+
 ;; ポイントの桁（表示の幅）
 (define (current-column) (column-at (point)))
 
@@ -1732,6 +1777,7 @@ impl Editor {
         argv: Vec<String>,
         filter: Option<SteelVal>,
         done: SteelVal,
+        env: Vec<(String, String)>,
     ) -> Result<isize, String> {
         let dir = match view {
             Some(v) if self.views.contains_key(&v) => self.default_directory(v),
@@ -1753,6 +1799,7 @@ impl Editor {
             input: None,
             split_stderr: false,
             direct: true,
+            env,
         };
         let job = jobs.start(req);
         let p = ExtProc {
@@ -2036,10 +2083,11 @@ fn install_async(e: &mut Engine) {
             if !is_function(&f) {
                 return Err("run-process の 2 つ目の引数は関数".into());
             }
-            ed.ext_spawn(ctx.view, argv, None, f)
+            ed.ext_spawn(ctx.view, argv, None, f, Vec::new())
         })
     });
-    e.register_fn("start-process", |argv: Vec<String>, filter: SteelVal, sentinel: SteelVal| {
+    // 4 つ目は、足す環境変数（(("名前" . "値") ...) か #f）。start-process は prelude で、これに #f を渡す
+    e.register_fn("start-process*", |argv: Vec<String>, filter: SteelVal, sentinel: SteelVal, env: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             if argv.is_empty() {
@@ -2048,7 +2096,8 @@ fn install_async(e: &mut Engine) {
             if !is_function(&filter) || !is_function(&sentinel) {
                 return Err("start-process の 2 つ目と 3 つ目の引数は関数（出力を受け取る、終わったら呼ぶ）".into());
             }
-            ed.ext_spawn(ctx.view, argv, Some(filter), sentinel)
+            let env = string_pairs(&env, "環境変数")?;
+            ed.ext_spawn(ctx.view, argv, Some(filter), sentinel, env)
         })
     });
     e.register_fn("kill-process!", |n: isize| {
@@ -2489,20 +2538,7 @@ fn install_modes(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
-            // 決まった名前、define-face! で決めた名前、(face 文字の色 背景 飾り…) のどれか
-            let (f, st, at) = match name_of(&name) {
-                Some(n) => match (face_named(&n), ed.ext.ui_faces.get(&n)) {
-                    (Some((f, st)), _) => (f, st, None),
-                    (None, Some(a)) => (0, 0, Some(*a)),
-                    (None, None) => {
-                        return Err(format!("{n} という色は無い（{FACE_NAMES}、define-face! で決めた名前）"));
-                    }
-                },
-                None => match face_ref(&name)? {
-                    FaceRef::Inline(a) => (0, 0, Some(a)),
-                    FaceRef::Named(_) => return Err("色の名前は文字列か記号".into()),
-                },
-            };
+            let (f, st, at) = look_of(ed, &name)?;
             let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
             let faces = match &mut e.ext_faces {
                 Some(fs) => fs,
@@ -3186,8 +3222,8 @@ fn xml_value(n: roxmltree::Node) -> SteelVal {
 }
 
 /// ヘッダーの並び（`(("名前" . "値") ...)` か `(("名前" "値") ...)`）
-fn headers_of(v: &SteelVal) -> Result<Vec<(String, String)>, String> {
-    let bad = || "ヘッダーは ((\"名前\" . \"値\") ...) の形".to_string();
+fn string_pairs(v: &SteelVal, what: &str) -> Result<Vec<(String, String)>, String> {
+    let bad = || format!("{what}は ((\"名前\" . \"値\") ...) の形");
     let SteelVal::ListV(l) = v else {
         return if matches!(v, SteelVal::BoolV(false)) { Ok(Vec::new()) } else { Err(bad()) };
     };
@@ -3571,6 +3607,102 @@ fn install_more(e: &mut Engine) {
         })
     });
     e.register_fn("base64-encode", |s: String| base64(s.as_bytes()));
+    // 環境変数（無ければ #f）
+    e.register_fn("getenv", |name: String| std::env::var(name).ok());
+    // OS の名前（"macos"、"linux"、"windows"）
+    e.register_fn("system-type", || std::env::consts::OS.to_string());
+    // --- 文字列の正規表現（書き方は Rust の regex。search-forward と同じ）
+    // 初めの一致のグループのリスト（0 が全体。一致しなかったグループは #f）。一致しなければ #f
+    e.register_fn("regex-match", |re: String, s: String| -> Result<SteelVal, SteelErr> {
+        let re = cached_regex(&re).map_err(|m| err(&m))?;
+        Ok(re.captures(&s).map_or(SteelVal::BoolV(false), |c| SteelVal::ListV(groups_of(&c).into())))
+    });
+    // すべての一致（グループのリストのリスト）
+    e.register_fn("regex-match-all", |re: String, s: String| -> Result<SteelVal, SteelErr> {
+        let re = cached_regex(&re).map_err(|m| err(&m))?;
+        let v: Vec<SteelVal> = re.captures_iter(&s).map(|c| SteelVal::ListV(groups_of(&c).into())).collect();
+        Ok(SteelVal::ListV(v.into()))
+    });
+    // すべての一致を置き換える（$1 や ${name} でグループを使える。$ そのものは $$）
+    e.register_fn("regex-replace-all", |re: String, s: String, to: String| -> Result<String, SteelErr> {
+        let re = cached_regex(&re).map_err(|m| err(&m))?;
+        Ok(re.replace_all(&s, to.as_str()).into_owned())
+    });
+    // --- 構文木から: 範囲に掛かるコメントの (始め 終わり) のリスト（後ろの空白と改行は除く）。構文木が無ければ #f
+    e.register_fn("comment-ranges", |s: isize, t: isize| {
+        with_ed(|ed, ctx| {
+            let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
+            let e = &ed.bufs[&ctx.buf];
+            let Some(cs) = e.syntax.as_ref().and_then(|x| x.comments(a.min(b)..a.max(b))) else {
+                return Ok(SteelVal::BoolV(false));
+            };
+            let v: Vec<SteelVal> = cs
+                .into_iter()
+                .map(|r| {
+                    let n = e.buf.slice(r.clone()).trim_end().len();
+                    let (s, t) = (int(r.start), int(r.start + n));
+                    SteelVal::ListV(vec![SteelVal::IntV(s), SteelVal::IntV(t)].into())
+                })
+                .collect();
+            Ok(SteelVal::ListV(v.into()))
+        })
+    });
+    // ファイルではないバッファの言語（ハイライト、プレビューなど）。#f ならやめる
+    e.register_fn("set-buffer-language!", |b: BufRef, lang: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            if ed.bufs[&b].file.is_some() {
+                return Err(format!("{} の言語はファイルの名前で決まる", ed.bufs[&b].name));
+            }
+            let lang = match &lang {
+                SteelVal::BoolV(false) => None,
+                SteelVal::StringV(s) => Some(
+                    crate::syntax::LANGS
+                        .iter()
+                        .find(|l| l.name == s.as_str())
+                        .ok_or_else(|| format!("{s} という言語は無い"))?,
+                ),
+                _ => return Err("言語は名前の文字列か #f".into()),
+            };
+            ed.set_scratch_language(b, lang);
+            Ok(())
+        })
+    });
+    // --- 行の下に挟む注記（見せるだけで、中身は変えない。emacs のオーバーレイの after-string）
+    // (put-annotation! 始め 終わり 文字列 色 字下げの桁): 終わりのある行の下に出す
+    e.register_fn("put-annotation!", |s: isize, t: isize, text: String, name: SteelVal, indent: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
+            if a >= b {
+                return Err("put-annotation! の範囲が空".into());
+            }
+            let look = look_of(ed, &name)?;
+            let note = super::annot::Note { text: text.replace('\n', " "), indent: indent.max(0) as usize, look };
+            let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
+            let mut notes = e.notes.take().unwrap_or_else(|| super::annot::Notes::new(&mut e.buf));
+            notes.add(&mut e.buf, a..b, note);
+            e.notes = Some(notes);
+            Ok(())
+        })
+    });
+    // 範囲に重なる注記を消す（消した数を返す）
+    e.register_fn("remove-annotations!", |s: isize, t: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
+            let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
+            let Some(mut notes) = e.notes.take() else { return Ok(0) };
+            let n = notes.remove(&mut e.buf, a.min(b)..a.max(b));
+            if notes.is_empty() {
+                notes.release(&mut e.buf);
+            } else {
+                e.notes = Some(notes);
+            }
+            Ok(int(n))
+        })
+    });
     // XML を読む（読めなければ #f）
     e.register_fn("xml-parse", |s: String| match roxmltree::Document::parse(&s) {
         Ok(d) => xml_value(d.root_element()),
@@ -3588,7 +3720,7 @@ fn install_more(e: &mut Engine) {
                 if !is_function(&f) {
                     return Err("http-request の 6 つ目の引数は関数".into());
                 }
-                let headers = headers_of(&headers)?;
+                let headers = string_pairs(&headers, "ヘッダー")?;
                 let body = match body {
                     SteelVal::StringV(s) => Some(s.as_bytes().to_vec()),
                     SteelVal::BoolV(false) => None,

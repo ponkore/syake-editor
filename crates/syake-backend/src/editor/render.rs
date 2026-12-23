@@ -7,11 +7,14 @@
 //!   本文はガターの幅だけ右にずれる。本文の幅は [`Editor::cols`] の 1 か所で決める（折り返し、カーソルの桁、
 //!   スクロールは、どれもこの幅を使う）。幅が変われば、すべての行が変わるので、全部を送り直すことになる
 
+use std::rc::Rc;
+
 use syake_buffer::Buffer;
 use syake_protocol::msg::{Attr, Frame, Row, Span, face, style};
 use unicode_width::UnicodeWidthChar;
 
 use super::Editor;
+use super::annot::{ByLine, Note};
 use super::overlay::Virt;
 use super::vc::{self, BLAME_WIDTH};
 use crate::git::MarkKind;
@@ -188,6 +191,8 @@ struct Disp {
     pre: Vec<Layout>,
     main: Layout,
     post: Vec<Layout>,
+    /// 行の下に挟む注記（拡張の put-annotation!）
+    notes: Vec<(Layout, Rc<Note>)>,
 }
 
 /// 画面の行が、行のどこか
@@ -196,11 +201,20 @@ enum RowOf<'a> {
     Virt(&'a Layout, usize),
     /// 行そのもの（その中の画面の行）
     Main(usize),
+    /// 注記（その中の画面の行）
+    Note(&'a Layout, &'a Note, usize),
 }
 
 impl Disp {
     /// 行 `line`（中身は `text`）の表示。`virt` は重ねる差分、`point` は行の中のポイント（この行にあれば）
-    fn new(text: &str, line: usize, last: bool, how: How, virt: Option<&Virt>, point: Option<usize>) -> Self {
+    fn new(
+        text: &str,
+        line: usize,
+        last: bool,
+        how: How,
+        (virt, notes): (Option<&Virt>, Option<&ByLine>),
+        point: Option<usize>,
+    ) -> Self {
         let lay = |t: &String| match how.csv {
             Some(f) => Layout::aligned(t, usize::MAX - 1, f, None),
             None => Layout::new(t, how.cols, how.m),
@@ -211,7 +225,14 @@ impl Disp {
             Some(f) => Layout::aligned(text, line, f, point),
             None => Layout::new(text, how.cols, how.m),
         };
-        Self { pre, main, post }
+        // CSV は 1 行に 1 つの画面の行と決めているので、注記は出さない
+        let notes = notes.filter(|_| how.csv.is_none()).and_then(|n| n.get(&line)).map_or_else(Vec::new, |ns| {
+            let lay = |n: &Rc<Note>| {
+                (Layout::new(&n.text, how.cols.saturating_sub(note_indent(n, how.cols)), how.m), n.clone())
+            };
+            ns.iter().map(lay).collect()
+        });
+        Self { pre, main, post, notes }
     }
 
     fn pre_rows(&self) -> usize {
@@ -219,7 +240,8 @@ impl Disp {
     }
 
     fn rows(&self) -> usize {
-        self.pre_rows() + self.main.rows.len() + self.post.iter().map(|l| l.rows.len()).sum::<usize>()
+        let after = self.post.iter().chain(self.notes.iter().map(|(l, _)| l));
+        self.pre_rows() + self.main.rows.len() + after.map(|l| l.rows.len()).sum::<usize>()
     }
 
     /// 行の中のバイトのオフセットの、(画面の行, 桁)
@@ -246,6 +268,7 @@ impl Disp {
         let mut out: Vec<RowOf<'_>> = virt(&self.pre).collect();
         out.extend((0..self.main.rows.len()).map(RowOf::Main));
         out.extend(virt(&self.post));
+        out.extend(self.notes.iter().flat_map(|(l, n)| (0..l.rows.len()).map(move |r| RowOf::Note(l, n, r))));
         out
     }
 }
@@ -420,7 +443,14 @@ impl Editor {
         let how = How { cols: self.cols(id), m, csv: csv.as_ref() };
         let p = self.point(id);
         let point = (b.line_of(p) == line).then(|| p - b.line_start(line));
-        Disp::new(&b.line(line), line, last, how, virt.as_deref(), point)
+        let notes = self.notes(v.buf);
+        Disp::new(&b.line(line), line, last, how, (virt.as_deref(), notes.as_deref()), point)
+    }
+
+    /// バッファの、行の下に挟む注記
+    fn notes(&self, b: u32) -> Option<Rc<ByLine>> {
+        let e = self.bufs.get(&b)?;
+        e.notes.as_ref().map(|n| n.by_line(&e.buf))
     }
 
     fn rows_of(&self, id: u32, line: usize) -> usize {
@@ -757,6 +787,7 @@ impl Editor {
         let shown = v.top.line..(v.top.line + h).min(b.line_count());
         // 差分を重ねていれば、印はその差分のもの（git の差分マーカーは出さない）
         let virt = self.virt(v.buf);
+        let notes = self.notes(v.buf);
         let marks = if gut.mark || gut.blame { self.mark_lines(v.buf) } else { Vec::new() };
         let mut mark_at: Vec<Option<MarkKind>> = vec![None; shown.len()];
         if gut.mark && virt.is_none() {
@@ -863,7 +894,7 @@ impl Editor {
             let start = b.line_start(line);
             let disp = {
                 let point = (point_line == line).then(|| p - start);
-                Disp::new(&text, line, line + 1 == total, how, virt.as_deref(), point)
+                Disp::new(&text, line, line + 1 == total, how, (virt.as_deref(), notes.as_deref()), point)
             };
             let lay = &disp.main;
             let added = virt.as_ref().is_some_and(|v| v.is_added(line));
@@ -929,6 +960,10 @@ impl Editor {
                     RowOf::Main(r) => r,
                     RowOf::Virt(vl, vr) => {
                         out.push(virt_row(vl, vr, gut, cols, how.csv.map(|_| hs), mt));
+                        continue;
+                    }
+                    RowOf::Note(nl, n, nr) => {
+                        out.push(note_row(nl, n, nr, gw, cols));
                         continue;
                     }
                 };
@@ -1175,6 +1210,28 @@ impl Editor {
     pub(super) fn top(&self, id: u32) -> Top {
         self.views[&id].top
     }
+}
+
+/// 注記の字下げ（狭い画面では、文が読める幅を残す）
+fn note_indent(n: &Note, cols: usize) -> usize {
+    n.indent.min(cols / 2)
+}
+
+/// 注記の画面の行 `r`（ガターは空ける）
+fn note_row(lay: &Layout, n: &Note, r: usize, gw: usize, cols: usize) -> Row {
+    let mut spans: Vec<Span> = Vec::new();
+    if gw > 0 {
+        spans.push(Span::new(" ".repeat(gw), style::GUTTER));
+    }
+    let shown = &lay.cells[lay.rows[r].clone()];
+    let indent = note_indent(n, cols);
+    let w = indent + shown.iter().map(|c| c.width).sum::<usize>();
+    let (face, st, attr) = n.look;
+    let st = if st == 0 { style::TEXT } else { st };
+    spans.push(Span::new(" ".repeat(indent), style::TEXT));
+    spans.push(Span { text: shown.iter().map(|c| c.text.as_str()).collect(), style: st, face, attr });
+    spans.push(Span::new(" ".repeat(cols.saturating_sub(w)), style::TEXT));
+    spans
 }
 
 /// 挟んだ行（消した行）の画面の行 `r`。ガターは印の列に `-` だけを出し、背景に色を付ける

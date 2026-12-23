@@ -878,6 +878,32 @@ impl Syntax {
         Some(false)
     }
 
+    /// `range` に掛かるコメントの範囲（前から順に）。構文木が無ければ None。
+    /// 節の名前は文法ごとに違う（Go は `comment`、Rust は `line_comment` と `block_comment`）ので、`comment` を
+    /// 含むかで見る。中の節（Rust の `doc_comment` など）には降りない
+    pub fn comments(&self, range: Range<usize>) -> Option<Vec<Range<usize>>> {
+        let State::Ready { tree, .. } = &self.state else { return None };
+        let mut out = Vec::new();
+        let mut cur = tree.walk();
+        'walk: loop {
+            let n = cur.node();
+            let hit = n.start_byte() < range.end && n.end_byte() > range.start;
+            let comment = n.is_named() && n.kind().contains("comment");
+            if hit && comment {
+                out.push(n.byte_range());
+            }
+            if hit && !comment && cur.goto_first_child() {
+                continue;
+            }
+            while !cur.goto_next_sibling() {
+                if !cur.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// 構文木がある（テスト用）
     #[cfg(test)]
     pub fn is_ready(&self) -> bool {

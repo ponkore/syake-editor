@@ -6257,9 +6257,10 @@ fn 拡張のミニバッファとタイマーとプロセス() {
 fn ext_wait_for(e: &mut Editor, what: &str, cond: impl Fn(&Editor) -> bool) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !cond(e) {
-        assert!(std::time::Instant::now() < until, "{what}: {}", text(e));
+        assert!(std::time::Instant::now() < until, "{what}: {} / {}", text(e), echo(e));
         std::thread::sleep(std::time::Duration::from_millis(10));
         e.poll_ext();
+        e.ext_tick(std::time::Instant::now());
     }
 }
 
@@ -8089,4 +8090,394 @@ fn 大きな_csv_は打つたびに見直さず_画面の行で列を広げる()
     mx(&mut e, "csv-align-mode");
     mx(&mut e, "csv-align-mode");
     assert_eq!(csv_rows(&mut e, 2)[1], "1234567890 │ ab │ xyz");
+}
+
+// ---------------------------------------------------------------------------
+// 翻訳（syake/ai、syake/plamo、syake/deepl、syake/translate。§5-12）
+// ---------------------------------------------------------------------------
+
+/// 受け取った要求（1 行目とヘッダー、本文）
+type Got = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// 偽の HTTP のサーバー。`f`（要求の 1 行目とヘッダー、本文）→（状態、本文）。受け取った要求を溜める
+fn fake_http(f: impl Fn(&str, &str) -> (u16, String) + Send + 'static) -> (u16, Got) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = Got::default();
+    let g = got.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut head, mut len) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            let (status, reply) = f(&head, &body);
+            g.lock().unwrap().push((head, body));
+            let _ =
+                write!(s, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+        }
+    });
+    (port, got)
+}
+
+/// 偽の llama-server（原文を取り出し、`tr` で「訳す」）
+fn fake_llama(tr: impl Fn(&str) -> String + Send + 'static) -> (u16, Got) {
+    fake_http(move |head, body| {
+        if head.starts_with("GET /health ") {
+            return (200, r#"{"status":"ok"}"#.into());
+        }
+        if head.starts_with("GET /props ") {
+            return (200, r#"{"model_path":"/m/plamo-3-translate-0.8b-Q4_K_M.gguf"}"#.into());
+        }
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        let p = v["prompt"].as_str().unwrap();
+        let p = p.split("<|plamo:tag|>input").nth(1).unwrap().split("<|plamo:msg|>").nth(1).unwrap();
+        let src = p.split("<|plamo:tag|>").next().unwrap();
+        (200, serde_json::json!({ "content": tr(src), "stop_type": "eos" }).to_string())
+    })
+}
+
+fn tr_scm(port: u16) -> String {
+    format!(
+        "(require \"syake/translate\")\n(require \"syake/plamo\")\n(plamo-set! 'profiles '((fast \"0.8b\" {port} \"偽\")))\n(plamo-set! 'command \"/no/such/llama-server\")\n(plamo-set! 'model-dir \"/no/such/models\")\n"
+    )
+}
+
+#[test]
+fn 段落を訳して別のバッファに出す() {
+    let (port, got) = fake_llama(|s| if s.contains("`gone`") { "消えた".into() } else { format!("訳「{s}」") });
+    let text0 = "First line\nof one.\n\nUse `gone` here.\n\nThird.\n";
+    let (mut e, _t) = ext_ed(text0, &tr_scm(port));
+    e.resize(1, 100, 40);
+    let src = e.views[&1].buf;
+    // ポイントのある段落だけ
+    keys(&mut e, "M-< C-c T t");
+    let out = |e: &Editor| e.buffer_by_name("*translation*").map(|b| e.bufs[&b].buf.text()).unwrap_or_default();
+    ext_wait_for(&mut e, "段落", |e| echo(e).contains("段落の翻訳が終わった（1 件）"));
+    assert!(out(&e).contains("First line of one.\n\n訳「First line of one.」\n"), "{}", out(&e));
+    assert!(!out(&e).contains("Third"), "{}", out(&e));
+    assert_eq!(e.views[&1].buf, src, "選ぶウィンドウは変えない");
+    assert_eq!(e.window_ids(1).len(), 2);
+    // リージョンなら、その中の段落をすべて。消えたコードを知らせる
+    keys(&mut e, "C-x h C-c T t");
+    ext_wait_for(&mut e, "リージョン", |e| echo(e).contains("段落の翻訳が終わった（3 件）"));
+    let o = out(&e);
+    assert_eq!(o.matches("訳「").count(), 2, "前の結果は消す: {o}");
+    assert!(o.contains("消えた\n（原文にあって訳文に無い: `gone`）"), "{o}");
+    assert_eq!(text(&e), text0, "元のバッファは変えない");
+    let got = got.lock().unwrap();
+    let posts: Vec<serde_json::Value> = got
+        .iter()
+        .filter(|(h, _)| h.starts_with("POST /completion "))
+        .map(|(_, b)| serde_json::from_str(b).unwrap())
+        .collect();
+    assert_eq!(
+        posts[0]["prompt"],
+        "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>First line of one.<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>ja<|plamo:key|>form<|plamo:val|>plain<|plamo:msg|>"
+    );
+    assert_eq!(posts[0]["n_predict"], 64);
+    assert_eq!(posts[0]["stop"][0], "<|plamo:tag|>");
+    assert!(
+        posts[3]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("<|plamo:tag|>context<|plamo:msg|>Use `gone` here.<|plamo:tag|>input"),
+        "前の段落を文脈に渡す: {}",
+        posts[3]["prompt"]
+    );
+}
+
+#[test]
+fn 翻訳を始められないときは理由を知らせる() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    drop(l);
+    let (mut e, _t) = ext_ed("Hello world\n", &tr_scm(port));
+    keys(&mut e, "C-c T t");
+    ext_wait_for(&mut e, "起動", |e| echo(e).contains("PLaMo（手元）: "));
+    assert!(echo(&e).contains("/no/such/models に、名前に 0.8b を含む .gguf が無い"), "{}", echo(&e));
+    assert!(e.buffer_by_name("*translation*").is_none());
+    // 起動しても落ちるサーバーは、出力を添えて知らせる
+    #[cfg(unix)]
+    {
+        let t = Tmp::new("fake-models");
+        std::fs::write(t.path("x-0.8b-y.gguf"), "").unwrap();
+        let sh = t.path("llama-server");
+        std::fs::write(&sh, "#!/bin/sh\necho \"boom $3\"\nexit 1\n").unwrap();
+        std::fs::set_permissions(&sh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        eval(&mut e, &format!("(plamo-set! 'command \"{}\")", sh.display()));
+        eval(&mut e, &format!("(plamo-set! 'model-dir \"{}\")", t.path("").display()));
+        keys(&mut e, "C-c T t");
+        ext_wait_for(&mut e, "落ちる", |e| echo(e).contains("翻訳サーバーが落ちた: boom --host"));
+    }
+    // 違うモデルが動いているポート
+    let (port, _) = fake_http(|h, _| {
+        (200, if h.starts_with("GET /props ") { r#"{"model_path":"/m/other.gguf"}"# } else { "{}" }.into())
+    });
+    eval(&mut e, &format!("(plamo-set! 'profiles '((fast \"0.8b\" {port} \"偽\")))"));
+    keys(&mut e, "C-c T t");
+    ext_wait_for(&mut e, "別のモデル", |e| echo(e).contains("別のモデルを動かしている（/m/other.gguf）"));
+}
+
+#[test]
+fn コメントを訳して下に出す() {
+    let (port, got) = fake_llama(|s| format!("訳{}", s.len()));
+    let t = Tmp::new("translate-comments");
+    let (mut e, _t) = ext_ed("", &tr_scm(port));
+    e.highlighter.insert("rust", crate::syntax::tests::rust_grammar());
+    e.global.gutter_git = false;
+    e.resize(1, 60, 20);
+    let src = "// The first comment line\n// continues here.\n//\n// Another paragraph here.\nfn f() {\n    /* An indented block comment */\n    g(\"// not a comment\"); // もう日本語のコメント\n}\n// TODO\n";
+    let p = t.path("a.rs");
+    std::fs::write(&p, src).unwrap();
+    e.find_file(1, &p, false);
+    while !e.cur(1).syntax.as_ref().is_some_and(|s| s.is_ready()) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.poll_syntax();
+    }
+    keys(&mut e, "C-c T c");
+    ext_wait_for(&mut e, "コメント", |e| echo(e).contains("コメントの翻訳が終わった（3 件"));
+    let rows = screen_trim(&mut e);
+    assert_eq!(
+        &rows[..9],
+        [
+            "// The first comment line",
+            "// continues here.",
+            "▸ 訳38",
+            "//",
+            "// Another paragraph here.",
+            "▸ 訳23",
+            "fn f() {",
+            "    /* An indented block comment */",
+            "    ▸ 訳25",
+        ],
+        "{rows:?}"
+    );
+    assert_eq!(text(&e), src, "中身は変えない");
+    assert!(!e.cur(1).buf.is_modified());
+    // C-n は注記を飛び越す
+    keys(&mut e, "M-< C-n C-n");
+    assert_eq!(cursor(&mut e), (0, 3));
+    // 前に行を足しても、コメントに付いて動く。コメントを消せば、訳も消える
+    keys(&mut e, "M-< RET");
+    assert_eq!(screen_trim(&mut e)[3], "▸ 訳38");
+    keys(&mut e, "C-n C-n C-n C-k");
+    assert!(!screen_trim(&mut e).iter().any(|l| l == "▸ 訳23"), "{:?}", screen_trim(&mut e));
+    // 訳し直しても増えない
+    keys(&mut e, "C-c T c");
+    ext_wait_for(&mut e, "もう一度", |e| echo(e).contains("コメントの翻訳が終わった（2 件"));
+    assert_eq!(screen_trim(&mut e).iter().filter(|l| l.contains("▸")).count(), 2);
+    keys(&mut e, "C-c T x");
+    assert_eq!(echo(&e), "コメントの訳を 2 件消した");
+    assert!(!screen_trim(&mut e).iter().any(|l| l.contains("▸")));
+    assert!(e.cur(1).notes.is_none());
+    let sent: Vec<String> = got.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+    assert!(!sent.iter().any(|b| b.contains("not a comment") || b.contains("日本語") || b.contains("TODO")));
+}
+
+#[test]
+fn ドキュメントのコメントは_箇条書きを分け_コードの例を訳さない() {
+    let (port, _) = fake_llama(|s| format!("訳({s})"));
+    let t = Tmp::new("translate-doc-comments");
+    let (mut e, _t) = ext_ed("", &tr_scm(port));
+    e.highlighter.insert("rust", crate::syntax::tests::rust_grammar());
+    e.global.gutter_git = false;
+    e.resize(1, 60, 30);
+    let p = t.path("a.rs");
+    let src = "/// # Protocol list\n/// Intro sentence here\n/// * first item of list\n///   goes on here\n/// * second item of list\n///\n/// ```rust\n/// let code_example = 1;\n/// ```\n/// After the example.\nfn f() {}\n";
+    std::fs::write(&p, src).unwrap();
+    e.find_file(1, &p, false);
+    while !e.cur(1).syntax.as_ref().is_some_and(|s| s.is_ready()) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.poll_syntax();
+    }
+    keys(&mut e, "C-c T c");
+    ext_wait_for(&mut e, "コメント", |e| echo(e).contains("コメントの翻訳が終わった"));
+    let notes: Vec<String> = screen_trim(&mut e).into_iter().filter(|l| l.contains("▸")).collect();
+    assert_eq!(
+        notes,
+        [
+            "▸ 訳(# Protocol list)",
+            "▸ 訳(Intro sentence here)",
+            "▸ 訳(* first item of list goes on here)",
+            "▸ 訳(* second item of list)",
+            "▸ 訳(After the example.)",
+        ]
+    );
+}
+
+#[test]
+fn 長い注記は字下げして折り返す() {
+    let (mut e, _t) = ext_ed("  ab\ncd", "");
+    e.resize(1, 20, 10);
+    eval(&mut e, r#"(put-annotation! 2 4 "あいうえおかきくけこさし" 'dim 2)"#);
+    let rows = screen_trim(&mut e);
+    assert_eq!(&rows[..4], ["  ab", "  あいうえおかきく", "  けこさし", "cd"], "{rows:?}");
+    keys(&mut e, "M-< C-n");
+    assert_eq!(cursor(&mut e), (0, 3));
+    assert_eq!(eval(&mut e, "(remove-annotations! 5 7)"), "0");
+    assert_eq!(eval(&mut e, "(remove-annotations! 0 7)"), "1");
+    assert_eq!(&screen_trim(&mut e)[..2], ["  ab", "cd"]);
+    assert!(eval(&mut e, r#"(put-annotation! 2 2 "x" 'dim 0)"#).contains("範囲が空"));
+}
+
+#[test]
+fn markdown_を構造を保って訳す() {
+    let (port, got) = fake_llama(|s| match s {
+        "Same" => "Same".into(),
+        "Broken `x`" => "壊れた".into(),
+        "Pipe cell" => "列|増える".into(),
+        s => format!("訳({s})").replace("Long description", "長い説明"),
+    });
+    let src = "---\ntitle: Front matter\n---\n# Getting started\n\n## Same\n\n## some-crate\n\n<div>\n<img\nalt=\"Alt words\">\n</div>\n\n[![Badge img](a)](b)\n\nA paragraph that\nspans lines with `code`.\n\n- Item one\n  continued\n- [link only](#x)\n- [ ] Task item\n\n> Quoted text\n\n| Name | Description |\n|---|:-:|\n| `a` | Long description |\n| Pipe cell | x \\| y zz |\n\n```sh\n# Not a heading\ncat x | grep y\n```\n\n    | indented code\n\nBroken `x`\n\n日本語の段落。\n\n[ref]: https://example.com/a\nLast one\n";
+    let (mut e, _t) = ext_ed(src, &tr_scm(port));
+    e.resize(1, 80, 60);
+    // 訳すものが無ければ、出したものは元と同じ
+    keys(&mut e, "C-c T m");
+    ext_wait_for(&mut e, "Markdown", |e| echo(e).contains("Markdown の翻訳が終わった"));
+    assert!(echo(&e).contains("、2 件は原文のまま"), "{}", echo(&e));
+    let b = e.buffer_by_name(&format!("*translation: {}*", e.cur(1).name)).expect("結果のバッファ");
+    let want = "---\ntitle: Front matter\n---\n# 訳(Getting started) (Getting started)\n\n## Same\n\n## some-crate\n\n<div>\n<img\nalt=\"Alt words\">\n</div>\n\n[![Badge img](a)](b)\n\n訳(A paragraph that spans lines with `code`.)\n\n- 訳(Item one continued)\n- [link only](#x)\n- [ ] 訳(Task item)\n\n> 訳(Quoted text)\n\n| 訳(Name)  | 訳(Description) |\n|-----------|:---------------:|\n| `a`       | 訳(長い説明)    |\n| Pipe cell | 訳(x \\| y zz)   |\n\n```sh\n# Not a heading\ncat x | grep y\n```\n\n    | indented code\n\nBroken `x`\n\n日本語の段落。\n\n[ref]: https://example.com/a\n訳(Last one)\n";
+    assert_eq!(e.bufs[&b].buf.text(), want);
+    assert_eq!(e.bufs[&b].lang.map(|l| l.name), Some("markdown"));
+    assert!(e.bufs[&b].read_only && !e.bufs[&b].buf.is_modified());
+    assert_eq!(text(&e), src);
+    assert!(!got.lock().unwrap().iter().any(|x| x.1.contains("grep") || x.1.contains("Badge")));
+}
+
+#[test]
+fn 翻訳をやめる() {
+    let (port, got) = fake_llama(|s| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        format!("訳{s}")
+    });
+    let (mut e, _t) = ext_ed("aa one\n\nbb two\n\ncc three\n\ndd four\n", &tr_scm(port));
+    keys(&mut e, "C-c T q");
+    assert_eq!(echo(&e), "動いている翻訳は無い");
+    keys(&mut e, "C-x h C-c T t");
+    ext_wait_for(&mut e, "1 つ目", |e| echo(e).contains("翻訳中... 1/4"));
+    keys(&mut e, "C-c T q");
+    assert_eq!(echo(&e), "翻訳をやめた");
+    let n = got.lock().unwrap().len();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    e.poll_ext();
+    assert!(got.lock().unwrap().len() <= n + 1, "続きを送らない");
+}
+
+#[test]
+fn 外のプロバイダには確かめてから送る() {
+    let (port, got) = fake_http(|head, body| {
+        if !head.to_ascii_lowercase().contains("authorization: deepl-auth-key secret-key:fx\r\n") {
+            return (403, r#"{"message":"no"}"#.into());
+        }
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        let t = format!("訳{}", v["text"][0].as_str().unwrap());
+        (200, serde_json::json!({"translations":[{"detected_source_language":"EN","text":t}]}).to_string())
+    });
+    let t = Tmp::new("deepl");
+    std::fs::write(t.path("key"), "secret-key:fx\n").unwrap();
+    let scm = format!(
+        "(require \"syake/translate\")\n(require \"syake/deepl\")\n(translate-set! 'provider \"deepl\")\n(deepl-set! 'endpoint \"http://127.0.0.1:{port}\")\n(deepl-set! 'key '(env \"SYAKE_TEST_NO_SUCH_KEY\"))\n"
+    );
+    let (mut e, _t) = ext_ed("Confidential text\n", &scm);
+    e.resize(1, 100, 30);
+    keys(&mut e, "C-c T t");
+    assert!(echo(&e).contains("DeepL: 環境変数 SYAKE_TEST_NO_SUCH_KEY に API キーが無い"), "{}", echo(&e));
+    // キーをコマンドから取り出す
+    let file = t.path("key").display().to_string().replace('\\', "/");
+    #[cfg(unix)]
+    let cmd = format!("'(command \"cat\" \"{file}\")");
+    #[cfg(windows)]
+    let cmd = format!("'(command \"cmd.exe\" \"/d\" \"/c\" \"type\" \"{}\")", file.replace('/', "\\\\"));
+    eval(&mut e, &format!("(deepl-set! 'key {cmd})"));
+    let ask = |e: &mut Editor| {
+        keys(e, "C-c T t");
+        ext_wait_for(e, "確かめる", |e| e.buffer_by_name("*ai-send*").is_some());
+        let s = screen(e).join("\n");
+        assert!(s.contains(&format!("DeepL（127.0.0.1:{port}）へ 1 件、17 文字を送る？")), "{s}");
+        assert!(s.contains("Confidential text"), "{s}");
+    };
+    // 断れば、何も送らない
+    ask(&mut e);
+    keys(&mut e, "n");
+    assert_eq!(echo(&e), "送るのをやめた");
+    assert!(e.buffer_by_name("*ai-send*").is_none());
+    assert!(got.lock().unwrap().is_empty());
+    ask(&mut e);
+    keys(&mut e, "y");
+    ext_wait_for(&mut e, "DeepL", |e| echo(e).contains("段落の翻訳が終わった（1 件）"));
+    let b = e.buffer_by_name("*translation*").unwrap();
+    assert!(e.bufs[&b].buf.text().contains("訳Confidential text"), "{}", e.bufs[&b].buf.text());
+    let (head, body) = got.lock().unwrap()[0].clone();
+    assert!(head.starts_with("POST /v2/translate "), "{head}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, serde_json::json!({"text":["Confidential text"],"target_lang":"JA","formality":"prefer_less"}));
+    // キーは、どのバッファにも残らない
+    assert!(e.bufs.values().all(|x| !x.buf.text().contains("secret-key")));
+}
+
+#[test]
+fn 翻訳のプロバイダを選ぶ() {
+    let (mut e, _t) = ext_ed("", "");
+    e.resize(1, 100, 20);
+    keys(&mut e, "C-c T p");
+    typing(&mut e, 1, "deepl");
+    keys(&mut e, "RET");
+    assert_eq!(echo(&e), "翻訳に DeepL を使う");
+    keys(&mut e, "C-c T s");
+    assert_eq!(echo(&e), "翻訳: DeepL → ja");
+    keys(&mut e, "C-c T k");
+    assert_eq!(echo(&e), "この syake が起動した翻訳サーバーは動いていない");
+}
+
+#[test]
+fn 訳す前の判定と確かめ() {
+    let (mut e, _t) = ext_ed("", "(require \"syake/translate\")");
+    let v = eval(&mut e, r#"(translate-strip-comment "/**\n * Hello there,\n * world. */")"#);
+    assert_eq!(v, "Hello there, world.");
+    assert_eq!(eval(&mut e, r#"(translate-strip-comment "/// See `# x`.")"#), "See `# x`.");
+    assert_eq!(eval(&mut e, r#"(translate-worth? "Emacs 側は jsonrpc.el を使う" 10)"#), "#false");
+    assert_eq!(eval(&mut e, r#"(translate-worth? "uses jsonrpc.el here" 10)"#), "#true");
+    assert_eq!(eval(&mut e, r#"(translate-lost "`a.b` and https://x.y/z." "`aXb` https://x.y/z.")"#), r#"("`a.b`")"#);
+    // 英語に訳すなら、日本語の文だけ
+    eval(&mut e, "(translate-set! 'target \"en\")");
+    assert_eq!(eval(&mut e, r#"(translate-worth? "日本語の文です" 10)"#), "#true");
+    assert_eq!(eval(&mut e, r#"(translate-worth? "plain english text" 10)"#), "#false");
+    assert!(eval(&mut e, "(translate-set! 'no-such 1)").contains("そういう設定は無い"));
+}
+
+#[test]
+fn 拡張の正規表現と環境変数() {
+    let (mut e, _t) = ext_ed("", "");
+    assert_eq!(eval(&mut e, r#"(regex-match "(a)(x)?(\\d+)" "ba12")"#), r#"("a12" "a" #false "12")"#);
+    assert_eq!(eval(&mut e, r#"(regex-match "z" "ba12")"#), "#false");
+    assert_eq!(eval(&mut e, r#"(regex-match-all "[a-z](\\d)" "a1 b2")"#), r#"(("a1" "1") ("b2" "2"))"#);
+    assert_eq!(eval(&mut e, r#"(regex-replace-all "(\\w)=(\\w)" "a=b" "$2=$1")"#), "b=a");
+    assert!(eval(&mut e, r#"(regex-match "(" "x")"#).contains("正規表現の誤り"));
+    assert_eq!(eval(&mut e, r#"(getenv "SYAKE_TEST_NO_SUCH_ENV")"#), "#false");
+    assert_eq!(eval(&mut e, "(system-type)"), std::env::consts::OS);
+    #[cfg(unix)]
+    {
+        eval(
+            &mut e,
+            r#"(start-process '("sh" "-c" "echo $SYAKE_T") (lambda (s) (insert! (trim s))) (lambda (c) (insert! "!")) '(("SYAKE_T" . "v1")))"#,
+        );
+        ext_wait_for(&mut e, "環境変数", |e| text(e) == "v1!");
+    }
 }

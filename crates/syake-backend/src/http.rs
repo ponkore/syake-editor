@@ -3,7 +3,8 @@
 //!
 //! - HTTP クライアントは ureq。TLS は rustls（暗号は ring）で、サーバーの証明書は OS の信頼ストアで確かめる
 //!   （rustls-platform-verifier。社内の証明書を OS に入れている環境でも通る）
-//! - プロキシは環境変数（`HTTPS_PROXY` など）に従う（ureq の既定）
+//! - プロキシは環境変数（`HTTPS_PROXY` など）に従う（ureq の既定）。ただし、この機械の中（localhost、127.0.0.1 など）
+//!   へは、いつも直につなぐ（手元のサーバーへ送るものが、プロキシに出ていかないように）
 //! - 4xx / 5xx もエラーにせず、状態の番号と本文を返す（サーバーが返した理由を拡張が見せられるように）
 //! - 本文は 16 MiB まで。要求と応答の中身（認証の値を含む）はログに残さない
 //! - 止める（`http-cancel!`）と、結果を捨てる（裏のスレッドは、時間切れか応答まで動き続ける）
@@ -126,11 +127,22 @@ fn send(req: &HttpReq) -> Result<(u16, Vec<u8>), String> {
     let body = req.body.clone().unwrap_or_default();
     let r = b.body(body).map_err(|e| format!("要求を作れない: {e}"))?;
     let a = agent();
-    let r = a.configure_request(r).timeout_global(Some(req.timeout)).build();
+    let local = is_loopback(r.uri().host().unwrap_or_default());
+    let mut c = a.configure_request(r).timeout_global(Some(req.timeout));
+    if local {
+        c = c.proxy(None);
+    }
+    let r = c.build();
     let mut resp = a.run(r).map_err(describe)?;
     let status = resp.status().as_u16();
     let body = resp.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(describe)?;
     Ok((status, body))
+}
+
+/// この機械の中を指すホストの名前か
+fn is_loopback(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost") || h.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
 }
 
 /// 失敗の理由（URL の中の認証情報などは出さない）
@@ -233,5 +245,15 @@ mod tests {
         h.join().unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert!(j.take().is_empty());
+    }
+
+    #[test]
+    fn この機械の中を見分ける() {
+        for h in ["localhost", "127.0.0.1", "127.1.2.3", "[::1]", "LOCALHOST"] {
+            assert!(is_loopback(h), "{h}");
+        }
+        for h in ["example.com", "10.0.0.1", "localhost.example.com", ""] {
+            assert!(!is_loopback(h), "{h}");
+        }
     }
 }
