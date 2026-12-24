@@ -16,7 +16,8 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 - Phase 3（シェルのコマンド、MCP、comint、Steel の拡張）: 2026-12-21 に締めた（§10-5）
 - §7-1 の目標: macOS、Windows、Linux（Docker の VM。参考）で満たした（Windows のハイライトの目標は 160 ms にずらした）
 - Phase 4: AsciiDoc と LaTeX のハイライト、Markdown のプレビュー、編集の機能（キーボードマクロ、矩形編集、`C-M-v`、検索の一致の数、migemo）を作った（2026-12-22）。AI プロバイダと翻訳、テーマの拡充などは Phase 5 に回した（§10-6）。2026-12-22 に締めた
-- Phase 5（いま）: Markdown のプレビューの画像と mermaid の図から始めた（§10-7）。mermaid の図を罫線の文字で描くこと、Rex、kitty、WezTerm で図と画像を画像で出すこと、AsciiDoc と LaTeX のプレビュー、バッファの一部を読み取り専用にすること、テーマの拡充、CSV / TSV の列揃え、AI プロバイダと翻訳を作った
+- Phase 5: Markdown のプレビューの画像と mermaid の図から始めた（§10-7）。mermaid の図を罫線の文字で描くこと、Rex、kitty、WezTerm で図と画像を画像で出すこと、AsciiDoc と LaTeX のプレビュー、バッファの一部を読み取り専用にすること、テーマの拡充、CSV / TSV の列揃え、AI プロバイダと翻訳、埋め込みの端末（`M-x vterm`）を作った。2026-12-23 に締めた
+- Phase 6（いま）: 配布の書庫、インストールのスクリプト、Release（macOS の arm64 と Windows の x64）を作った。いまはリポジトリの公開の準備をしている（§10-8）
 
 ### できること
 
