@@ -1,6 +1,6 @@
 //! ファイルの種類ごとのアイコン（Nerd Font。docs/concept-r4.md §5-20）。
 //!
-//! - 表は TOML。同梱の `runtime/icons.toml` に、設定のフォルダの `icons.toml` を重ねる（書いた項目だけを置き換える）
+//! - 表は TOML。同梱の `icons.toml`（リポジトリのルート） に、設定のフォルダの `icons.toml` を重ねる（書いた項目だけを置き換える）
 //! - 出すのは、設定の `display.nerd_font_available` が true の端末だけ（呼ぶ側で確かめる）。Nerd Font が
 //!   あるかどうかは端末に尋ねられないので、端末ごとの設定にしてある
 //! - 名前はどれも小文字で比べる
@@ -13,7 +13,7 @@ use syake_protocol::msg::Rgb;
 use toml_edit::Item;
 
 /// 同梱の表
-const BUNDLED: &str = include_str!("../../../runtime/icons.toml");
+const BUNDLED: &str = include_str!("../../../icons.toml");
 
 /// 設定のフォルダの表のファイルの名前
 pub const FILE: &str = "icons.toml";

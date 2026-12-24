@@ -43,7 +43,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
   - 文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる
   - 未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる
   - 外部でファイルが変わったら読み直す。未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる。`M-x resolve-external-conflict` で、衝突した所に印を入れてマージするか、バッファかディスクのどちらかにするかを選べる
-  - `C-x d` で yazi を出して、選んだファイルを開ける（tmux はフローティングのポップアップ、Rex はフローティングのレイヤー、WezTerm は上のペイン。終わったら syake のペインにフォーカスを戻す。yazi の中でも syake の側でも `C-g` で閉じる。端末が分からなければ画面を明け渡す。出し方は Steel で書けるので、ほかの端末にも合わせられる）
+  - `C-x d` で yazi を出して、選んだファイルを開ける（tmux はフローティングのポップアップ、Rex はフローティングのレイヤー、WezTerm は上のペイン。終わったら syake のペインにフォーカスを戻す。yazi の中でも syake の側でも `C-g` で閉じる。端末が分からなければ画面を明け渡す。`C-x C-f` でフォルダに決めたときも、そのフォルダで yazi を出す。出し方は Steel で書けるので、ほかの端末にも合わせられる）
 - **差分と git**
   - 何が変わったかは `C-x C-d` で、前回見た時点（確認済みにした時点）からの差分として見られる。`C-c C-d` で、その差分を編集中のバッファの中に重ねて見せる（加えた行に色を付け、消した行を挟む。`C-u C-c C-d` なら HEAD からの差分）
   - git のリポジトリのファイルは、HEAD から変えた行の左に印（`+` `~` `-`）を出す
@@ -117,7 +117,7 @@ gh api repos/ponkore/syake-editor/contents/scripts/install.ps1 -H 'Accept: appli
 - 新しい版にするときも同じ。どちらも SHA256 を確かめてから置く。その後、`syake kill-all` で古いバックエンドを止める
 - 手元にリポジトリがあれば、`scripts/install.sh`（`scripts/install.ps1`）をそのまま動かせる。`v0.1.0` の形で版を選べる
 - 消すときは、上のフォルダと、リンク（Windows は PATH の項目）を消す
-- 同梱の拡張、テーマ、アイコンの表（`runtime/`）と、設定の見本（`config-sample.toml`）も、展開したフォルダに入っている（macOS は `~/.local/share/syake/current/`、Windows は `%LOCALAPPDATA%\Programs\syake\current\`）。自分用に直すときは、設定のフォルダに写して直す（その場で直しても効かない。`runtime/README.md`）
+- 同梱の拡張（`scheme/`）、テーマ（`themes/`）、アイコンの表（`icons.toml`）と、設定の見本（`config-sample.toml`）も、展開したフォルダに入っている（macOS は `~/.local/share/syake/current/`、Windows は `%LOCALAPPDATA%\Programs\syake\current\`）。自分用に直すときは、設定のフォルダに写して直す（その場で直しても効かない。`CUSTOMIZE.md`）
 
 ## 使い方（いまできること）
 
@@ -172,7 +172,7 @@ syake kill           # このプロジェクトのバックエンドを止める
   ```
 
   関数の一覧は `docs/concept-r4.md` §4-5 の「作った内容」（HTTP / HTTPS の要求を送る `http-request`、`xml-parse`、バッファの一部を読み取り専用にする `put-read-only!` なども）。長く動き続ける拡張は `C-g` で止まる
-- 同梱の拡張（Steel で書いたもの。リポジトリの `runtime/scheme/`。実行ファイルに埋め込む）: `M-x calendar` で、前の月、今月、次の月のカレンダーを出す（日本の祝日に色を付ける。キーは emacs の calendar-mode と同じ。`q` で閉じる）。`C-x C-b` のバッファの一覧（キーは emacs の Buffer-menu-mode と同じ）。`M-x htnblog` で、はてなブログの記事を書いて `C-c C-c` で投稿する（認証は htnblog コマンドと同じ `~/.htnblog`。`docs/concept-r4.md` §5-19）。`C-c T t` でリージョンか段落を、`C-c T c` でコメントを（訳はコメントの下に出し、ファイルは変えない。`C-c T x` で消す）、`C-c T m` で Markdown を訳す。既定では手元の llama-server（`brew install llama.cpp`）と `~/.local/share/plamo-models/` の PLaMo 3 Translate の GGUF を使い、文章は外に送らない。DeepL も選べる（送る前に内容を確かめる。§5-12）。`M-x minibuffer-setup-keys` と `M-x minibuffer-annotate-buffers` で、ミニバッファにキー（`M-i` でポイントの単語を入れる、など）と注記（`C-x b` の候補にファイルのパス）を足す（`docs/concept-r4.md` §5-1）。`M-x shell-setup-keys` と `M-x shell-cd-here` で、シェルにキー（`C-c C-l` で入力の履歴を選ぶ）を足し、いまのバッファのフォルダへ `cd` する（§5-6）。`<設定のフォルダ>/scheme/syake/calendar.scm` を置けば、同梱のものの代わりに使う（`runtime/README.md`）
+- 同梱の拡張（Steel で書いたもの。リポジトリの `scheme/`。実行ファイルに埋め込む）: `M-x calendar` で、前の月、今月、次の月のカレンダーを出す（日本の祝日に色を付ける。キーは emacs の calendar-mode と同じ。`q` で閉じる）。`C-x C-b` のバッファの一覧（キーは emacs の Buffer-menu-mode と同じ）。`M-x htnblog` で、はてなブログの記事を書いて `C-c C-c` で投稿する（認証は htnblog コマンドと同じ `~/.htnblog`。`docs/concept-r4.md` §5-19）。`C-c T t` でリージョンか段落を、`C-c T c` でコメントを（訳はコメントの下に出し、ファイルは変えない。`C-c T x` で消す）、`C-c T m` で Markdown を訳す。既定では手元の llama-server（`brew install llama.cpp`）と `~/.local/share/plamo-models/` の PLaMo 3 Translate の GGUF を使い、文章は外に送らない。DeepL も選べる（送る前に内容を確かめる。§5-12）。`M-x minibuffer-setup-keys` と `M-x minibuffer-annotate-buffers` で、ミニバッファにキー（`M-i` でポイントの単語を入れる、など）と注記（`C-x b` の候補にファイルのパス）を足す（`docs/concept-r4.md` §5-1）。`M-x shell-setup-keys` と `M-x shell-cd-here` で、シェルにキー（`C-c C-l` で入力の履歴を選ぶ）を足し、いまのバッファのフォルダへ `cd` する（§5-6）。`<設定のフォルダ>/scheme/syake/calendar.scm` を置けば、同梱のものの代わりに使う（`CUSTOMIZE.md`）
 - モードラインは init.scm から作り直せる（`set-mode-line!`。要素の並び、色、記号や絵文字）。見本の形は `(require "syake/mode-line")` してから `(mode-line-preset! 'starship)`（Nerd Font が要る）か `(mode-line-preset! 'emoji)`。書かなければ組み込みのまま（`docs/concept-r4.md` §5-16）
 - 環境変数 `SYAKE_CONFIG_DIR` があれば、ユーザーの設定は `$SYAKE_CONFIG_DIR/config.toml` にする。バックエンドは起動したときの環境変数を使うので、動いているバックエンドに変更を反映するには `syake kill` で止めてから開き直す
 - 環境変数 `SYAKE_RUNTIME_DIR` と `SYAKE_STATE_DIR` で、実行時と状態のフォルダを差し替えられる（テストで使う）
@@ -201,7 +201,7 @@ cargo fmt --all --check
 - 文法のライブラリ（`libsyake_grammar_rust.dylib`、Windows は `syake_grammar_rust.dll` など）は、ワークスペースのルートで `cargo build` すると実行ファイルと同じフォルダにできる。`cargo build -p syake` や `cargo run` だけでは作られない（無ければ「文法を読み込めないので、色を付けない」と出て、色を付けずに動く）
 - 文法のライブラリを読み込むテストは `#[ignore]` にしてある。`cargo build` の後に `cargo test -- --include-ignored` で実行する（CI はそうしている）
 
-配布物は `cargo xtask dist` で作る。この OS の書庫が `target/dist/` にできる（.tar.gz、Windows は .zip）。展開したフォルダの `syake` を、PATH の通った所からリンクするか、フォルダを PATH に加えて使う。文法のライブラリは `syake` と同じフォルダから探すので、`syake` だけを移さない。更新するときは、先に `syake kill-all` で止める。
+配布物は `cargo xtask dist` で作る。この OS の書庫が `target/dist/` にできる（.tar.gz、Windows は .zip）。展開したフォルダの `syake` を、PATH の通った所からリンクするか、フォルダを PATH に加えて使う。文法のライブラリは `syake` の隣の `grammars/` から探すので、`syake` だけを移さない。更新するときは、先に `syake kill-all` で止める。
 
 ライセンスの検査（docs/concept-r4.md §7-4）。依存を加えたら必ず通す。`cargo xtask licenses` で `THIRD_PARTY_LICENSES.md` も作り直す。
 

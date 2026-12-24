@@ -3571,6 +3571,67 @@ fn ファイラーをクライアントに頼み_選んだファイルを開く(
     assert!(e.filer_requests.pop().unwrap().1.start.is_dir());
 }
 
+#[test]
+fn ファイル名の入力でフォルダを決めたら_そこからファイラーを出す() {
+    let t = Tmp::new("filer-dir");
+    std::fs::create_dir_all(t.path("sub")).unwrap();
+    std::fs::write(t.path("sub/in.txt"), "in\n").unwrap();
+    let mut e = ed("");
+    e.default_dir = t.0.clone();
+    // 候補のフォルダを選んだ RET では中へ進むだけ。もう一度の RET で、そのフォルダに決める
+    keys(&mut e, "C-x C-f");
+    typing(&mut e, 1, "su");
+    keys(&mut e, "RET");
+    assert!(e.filer_requests.is_empty());
+    keys(&mut e, "RET");
+    assert!(e.views[&1].mini.is_none());
+    let (id, req) = e.filer_requests.pop().expect("ファイラーを頼む");
+    assert_eq!((id, req.program.as_str()), (1, "yazi"));
+    assert!(req.start.is_absolute() && same_place(&req.start, &t.path("sub")), "{}", req.start.display());
+    e.filer_done(1, vec![t.path("sub/in.txt").display().to_string()], None);
+    assert_eq!(text(&e), "in\n");
+    // 最後の / が無くても、M-RET で入力そのもので決められる
+    keys(&mut e, "C-x C-f");
+    let sub = super::files::path_text(&t.path("sub"), '/');
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, &sub);
+    keys(&mut e, "M-RET");
+    assert!(same_place(&e.filer_requests.pop().unwrap().1.start, &t.path("sub")));
+    e.filer_done(1, vec![], None);
+    // ほかのウィンドウで開く形では、選んだファイルをそちらに出す
+    let old = text(&e);
+    keys(&mut e, "C-x 4 f");
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, &format!("{sub}/"));
+    keys(&mut e, "RET");
+    assert_eq!(e.filer_requests.len(), 1);
+    e.filer_requests.clear();
+    std::fs::write(t.path("sub/b.txt"), "b\n").unwrap();
+    e.filer_done(1, vec![t.path("sub/b.txt").display().to_string()], None);
+    assert_eq!(text(&e), "b\n");
+    keys(&mut e, "C-x o");
+    assert_eq!(text(&e), old, "元のウィンドウはそのまま");
+    // 無いフォルダなら、これまでどおり
+    keys(&mut e, "C-x C-f");
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, &format!("{sub}/nai"));
+    keys(&mut e, "RET");
+    assert!(e.filer_requests.is_empty());
+    assert_eq!(e.cur(1).name, "nai");
+    // ファイラーを使えなければ、理由を知らせる
+    e.global.filer_program = String::new();
+    keys(&mut e, "C-x C-f");
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, &format!("{sub}/"));
+    keys(&mut e, "RET");
+    assert!(echo(&e).starts_with("ファイラーが設定されていない"), "{}", echo(&e));
+}
+
+/// 同じ場所を指すパス（区切りと、最後の区切りの有無は問わない）
+fn same_place(a: &Path, b: &Path) -> bool {
+    a.components().eq(b.components())
+}
+
 /// クライアントが入っている端末（ビュー 1 の環境変数）を差し替える
 fn in_terminal(e: &mut Editor, env: &[(&str, &str)]) {
     e.views.get_mut(&1).expect("ある").term.env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -6443,7 +6504,7 @@ fn 拡張を読み直したら古いコールバックは動かさない() {
 }
 
 // ---------------------------------------------------------------------------
-// 同梱の拡張: カレンダー（runtime/scheme/syake/calendar.scm）
+// 同梱の拡張: カレンダー（scheme/syake/calendar.scm）
 // ---------------------------------------------------------------------------
 
 /// カレンダーを 2026 年 12 月 20 日で出した状態（今日によらないように、日を決めて出す）

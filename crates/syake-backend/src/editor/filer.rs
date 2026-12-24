@@ -1,7 +1,7 @@
 //! ファイラー（yazi）との連携（docs/concept-r4.md §5-8）。
 //!
 //! - `C-x d`（filer）でファイラーを出す。始める場所は、いまのファイル（そのフォルダで、そのファイルに
-//!   カーソルを置く）。`C-u C-x d` ならプロジェクトのルート
+//!   カーソルを置く）。`C-u C-x d` ならプロジェクトのルート。`C-x C-f` でフォルダを決めたときは、そのフォルダ
 //! - yazi で開いた（`--chooser-file` に書いた）ファイルを、すべて開く。最後のものを表示する
 //! - フォルダを 1 つだけ選んだら（yazi はフォルダの上の Enter でも書く）、そのフォルダで yazi を開き直す
 //! - **出し方は 2 つ**。どちらも終わったら [`Editor::filer_done`] で受け取る
@@ -39,6 +39,15 @@ pub(crate) struct FilerLaunch {
 impl Editor {
     /// ファイラーで選んだファイルを開く（`C-x d`。`root` ならプロジェクトのルートから）
     pub(super) fn filer(&mut self, id: u32, root: bool) -> Result<(), String> {
+        let start = match (&self.project, root) {
+            (Some(p), true) => p.clone(),
+            _ => self.filer_start(id),
+        };
+        self.filer_at(id, start)
+    }
+
+    /// `start` からファイラーを出す
+    pub(super) fn filer_at(&mut self, id: u32, start: PathBuf) -> Result<(), String> {
         let program = self.global.filer_program.trim().to_string();
         if program.is_empty() {
             return Err("ファイラーが設定されていない（設定の filer.program）".into());
@@ -46,10 +55,6 @@ impl Editor {
         if self.views[&id].filer_pending.is_some() {
             return Err("ファイラーはもう動いている".into());
         }
-        let start = match (&self.project, root) {
-            (Some(p), true) => p.clone(),
-            _ => self.filer_start(id),
-        };
         self.request_filer(id, program, start);
         Ok(())
     }

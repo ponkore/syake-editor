@@ -1,8 +1,9 @@
 //! 配布物を作る（docs/concept-r4.md §10-8）。
 //!
 //! 1 つの書庫に、実行ファイル、文法のライブラリ、README、ライセンス、Windows では再配布版の ConPTY（§8 の C13）を
-//! 入れる。バックエンドは、文法のライブラリと ConPTY を実行ファイルの隣から探すので、平らに並べる。
-//! `runtime/` と設定の見本も入れる。どちらも実行ファイルに埋め込んであり、syake は読まない。利用者が直すときの元にする。
+//! 入れる。バックエンドは、文法のライブラリを実行ファイルの隣の `grammars/` から、ConPTY を実行ファイルの隣から探す。
+//! `scheme/`、`themes/`、`icons.toml` と設定の見本も入れる。どれも実行ファイルに埋め込んであり、syake は読まない。
+//! 利用者が直すときの元にする（`CUSTOMIZE.md`）。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,12 +89,14 @@ pub fn dist() -> Result<(), String> {
     let exe = format!("syake{}", std::env::consts::EXE_SUFFIX);
     files.push((release.join(&exe), exe.into()));
     for lib in grammars(&root)? {
-        files.push((release.join(&lib), lib.into()));
+        files.push((release.join(&lib), Path::new("grammars").join(&lib)));
     }
-    for f in ["README.md", "LICENSE", LICENSES, "config-sample.toml"] {
+    for f in ["README.md", "CUSTOMIZE.md", "LICENSE", LICENSES, "config-sample.toml", "icons.toml"] {
         files.push((root.join(f), f.into()));
     }
-    runtime(&root, Path::new("runtime"), &mut files)?;
+    for d in ["scheme", "themes"] {
+        bundled(&root, Path::new(d), &mut files)?;
+    }
     if cfg!(windows) {
         let (store, names) = conpty::store(false)?;
         files.extend(names.into_iter().map(|n| (store.join(&n), n)));
@@ -143,16 +146,16 @@ fn rename_dylib(lib: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `runtime/` の下のファイル。`.DS_Store` などを配らないように、使う種類だけを拾う
-fn runtime(root: &Path, dir: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+/// 同梱のフォルダの下のファイル。`.DS_Store` などを配らないように、使う種類だけを拾う
+fn bundled(root: &Path, dir: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
     let err = |e: std::io::Error| format!("{}: {e}", dir.display());
     let mut names = std::fs::read_dir(root.join(dir)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
     names.sort_by_key(|e| e.file_name());
     for e in names {
         let to = dir.join(e.file_name());
         if e.path().is_dir() {
-            runtime(root, &to, files)?;
-        } else if to.extension().is_some_and(|x| x == "scm" || x == "toml" || x == "md") {
+            bundled(root, &to, files)?;
+        } else if to.extension().is_some_and(|x| x == "scm" || x == "toml") {
             files.push((e.path(), to));
         }
     }

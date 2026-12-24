@@ -264,9 +264,9 @@
   - バッファ、Anchor、ウィンドウの値を `equal?` で比べられるようにした（同じものを指していれば等しい）。`buffer-list` は最近表示した順にした（emacs と同じ）
   - 確かめたこと: テスト（HTTP は手元に立てた偽のサーバーで。HTTPS は example.com に一度だけつないで確かめた）
 - **同梱の拡張**（2026-12-20。利用者の要望で、カレンダー（§5-15）を Steel の拡張として作るときに決めた。この先、一部の機能を Steel だけで、または本体を少し広げて Steel を主にして作ることを見込む。どれも【案】）
-  - **リポジトリ**: 同梱の拡張は `runtime/scheme/` の下に置く（`runtime/scheme/syake/calendar.scm`）。`runtime/` は、エディタが実行時に使う同梱のファイルの根で、この先テーマなども置く（説明は `runtime/README.md`）。1 つのファイルが 1 つの Steel のモジュールで、名前は `runtime/scheme/` からのパス（`syake/calendar`）。同梱のものは `syake/` の下に置く
-  - **配布（インストールの後）**: バックエンドのビルド（`crates/syake-backend/build.rs`）が、`runtime/scheme/` の `.scm` をすべて実行ファイルに埋め込む。インストールするのは実行ファイル（と隣の文法のライブラリ）だけでよく、Scheme の側と、それが使うホスト API の版がずれない（文法のライブラリに問い合わせを入れたのと同じ考え。§7-1）。シェル統合のスクリプト（§5-6）も、すでに実行ファイルに埋め込んでいる
-  - **差し替え**: `<設定のフォルダ>/scheme/syake/calendar.scm` があれば、同梱のものの代わりに使う（直して使う、ビルドし直さずに同梱の拡張を作る、のため。リポジトリで作るときは、そのフォルダをリポジトリの `runtime/scheme/syake` へのリンクにする）。init.scm と同じく、変われば読み直す。消せば同梱のものに戻る
+  - **リポジトリ**: 同梱の拡張は `scheme/` の下に置く（`scheme/syake/calendar.scm`）。テーマ（`themes/`）とアイコンの表（`icons.toml`）もルートに置く（説明は `CUSTOMIZE.md`。2026-12-24 までは、どれも `runtime/` の下にあった。利用者の要望で階層を減らした）。1 つのファイルが 1 つの Steel のモジュールで、名前は `scheme/` からのパス（`syake/calendar`）。同梱のものは `syake/` の下に置く
+  - **配布（インストールの後）**: バックエンドのビルド（`crates/syake-backend/build.rs`）が、`scheme/` の `.scm` をすべて実行ファイルに埋め込む。インストールするのは実行ファイル（と隣の文法のライブラリ）だけでよく、Scheme の側と、それが使うホスト API の版がずれない（文法のライブラリに問い合わせを入れたのと同じ考え。§7-1）。シェル統合のスクリプト（§5-6）も、すでに実行ファイルに埋め込んでいる
+  - **差し替え**: `<設定のフォルダ>/scheme/syake/calendar.scm` があれば、同梱のものの代わりに使う（直して使う、ビルドし直さずに同梱の拡張を作る、のため。リポジトリで作るときは、そのフォルダをリポジトリの `scheme/syake` へのリンクにする）。init.scm と同じく、変われば読み直す。消せば同梱のものに戻る
   - **読み込み（autoload）**: Engine を作るたびに、同梱の拡張をモジュールとして登録する（中身はまだコンパイルしない）。`;;;###autoload` を付けた `define-command!`（emacs の autoload の印と同じ書き方）だけを名前で並べ、初めて呼ばれたときに `(require "syake/calendar")` してから実行する。起動の時間は、同梱の拡張の数に依らない。一度読んだ同梱の拡張は、Engine を作り直したとき（init.scm を読み直したとき）にも読む（emacs の feature と同じく、読んだものは残る）。init.scm から `(require "syake/calendar")` すれば、provide した関数で設定できる
   - モジュールの中の名前は外から見えない（provide したものだけ）。組み込みの `steel/time` などは、モジュールの中では `(require-builtin steel/time)` が要る。ホスト API と prelude の構文は使える
   - エラーは、モジュールの名前つき（`syake/calendar:3:5: …`）で出す
@@ -406,13 +406,13 @@
   | もの | リポジトリ | 配布（インストールの後） | 利用者が変える場所 |
   |---|---|---|---|
   | 実行ファイル | `crates/syake` | `syake`（1 つ） | — |
-  | tree-sitter の文法と問い合わせ | `grammars/<言語>`（クレート） | 実行ファイルの隣の動的ライブラリ | まだ無い |
-  | 同梱の Steel の拡張 | `runtime/scheme/syake/*.scm` | 実行ファイルに埋め込む | `<設定>/scheme/syake/*.scm` |
+  | tree-sitter の文法と問い合わせ | `grammars/<言語>`（クレート） | 動的ライブラリ。実行ファイルの隣の `grammars/`（`cargo build` では実行ファイルと同じフォルダ） | まだ無い |
+  | 同梱の Steel の拡張 | `scheme/syake/*.scm` | 実行ファイルに埋め込む | `<設定>/scheme/syake/*.scm` |
   | シェル統合のスクリプト | `crates/syake-backend/shell-integration` | 実行ファイルに埋め込む（使うときに実行時のフォルダに書き出す） | — |
   | 設定の雛形 | `crates/syake-backend/src/config.rs`（`config-sample.toml` は同じ内容の見本） | 実行ファイルに埋め込む（`M-x find-config-file` で書き出す） | `<設定>/config.toml` |
 
   - 埋め込むものは、実行ファイルと版がずれない。大きくなるもの（文法）だけを、ファイルとして隣に置く
-  - シェル統合のスクリプトは、いずれ `runtime/` の下に移してもよい（いまは使うクレートの中にある）
+  - シェル統合のスクリプトは、いずれルートの `scheme/` などと並べてもよい（いまは使うクレートの中にある）
   - macOS で `~/Library/Application Support` を使わないのは、端末の道具の慣習（dotfiles で管理しやすい）に合わせるため
   - 実行時のフォルダには、§7-2 の権限の規則（0700）をそのまま使う
 - **【案】** バックエンドのログ: バックエンドは端末を持たないので、エラーを表示する場所が無い。**ログファイル**（状態のフォルダ。大きさの上限を決めて回す）と、エディタ内の `*Messages*` 相当のバッファの 2 つに出す。Steel のエラー、LSP サーバーの stderr もここに集める。
@@ -801,6 +801,7 @@
 - **作った内容**（Phase 2 の手順 6。2026-12-17）。yazi を同じ端末で切り替えて出すことは利用者が決めた（【決定】）。細部は【案】
   - **【決定】** `C-x d`（`filer`）で、エディタの画面を一時的に yazi に替える。yazi で開いた（Enter）ファイルを開いて、エディタの画面に戻る。隣のペインに yazi を開いたままにする形は作らない（必要になったら考える）
   - 始める場所は、いまのファイル（そのフォルダで、そのファイルにカーソルを置く）。ファイルの無いバッファなら既定のディレクトリ。`C-u C-x d` ならプロジェクトのルート
+  - **【決定】** `C-x C-f`（と `C-x 4 f`）で、あるフォルダに決めたら、そのフォルダでファイラーを出す（2026-12-24 に利用者の要望で足した。emacs が dired を開くのに当たる）。候補のフォルダの上の RET は、これまでどおり中へ進む（vertico-directory-enter）ので、もう一度の RET で出る。入力そのもので決める M-RET なら 1 回で出る
   - 複数を選んで（yazi の Space）開けば、すべて開き、最後のものを表示する。フォルダを 1 つだけ選んだら（yazi はフォルダの上の Enter でも選んだことにする）、そのフォルダで yazi を開き直す。ほかのファイルと一緒に選んだフォルダは開かない。何も選ばずに終われば（`q`）、そのまま戻る
   - yazi は**クライアントが動かす**（バックエンドは端末を持たないので）。バックエンドが `RunFiler` で頼み、クライアントはキーを読むスレッドを止め、端末を元の状態（代替画面と raw モードを解く）に戻してから `yazi --chooser-file <一時ファイル> <始める場所>` を動かす。終わったら端末を戻し、選んだパスを `FilerDone` で返し、画面をすべて描き直してもらう（プロトコルの版を 10 にした）。yazi でファイルを動かしたかもしれないので、外部変更も確かめる
   - キーを読むスレッドは、止めてほしいかを確かめるために、キーを待つ時間を区切るようにした（キーの直後の 3 秒は 20 ms、その後は 500 ms ごと）。キー入力の遅れは変わらない（計測で確かめた）
@@ -809,7 +810,7 @@
 - **作った内容（端末のペインに出す。出し方は Steel で決める）**（2026-12-21。利用者の要望。細部は【案】）
   - **【決定】** `C-x d` の出し方を、端末ごとに変える。**tmux はフローティングのポップアップ、Rex はフローティングのレイヤー、WezTerm は上に分けたペイン**（2026-12-22 に、WezTerm と Rex を右から上に変え、さらに Rex はフローティングにした。どれも利用者が決めた。利用者はエディタのペインを縦長にして使うので、右に分けると狭くなる。向きは `set-filer-split-direction!` で、Rex を分けたブロックに戻すのは `(set-filer-rex-float! #f)`）。端末の種類が分からなければ、これまでどおり端末を明け渡す（2026-12-17 の「隣のペインに yazi を開いたままにする形は作らない」を、利用者の要望で見直した）
   - **【決定】** 端末の種類は多く、増えるたびにビルドし直すのは避けたいので、**出し方は Steel で書く**。本体は「コマンドを動かして、選んだファイルを受け取る」ところだけを持つ
-  - 同梱の拡張 `syake/filer`（`runtime/scheme/syake/filer.scm`）が、起動のたびに読まれて出し方を決める。`<設定のフォルダ>/scheme/syake/filer.scm` を置けば差し替えられ（ビルドし直さなくてよい）、init.scm の `(set-filer-launcher! 関数)` でも上書きできる。`(set-filer-launcher! #f)` で、端末を明け渡す形に戻る
+  - 同梱の拡張 `syake/filer`（`scheme/syake/filer.scm`）が、起動のたびに読まれて出し方を決める。`<設定のフォルダ>/scheme/syake/filer.scm` を置けば差し替えられ（ビルドし直さなくてよい）、init.scm の `(set-filer-launcher! 関数)` でも上書きできる。`(set-filer-launcher! #f)` で、端末を明け渡す形に戻る
   - 出し方を決める関数は `(program start chooser dir)` を受け取る（設定の `filer.program`、始める場所、選んだファイルを書かせる一時ファイル、コマンドを動かすフォルダ）。その中で次のどちらかを呼ぶ。どちらも呼ばなければ、端末を明け渡す形になる:
     - `(filer-run '("tmux" "display-popup" "-E" …))` … コマンドが**終わるまで**待つ
     - `(filer-run-pane '("wezterm" "cli" "split-pane" …))` … コマンドが出した**ペインの ID のペインが閉じるまで**待つ（WezTerm の `split-pane` は、ペインを作るとすぐ終わるため。500 ms ごとにペインの一覧で確かめる。2 時間で打ち切る）。出力が JSON のオブジェクトなら、その `block_ids` の最初のものをペインの ID とする（Rex の `rex api call session.new_layer`）
@@ -938,9 +939,9 @@
 - 色の設定（2026-12-19。利用者の要望）: 補完の小窓とスニペットの欄の色を、設定の `[colors]`（`popup_bg`、`popup_selected_bg`、`popup_selected_fg`、`popup_annotation_fg`、`popup_match_fg`、`snippet_field_bg`）で変えられるようにした。値は `"#rrggbb"` か 256 色の番号。端末のプロファイルごとに変えられる。バックエンドがビューごとに色の表（プロトコルの `Palette`）を作り、クライアントに送ったものから変わったときだけ、描画の前に送る（クライアントは既定の色から始める。プロトコルは 14）。24 ビットの色を使えない端末では、クライアントが 256 色の近い色にする（灰色に近い色だけ灰色の段を使い、色合いを残す）。テーマができたら、ガターなどの色もここに足す
 - カラーテーマ（端末ベース）。【案】truecolor / 256 色 / 16 色を検出してフォールバックする。OSC 11 で背景色を調べ、ライトかダークかを判定する（検出はクライアントが行い、バックエンドに送る。§4-3-1）。テーマの形式は tree-sitter のハイライト名を基準にする。手順 10 では、構文の色を端末の通常の 8 色で固定して付けた（§7-1 の「作った内容」。テーマはまだ）
   - **作った内容**（2026-12-20。どれも【案】）: 設定の `colors.theme` で選ぶ。`default`（端末の 16 色だけ。これまでの色で、端末の配色に従う）、`dark`（暗い背景の端末に合わせた 24 ビットの色）、`light`（明るい背景の端末に合わせた色）。テーマは、構文の色（プロトコルの `face` の番号ごと）、リージョン、括弧の強調、補完の小窓、スニペットの欄の色を決める。背景の色は変えない（端末の背景のまま）。`[colors]` の `comment`、`string`、`keyword`、`function`、`type`、`constant`、`attribute`、`region_bg`、`paren_match_bg`、`paren_mismatch_bg`、`popup_*`、`snippet_field_bg` で、テーマの色を 1 つずつ変えられる（空ならテーマの色。補完の小窓などの既定は空にした）。色の表（`Palette`）に構文の色とリージョン、括弧の色を足し、クライアントはそれで描く（プロトコルは 20）。24 ビットの色を使えない端末では、256 色の近い色にする。0〜15 の番号は端末の 16 色の名前で出す
-  - まだ: OSC 11 での背景の明暗の判定（テーマを自動で選ぶ）、~~テーマをファイルで足すこと（`runtime/` に置く予定）、モードラインや検索の一致などのスタイルの色~~（下の「テーマの拡充」で作った）、拡張の `define-face!` との統合
+  - まだ: OSC 11 での背景の明暗の判定（テーマを自動で選ぶ）、~~テーマをファイルで足すこと、モードラインや検索の一致などのスタイルの色~~（下の「テーマの拡充」で作った）、拡張の `define-face!` との統合
   - **作った内容（テーマの拡充）**（2026-12-22。Phase 5。§10-7。利用者の要望。細部は【案】）
-    - テーマは TOML のファイルにした（Steel ではなく。色の表は宣言で足り、書き誤りを行の番号で知らせられるため。選ぶ、作るコマンドは Steel の同梱の拡張 `syake/theme`）。同梱のものは、リポジトリの `runtime/themes/<名前>.toml`（build.rs が実行ファイルに埋め込む）。利用者のものは、設定のフォルダの `themes/<名前>.toml`（同じ名前なら同梱のものの代わりに使う）。プロジェクトの設定のフォルダには置けない
+    - テーマは TOML のファイルにした（Steel ではなく。色の表は宣言で足り、書き誤りを行の番号で知らせられるため。選ぶ、作るコマンドは Steel の同梱の拡張 `syake/theme`）。同梱のものは、リポジトリの `themes/<名前>.toml`（build.rs が実行ファイルに埋め込む）。利用者のものは、設定のフォルダの `themes/<名前>.toml`（同じ名前なら同梱のものの代わりに使う）。プロジェクトの設定のフォルダには置けない
     - 同梱のテーマ: `default`（端末の 16 色だけ。これまでの色。ファイルは無く、Rust の `Palette::base`）、`dark`、`light`（これまでの色。背景は端末のまま。`light` はガター、差分の行、選んでいないモードラインを明るい背景に合わせた）、`solarized-dark`、`solarized-light`、`gruvbox-dark`、`gruvbox-light`、`nord`、`dracula`（どれも MIT の配色の色を使い、背景も塗る）
     - 書き方: `inherits`（受け継ぐテーマ。無ければ `default`。自分と同じ名前なら同梱のものを受け継ぐので、`themes/nord.toml` に `inherits = "nord"` と書いて一部だけ変えられる。輪は 8 段で止める）、`description`、`background`（`"dark"` か `"light"`。いまは説明のため）、`[palette]`（色に名前を付ける）、`[syntax]`（構文の色 20 項目: `comment`、`string`、`keyword`、`function`、`type`、`constant`、`attribute`、`diff_*`、`error`、`warning`、`info`、`heading`、`bold`、`italic`、`link`、`strike`、`markup`）、`[ui]`（画面の色 29 項目: `text`（文字の色と背景。背景を決めると画面全体を塗る）、`mode_line`、`mode_line_inactive`、`echo`、`prompt`、`dim`、`region`、`isearch`、`isearch_lazy`、`isearch_fail`、`completion_*`、`diff_added_line`、`diff_removed_line`、`underline_*`、`popup*`、`snippet_field`、`gutter*`、`paren_match`、`paren_mismatch`）
     - 色は `"#rrggbb"`、`"0"`〜`"255"`、端末の 16 色の名前（`"red"`、`"bright-black"` など。端末の配色に従う）、`[palette]` の名前、`"none"`（色を付けない）。項目は色だけ（文字の色）か、`{ fg, bg, underline, bold, italic, underlined, reverse, strike }` の表。書いた項目は、受け継いだ項目をまるごと置き換える（足し合わせない。何が効くかを読めるように）。書かない項目のうち、診断の下線の色は `[syntax]` の診断の色、補完の小窓の説明と一致した文字の背景は小窓の背景、ガターの行番号の背景はガターの背景から決める（1 つを変えれば合う）
@@ -1045,7 +1046,7 @@
 ---
 
 ### 5-15. カレンダー（同梱の拡張）
-- **作った内容**（2026-12-20。利用者の要望。emacs の M-x calendar に当たるもの。Steel だけで書いた最初の同梱の拡張で、`runtime/scheme/syake/calendar.scm`。§4-5 の「同梱の拡張」。細部は【案】）
+- **作った内容**（2026-12-20。利用者の要望。emacs の M-x calendar に当たるもの。Steel だけで書いた最初の同梱の拡張で、`scheme/syake/calendar.scm`。§4-5 の「同梱の拡張」。細部は【案】）
   - `M-x calendar` で `*Calendar*` に、前の月、今月、次の月を並べて見せる（emacs と同じ形。月の見出しは「2026年12月」、曜日は「日 月 火 …」）。選んでいる日にポイントを置き、日付（と祝日）をエコー領域に出す。モードラインは `(Calendar)`。読み取り専用で、undo しない
   - 色: 日曜と祝日は赤、土曜は青、今日に下線（日本のカレンダーの作法。emacs は、既定では付けない）。カレンダーの下に、見せている 3 か月の祝日を並べる（emacs の `a` で別のウィンドウに出すものを、いつも出す）
   - キーは emacs の calendar-mode と同じ: C-f / C-b / C-n / C-p（矢印も）、C-a / C-e（週）、M-a / M-e（月）、M-< / M->（年）、M-} / M-{（1 か月）、C-x ] / C-x [（1 年）、> / <（表示を 1 か月ずらす）、C-v / M-v（3 か月）、`.`（今日）、`g d`（日付を入れて移る。`2027-1-5`、`2027/1/5`、`2027年1月5日` のどれでも）、`o`（年と月を入れて、その月を真ん中に）、`p d`（1 年の何日目か）、`h`（祝日の名前）、`q`（閉じる）。数引数も使える
@@ -1069,7 +1070,7 @@
              'fill
              "L" (mode-line-element 'line) " C" (mode-line-element 'column) " ")))
     ```
-  - 同梱の `syake/mode-line`（`runtime/scheme/syake/mode-line.scm`）: `(require "syake/mode-line")` で使う
+  - 同梱の `syake/mode-line`（`scheme/syake/mode-line.scm`）: `(require "syake/mode-line")` で使う
     - `(mode-line-preset! 'starship)`: starship 風。バッファ、git のブランチと変更の行数、言語、LSP、診断の数を、背景の色を変えた区切りで並べ、右に文字コードと位置。Nerd Font の記号（powerline の矢印、ブランチ、言語の印）を使うので、端末のフォントが Nerd Font であること
     - `(mode-line-preset! 'emoji)`: 絵文字（📄 📝 🔒 🌿 🧩 🔴 🟡 📍）を使う。フォントを選ばない。色は文字だけ
     - `(mode-line-preset! 'default)`: 組み込みに戻す
@@ -1093,7 +1094,7 @@
   - まだ作っていないもの: ダブルクリック（単語の選択）、中ボタンでの貼り付け、右クリックのメニュー、モードラインの要素ごとのクリック、補完の候補をマウスで選ぶこと
 
 ### 5-18. バッファの一覧（同梱の拡張）
-- **作った内容**（2026-12-20。利用者の要望で、C-x C-b の `*Buffer List*` を、組み込みから Steel の同梱の拡張 `runtime/scheme/syake/buffer-list.scm` に移した。emacs の list-buffers と Buffer-menu-mode に当たる。細部は【案】）
+- **作った内容**（2026-12-20。利用者の要望で、C-x C-b の `*Buffer List*` を、組み込みから Steel の同梱の拡張 `scheme/syake/buffer-list.scm` に移した。emacs の list-buffers と Buffer-menu-mode に当たる。細部は【案】）
   - C-x C-b（`list-buffers`）で `*Buffer List*` を開く。列は emacs と同じ `CRM Buffer Size Mode File`（アイコンを出す端末では Buffer の前にアイコン。§5-20）（C はいまのバッファの `.`、R は読み取り専用の `%`、M は未保存の `*`）。並びは最近表示した順。見出しの行に色。名前は太字。全角の文字の幅でそろえる。ホームのフォルダは `~` で出す
   - C-u C-x C-b はファイルのバッファだけ（emacs と同じ）
   - キーは emacs の Buffer-menu-mode と同じ: RET / f（このウィンドウに出す）、o（ほかのウィンドウに出して選ぶ）、C-o（ほかのウィンドウに出す）、1（このウィンドウだけにする）、n / SPC / p（行）、d / k / C-d（消す印）、s（保存する印）、u（印を外す）、DEL（前の行の印を外す）、U（すべての印を外す）、x（印のとおりにする）、~（未保存の印を外す）、% （読み取り専用を切り替える）、T（ファイルだけ）、g（作り直す）、q（一覧を開く前のバッファに戻る）
@@ -1102,7 +1103,7 @@
   - 確かめたこと: テスト（列、並び、印、x、未保存のものを消さないこと、~、%、RET、q、C-u、o）と、tmux での手での確かめ
 
 ### 5-19. はてなブログへの投稿（同梱の拡張）
-- **作った内容**（2026-12-20。利用者の要望で、emacs の設定にある `M-x htnblog`（`my-htnblog.el`）を Steel の同梱の拡張 `runtime/scheme/syake/htnblog.scm` に移した。細部は【案】）
+- **作った内容**（2026-12-20。利用者の要望で、emacs の設定にある `M-x htnblog`（`my-htnblog.el`）を Steel の同梱の拡張 `scheme/syake/htnblog.scm` に移した。細部は【案】）
   - はてなブログの AtomPub API に直接投稿する（外部のコマンドは使わない。HTTP は §4-5 の `http-request`）。認証は emacs 版と同じく、`~/.htnblog`（htnblog コマンドと同じ JSON。`userid`、`endpointurl`、`apikey`）による Basic 認証
   - `M-x htnblog` で `*htnblog*` を開き、ヘッダ（```` ```header ````、`Category:`、`Title: 9月7日(日)の記録`、```` ``` ````）と本文の 1 行目（`* 9月7日(日)`）を入れる。書きかけがあればそれに移り、C-u なら尋ねてから入れ直す。開くときに設定のファイルを確かめる
   - 最新の公開記事（下書きは飛ばす）を裏で取り、区切りの行 `--- 前日分 --- 日付 タイトル` の後ろに薄い色で貼る。区切りから後ろは投稿に含めない。貼っても未保存の印は付けない。古い応答は、入れ直した後のバッファに貼らない
@@ -1115,12 +1116,12 @@
 - **作った内容**（2026-12-22。利用者の要望。利用者の emacs の設定（nerd-icons）と同じことをする。細部は【案】）
   - 端末のフォントに Nerd Font があるかは調べられないので、設定の `display.nerd_font_available`（既定 false）で決める。端末ごとの設定（`[profile.x]` の `when = { term = … }`）で、Nerd Font を使う端末だけ true にできる
   - 出す所: ミニバッファの候補（`C-x C-f` などのファイルとフォルダ、`C-x b` のバッファ、`M-x` のコマンド、テーマ、文字コード）と、バッファの一覧（`C-x C-b`。§5-18）
-  - 種類ごとの文字と色は、TOML の表（同梱の `runtime/icons.toml`）で決める。引く順は、ファイルなら名前 → 拡張子（`d.ts` のような長いものから） → `.` で始まるもの → ふつうのファイル。バッファは、ファイルがあればその種類、無ければモードの名前。`<設定のフォルダ>/icons.toml` に変えたい項目だけを書くと、同梱の表に重なる。保存するとすぐに反映し、書き誤りは知らせて同梱の表に戻る
+  - 種類ごとの文字と色は、TOML の表（同梱の `icons.toml`）で決める。引く順は、ファイルなら名前 → 拡張子（`d.ts` のような長いものから） → `.` で始まるもの → ふつうのファイル。バッファは、ファイルがあればその種類、無ければモードの名前。`<設定のフォルダ>/icons.toml` に変えたい項目だけを書くと、同梱の表に重なる。保存するとすぐに反映し、書き誤りは知らせて同梱の表に戻る
   - 文字は Nerd Fonts v3 の割り当て。どれも 1 桁と数える（私用領域の文字は、`ambiguous_width = 2` の端末でも 1 桁にした。端末の設定で 2 桁に描く端末では、ずれる）
   - `*Buffer List*` は端末の間で共有するバッファなので、アイコンの有無は最後に描いた端末の設定による。ほかの端末で見るときは `g` で作り直す
 
 ### 5-21. キーバインドの一覧（同梱の拡張）
-- **作った内容**（2026-12-22。利用者の要望。見た目と機能は、利用者の emacs の設定の `my-keyhelp.el` に合わせた。Steel の同梱の拡張 `runtime/scheme/syake/keyhelp.scm`。細部は【案】）
+- **作った内容**（2026-12-22。利用者の要望。見た目と機能は、利用者の emacs の設定の `my-keyhelp.el` に合わせた。Steel の同梱の拡張 `scheme/syake/keyhelp.scm`。細部は【案】）
   - `C-h b`（`M-x describe-bindings`、`M-x describe-binding`）で `*Key Bindings*` に、いまのバッファで効くキーを 1 枚の表（Key / Command / Context / State）で出す。C-u を付けると全体のキーを除く
   - Context はキーを決めている表の名前（拡張のモード、`diff-mode` などの組み込みのモード、`global`）。先に引く表に隠されて効かないキーは、State に `shadowed` と出して薄くする
   - `/` か `C-s` で絞り込む。1 文字打つたびに表が減る。TAB で対象の列（All → Key → Command → Context → State）を変え、C-g で元に戻す。打ったとおりに探し（空白で区切らない）、先頭の `^` と末尾の `$` だけが始まりと終わりを表す。大文字を打ったときだけ大文字と小文字を区別する
@@ -1135,7 +1136,7 @@
   - 折り返さず、ポイントが見えるように横にスクロールする（はみ出した側の端に `$`）。横のスクロールは、いまは CSV だけで使う（ほかのバッファで折り返しをやめるコマンドは、まだ無い）
   - 1 行目をウィンドウの上に固定して出す（`csv.header_line`、既定 true。高さが 5 行に満たないウィンドウでは出さない）。emacs の csv-header-line と同じく、先頭を見ているときも出すので、1 行目は 2 回見える
   - 区切りは、`.csv` なら 1 行目から推測する（`,`、TAB、`;`、`|` のうち、引用符の外でいちばん多いもの）。引用符の中の区切りでは分けない。引用符の中の改行は、100 行先までに閉じれば続きの行として扱う。閉じなければ、ただの文字とみなす。区切りの無い行（表の前の題など）は、列の幅に数えない
-  - コマンド（Steel の同梱の拡張 `runtime/scheme/syake/csv.scm`。名前は csv-mode に合わせた）: TAB（`csv-forward-field`）と S-TAB（`csv-backward-field`）で項目を移る。`M-x csv-align-mode`、`M-x csv-header-line`、`M-x csv-set-separator`。ほかの名前のファイルでも `M-x csv-align-mode` で使える。TAB の文字を入れるのは C-q TAB
+  - コマンド（Steel の同梱の拡張 `scheme/syake/csv.scm`。名前は csv-mode に合わせた）: TAB（`csv-forward-field`）と S-TAB（`csv-backward-field`）で項目を移る。`M-x csv-align-mode`、`M-x csv-header-line`、`M-x csv-set-separator`。ほかの名前のファイルでも `M-x csv-align-mode` で使える。TAB の文字を入れるのは C-q TAB
   - モードラインに `CSV F3`（ポイントのある列の番号）を出す
   - ホスト関数: `csv-align?`、`set-csv-align!`、`csv-header?`、`set-csv-header!`、`csv-separator`、`set-csv-separator!`、`csv-fields`
   - 列の幅は先頭の 4 MiB を見て決め、それより後ろの行は、画面に出たときに広げる。256 KiB を超えるファイルでは、編集のたびに全体を見直さず、画面の行で広げるだけにする（狭めるのは `M-x csv-align-mode` でそろえ直したとき）。4 MB のファイルで、1 文字打って描くまで 36 µs（macOS、release。そろえなければ 28 µs）
@@ -1793,7 +1794,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 - `cargo install` では文法のライブラリが入らず、libghostty-vt のビルドに Zig も要るので、配布の方法には向かない
 
 **方式**
-1. `cargo xtask dist` で、OS ごとの書庫（macOS と Linux は .tar.gz、Windows は .zip）を 1 つ作る。中身は、実行ファイル、文法のライブラリ、`THIRD_PARTY_LICENSES`、README、LICENSE、`runtime/` と設定の見本（2026-12-24 に加えた）、Windows では再配布版の ConPTY（C13）。SHA256 も出す。**2026-12-23 に作った**（下の「作った内容」）
+1. `cargo xtask dist` で、OS ごとの書庫（macOS と Linux は .tar.gz、Windows は .zip）を 1 つ作る。中身は、実行ファイル、文法のライブラリ、`THIRD_PARTY_LICENSES`、README、LICENSE、同梱の拡張やテーマと設定の見本（2026-12-24 に加えた）、Windows では再配布版の ConPTY（C13）。SHA256 も出す。**2026-12-23 に作った**（下の「作った内容」）
 2. 書庫は GitHub Releases に置く。**2026-12-23 に、private のリポジトリに v0.1.0 を作った**（macOS の arm64 と Windows の x64）。版を上げるのは Release を出すときだけで、出した版の書庫は差し替えない。手順は、(1) `Cargo.toml` の版を上げて `cargo xtask licenses`、コミット、push、(2) CI を手動（workflow_dispatch）で動かして 3 つの OS で確かめる、(3) 同じコミットから各 OS で `cargo xtask dist`、(4) タグを付けて Release に載せる
 3. 入れるのは（公開してから。まだ）、macOS（と Linux）は自分の Homebrew の tap、Windows は自分の scoop の bucket。どちらも Releases の書庫を指す。private の間は認証が要るので、`gh release download` で取って置く小さなスクリプトにする。スクリプトは**作った**（`scripts/install.sh`、`scripts/install.ps1`。下の「作った内容（取って置くスクリプト）」）
 4. Linux の書庫（まだ）。BSD は要望が出てから
@@ -1812,9 +1813,10 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 - 動いている syake は止めない（`syake kill-all` を案内する）。Windows では、使っている最中のフォルダも名前は変えられるが消せないので、残りを `.old.*` にして、次のときに消す
 
 **作った内容（インストールしたものを、直すときの元にする）**（2026-12-24）
-- 利用者が拡張やテーマを直すときに、リポジトリではなく、インストールしたものを参照できるようにした。書庫に `runtime/`（`.scm`、`.toml`、`.md`）と `config-sample.toml` を入れる
-- syake は、この `runtime/` を読まない（同じ版からビルドした、埋め込みのものと同じ内容）。直すときは、設定のフォルダに写す（`runtime/README.md`）。インストール先を直接直す形にすると、更新で変更が引き継がれないので
-- `scripts/install.sh` でも、Windows と同じく `current` のリンクを張る。版の番号の入らないパス（`~/.local/share/syake/current/runtime/`）で参照できる
+- 利用者が拡張やテーマを直すときに、リポジトリではなく、インストールしたものを参照できるようにした。書庫に `scheme/`、`themes/`、`icons.toml`、`CUSTOMIZE.md` と `config-sample.toml` を入れる（v0.1.1 では `runtime/` の下に入れた。階層を減らしたいという利用者の要望で、リポジトリと書庫の両方でルートに移した）
+- 文法のライブラリは、書庫では `grammars/` にまとめる（v0.1.1 までは実行ファイルと同じフォルダ）。syake は、実行ファイルの隣の `grammars/`、実行ファイルと同じフォルダの順に探す（後のほうは `cargo build` のため）
+- syake は、書庫の `scheme/` などを読まない（同じ版からビルドした、埋め込みのものと同じ内容）。直すときは、設定のフォルダに写す（`CUSTOMIZE.md`）。インストール先を直接直す形にすると、更新で変更が引き継がれないので
+- `scripts/install.sh` でも、Windows と同じく `current` のリンクを張る。版の番号の入らないパス（`~/.local/share/syake/current/`）で参照できる
 ---
 
 ## 11. 参考プロジェクト
@@ -2015,3 +2017,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 78） | 2026-12-23 | 埋め込みの端末の中のアプリ（yazi など）が kitty graphics で出す画像を、見せるようにした（§5-23 の「画像」。§2 の「やらない」に書き足した）。設定の `terminal.images`。Windows では再配布版の ConPTY が要るので、取って置く `cargo xtask fetch-conpty` を作った |
 | r4（追記 79） | 2026-12-23 | Phase 5 を締め、配布の段を Phase 6 にした（利用者が決めた。§10 の表、§10-7、§10-8）。§10-8 に、配るものの大きさ、残るパス（C19）、シンボリックリンクから起動したときの文法のライブラリの探し方を調べた結果と、配布の方式を書いた。`cargo xtask dist` と `cargo xtask licenses` を作り、`LICENSE` と `THIRD_PARTY_LICENSES.md` を置いた。§8 の C13 と C19 を決めた。private のリポジトリに v0.1.0 の Release を作り、取って置く `scripts/install.sh` と `scripts/install.ps1` を作った |
 | r4（追記 80） | 2026-12-24 | 配布の書庫に `runtime/` と `config-sample.toml` を入れ、`scripts/install.sh` で `current` のリンクを張るようにした（§10-8）。同梱の拡張やテーマを直すときに、インストールしたものを元にできる |
+| r4（追記 81） | 2026-12-24 | リポジトリの `runtime/` をやめ、`scheme/`、`themes/`、`icons.toml` をルートに、説明を `CUSTOMIZE.md` に移した。配布の書庫も同じ形にし、文法のライブラリは `grammars/` にまとめた（§4-5、§4-8、§10-8）。`C-x C-f` でフォルダに決めたら、そのフォルダでファイラーを出す（§5-8） |

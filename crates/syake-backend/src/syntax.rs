@@ -54,7 +54,7 @@ pub static LANGS: &[Lang] = &[
     lang("javascriptreact", "JSX", "javascript", "typescript", &["jsx"], &[]),
     lang("typescript", "TypeScript", "typescript", "typescript", &["ts", "mts", "cts"], &[]),
     lang("typescriptreact", "TSX", "tsx", "typescript", &["tsx"], &[]),
-    // Steel の init.scm と同梱の拡張（runtime/scheme/）も Scheme。R6RS と R7RS のライブラリ（.sls、.sld）も
+    // Steel の init.scm と同梱の拡張（リポジトリの scheme/）も Scheme。R6RS と R7RS のライブラリ（.sls、.sld）も
     lang("scheme", "Scheme", "scheme", "scheme", &["scm", "ss", "sls", "sld", "sps"], &[]),
     lang("emacs-lisp", "Emacs-Lisp", "elisp", "elisp", &["el"], &[".emacs", "_emacs"]),
     // 段落の中（強調、コード、リンク）は markdown_inline の文法を、コードブロックはその言語の文法を埋め込む
@@ -602,6 +602,11 @@ fn dir_of(exe: &Path) -> Option<PathBuf> {
     real.as_deref().unwrap_or(exe).parent().map(Path::to_path_buf)
 }
 
+/// 文法のライブラリを探すフォルダ。配布物では実行ファイルの隣の `grammars/`、`cargo build` では実行ファイルと同じフォルダ
+fn grammar_dirs(exe: &Path) -> Vec<PathBuf> {
+    dir_of(exe).map(|d| vec![d.join("grammars"), d]).unwrap_or_default()
+}
+
 impl Highlighter {
     /// 文法のライブラリを `dirs` から探す
     pub fn new(dirs: Vec<PathBuf>) -> Self {
@@ -622,9 +627,9 @@ impl Highlighter {
         }
     }
 
-    /// 文法のライブラリの置き場所: 実行ファイルと同じフォルダ（`cargo build` でそこにできる。配布するときも同梱する）
+    /// 文法のライブラリの置き場所
     pub fn default_dirs() -> Vec<PathBuf> {
-        std::env::current_exe().ok().and_then(|p| dir_of(&p)).into_iter().collect()
+        std::env::current_exe().map(|p| grammar_dirs(&p)).unwrap_or_default()
     }
 
     pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -1352,6 +1357,8 @@ fn f() {}
         std::os::unix::fs::symlink("../cellar/syake", bin.join("syake")).unwrap();
         assert_eq!(dir_of(&bin.join("syake")), Some(cellar.canonicalize().unwrap()));
         assert_eq!(dir_of(&t.join("nai").join("syake")), Some(t.join("nai")), "たどれなければそのまま");
+        let real = cellar.canonicalize().unwrap();
+        assert_eq!(grammar_dirs(&bin.join("syake")), [real.join("grammars"), real], "grammars/ を先に探す");
         let _ = std::fs::remove_dir_all(&t);
     }
 

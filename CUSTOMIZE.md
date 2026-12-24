@@ -1,31 +1,31 @@
-# runtime（同梱のファイル）
+# 同梱の拡張、テーマ、アイコンと、その直し方
 
-エディタが実行時に使う、同梱のファイルを置く（構想書 `docs/concept-r4.md` §4-5 の「同梱の拡張」、§4-8）。Steel の拡張（`scheme/`）、テーマ（`themes/`）、アイコンの表（`icons.toml`）。
+同梱のファイルは、Steel の拡張（`scheme/`）、テーマ（`themes/`）、アイコンの表（`icons.toml`）（構想書 `docs/concept-r4.md` §4-5 の「同梱の拡張」、§4-8）。
 
 ## インストールしたものを元に、自分用に直す
 
-配布物にも、このフォルダと設定の見本（`config-sample.toml`）が入っている。インストールのスクリプトで入れると、次の場所にある。
+配布物にも、同梱のファイルと設定の見本（`config-sample.toml`）が入っている。インストールのスクリプトで入れると、次の場所にある。
 
 | | 同梱のファイル | 設定のフォルダ |
 |---|---|---|
-| macOS / Linux | `~/.local/share/syake/current/runtime/` | `~/.config/syake/` |
-| Windows | `%LOCALAPPDATA%\Programs\syake\current\runtime\` | `%APPDATA%\syake\` |
+| macOS / Linux | `~/.local/share/syake/current/` | `~/.config/syake/` |
+| Windows | `%LOCALAPPDATA%\Programs\syake\current\` | `%APPDATA%\syake\` |
 
-**ここのファイルを直しても、動作は変わらない**（syake は、実行ファイルに埋め込んだ同じ内容のものを使う）。直したいファイルだけを、設定のフォルダの同じ場所に写して直す。保存するとすぐに反映する。
+**同梱のファイルを直しても、動作は変わらない**（syake は、実行ファイルに埋め込んだ同じ内容のものを使う）。直したいファイルだけを、設定のフォルダの同じ場所に写して直す。保存するとすぐに反映する。
 
 ```sh
 # macOS / Linux
 mkdir -p ~/.config/syake/scheme/syake
-cp ~/.local/share/syake/current/runtime/scheme/syake/calendar.scm ~/.config/syake/scheme/syake/
+cp ~/.local/share/syake/current/scheme/syake/calendar.scm ~/.config/syake/scheme/syake/
 ```
 
 ```powershell
 # Windows
 New-Item -ItemType Directory -Force "$env:APPDATA\syake\scheme\syake" | Out-Null
-Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\runtime\scheme\syake\calendar.scm" "$env:APPDATA\syake\scheme\syake\"
+Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "$env:APPDATA\syake\scheme\syake\"
 ```
 
-- 写したものは、syake を新しくしてもそのまま使われる（同梱のものの改良は入らない）。更新で動かなくなったら、新しい `runtime/` と見比べるか、写したものを消して同梱のものに戻す
+- 写したものは、syake を新しくしてもそのまま使われる（同梱のものの改良は入らない）。更新で動かなくなったら、新しい同梱のものと見比べるか、写したものを消して同梱のものに戻す
 - テーマ（`themes/`）とアイコン（`icons.toml`）は、変えたい項目だけを書けば足りる（下の各節）
 
 以下の説明に出てくる `docs/` と `crates/` は、リポジトリの中のパス（配布物には入っていない）。
@@ -51,7 +51,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\runtime\scheme\syake\calenda
 | `scheme/syake/theme.scm` | `syake/theme` | テーマを選ぶ、作る（`M-x load-theme`、`M-x edit-theme`。§5-13） |
 
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く
-- バックエンドのビルド（`crates/syake-backend/build.rs`）が、ここの `.scm` をすべて実行ファイルに埋め込む。配布するときに、このフォルダを一緒に置く必要は無い。足したら、ビルドし直せば入る
+- バックエンドのビルド（`crates/syake-backend/build.rs`）が、ここの `.scm` をすべて実行ファイルに埋め込む。配布物に入れるのは、直すときの元にするため。足したら、ビルドし直せば入る
 - `;;;###autoload` を付けた `define-command!`（名前と説明は 1 行に書く）は、起動のときに名前だけを並べ、初めて呼ばれたときにモジュールを読む。ほかのコマンド、モード、フックは、読んだときに登録する
 - `syake/filer` だけは、コマンドではなく `C-x d` の出し方を決めるので、**起動のたびに読む**（init.scm より先。init.scm の `(set-filer-launcher! …)` で上書きできる）
 - モジュールの中では、provide したものだけが外から見える。init.scm から `(require "syake/calendar")` すると使える
@@ -63,13 +63,13 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\runtime\scheme\syake\calenda
 
 ```sh
 # macOS / Linux
-mkdir -p ~/.config/syake/scheme && ln -s "$PWD/runtime/scheme/syake" ~/.config/syake/scheme/syake
+mkdir -p ~/.config/syake/scheme && ln -s "$PWD/scheme/syake" ~/.config/syake/scheme/syake
 ```
 
 ```powershell
 # Windows（ジャンクション）
 New-Item -ItemType Directory -Force "$env:APPDATA\syake\scheme" | Out-Null
-New-Item -ItemType Junction -Path "$env:APPDATA\syake\scheme\syake" -Target "$PWD\runtime\scheme\syake"
+New-Item -ItemType Junction -Path "$env:APPDATA\syake\scheme\syake" -Target "$PWD\scheme\syake"
 ```
 
 使い終わったらリンクを消す（残すと、ビルドした実行ファイルの同梱のものではなく、リンクの先を使い続ける）。

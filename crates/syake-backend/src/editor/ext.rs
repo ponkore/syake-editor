@@ -42,7 +42,7 @@ use syake_protocol::msg::{Attr, Rgb, Row, Span, attr, face, style};
 /// 拡張のファイルの名前
 pub const INIT: &str = "init.scm";
 
-/// 同梱の拡張（リポジトリの `runtime/scheme/`。build.rs が実行ファイルに埋め込む）
+/// 同梱の拡張（リポジトリの `scheme/`。build.rs が実行ファイルに埋め込む）
 mod bundled {
     include!(concat!(env!("OUT_DIR"), "/bundled_scheme.rs"));
 }

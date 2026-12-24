@@ -770,6 +770,13 @@ impl Editor {
                 if other {
                     self.pop_to_other_window(id);
                 }
+                // フォルダなら、そこからファイラーを出す（emacs が dired を開くのに当たる）
+                if p.is_dir() {
+                    if let Err(e) = self.filer_at(id, p) {
+                        self.echo(id, e);
+                    }
+                    return;
+                }
                 self.find_file(id, &p, false);
             }
             Read::WriteFile => {

@@ -40,7 +40,7 @@
 | 拡張のつなぎ | `crates/syake-backend/src/editor/ext.rs`（2625 行）、`crates/syake-backend/src/ext.rs` |
 | comint | `crates/syake-backend/src/editor/comint.rs`（934 行）、`crates/syake-backend/src/comint.rs` |
 | M-! など | `crates/syake-backend/src/editor/shell.rs`、`crates/syake-backend/src/shell.rs` |
-| 同梱の拡張の前例 | `runtime/scheme/syake/buffer-list.scm`、`mode-line.scm` |
+| 同梱の拡張の前例 | `scheme/syake/buffer-list.scm`、`mode-line.scm` |
 
 計測もした（§2-5）。
 
@@ -381,7 +381,7 @@ let lookup = |keys| ext_mode.lookup(keys) → builtin.lookup(keys) → self.keym
 バッファの一覧（§5-18）でやったのと同じ形。Rust に残すのは「PTY、VT、写し込み、pmark、プロンプトの位置、履歴のファイル」。Scheme に出すのは「キーの束縛と、その上の操作」。
 
 ```
-runtime/scheme/syake/shell.scm
+scheme/syake/shell.scm
   (define-mode! "shell-mode" "Shell"
     '(("RET"     "shell-send-input")
       ("C-c C-c" "shell-interrupt")
@@ -390,7 +390,7 @@ runtime/scheme/syake/shell.scm
       ("C-c C-o" "shell-delete-output") ...))
 ```
 
-- 利点: 利用者が `<設定>/scheme/syake/shell.scm` で丸ごと差し替えられる（`runtime/README.md` の仕組み）。「`M-r` を consult 風に変える」「`C-c C-e` で直前の出力をエージェントに送る」が設定だけで書ける
+- 利点: 利用者が `<設定>/scheme/syake/shell.scm` で丸ごと差し替えられる（`CUSTOMIZE.md` の仕組み）。「`M-r` を consult 風に変える」「`C-c C-e` で直前の出力をエージェントに送る」が設定だけで書ける
 - 互換の注意: `Cmd::Comint*`（`keymap.rs:60-80`）を消すと、設定の `[keys]` に書いた名前が壊れる。**Rust のコマンドは薄い入口として残し**、拡張側は別名（`shell-*`）で定義して、既定のキーだけ拡張側に向ける（`DEFAULT_EXT`（`keymap.rs:527`）に `C-x C-b` を入れたのと同じやり方）
 - `comint_delete_output` などの「画面の行を先に確定させる」処理（`comint_freeze`、`comint.rs:719`）は Rust に残す（VT の都合を知っている必要がある）
 - 大きさ: 中（Scheme 300 行＋ Rust の入口の整理）

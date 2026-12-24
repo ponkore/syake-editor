@@ -1,13 +1,13 @@
-//! 同梱の拡張（リポジトリの `runtime/scheme/` の下の `.scm`）と、同梱のテーマ（`runtime/themes/` の `.toml`）を、
+//! 同梱の拡張（リポジトリの `scheme/` の下の `.scm`）と、同梱のテーマ（`themes/` の `.toml`）を、
 //! 実行ファイルに埋め込む表を作る（docs/concept-r4.md §4-5 の「同梱の拡張」、§5-13）。
 //!
-//! `runtime/scheme/syake/calendar.scm` は、モジュールの名前 `syake/calendar` になる。埋め込むので、
+//! `scheme/syake/calendar.scm` は、モジュールの名前 `syake/calendar` になる。埋め込むので、
 //! 配布するときに別のファイルは要らず、Scheme の側とホスト API の版がずれない。
 
 use std::path::{Path, PathBuf};
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/scheme");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scheme");
     println!("cargo::rerun-if-changed={}", root.display());
     let mut files = Vec::new();
     collect(&root, &mut files);
@@ -27,9 +27,9 @@ fn main() {
     themes();
 }
 
-/// 同梱のテーマ（`runtime/themes/<名前>.toml`。docs/concept-r4.md §5-13）
+/// 同梱のテーマ（`themes/<名前>.toml`。docs/concept-r4.md §5-13）
 fn themes() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/themes");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes");
     println!("cargo::rerun-if-changed={}", root.display());
     let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
         .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")).collect())
