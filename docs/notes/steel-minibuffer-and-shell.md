@@ -1,7 +1,7 @@
 # ミニバッファと M-x shell を Steel から変えられるようにする（調査）
 
 - 調査日: 2026-12-21
-- 調べた環境: Windows 11（`C:\Projects\syake-editor`、main の 7cb0ebf）。計測はこの機械の release ビルド
+- 調べた環境: Windows 11（`C:\Projects\syake-editor`、main の a0ff408）。計測はこの機械の release ビルド
 - 目的: 次の 2 つについて「作るとしたらどうするか」を決める材料を集める（採用するかはまだ決めない）
   1. いまのミニバッファ回りを、ある程度 Steel で書けるようにする（利用者が Scheme で動きを変えられる）
   2. `M-x shell`（comint）も、根は Rust のまま、Scheme で変える余地を残す

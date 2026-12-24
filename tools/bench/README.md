@@ -119,7 +119,7 @@ cargo run --release -- --compare   # vim / neovim / helix も測る
 
 ### 2026-12-21、測り直し（Windows）と Linux
 
-`results/2026-12-21-windows-x86_64.txt`、`results/2026-12-21-linux-aarch64-docker.txt`（2bc8c45。rust-analyzer あり。どちらも 3 回測り、表は 1 回目）。Windows のハイライトは 153 / 269 / 154 ms で、150 ms を超えた（2 回目はほかの処理と重なった）。超えるのは少しで、静かな Windows の環境も用意できないので、目標を 160 ms にずらした（構想書の利用者の判断）。Linux は macOS の Docker Desktop の VM（aarch64、`rust:1-bookworm`。Zig 0.17.1 を入れて `cargo xtask ghostty-vt`、ソースはコンテナの中に写してビルド）で測った参考の値で、すべての目標を満たした（メモリは RSS）。構想書 §7-1 の「測り直しと Linux」。
+`results/2026-12-21-windows-x86_64.txt`、`results/2026-12-21-linux-aarch64-docker.txt`（56b12ad。rust-analyzer あり。どちらも 3 回測り、表は 1 回目）。Windows のハイライトは 153 / 269 / 154 ms で、150 ms を超えた（2 回目はほかの処理と重なった）。超えるのは少しで、静かな Windows の環境も用意できないので、目標を 160 ms にずらした（構想書の利用者の判断）。Linux は macOS の Docker Desktop の VM（aarch64、`rust:1-bookworm`。Zig 0.17.1 を入れて `cargo xtask ghostty-vt`、ソースはコンテナの中に写してビルド）で測った参考の値で、すべての目標を満たした（メモリは RSS）。構想書 §7-1 の「測り直しと Linux」。
 
 | 指標 | Windows | Linux（Docker） | 目標（Windows / Linux） |
 |---|---|---|---|
