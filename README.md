@@ -27,7 +27,7 @@ Claude Code などのエージェントを隣のペインで動かしながら�
 
 すべての機能は[機能の一覧](docs/guide/features.adoc)にあります。
 
-## 入れ方
+## インストール
 
 | OS | CPU | 配布物 |
 |---|---|---|
@@ -65,7 +65,7 @@ brew install yazi            # macOS
 winget install sxyazi.yazi   # Windows（scoop install yazi でも入ります）
 ```
 
-ほかの入れ方や、一緒に入れておくとよいものは、[yazi の説明](https://yazi-rs.github.io/docs/installation)をご覧ください。
+ほかのインストール方法や、一緒に入れておくとよいものは、[yazi の説明](https://yazi-rs.github.io/docs/installation)をご覧ください。
 
 ### 確認、更新、削除
 

@@ -1,7 +1,7 @@
 = syake-editor の文書
 :toc: macro
 
-syake は、ターミナルで動く、軽い emacs 風のテキストエディタです。初めての方は、先に link:../README.md[README] の「入れ方」と「最初の 5 分」をご覧ください。
+syake は、ターミナルで動く、軽い emacs 風のテキストエディタです。初めての方は、先に link:../README.md[README] の「インストール」と「最初の 5 分」をご覧ください。
 
 == 使う
 
