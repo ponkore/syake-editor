@@ -3401,7 +3401,7 @@ fn icon_val(icon: Option<&crate::icons::Icon>) -> SteelVal {
     SteelVal::ListV(vec![SteelVal::StringV(i.glyph.clone().into()), color].into())
 }
 
-/// バッファの一覧（同梱の syake/buffer-list）と、はてなブログの投稿（syake/htnblog）のために足したもの:
+/// バッファの一覧（同梱の syake/buffer-list）と、HTTP を使う拡張のために足したもの:
 /// バッファのモードの名前、保存、変更の印、kill ring、ファイル、base64、HTTP、XML
 fn install_more(e: &mut Engine) {
     e.register_fn("buffer-mode-name", |b: BufRef| with_ed(|ed, _| Ok(ed.ext_mode_name(ed.ext_buffer(b)?))));

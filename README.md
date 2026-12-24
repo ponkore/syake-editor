@@ -68,7 +68,7 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
     - 画像を出せる端末（Rex、kitty、WezTerm）では、yazi などのアプリの画像（kitty graphics）も出る（設定の `terminal.images`）。Windows では、再配布版の ConPTY が要る（`cargo xtask fetch-conpty`。「ビルドとテスト」）
 - **Steel（Scheme）による拡張**
   - `init.scm` に、コマンド、フック、ミニバッファやプロセスの非同期のコールバック、ウィンドウの操作、言語ごとのモードを書ける
-  - Steel で書いた同梱の拡張: カレンダー（`M-x calendar`）、バッファの一覧（`C-x C-b`）、キーバインドの一覧（`C-h b`。`/` で打つたびに絞り込む）、はてなブログへの投稿（`M-x htnblog`）、翻訳（`C-c T`。手元の llama-server で動かす PLaMo か、DeepL）
+  - Steel で書いた同梱の拡張: カレンダー（`M-x calendar`）、バッファの一覧（`C-x C-b`）、キーバインドの一覧（`C-h b`。`/` で打つたびに絞り込む）、翻訳（`C-c T`。手元の llama-server で動かす PLaMo か、DeepL）
 - **端末とエージェントとの連携**
   - `EDITOR="syake --wait"` にすれば、git のコミットメッセージや Claude Code の Ctrl-G から呼べる（`C-x #` で保存して戻る）
   - WezTerm、tmux、Rex の中では、`C-c C-a` でファイルとリージョンの行を `@path#L10-20` の形でエージェントのペインに送れる（`C-c C-r` はシェルのペインへ。送り先のペインは最初に選び、記憶する）
@@ -173,7 +173,7 @@ syake kill           # このプロジェクトのバックエンドを止める
   ```
 
   関数の一覧は `docs/concept-r4.md` §4-5 の「作った内容」（HTTP / HTTPS の要求を送る `http-request`、`xml-parse`、バッファの一部を読み取り専用にする `put-read-only!` なども）。長く動き続ける拡張は `C-g` で止まる
-- 同梱の拡張（Steel で書いたもの。リポジトリの `scheme/`。実行ファイルに埋め込む）: `M-x calendar` で、前の月、今月、次の月のカレンダーを出す（日本の祝日に色を付ける。キーは emacs の calendar-mode と同じ。`q` で閉じる）。`C-x C-b` のバッファの一覧（キーは emacs の Buffer-menu-mode と同じ）。`M-x htnblog` で、はてなブログの記事を書いて `C-c C-c` で投稿する（認証は htnblog コマンドと同じ `~/.htnblog`。`docs/concept-r4.md` §5-19）。`C-c T t` でリージョンか段落を、`C-c T c` でコメントを（訳はコメントの下に出し、ファイルは変えない。`C-c T x` で消す）、`C-c T m` で Markdown を訳す。既定では手元の llama-server（`brew install llama.cpp`）と `~/.local/share/plamo-models/` の PLaMo 3 Translate の GGUF を使い、文章は外に送らない。DeepL も選べる（送る前に内容を確かめる。§5-12）。`M-x minibuffer-setup-keys` と `M-x minibuffer-annotate-buffers` で、ミニバッファにキー（`M-i` でポイントの単語を入れる、など）と注記（`C-x b` の候補にファイルのパス）を足す（`docs/concept-r4.md` §5-1）。`M-x shell-setup-keys` と `M-x shell-cd-here` で、シェルにキー（`C-c C-l` で入力の履歴を選ぶ）を足し、いまのバッファのフォルダへ `cd` する（§5-6）。`<設定のフォルダ>/scheme/syake/calendar.scm` を置けば、同梱のものの代わりに使う（`CUSTOMIZE.md`）
+- 同梱の拡張（Steel で書いたもの。リポジトリの `scheme/`。実行ファイルに埋め込む）: `M-x calendar` で、前の月、今月、次の月のカレンダーを出す（日本の祝日に色を付ける。キーは emacs の calendar-mode と同じ。`q` で閉じる）。`C-x C-b` のバッファの一覧（キーは emacs の Buffer-menu-mode と同じ）。`C-c T t` でリージョンか段落を、`C-c T c` でコメントを（訳はコメントの下に出し、ファイルは変えない。`C-c T x` で消す）、`C-c T m` で Markdown を訳す。既定では手元の llama-server（`brew install llama.cpp`）と `~/.local/share/plamo-models/` の PLaMo 3 Translate の GGUF を使い、文章は外に送らない。DeepL も選べる（送る前に内容を確かめる。§5-12）。`M-x minibuffer-setup-keys` と `M-x minibuffer-annotate-buffers` で、ミニバッファにキー（`M-i` でポイントの単語を入れる、など）と注記（`C-x b` の候補にファイルのパス）を足す（`docs/concept-r4.md` §5-1）。`M-x shell-setup-keys` と `M-x shell-cd-here` で、シェルにキー（`C-c C-l` で入力の履歴を選ぶ）を足し、いまのバッファのフォルダへ `cd` する（§5-6）。`<設定のフォルダ>/scheme/syake/calendar.scm` を置けば、同梱のものの代わりに使う（`CUSTOMIZE.md`）
 - モードラインは init.scm から作り直せる（`set-mode-line!`。要素の並び、色、記号や絵文字）。見本の形は `(require "syake/mode-line")` してから `(mode-line-preset! 'starship)`（Nerd Font が要る）か `(mode-line-preset! 'emoji)`。書かなければ組み込みのまま（`docs/concept-r4.md` §5-16）
 - 環境変数 `SYAKE_CONFIG_DIR` があれば、ユーザーの設定は `$SYAKE_CONFIG_DIR/config.toml` にする。バックエンドは起動したときの環境変数を使うので、動いているバックエンドに変更を反映するには `syake kill` で止めてから開き直す
 - 環境変数 `SYAKE_RUNTIME_DIR` と `SYAKE_STATE_DIR` で、実行時と状態のフォルダを差し替えられる（テストで使う）
