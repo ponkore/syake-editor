@@ -1,231 +1,172 @@
 # syake-editor
 
-AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs。
+**syake is a lightweight, Emacs-like text editor for the terminal**, written in Rust and extensible in Steel (Scheme). It is designed to sit next to a coding agent such as Claude Code: review what the agent changed, fix it by hand, and send files and line ranges back to it. The user interface and the documentation are currently in Japanese only.
 
-- 基準文書: [`docs/concept-r4.md`](docs/concept-r4.md)
-- 調査メモ: [`docs/notes/`](docs/notes/)
-- 技術検証（スパイク）: [`spikes/README.md`](spikes/README.md)
-- ライセンス: MIT
+---
 
-## 状況
+syake は、ターミナルで動く、軽い emacs 風のテキストエディタです。
 
-### 進み具合
+Claude Code などのエージェントを隣のペインで動かしながら、**変更を確かめて、少し直して、指示を送り返す**。そうした使い方に向けて作っています。チャットやファイル管理は抱え込まず、端末やほかの道具に任せます。
 
-- Phase 1（MVP）: 手順 11（計測と見直し）まで済んだ（手順は `docs/concept-r4.md` §10-1）
-- Phase 2（LSP、git、差分、エージェントとの連携など）: 2026-12-19 に締めた（§10-3）
-- Phase 3（シェルのコマンド、MCP、comint、Steel の拡張）: 2026-12-21 に締めた（§10-5）
-- §7-1 の目標: macOS、Windows、Linux（Docker の VM。参考）で満たした（Windows のハイライトの目標は 160 ms にずらした）
-- Phase 4: AsciiDoc と LaTeX のハイライト、Markdown のプレビュー、編集の機能（キーボードマクロ、矩形編集、`C-M-v`、検索の一致の数、migemo）を作った（2026-12-22）。AI プロバイダと翻訳、テーマの拡充などは Phase 5 に回した（§10-6）。2026-12-22 に締めた
-- Phase 5: Markdown のプレビューの画像と mermaid の図から始めた（§10-7）。mermaid の図を罫線の文字で描くこと、Rex、kitty、WezTerm で図と画像を画像で出すこと、AsciiDoc と LaTeX のプレビュー、バッファの一部を読み取り専用にすること、テーマの拡充、CSV / TSV の列揃え、AI プロバイダと翻訳、埋め込みの端末（`M-x vterm`）を作った。2026-12-23 に締めた
-- Phase 6（いま）: 配布の書庫、インストールのスクリプト、Release（macOS の arm64 と Windows の x64）を作った。いまはリポジトリの公開の準備をしている（§10-8）
+[![左のペインで syake が README.md の変更を差分で見せ、右のペインで Claude Code が同じファイルを編集している](docs/images/syake-and-agent.png)](docs/images/syake-and-agent.png)
 
-### できること
+*左が syake、右が Claude Code です。エージェントが変えた所を、`C-x C-d` の差分で確かめています。*
 
-キーバインドは emacs の標準に合わせている（一覧は `docs/concept-r4.md` §5-2。`C-h k` でキーのコマンドを、`C-h b` でいまのバッファのキーの一覧を見られる）。
+> [!NOTE]
+> まだ若いソフトウェアです（0.x）。設定やコマンドの名前は、版が上がると変わることがあります。
 
-- **編集**
-  - emacs の基本的な編集（移動、kill と yank、マーク、数引数、undo / redo）、複数のバッファ
-  - OS のクリップボードとの連携（kill したら書き、`C-y` で読む。OSC 52 で端末にも書く）
-  - 段落の詰め直し（`M-q`。日本語の禁則も）
-  - キーボードマクロ（`C-x (` / `C-x )` / `C-x e`、続けて `e`）。カウンタ（`C-x C-k C-i` など）、リング（`C-x C-k C-n` / `C-p`）、`C-x C-k e` で直すこと、`C-x C-k n` で名前を付けてコマンドにすることもでき、Steel から `execute-kbd-macro` で動かせる
-  - 矩形編集（`C-x SPC` で矩形を選んで色を付け、`C-w` / `M-w` / `C-t` などで矩形に効かせる。`C-x r k` / `C-x r y` / `C-x r t` / `C-x r o` / `C-x r c` / `C-x r N` など。Steel で書いた同梱の拡張で、自分の矩形のコマンドも作れる）
-  - 言語の決まったファイルでは、`RET` で次の行を、`TAB` で今の行を字下げし、ポイントの括弧と対になる括弧に色を付ける
-  - 括弧の自動補完: 開き括弧や引用符を打つと対の閉じ括弧を入れる（閉じ括弧を打てば飛び越え、空の対の `DEL` は両方を消し、リージョンがあれば囲み、対の中の `RET` は間に行を開く。設定の `editor.smartparens`）
-  - S 式: `C-M-f` / `C-M-b` などで移動し、`C-M-k` で kill、`C-M-SPC` でリージョンに、`C-M-t` で入れ替える。カーソルの下が括弧のときに `%` を打つと、対になる括弧へ飛ぶ（vim の `%`。設定の `editor.percent_match`）
-- **ミニバッファと検索**
-  - ミニバッファ（`C-x C-f`、`C-x b`、`M-x` など）。vertico ＋ orderless 風の completion 付き。`M-p` / `M-n` の入力の履歴は、種類ごとにファイルに残る。Scheme から、候補の注記、そのミニバッファだけのキー、フックを足せる
-  - インクリメンタルサーチ（`C-s` / `C-r`。正規表現は `C-M-s` / `C-M-r`）。プロンプトに一致の数（`3/10`）を出す。migemo（`search.migemo`、検索の中の `M-m`、`M-x isearch-forward-migemo`。外部の cmigemo を使う）で、ローマ字で日本語も探せる
-  - 尋ねながらの置き換え（`M-%`。正規表現は `C-M-%`）
-- **ウィンドウとマウス**
-  - ウィンドウの分割（`C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1`）。大きさは `C-x ^` / `C-x }` / `C-x {` / `C-x +`、ほかのウィンドウで開くのは `C-x 4 f` / `C-x 4 b`、ほかのウィンドウのスクロールは `C-M-v` / `M-<prior>`
-  - モードライン。init.scm で作り直せる（starship 風、絵文字の見本付き。プロジェクトの名前も出す）
-  - マウス（押してポイントを置く、引いてリージョン、モードラインを引いてウィンドウの大きさを変える、ホイール。端末の文字の選択は Shift を押しながら）
-- **ファイル**
-  - 文字コード（UTF-8、UTF-16、Shift_JIS、EUC-JP、ISO-2022-JP など）、改行コード、BOM は元のまま保存する。判定を誤ったときは `C-x RET r` で文字コードを指定して読み直せる
-  - 未保存の変更は自動保存し、バックエンドが落ちても、ファイルを開き直せば復元できる
-  - 外部でファイルが変わったら読み直す。未保存の変更があれば 3-way マージし、衝突すればマージせずに知らせる。`M-x resolve-external-conflict` で、衝突した所に印を入れてマージするか、バッファかディスクのどちらかにするかを選べる
-  - `C-x d` で yazi を出して、選んだファイルを開ける（tmux はフローティングのポップアップ、Rex はフローティングのレイヤー、WezTerm は上のペイン。終わったら syake のペインにフォーカスを戻す。yazi の中でも syake の側でも `C-g` で閉じる。端末が分からなければ画面を明け渡す。`C-x C-f` でフォルダに決めたときも、そのフォルダで yazi を出す。出し方は Steel で書けるので、ほかの端末にも合わせられる）
-- **差分と git**
-  - 何が変わったかは `C-x C-d` で、前回見た時点（確認済みにした時点）からの差分として見られる。`C-c C-d` で、その差分を編集中のバッファの中に重ねて見せる（加えた行に色を付け、消した行を挟む。`C-u C-c C-d` なら HEAD からの差分）
-  - git のリポジトリのファイルは、HEAD から変えた行の左に印（`+` `~` `-`）を出す
-  - `C-x v =` で HEAD からの差分、`C-x v l` でファイルの履歴（改名もたどる）、`C-x v g` で blame の列を見られる（git のコマンドは使わず、gix で読む）
-- **LSP**（rust-analyzer、ruff server、TypeScript 7 の tsc、intelephense、csharp-ls など。PATH にあれば、その言語のファイルを開いたときに起動する。rust-analyzer は、プロジェクトを開いたときに先に起動しておく）
-  - 診断をガターの印（E / W）と下線で見せる（`M-g n` / `M-g p` で移る。`M-x flymake-show-buffer-diagnostics` で一覧に）
-  - 補完の候補はポイントの下に小窓で自動で出す（`M-TAB` でも出せる）。関数の引数などのスニペットは `TAB` で欄を順に移れる
-  - `M-.` で定義へ移り（標準ライブラリなどプロジェクトの外は読み取り専用で開く）、`M-,` で戻る。型の定義と実装へも移れる
-  - `M-?` で参照をミニバッファに並べ、選んでいる場所を見ながら移れる（`C-u M-?` なら `*xref*` バッファに残す）
-  - 記号の名前を変える（`M-x lsp-rename`。ほかのファイルも）
-  - `(` を打つと、関数の引数のヒントをエコー領域に出す。記号の上で止まると、型や関数の形をエコー領域に出す（`C-h .` で説明の全文を小窓に）
-- **シェル**
-  - シェルのコマンド（`M-!`、リージョンを渡す `M-|`、裏で動かす `M-&`）。標準エラーは `*Shell Command Errors*` に分け、`TAB` でファイル名を補う
-  - `M-x shell`: PTY で動かし、出力を色ごと libghostty-vt で解釈する（zsh、bash、pwsh、cmd、nyagos）
-    - ふだんの設定を読んだうえでプロンプトに印を付けるので、`M-p` の履歴（ファイルに残る）、`M-r` の履歴の検索、`C-c C-p` のプロンプトへの移動、`C-c C-o` の直前の出力を消すこと、`C-c C-c` の Ctrl-C、終了コードが使える。印を付けられないシェルは、プロンプトの形で区切る
-    - Scheme から、キー、起動／入力／出力／終了／フォルダのフック、入力を書いて送るホスト関数を使える
-  - `M-x vterm`: バッファの中で動く端末（vim、less、claude などの全画面のアプリも動く）。`C-u M-x vterm` で、シェルを候補から選ぶ。既定のシェルと候補は、設定の `[terminal]` に OS ごとに書く
-    - `C-c`、`C-x`、`C-u`、`C-h`、`M-x`、`M-:` のほかのキーは、端末に送る。`C-c C-c` で C-c を送る
-    - `C-c C-t` でコピーモード（`M-w` で写して戻る）、`C-c C-y` で貼り付け、`C-c M-d` ですべてのキーを送る（`M-RET` で戻る）、`C-c C-p` / `C-c C-n` でプロンプトの間を移る
-    - 中で動かした syake を終えるには、`ESC` `x` と打って `kill-syake`（`C-x C-c` は外の syake が取る。`ESC` は端末に送るので、続けて打った `x` と合わせて中の `M-x` になる）。`C-c C-x` `C-c C-c` と打って、中に `C-x C-c` を送ってもよい
-    - 画像を出せる端末（Rex、kitty、WezTerm）では、yazi などのアプリの画像（kitty graphics）も出る（設定の `terminal.images`）。Windows では、再配布版の ConPTY が要る（`cargo xtask fetch-conpty`。「ビルドとテスト」）
-- **Steel（Scheme）による拡張**
-  - `init.scm` に、コマンド、フック、ミニバッファやプロセスの非同期のコールバック、ウィンドウの操作、言語ごとのモードを書ける
-  - Steel で書いた同梱の拡張: カレンダー（`M-x calendar`）、バッファの一覧（`C-x C-b`）、キーバインドの一覧（`C-h b`。`/` で打つたびに絞り込む）、翻訳（`C-c T`。手元の llama-server で動かす PLaMo か、DeepL）
-- **端末とエージェントとの連携**
-  - `EDITOR="syake --wait"` にすれば、git のコミットメッセージや Claude Code の Ctrl-G から呼べる（`C-x #` で保存して戻る）
-  - WezTerm、tmux、Rex の中では、`C-c C-a` でファイルとリージョンの行を `@path#L10-20` の形でエージェントのペインに送れる（`C-c C-r` はシェルのペインへ。送り先のペインは最初に選び、記憶する）
-- **色付け**
-  - tree-sitter で構文に色を付ける: Rust、TOML、JSON、Python、JavaScript、TypeScript（JSX、TSX も）、Scheme（Steel の init.scm も）、Emacs Lisp、Markdown（段落の中の強調やリンク、```rust などのコードブロックはその言語の色も）、シェル（bash、sh、zsh）、PHP（`<?php` の外の HTML も）、HTML（`<script>` の中の JavaScript、`<style>` の中の CSS も）、CSS、SCSS、C#、YAML（Markdown の front matter も）、SQL、AsciiDoc（段落の中の強調やリンク、`[source,rust]` のブロックはその言語の色も）、LaTeX（数式、見出し、`\begin{minted}{python}` の中の Python も）。拡張子の無いファイルは `#!` の行で言語を決める
-  - カラーテーマは設定の `colors.theme` で選ぶ（同梱は `default`、`dark`、`light`、`solarized-dark`、`solarized-light`、`gruvbox-dark`、`gruvbox-light`、`nord`、`dracula`）。テーマは TOML のファイルで、文字の背景、構文の色、モードライン、検索の一致、ガターなど画面のすべての色を決める。`M-x load-theme` で試し、`M-x edit-theme` で設定のフォルダの `themes/<名前>.toml` に自分のテーマを作る（ほかのテーマを受け継いで一部だけ変えられる。保存するとすぐに反映する）。`[colors]` で色を 1 つずつ変えることもできる
-  - Nerd Font を使う端末では、設定の `display.nerd_font_available = true`（端末ごとに決められる）で、ミニバッファの候補とバッファの一覧にファイルの種類ごとのアイコンを出す。文字と色は設定のフォルダの `icons.toml` で変えられる
-- **CSV / TSV**
-  - `.csv` と `.tsv` を開くと、列をそろえて見せる（見た目だけで、ファイルの中身は変えない）。折り返さずに横にスクロールし、1 行目を上に固定する。`TAB` と `S-TAB` で項目を移る。`M-x csv-align-mode` と `M-x csv-header-line` で切り替え、`M-x csv-set-separator` で区切りを変える。設定は `[csv]`
-- **Markdown のプレビュー**
-  - `M-x markdown-preview` で、端末の文字と色で描いたプレビューを隣のウィンドウに出す（分ける向きは設定の `markdown.preview_split`（既定の `"auto"` は、端末が縦長なら下、横長なら右）、`M-x markdown-preview-toggle-split` で切り替え）。打つたびに描き直し、元のポイントの所に追従する（`M-x markdown-preview-toggle-follow` で切り替え）。見出し、強調、リスト、タスク、引用、表（ウィンドウの幅に合わせる）、脚注に対応し、コードブロックはその言語の色。mermaid のコードブロックは罫線の文字の図にする（設定の `markdown.preview_mermaid`）。Rex と kitty（それらの上の tmux も）と WezTerm では、mermaid の図と手元の画像のファイル（PNG、JPEG、GIF、WebP、SVG）を画像で出す（設定の `markdown.preview_images`）。プレビューの `RET` で元の所へ移る。左右の余白は設定の `markdown.preview_margin`、表のさらに内側の余白は `markdown.preview_table_margin`（どちらも既定 2 桁）
-  - `M-x preview`（`asciidoc-preview`、`latex-preview`）で、AsciiDoc と LaTeX も同じようにプレビューする（LaTeX は組版せず、見出し、段落、リスト、表、コード、脚注、定理などの文章の形を見せる。数式は `α²`、`(a+b)/2` のように読める文字にする）
-- **設定**
-  - TOML の設定は、保存するとすぐに反映する（端末や OS ごとのプロファイル、キーバインドも書ける）
-  - プロジェクトの設定（`.syake/config.toml`）のうち、プログラムを動かす設定は、`M-x trust-project` で内容を見て信頼するまで使わない
+## 特徴
 
-## 構成
+- **すぐ開きます。** 1 万行の Rust のファイルでも、約 20 ミリ秒で本文が見えます（M1 Max の macOS で計測）。プロジェクトごとにバックエンドが常駐し、エディタを閉じても、開いていたファイルはそのまま残ります。
+- **emacs の指使いで使えます。** 移動、kill と yank、`M-x`、インクリメンタルサーチ、矩形編集、キーボードマクロなど、キーは emacs の標準に合わせています。
+- **エージェントと連携します。** 前に見たときからの変更を差分で確かめ（`C-x C-d`）、選んだ行を `@path#L10-20` の形でエージェントに送れます（`C-c C-a`）。MCP サーバーとして、エディタの状態をエージェントに見せることもできます。
+- **コードを読む機能がそろっています。** LSP（診断、補完、定義への移動、名前の変更）、tree-sitter による約 20 の言語の色付け、git の変更の印と blame があります。
+- **端末の中で文書を読めます。** Markdown、AsciiDoc、LaTeX のプレビューを隣に出せます。mermaid の図も描きます。
+- **日本語をきちんと扱います。** Shift_JIS や EUC-JP のファイルを元の文字コードのまま保存し、段落の詰め直しでは禁則処理をします。
+- **Scheme で拡張できます。** コマンド、キー、フック、モードラインを `init.scm` に書き、保存するとすぐに反映されます。ただし、emacs のように内部まで作り替えられるわけではありません（[いまの制限](#いまの制限)）。
 
-| フォルダ | 内容 |
-|---|---|
-| `crates/syake` | 実行ファイル。サブコマンドの振り分け（§4-8） |
-| `crates/syake-protocol` | クライアントとバックエンドが共有するもの（メッセージ、接続口、プロジェクトの検出、置き場所） |
-| `crates/syake-buffer` | Rope、Anchor、編集ログ、undo（§4-4、§4-4-1） |
-| `crates/syake-backend` | プロジェクト単位で常駐するバックエンド（git は gix で読む） |
-| `crates/syake-client` | 薄いクライアント。`syake-buffer` と `syake-backend` には依存しない |
-| `crates/syake-term` | ターミナルアダプタ（WezTerm、tmux、Rex の CLI を呼ぶ。`spikes/term-adapter/` から移した） |
-| `grammars/` | tree-sitter の文法。1 つずつ動的ライブラリにし、バックエンドが実行時に読み込む（`grammars/abi` が取り決め） |
-| `docs/` | 基準文書と調査メモ |
-| `tools/bench/` | 計測の道具（構想書 §7-1 の目標と比べる）。独立した Cargo プロジェクトで、ワークスペースには入れていない。使い方は `tools/bench/README.md` |
-| `spikes/` | Phase 0 の技術検証。それぞれ独立した Cargo プロジェクトで、ワークスペースには入れていない |
+すべての機能は[機能の一覧](docs/guide/features.adoc)にあります。
 
 ## 入れ方
 
-配布物は GitHub Releases に置いてある（macOS の arm64 と、Windows の x64）。リポジトリが private の間は下のコマンドでは取れないので、手元のリポジトリの `scripts/install.sh`（`scripts/install.ps1`）を動かす（`gh auth login` 済みの GitHub CLI で取る）。
+| OS | CPU | 配布物 |
+|---|---|---|
+| macOS | Apple Silicon（arm64） | あります |
+| Windows | x64 | あります |
+| Linux | x86_64、arm64 | まだありません。[ソースからビルド](docs/internals/building.adoc)してください（テストは CI で通しています） |
+
+### macOS
 
 ```sh
-# macOS（~/.local/share/syake/ に展開し、~/.local/bin/syake からリンクを張る）
 curl -fsSL https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/install.sh | sh
 ```
 
+`~/.local/share/syake/` に展開し、`~/.local/bin/syake` からリンクを張ります。`~/.local/bin` が `PATH` に入っていなければ、シェルの設定で加えてください。
+
+### Windows
+
+PowerShell で実行します。
+
 ```powershell
-# Windows（%LOCALAPPDATA%\Programs\syake\ に展開する。その中の current を PATH に加える）
 irm https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/install.ps1 | iex
 ```
 
-- 新しい版にするときも同じ。どちらも SHA256 を確かめてから置く。その後、`syake kill-all` で古いバックエンドを止める
-- 手元にリポジトリがあれば、`scripts/install.sh`（`scripts/install.ps1`。PowerShell 7）をそのまま動かせる。`v0.1.0` の形で版を選べる
-- 消すときは、上のフォルダと、リンク（Windows は PATH の項目）を消す
-- 同梱の拡張（`scheme/`）、テーマ（`themes/`）、アイコンの表（`icons.toml`）と、設定の見本（`config-sample.toml`）も、展開したフォルダに入っている（macOS は `~/.local/share/syake/current/`、Windows は `%LOCALAPPDATA%\Programs\syake\current\`）。自分用に直すときは、設定のフォルダに写して直す（その場で直しても効かない。`CUSTOMIZE.md`）
+`%LOCALAPPDATA%\Programs\syake\` に展開します。続けて、Windows の設定（環境変数）で、ユーザーの `Path` に `%LOCALAPPDATA%\Programs\syake\current` を加え、端末を開き直してください。
 
-## 使い方（いまできること）
+### yazi も入れておく（おすすめ）
 
-```sh
-syake [ファイル]     # 開く。バックエンドが無ければ起動する。C-x C-c で終了（バックエンドは残る）
-syake start          # このプロジェクトのバックエンドを起動しておく
-syake list           # 動いているバックエンドの一覧（自身とバックエンドのプロトコルの版も出す）
-syake kill           # このプロジェクトのバックエンドを止める（kill-all で全部）
-```
-
-- MCP: `claude mcp add syake -- syake mcp` で Claude Code に加えると、エージェントが、利用者がエディタで見ているファイル、カーソル、選択範囲、診断を読み、バッファを編集できる（保存は、エディタで差分を見せて y / n で尋ねる）。`.env` や鍵などは見せない（設定の `mcp.exclude`）
-
-- プロジェクトのルートは、開くファイル（無ければカレントディレクトリ）から親へたどって決める。`.syake-project` → `.git` → `.jj` / `.hg` / `.vscode` の順。どれも無ければ「プロジェクトなし」のバックエンドになる
-- バックエンドのログは `~/.local/state/syake/logs/`（Windows は `%LOCALAPPDATA%\syake\state\logs\`）
-- 自動保存は `~/.local/state/syake/autosave/`（Windows は `%LOCALAPPDATA%\syake\state\autosave\`）。元のファイルの隣には置かない
-- 設定は `~/.config/syake/config.toml`（Windows は `%APPDATA%\syake\config.toml`）と、プロジェクトの `.syake/config.toml`。`M-x find-config-file` で開くと、すべての設定をコメントにした雛形が入る。いまの値は `M-x describe-settings` で見られる
-- 拡張は Steel（Scheme）で、設定のフォルダの `init.scm` と、プロジェクトの `.syake/init.scm`（`M-x trust-project` で信頼してから）に書く。保存するとすぐに読み直す（エラーなら前の拡張のまま、`*Messages*` にファイル、行、桁を出す）。`M-:` で式を評価できる。例:
-
-  ```scheme
-  ;; 行を複製する（設定の [keys] で "C-c d" = "dup-line" のように割り当てられる。M-x からも呼べる）
-  (define-command! "dup-line" "行を複製する"
-    (lambda ()
-      (let ([t (buffer-substring (line-beginning-position) (line-end-position))])
-        (goto-char! (line-end-position))
-        (insert! (string-append "\n" t)))))
-  ;; 保存の前に、行末の空白を消す
-  (add-hook! 'before-save
-    (lambda (b)
-      (save-excursion
-        (goto-char! 0)
-        (let loop ()
-          (when (search-forward "[ \t]+$")
-            (delete-region! (match-beginning 0) (match-end 0))
-            (loop))))))
-  ;; ミニバッファで尋ねる、プログラムを動かす（どちらも答えや結果をコールバックで受け取る）
-  (define-command! "git-status" "git status を出す"
-    (lambda () (run-process '("git" "status" "--short") (lambda (out code) (message out)))))
-  ;; 出力を少しずつ受け取り、ほかのウィンドウに出す（kill-process! で止められる）
-  (define-command! "ping-here" "ping の出力をほかのウィンドウに出す"
-    (lambda ()
-      (let ([b (get-buffer-create "*ping*")])
-        (display-buffer b)
-        (start-process '("ping" "-c" "3" "localhost")
-                       (lambda (s) (with-current-buffer b (goto-char! (point-max)) (insert! s)))
-                       (lambda (code) (message "ping が終わった"))))))
-  ;; Rust のファイルだけのキーとフック（言語の major mode につなぐ）
-  (define-command! "rust-check" "cargo check を動かす"
-    (lambda () (run-process '("cargo" "check") (lambda (out code) (message (if (eqv? code 0) "OK" "エラーがある"))))))
-  (define-mode! "my-rust-mode" "Rust" '(("C-c C-c" "rust-check")))
-  (set-language-mode! "rust" "my-rust-mode")
-  (add-mode-hook! "my-rust-mode" (lambda (b) (message "Rust のファイル")))
-  ```
-
-  関数の一覧は `docs/concept-r4.md` §4-5 の「作った内容」（HTTP / HTTPS の要求を送る `http-request`、`xml-parse`、バッファの一部を読み取り専用にする `put-read-only!` なども）。長く動き続ける拡張は `C-g` で止まる
-- 同梱の拡張（Steel で書いたもの。リポジトリの `scheme/`。実行ファイルに埋め込む）: `M-x calendar` で、前の月、今月、次の月のカレンダーを出す（日本の祝日に色を付ける。キーは emacs の calendar-mode と同じ。`q` で閉じる）。`C-x C-b` のバッファの一覧（キーは emacs の Buffer-menu-mode と同じ）。`C-c T t` でリージョンか段落を、`C-c T c` でコメントを（訳はコメントの下に出し、ファイルは変えない。`C-c T x` で消す）、`C-c T m` で Markdown を訳す。既定では手元の llama-server（`brew install llama.cpp`）と `~/.local/share/plamo-models/` の PLaMo 3 Translate の GGUF を使い、文章は外に送らない。DeepL も選べる（送る前に内容を確かめる。§5-12）。`M-x minibuffer-setup-keys` と `M-x minibuffer-annotate-buffers` で、ミニバッファにキー（`M-i` でポイントの単語を入れる、など）と注記（`C-x b` の候補にファイルのパス）を足す（`docs/concept-r4.md` §5-1）。`M-x shell-setup-keys` と `M-x shell-cd-here` で、シェルにキー（`C-c C-l` で入力の履歴を選ぶ）を足し、いまのバッファのフォルダへ `cd` する（§5-6）。`<設定のフォルダ>/scheme/syake/calendar.scm` を置けば、同梱のものの代わりに使う（`CUSTOMIZE.md`）
-- モードラインは init.scm から作り直せる（`set-mode-line!`。要素の並び、色、記号や絵文字）。見本の形は `(require "syake/mode-line")` してから `(mode-line-preset! 'starship)`（Nerd Font が要る）か `(mode-line-preset! 'emoji)`。書かなければ組み込みのまま（`docs/concept-r4.md` §5-16）
-- 環境変数 `SYAKE_CONFIG_DIR` があれば、ユーザーの設定は `$SYAKE_CONFIG_DIR/config.toml` にする。バックエンドは起動したときの環境変数を使うので、動いているバックエンドに変更を反映するには `syake kill` で止めてから開き直す
-- 環境変数 `SYAKE_RUNTIME_DIR` と `SYAKE_STATE_DIR` で、実行時と状態のフォルダを差し替えられる（テストで使う）
-
-## ビルドとテスト
-
-初めに、comint（シェル）の VT の解釈に使う libghostty-vt をビルドする。Zig 0.17 が要る（macOS は `brew install zig`、Windows は `scoop install zig` など）。ソースと依存を取って SHA256 で確かめ、`.tools/ghostty-vt/<版>/<CPU>-<OS>/` に静的ライブラリを置く（macOS で 2 分、Windows で 4 分ほど。一度作れば、版を上げるまで作り直さない）。
+syake には、emacs の dired に当たる機能がありません。フォルダの中を見て回ったり、ファイルをコピー、改名、削除したりするのは、ファイラーの [yazi](https://github.com/sxyazi/yazi) に任せています。無くても編集はできますが、`C-x d` などが使えないので、できるだけ一緒に入れてください。
 
 ```sh
-cargo xtask ghostty-vt
+brew install yazi            # macOS
 ```
-
-Windows では、再配布版の ConPTY（Microsoft のもの。MIT）も取っておくとよい。無くても動くが、OS に入っている ConPTY は画像などの列を捨てるので、`M-x vterm` の中の画像が出ない。NuGet から取って SHA256 と署名を確かめ、`target/release/` の `syake.exe` の隣に置く（`cargo clean` をしたら、もう一度）。ほかの所の `syake.exe` に使うなら `--dir <フォルダ>` を付ける。動いている syake は、`syake kill-all` で止めて開き直すと使う。
-
-```sh
-cargo xtask fetch-conpty
-```
-
-```sh
-cargo build
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all --check
-```
-
-- 文法のライブラリ（`libsyake_grammar_rust.dylib`、Windows は `syake_grammar_rust.dll` など）は、ワークスペースのルートで `cargo build` すると実行ファイルと同じフォルダにできる。`cargo build -p syake` や `cargo run` だけでは作られない（無ければ「文法を読み込めないので、色を付けない」と出て、色を付けずに動く）
-- 文法のライブラリを読み込むテストは `#[ignore]` にしてある。`cargo build` の後に `cargo test -- --include-ignored` で実行する（CI はそうしている）
-
-配布物は `cargo xtask dist` で作る。この OS の書庫が `target/dist/` にできる（.tar.gz、Windows は .zip）。展開したフォルダの `syake` を、PATH の通った所からリンクするか、フォルダを PATH に加えて使う。文法のライブラリは `syake` の隣の `grammars/` から探すので、`syake` だけを移さない。更新するときは、先に `syake kill-all` で止める。
-
-ライセンスの検査（docs/concept-r4.md §7-4）。依存を加えたら必ず通す。`cargo xtask licenses` で `THIRD_PARTY_LICENSES.md` も作り直す。
-
-```sh
-cargo install cargo-deny@0.22.3 --locked   # 初回だけ
-cargo deny check
-```
-
-CI（`.github/workflows/ci.yml`）は、main への push と pull request で、上の検査を macOS、Windows、Linux で行う（テストは `--include-ignored` で。`cargo deny check` は Linux で 1 回）。libghostty-vt は Zig を入れてビルドし、版ごとにキャッシュする。
-
-## macOS と Windows でフォルダを共有する場合
-
-`target/` を両方の OS で使うと、ビルドの成果物が混ざって毎回作り直しになる。片方（または両方）で、ビルド先を OS ごとに分ける。共有フォルダの外（ローカルのディスク）に置くと、ビルドも速い。
 
 ```powershell
-# Windows（PowerShell）。このプロジェクトで作業するセッションで設定する
-$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\cargo-target\syake-editor"
+winget install sxyazi.yazi   # Windows（scoop install yazi でも入ります）
 ```
+
+ほかの入れ方や、一緒に入れておくとよいものは、[yazi の説明](https://yazi-rs.github.io/docs/installation)をご覧ください。
+
+### 確認、更新、削除
+
+- **確認**: `syake --version` で版が出れば使えます。
+- **更新**: 同じコマンドをもう一度実行し、`syake kill-all` で古いバックエンドを止めます。先に保存しておくと安心です。保存していない変更があれば、次にそのファイルを開いたときに、復元するかどうかを尋ねます。
+- **削除**: `syake kill-all` の後で、上のフォルダと、リンク（Windows は `Path` の項目）を消します。
+
+スクリプトは [GitHub Releases](https://github.com/ponkore/syake-editor/releases) から書庫を取り、SHA256 を確かめてから置きます。実行ファイルには署名をしていないので、ブラウザで書庫を取って展開すると、OS が警告を出すことがあります。
+
+## 最初の 5 分
 
 ```sh
-# macOS（zsh）
-export CARGO_TARGET_DIR="$HOME/.cache/cargo-target/syake-editor"
+syake README.md
 ```
 
-`CARGO_TARGET_DIR` はすべての Cargo プロジェクトに効くので、シェルのプロファイルに無条件に書かない（他のプロジェクトも同じフォルダにビルドしてしまう）。このフォルダに入ったときだけ設定する仕組み（direnv など）を使うか、作業のたびに設定する。
+`C-x` は「Ctrl を押しながら x」、`M-x` は「Alt（Option）を押しながら x」を表します。Alt が端末に届かないときは、`ESC` を押して離してから `x` を押しても同じです。
 
-改行はルートの `.gitattributes` で LF にそろえている。Windows の `core.autocrlf` は `false` のままでよい。
+| したいこと | キー |
+|---|---|
+| **困ったら、とにかく取り消す** | `C-g` |
+| 保存する | `C-x C-s` |
+| 終了する | `C-x C-c` |
+| 元に戻す | `C-/` |
+| ファイルを開く | `C-x C-f` |
+| フォルダを見て回って、ファイルを選ぶ（yazi） | `C-x d` |
+| 開いているファイルを切り替える | `C-x b` |
+| 検索する（続けて押すと次へ） | `C-s` |
+| 範囲を選び始める / コピー / 切り取り / 貼り付け | `C-SPC` / `M-w` / `C-w` / `C-y` |
+| 名前でコマンドを探して実行する | `M-x` |
+| キーの一覧を見る / あるキーの働きを調べる | `C-h b` / `C-h k` |
+
+> [!IMPORTANT]
+> `C-x C-c` は、保存していない変更があっても、尋ねずに終了します。変更はバックエンドに残っていて、同じプロジェクトで `syake` を開き直すと続きから編集できます。ディスクに書くのは `C-x C-s` を押したときです。
+
+### エージェントと使う
+
+WezTerm、tmux、Rex の中で、隣のペインに Claude Code などを動かしておきます。
+
+1. エージェントがファイルを変えると、開いているバッファにも反映されます。
+2. `C-x C-d` で、前に確かめたときからの変更を差分で見ます。
+3. 直してほしい行を選んで `C-c C-a` を押すと、エージェントの入力欄に `@src/main.rs#L10-20` のような参照が入り、そのペインに移ります。続けて指示を書けます。
+
+次の設定もできます。
+
+```sh
+# エージェントに、開いているファイル、選択範囲、診断を見せる（MCP）
+claude mcp add syake -- syake mcp
+
+# git のコミットメッセージや、Claude Code の Ctrl-G で syake を使う（終えるときは C-x #）
+export EDITOR="syake --wait"
+```
+
+## 設定する
+
+`M-x find-config-file` で設定ファイル（TOML）が開きます。すべての設定が、説明と既定値の付いたコメントで入っているので、変えたい行のコメントを外して保存してください。すぐに反映されます。
+
+```toml
+[colors]
+theme = "nord"      # M-x load-theme で、見ながら選べます
+
+[keys]
+"C-z" = "undo"
+```
+
+- 置き場所、端末や OS ごとの設定: [設定](docs/guide/configuration.adoc)
+- `init.scm` での拡張: [Scheme で拡張する](docs/extend/init-scm.adoc)
+- 同梱の拡張、テーマ、アイコンを自分用に直す: [CUSTOMIZE.md](CUSTOMIZE.md)
+
+## 対応する端末
+
+ふだん使って確かめているのは、macOS と Windows の **WezTerm** と **Rex** です。**tmux** は macOS で確かめています。ほかの端末でも編集はできますが、次のものは端末によります。
+
+| 機能 | 使える端末 |
+|---|---|
+| ペインとの連携（`C-c C-a` など） | WezTerm、tmux、Rex |
+| プレビューの中の画像 | WezTerm、Rex、kitty |
+
+次の機能は、外部のプログラムがあると使えます。無くても、ほかの機能は動きます。
+
+| 機能 | 必要なもの |
+|---|---|
+| LSP | 言語ごとのサーバー（rust-analyzer、ruff、intelephense など）。`PATH` にあれば自動で起動します |
+| ファイラー（`C-x d`、`C-x C-f` でフォルダを選んだとき） | [yazi](https://github.com/sxyazi/yazi)（dired の代わりです。[入れておくのがおすすめです](#yazi-も入れておくおすすめ)） |
+| ローマ字での日本語の検索 | cmigemo |
+| 翻訳（`C-c T`） | llama-server と PLaMo 3 Translate のモデル、または DeepL の API キー |
+
+## いまの制限
+
+- 画面のメッセージと文書は日本語だけです。
+- Linux と Intel の Mac の配布物はありません。
+- emacs lisp は動きません。拡張は Scheme（Steel）で書きます。
+- Scheme でできるのは、用意された関数を使ってコマンドやフックなどを足すことです。エディタの本体は Rust で書いてあり、emacs のように、動いている内部の関数や変数を書き換えることはできません。関数を 1 つだけ評価し直す `C-M-x` もありません（[emacs とのちがい](docs/extend/init-scm.adoc#emacs-differences)）。
+- dired はありません。代わりに yazi を使います。
+- git は見るだけです。コミットなどの操作は、git のコマンドやほかの道具で行ってください。
+
+## 文書
+
+- [文書の入り口](docs/index.adoc): 使い方、拡張、内部の作り
+- [ソースからビルドする](docs/internals/building.adoc)
+- [設計の記録](docs/concept-r4.md): 決めたことと、その理由や計測の結果（長い作業記録です）
+
+## ライセンス
+
+[MIT](LICENSE) です。含まれている第三者のソフトウェアのライセンスは [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) にあります。

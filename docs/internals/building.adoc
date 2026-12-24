@@ -1,0 +1,106 @@
+= ソースからビルドする
+:toc:
+
+== 必要なもの
+
+* Rust の最新の安定版
+* Zig 0.17（macOS は `brew install zig`、Windows は `scoop install zig` など）。端末の解釈に使う libghostty-vt をビルドします。
+
+== ビルド
+
+初めに、libghostty-vt をビルドします。2 〜 4 分ほどかかりますが、版が上がるまで作り直しません。
+
+[source,sh]
+----
+cargo xtask ghostty-vt
+cargo build --release
+----
+
+実行ファイルは `target/release/syake` です。言語ごとの文法のライブラリも、同じフォルダにできます。
+
+IMPORTANT: ワークスペースのルートで `cargo build` を実行してください。`cargo build -p syake` や `cargo run` では文法のライブラリが作られず、色が付きません。
+
+ソースと依存は SHA256 を確かめてから使い、できたものは `.tools/ghostty-vt/` に置きます。
+
+=== Windows の ConPTY
+
+Windows では、Microsoft が配布している新しい ConPTY も取っておくことをお勧めします。無くても動きますが、`M-x vterm` の中の画像が出ません。
+
+[source,sh]
+----
+cargo xtask fetch-conpty
+----
+
+NuGet から取り、SHA256 と署名を確かめて、`target/release/` に置きます。ほかの場所の `syake.exe` に使うなら、`+--dir <フォルダ>+` を付けます。
+
+== テストと検査
+
+[source,sh]
+----
+cargo build
+cargo test -- --include-ignored
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all --check
+----
+
+`+--include-ignored+` を付けると、文法のライブラリを読み込むテストも動きます。先に `cargo build` が必要です。
+
+依存を変えたときは、ライセンスも検査し、一覧を作り直します。
+
+[source,sh]
+----
+cargo install cargo-deny@0.22.3 --locked   # 初回だけ
+cargo deny check
+cargo xtask licenses
+----
+
+同じ検査を、CI（link:../../.github/workflows/ci.yml[ci.yml]）が macOS、Windows、Linux で行います。
+
+== 配布物を作る
+
+[source,sh]
+----
+cargo xtask dist
+----
+
+動かした OS と CPU の書庫が、`target/dist/` にできます。
+
+書庫を自分で展開して使うときは、フォルダごと置き、中の `syake` へのリンクを `PATH` の通った所に張ります。文法のライブラリは `syake` の隣の `grammars/` から探すので、`syake` だけを移さないでください。
+
+== リポジトリの構成
+
+[cols="1,3"]
+|===
+|フォルダ |内容
+
+|`crates/syake` |実行ファイルです。サブコマンドを振り分けます
+|`crates/syake-client` |端末に描き、キーを送る、薄いクライアントです
+|`crates/syake-backend` |プロジェクトごとに常駐する本体です。編集、LSP、git、拡張を受け持ちます
+|`crates/syake-protocol` |クライアントとバックエンドの間のメッセージと、接続の仕組みです
+|`crates/syake-buffer` |テキストのバッファ（Rope、位置の追従、undo）です
+|`crates/syake-term` |WezTerm、tmux、Rex のペインを操作します
+|`crates/syake-pty`、`crates/syake-vt` |シェルを動かす PTY と、端末の出力の解釈です
+|`grammars/` |言語ごとの文法です。1 つずつ動的ライブラリになります
+|`scheme/`、`themes/`、`icons.toml` |同梱の拡張、テーマ、アイコンです。実行ファイルに埋め込みます
+|`xtask/` |`cargo xtask` で動かす、開発用の道具です
+|`tools/bench/` |起動やキー入力の速さを測る道具です（link:../../tools/bench/README.md[説明]）
+|`spikes/` |作り始める前の技術検証です。本体のビルドには使いません
+|===
+
+== macOS と Windows でフォルダを共有する
+
+同じフォルダを両方の OS でビルドすると、成果物が混ざって、毎回作り直しになります。ビルド先を OS ごとに分けてください。
+
+[source,sh]
+----
+# macOS（zsh）
+export CARGO_TARGET_DIR="$HOME/.cache/cargo-target/syake-editor"
+----
+
+[source,powershell]
+----
+# Windows（PowerShell）
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\cargo-target\syake-editor"
+----
+
+`+CARGO_TARGET_DIR+` は、すべての Cargo プロジェクトに効きます。シェルの設定ファイルには書かず、このフォルダで作業するときだけ設定してください。

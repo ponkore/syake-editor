@@ -1,0 +1,34 @@
+= syake-editor の文書
+:toc: macro
+
+syake は、ターミナルで動く、軽い emacs 風のテキストエディタです。初めての方は、先に link:../README.md[README] の「入れ方」と「最初の 5 分」をご覧ください。
+
+== 使う
+
+xref:guide/features.adoc[機能の一覧]::
+できることと、そのキーやコマンドを、分野ごとにまとめています。
+
+xref:guide/configuration.adoc[設定]::
+設定ファイルの置き場所と書き方、キーの割り当て、テーマ、端末や OS ごとの設定、環境変数を説明しています。
+
+link:../config-sample.toml[config-sample.toml]::
+すべての設定項目と、その既定値です。
+
+== 拡張する
+
+xref:extend/init-scm.adoc[Scheme で拡張する]::
+`init.scm` に、コマンド、フック、言語ごとのモードを書く方法です。
+
+link:../CUSTOMIZE.md[CUSTOMIZE.md]::
+同梱の拡張、テーマ、アイコンを、自分用に直す方法です。
+
+== 開発する
+
+xref:internals/building.adoc[ソースからビルドする]::
+ビルド、テスト、配布物の作り方と、リポジトリの構成です。
+
+link:concept-r4.md[設計の記録]::
+決めたことと、その理由、計測の結果、作業の経緯をまとめた長い記録です。ソースコードのコメントにある「§5-6」のような番号は、この文書の節を指します。内容は、少しずつ上の文書へ移していく予定です。
+
+link:../spikes/README.md[技術検証]::
+作り始める前に試したことの記録です。

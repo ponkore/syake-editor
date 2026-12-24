@@ -1,0 +1,147 @@
+= Scheme で拡張する
+:toc:
+
+syake は、設定のフォルダの `init.scm` に書いた Scheme で拡張できます。処理系は https://github.com/mattwparas/steel[Steel] です。
+
+[cols="1,3"]
+|===
+|OS |場所
+
+|macOS、Linux |`+~/.config/syake/init.scm+`
+|Windows |`%APPDATA%\syake\init.scm`
+|===
+
+* `init.scm` を保存すると、すぐに読み直します。間違いがあれば、前の拡張のまま動き続け、場所と内容を `+*Messages*+` に出します。
+* `M-:` で、式を 1 つ評価できます。
+* 長く動き続ける拡張は、`C-g` で止められます。
+* プロジェクトの `.syake/init.scm` にも書けます。`M-x trust-project` で信頼するまでは読みません。
+
+[#emacs-differences]
+== emacs とのちがい
+
+拡張でできるのは、syake が用意した関数を使って、コマンド、キー、フック、モード、モードラインなどを足すことです。emacs では、エディタの大部分が lisp で書かれていて、動いている内部を lisp から書き換えられます。syake の本体は Rust で書いてあるので、同じことはできません。
+
+[cols="2,3"]
+|===
+|emacs でしていること |syake では
+
+|組み込みの関数を、定義し直したり advice で包んだりする
+|できません。同じ名前のコマンドも作れません。別の名前で作り、キーをそちらに割り当ててください。
+
+|内部の変数を lisp で変える
+|変えられるのは、`config.toml` の設定と、用意された関数で変えられるものだけです。
+
+|`C-M-x` や `C-x C-e` で、書いた関数をその場で評価し直す
+|ありません。`init.scm` を保存すると、拡張の全体を読み直します。
+|===
+
+`M-:` で `define` を評価することはできますが、すでにあるコマンドやフックは、前の関数を使い続けます。Steel では、同じ名前で定義し直すと、新しい別の束縛になるためです。`M-:` で定義したものは、次に読み直すと消えます。関数を直すときは、`init.scm` を書き換えて保存してください。
+
+== コマンドを作る
+
+`define-command!` に、名前、説明、関数を渡します。`M-x` から呼べるようになります。
+
+[source,scheme]
+----
+;; いまの行を複製する
+(define-command! "dup-line" "行を複製する"
+  (lambda ()
+    (let ([t (buffer-substring (line-beginning-position) (line-end-position))])
+      (goto-char! (line-end-position))
+      (insert! (string-append "\n" t)))))
+----
+
+キーに割り当てるには、`config.toml` に書きます。
+
+[source,toml]
+----
+[keys]
+"C-c d" = "dup-line"
+----
+
+== フックを足す
+
+決まった時に動く関数を、`add-hook!` で足します。
+
+[source,scheme]
+----
+;; 保存の前に、行末の空白を消す
+(add-hook! 'before-save
+  (lambda (b)
+    (save-excursion
+      (goto-char! 0)
+      (let loop ()
+        (when (search-forward "[ \t]+$")
+          (delete-region! (match-beginning 0) (match-end 0))
+          (loop))))))
+----
+
+== プログラムを動かす
+
+`run-process` は、終わってから結果をまとめて受け取ります。待っている間も、編集は止まりません。
+
+[source,scheme]
+----
+(define-command! "git-status" "git status を出す"
+  (lambda ()
+    (run-process '("git" "status" "--short")
+                 (lambda (out code) (message out)))))
+----
+
+`start-process` は、出力を少しずつ受け取ります。途中で止めるには `kill-process!` を使います。
+
+[source,scheme]
+----
+(define-command! "ping-here" "ping の出力をほかのウィンドウに出す"
+  (lambda ()
+    (let ([b (get-buffer-create "*ping*")])
+      (display-buffer b)
+      (start-process '("ping" "-c" "3" "localhost")
+                     (lambda (s) (with-current-buffer b (goto-char! (point-max)) (insert! s)))
+                     (lambda (code) (message "ping が終わりました"))))))
+----
+
+== 言語ごとのキーとフック
+
+`define-mode!` でモードを作り、`set-language-mode!` で言語につなぎます。
+
+[source,scheme]
+----
+;; Rust のファイルでは、C-c C-c で cargo check を動かす
+(define-command! "rust-check" "cargo check を動かす"
+  (lambda ()
+    (run-process '("cargo" "check")
+                 (lambda (out code)
+                   (message (if (eqv? code 0) "問題ありません" "エラーがあります"))))))
+(define-mode! "my-rust-mode" "Rust" '(("C-c C-c" "rust-check")))
+(set-language-mode! "rust" "my-rust-mode")
+----
+
+モードが始まるときに動く関数は、`(add-mode-hook! "my-rust-mode" (lambda (b) …))` で足せます。
+
+== ファイルを分ける
+
+`require` に、`init.scm` からの相対パスを書くと、ほかのファイルを読めます。
+
+[source,scheme]
+----
+(require "scheme/my-commands.scm")
+----
+
+読んだ先のファイルを直したときは、`M-x reload-config` で読み直してください。
+
+== 同梱の拡張を使う
+
+カレンダー、翻訳、バッファの一覧などは、Scheme で書いた同梱の拡張です。`init.scm` から読んで、設定を変えられます。
+
+[source,scheme]
+----
+(require "syake/calendar")
+(calendar-set-week-start! 1) ; 週を月曜から始めます
+----
+
+同梱の拡張のソース（link:../../scheme/syake[scheme/syake/]）は、書き方の見本にもなります。中身を直して使う方法は、link:../../CUSTOMIZE.md[CUSTOMIZE.md] をご覧ください。
+
+== 使える関数
+
+関数の一覧をまとめた文書は、まだありません。いまは、link:../concept-r4.md[設計の記録]の §4-5 にある「作った内容」をご覧ください。編集のほかに、ミニバッファでの入力、ウィンドウの操作、HTTP の要求、XML の解析、バッファの一部を読み取り専用にすることなどもできます。

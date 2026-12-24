@@ -1,0 +1,127 @@
+= 設定
+:toc:
+
+== 設定ファイルを開く
+
+`M-x find-config-file` で、設定ファイルが開きます。初めて開くと、すべての設定が、説明と既定値の付いたコメントで入っています。変えたい行と、その上の `[表の名前]` の行のコメントを外して保存すると、すぐに反映されます。
+
+[source,toml]
+----
+[editor]
+tab_width = 4
+
+[colors]
+theme = "nord"
+----
+
+書き方に間違いがあると、どの設定も反映せずに、間違いの場所を画面の一番下に出します。詳しい内容は `+*Messages*+` バッファにあります。
+
+いまの値と、それをどこで決めたかは、`M-x describe-settings` で見られます。すべての項目は link:../../config-sample.toml[config-sample.toml] でも読めます。
+
+== ファイルの置き場所
+
+[cols="1,2,2"]
+|===
+|種類 |macOS、Linux |Windows
+
+|設定のフォルダ |`+~/.config/syake/+` |`%APPDATA%\syake\`
+|自動保存 |`+~/.local/state/syake/autosave/+` |`%LOCALAPPDATA%\syake\state\autosave\`
+|ログ |`+~/.local/state/syake/logs/+` |`%LOCALAPPDATA%\syake\state\logs\`
+|===
+
+設定のフォルダには、次のものを置けます。
+
+[horizontal]
+`config.toml`:: 設定
+`init.scm`:: 拡張（xref:../extend/init-scm.adoc[Scheme で拡張する]）
+`themes/`:: 自分のテーマ
+`icons.toml`:: アイコンの文字と色
+`scheme/`:: 同梱の拡張の代わりに使うもの（link:../../CUSTOMIZE.md[CUSTOMIZE.md]）
+
+== キーの割り当て
+
+`[keys]` に、キーとコマンドの名前を書きます。`""` と書くと、そのキーの割り当てを外します。
+
+[source,toml]
+----
+[keys]
+"C-z" = "undo"
+"C-c d" = "diff-since-reviewed"
+"C-x C-d" = ""
+----
+
+コマンドの名前は、`M-x` の候補か、`C-h k` で調べられます。`init.scm` で作ったコマンドにも割り当てられます。
+
+== テーマ
+
+`M-x load-theme` で、画面を見ながらテーマを選べます。選んだテーマは、その端末の間だけ有効です。いつも使うには、設定の `colors.theme` に書きます。
+
+同梱のテーマは、`default`、`dark`、`light`、`solarized-dark`、`solarized-light`、`gruvbox-dark`、`gruvbox-light`、`nord`、`dracula` です。
+
+`M-x edit-theme` で、自分のテーマを作れます。ほかのテーマを受け継いで、一部の色だけを変えられます。
+
+== モードライン
+
+既定の形のほかに、2 つの見本があります。`init.scm` に、次のように書きます。
+
+[source,scheme]
+----
+(require "syake/mode-line")
+(mode-line-preset! 'starship) ; Nerd Font が必要です。絵文字の形なら 'emoji
+----
+
+要素の並びや色を、自分で決めることもできます（link:../../scheme/syake/mode-line.scm[mode-line.scm] の説明をご覧ください）。
+
+== 端末や OS ごとの設定
+
+「プロファイル」に条件を書くと、条件に合うときだけ設定が効きます。
+
+[source,toml]
+----
+# Windows の WezTerm では、タブを 4 桁にします
+[profile.wezterm-win]
+when = { os = "windows", term = "wezterm" }
+[profile.wezterm-win.editor]
+tab_width = 4
+----
+
+`os` は `windows`、`macos`、`linux` です。`term` は、端末が環境変数 `+TERM_PROGRAM+` に入れる名前です。
+
+== プロジェクトごとの設定
+
+プロジェクトのフォルダの `.syake/config.toml` に書いた設定は、自分の設定の後に重ねます。`M-x find-project-config-file` で開きます。
+
+安全のため、プログラムを動かす設定と `.syake/init.scm` は、**信頼するまで使いません**。`M-x trust-project` で内容を確かめて、信頼してください。内容が変わると、もう一度信頼するまで使いません。
+
+=== プロジェクトの範囲
+
+開くファイルから親のフォルダへたどって、次の目印を順に探し、見つかった所をプロジェクトのルートにします。
+
+. `.syake-project`（空のファイルでかまいません）
+. `.git`
+. `.jj`、`.hg`、`.vscode`
+
+どれも無ければ、「プロジェクトなし」のバックエンドで開きます。
+
+== バックエンド
+
+syake は、プロジェクトごとにバックエンドが常駐します。`C-x C-c` で終えても、バックエンドと、開いていたファイルは残ります。
+
+[source,sh]
+----
+syake start      # いまのプロジェクトのバックエンドを、先に起動しておきます
+syake list       # 動いているバックエンドの一覧です
+syake kill       # いまのプロジェクトのバックエンドを止めます
+syake kill-all   # すべてのバックエンドを止めます
+----
+
+== 環境変数
+
+[horizontal]
+`+SYAKE_CONFIG_DIR+`:: 設定のフォルダを、このフォルダにします。
+`+SYAKE_STATE_DIR+`:: 自動保存やログのフォルダを、このフォルダにします。
+`+SYAKE_RUNTIME_DIR+`:: 動いている間だけ使うファイルのフォルダを、このフォルダにします。本人だけが使えるフォルダ（権限が 700）にしてください。
+
+macOS と Linux では、`+XDG_CONFIG_HOME+` と `+XDG_STATE_HOME+` にも従います。
+
+バックエンドは、起動したときの環境変数を使い続けます。変えたときは、`syake kill` で止めてから開き直してください。
