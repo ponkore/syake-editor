@@ -102,21 +102,20 @@ AI 時代にマッチした、ターミナルから呼び出せる軽量 emacs�
 
 ## 入れ方
 
-配布物は GitHub Releases に置いてある（macOS の arm64 と、Windows の x64）。リポジトリが private の間は、GitHub CLI（`gh auth login` 済み）で取る。
+配布物は GitHub Releases に置いてある（macOS の arm64 と、Windows の x64）。リポジトリが private の間は下のコマンドでは取れないので、手元のリポジトリの `scripts/install.sh`（`scripts/install.ps1`）を動かす（`gh auth login` 済みの GitHub CLI で取る）。
 
 ```sh
 # macOS（~/.local/share/syake/ に展開し、~/.local/bin/syake からリンクを張る）
-gh api repos/ponkore/syake-editor/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
+curl -fsSL https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/install.sh | sh
 ```
 
 ```powershell
-# Windows（PowerShell 7.4 以降。%LOCALAPPDATA%\Programs\syake\ に展開する。その中の current を PATH に加える）
-gh api repos/ponkore/syake-editor/contents/scripts/install.ps1 -H 'Accept: application/vnd.github.raw' > $env:TEMP\install-syake.ps1
-& $env:TEMP\install-syake.ps1
+# Windows（%LOCALAPPDATA%\Programs\syake\ に展開する。その中の current を PATH に加える）
+irm https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/install.ps1 | iex
 ```
 
 - 新しい版にするときも同じ。どちらも SHA256 を確かめてから置く。その後、`syake kill-all` で古いバックエンドを止める
-- 手元にリポジトリがあれば、`scripts/install.sh`（`scripts/install.ps1`）をそのまま動かせる。`v0.1.0` の形で版を選べる
+- 手元にリポジトリがあれば、`scripts/install.sh`（`scripts/install.ps1`。PowerShell 7）をそのまま動かせる。`v0.1.0` の形で版を選べる
 - 消すときは、上のフォルダと、リンク（Windows は PATH の項目）を消す
 - 同梱の拡張（`scheme/`）、テーマ（`themes/`）、アイコンの表（`icons.toml`）と、設定の見本（`config-sample.toml`）も、展開したフォルダに入っている（macOS は `~/.local/share/syake/current/`、Windows は `%LOCALAPPDATA%\Programs\syake\current\`）。自分用に直すときは、設定のフォルダに写して直す（その場で直しても効かない。`CUSTOMIZE.md`）
 
