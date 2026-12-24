@@ -1,7 +1,6 @@
 #!/bin/sh
 # GitHub Releases から syake を取って置く（macOS と Linux。docs/concept-r4.md §10-8）。
 #   使い方: install.sh [版]    版は v0.1.0 の形。無ければ最新
-# リポジトリが private の間は curl では取れないので、gh（GitHub CLI。gh auth login 済み）で取る。
 # 置き場所: ~/.local/share/syake/<書庫の名前>/ に展開し、同じ所の current と ~/.local/bin/syake からリンクを張る。
 #   環境変数 SYAKE_INSTALL_DIR と SYAKE_BIN_DIR で変えられる
 # 変数のすぐ後に日本語が続くときは ${…} と書く（macOS の sh は、日本語まで変数の名前とみなす）
@@ -37,20 +36,18 @@ trap 'exit 1' INT TERM
 
 if [ -z "$version" ]; then
   # releases/latest は、最新の版のページ（…/releases/tag/v0.1.0）へ転送される
-  url=$(curl -fsS -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest" 2>/dev/null) || url=
+  url=$(curl -fsS -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest") || url=
   case "$url" in
     */releases/tag/*) version=${url##*/} ;;
-    *) version=$(gh release view --repo "$repo" --json tagName --jq .tagName 2>/dev/null) || die "最新の版が分からない" ;;
+    *) die "最新の版が分からない" ;;
   esac
 fi
 echo "syake ${version}（${target}）を取る"
 file=syake-${version#v}-$target.tar.gz
 from=https://github.com/$repo/releases/download/$version
 cd "$tmp"
-if ! curl -fsSL --remote-name-all "$from/$file" "$from/$file.sha256" 2>/dev/null; then
-  gh release download "$version" --repo "$repo" --clobber --pattern "$file" --pattern "$file.sha256" 2>/dev/null ||
-    die "$version に $target の書庫が無いか、取れない"
-fi
+curl -fsSL --remote-name-all "$from/$file" "$from/$file.sha256" ||
+  die "$version に $target の書庫が無いか、取れない"
 if command -v sha256sum >/dev/null; then sha256sum -c "$file.sha256"; else shasum -a 256 -c "$file.sha256"; fi ||
   die "SHA256 が合わない"
 tar -xzf "$file"

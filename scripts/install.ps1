@@ -1,7 +1,6 @@
 # GitHub Releases から syake を取って置く（Windows。docs/concept-r4.md §10-8）。
 #   使い方: install.ps1 [版]    版は v0.1.0 の形。無ければ最新
 # irm … | iex でも動く（Windows に付いてくる PowerShell 5.1 でも。このファイルを直接動かすなら PowerShell 7）。
-# リポジトリが private の間は irm では取れないので、gh（GitHub CLI。gh auth login 済み）で取る。
 # 置き場所: %LOCALAPPDATA%\Programs\syake\<書庫の名前>\ に展開し、同じ所の current（ジャンクション）を向ける。
 #   PATH には current を加える（自動では加えない）。環境変数 SYAKE_INSTALL_DIR で変えられる
 param([string]$Version)
@@ -38,10 +37,7 @@ function Install-Syake([string]$Version) {
                 $url = if ($res.RequestMessage) { $res.RequestMessage.RequestUri } else { $res.ResponseUri }
                 $Version = $url.Segments[-1]
             }
-            catch {
-                try { $Version = gh release view --repo $repo --json tagName --jq .tagName } catch { $Version = '' }
-            }
-            if (-not $Version) { throw '最新の版が分からない' }
+            catch { throw "最新の版が分からない（$($_.Exception.Message)）" }
         }
         Write-Host "syake $Version（$target）を取る"
         $file = "syake-$($Version -replace '^v')-$target.zip"
@@ -50,10 +46,7 @@ function Install-Syake([string]$Version) {
                 Invoke-WebRequest "https://github.com/$repo/releases/download/$Version/$f" -OutFile (Join-Path $tmp $f) -UseBasicParsing
             }
         }
-        catch {
-            try { gh release download $Version --repo $repo --dir $tmp --clobber --pattern $file --pattern "$file.sha256" } catch { }
-        }
-        if (-not (Test-Path (Join-Path $tmp "$file.sha256"))) { throw "$Version に $target の書庫が無いか、取れない" }
+        catch { throw "$Version に $target の書庫が無いか、取れない（$($_.Exception.Message)）" }
 
         $zip = Get-Item (Join-Path $tmp $file)
         $want = ((Get-Content "$zip.sha256" -Raw) -split '\s+')[0]
