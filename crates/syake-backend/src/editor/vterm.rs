@@ -341,7 +341,7 @@ impl Editor {
     }
 
     /// テスト: シェルが次の入力を待っている（最後の行がプロンプト）
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn poll_ready_for_test(&self, b: u32) -> bool {
         self.bufs[&b].vterm.as_ref().is_some_and(|t| t.snap.at_prompt)
     }
