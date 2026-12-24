@@ -19,7 +19,7 @@ members = ["crates/*", "grammars/*", "xtask"]
 exclude = ["spikes", "tools"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # 当面は最新の安定版に合わせる（§10-2）。Windows 側の 1.99 に合わせた
 rust-version = "1.99"

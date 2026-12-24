@@ -1794,7 +1794,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 
 **方式**
 1. `cargo xtask dist` で、OS ごとの書庫（macOS と Linux は .tar.gz、Windows は .zip）を 1 つ作る。中身は、実行ファイル、文法のライブラリ、`THIRD_PARTY_LICENSES`、README、LICENSE、`runtime/` と設定の見本（2026-12-24 に加えた）、Windows では再配布版の ConPTY（C13）。SHA256 も出す。**2026-12-23 に作った**（下の「作った内容」）
-2. 書庫は GitHub Releases に置く。**2026-12-23 に、private のリポジトリに v0.1.0 を作った**（macOS の arm64 と Windows の x64）
+2. 書庫は GitHub Releases に置く。**2026-12-23 に、private のリポジトリに v0.1.0 を作った**（macOS の arm64 と Windows の x64）。版を上げるのは Release を出すときだけで、出した版の書庫は差し替えない。手順は、(1) `Cargo.toml` の版を上げて `cargo xtask licenses`、コミット、push、(2) CI を手動（workflow_dispatch）で動かして 3 つの OS で確かめる、(3) 同じコミットから各 OS で `cargo xtask dist`、(4) タグを付けて Release に載せる
 3. 入れるのは（公開してから。まだ）、macOS（と Linux）は自分の Homebrew の tap、Windows は自分の scoop の bucket。どちらも Releases の書庫を指す。private の間は認証が要るので、`gh release download` で取って置く小さなスクリプトにする。スクリプトは**作った**（`scripts/install.sh`、`scripts/install.ps1`。下の「作った内容（取って置くスクリプト）」）
 4. Linux の書庫（まだ）。BSD は要望が出てから
 
