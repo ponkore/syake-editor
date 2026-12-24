@@ -2,6 +2,7 @@
 //!
 //! 1 つの書庫に、実行ファイル、文法のライブラリ、README、ライセンス、Windows では再配布版の ConPTY（§8 の C13）を
 //! 入れる。バックエンドは、文法のライブラリと ConPTY を実行ファイルの隣から探すので、平らに並べる。
+//! `runtime/` と設定の見本も入れる。どちらも実行ファイルに埋め込んであり、syake は読まない。利用者が直すときの元にする。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -89,9 +90,10 @@ pub fn dist() -> Result<(), String> {
     for lib in grammars(&root)? {
         files.push((release.join(&lib), lib.into()));
     }
-    for f in ["README.md", "LICENSE", LICENSES] {
+    for f in ["README.md", "LICENSE", LICENSES, "config-sample.toml"] {
         files.push((root.join(f), f.into()));
     }
+    runtime(&root, Path::new("runtime"), &mut files)?;
     if cfg!(windows) {
         let (store, names) = conpty::store(false)?;
         files.extend(names.into_iter().map(|n| (store.join(&n), n)));
@@ -138,6 +140,22 @@ fn rename_dylib(lib: &Path) -> Result<(), String> {
     let id = format!("@rpath/{}", lib.file_name().expect("名前がある").to_string_lossy());
     output(Command::new("install_name_tool").arg("-id").arg(id).arg(lib))?;
     output(Command::new("codesign").args(["--force", "--sign", "-"]).arg(lib))?;
+    Ok(())
+}
+
+/// `runtime/` の下のファイル。`.DS_Store` などを配らないように、使う種類だけを拾う
+fn runtime(root: &Path, dir: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let mut names = std::fs::read_dir(root.join(dir)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+    names.sort_by_key(|e| e.file_name());
+    for e in names {
+        let to = dir.join(e.file_name());
+        if e.path().is_dir() {
+            runtime(root, &to, files)?;
+        } else if to.extension().is_some_and(|x| x == "scm" || x == "toml" || x == "md") {
+            files.push((e.path(), to));
+        }
+    }
     Ok(())
 }
 

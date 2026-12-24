@@ -2,7 +2,7 @@
 # GitHub Releases から syake を取って置く（macOS と Linux。docs/concept-r4.md §10-8）。
 #   使い方: install.sh [版]    版は v0.1.0 の形。無ければ最新
 # リポジトリが private の間は、gh（GitHub CLI）でログインしていることが要る（gh auth login）。
-# 置き場所: ~/.local/share/syake/<書庫の名前>/ に展開し、~/.local/bin/syake からリンクを張る。
+# 置き場所: ~/.local/share/syake/<書庫の名前>/ に展開し、同じ所の current と ~/.local/bin/syake からリンクを張る。
 #   環境変数 SYAKE_INSTALL_DIR と SYAKE_BIN_DIR で変えられる
 # 変数のすぐ後に日本語が続くときは ${…} と書く（macOS の sh は、日本語まで変数の名前とみなす）
 set -eu
@@ -26,6 +26,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 command -v gh >/dev/null || die "gh（GitHub CLI）が要る"
 [ ! -e "$bin/syake" ] || [ -L "$bin/syake" ] || die "$bin/syake がリンクではないので、書き換えない"
+[ ! -e "$dir/current" ] || [ -L "$dir/current" ] || die "$dir/current がリンクではないので、書き換えない"
 
 mkdir -p "$dir" "$bin"
 # 展開した後の移動が 1 回で済むように、一時フォルダは置き場所の中に作る
@@ -52,8 +53,10 @@ name=${file%.tar.gz}
 # 同じ版を入れ直すときは、古い方をどけてから置く
 if [ -e "$dir/$name" ]; then mv "$dir/$name" "$tmp/old"; fi
 mv "$name" "$dir/$name"
+ln -sfn "$dir/$name" "$dir/current"
 ln -sfn "$dir/$name/syake" "$bin/syake"
 echo "置いた: $bin/syake → $dir/$name/syake"
+echo "        $dir/current → $dir/$name"
 
 # PATH の先に別の syake があれば知らせる
 found=$(command -v syake || true)

@@ -117,6 +117,7 @@ gh api repos/ponkore/syake-editor/contents/scripts/install.ps1 -H 'Accept: appli
 - 新しい版にするときも同じ。どちらも SHA256 を確かめてから置く。その後、`syake kill-all` で古いバックエンドを止める
 - 手元にリポジトリがあれば、`scripts/install.sh`（`scripts/install.ps1`）をそのまま動かせる。`v0.1.0` の形で版を選べる
 - 消すときは、上のフォルダと、リンク（Windows は PATH の項目）を消す
+- 同梱の拡張、テーマ、アイコンの表（`runtime/`）と、設定の見本（`config-sample.toml`）も、展開したフォルダに入っている（macOS は `~/.local/share/syake/current/`、Windows は `%LOCALAPPDATA%\Programs\syake\current\`）。自分用に直すときは、設定のフォルダに写して直す（その場で直しても効かない。`runtime/README.md`）
 
 ## 使い方（いまできること）
 

@@ -2,6 +2,34 @@
 
 エディタが実行時に使う、同梱のファイルを置く（構想書 `docs/concept-r4.md` §4-5 の「同梱の拡張」、§4-8）。Steel の拡張（`scheme/`）、テーマ（`themes/`）、アイコンの表（`icons.toml`）。
 
+## インストールしたものを元に、自分用に直す
+
+配布物にも、このフォルダと設定の見本（`config-sample.toml`）が入っている。インストールのスクリプトで入れると、次の場所にある。
+
+| | 同梱のファイル | 設定のフォルダ |
+|---|---|---|
+| macOS / Linux | `~/.local/share/syake/current/runtime/` | `~/.config/syake/` |
+| Windows | `%LOCALAPPDATA%\Programs\syake\current\runtime\` | `%APPDATA%\syake\` |
+
+**ここのファイルを直しても、動作は変わらない**（syake は、実行ファイルに埋め込んだ同じ内容のものを使う）。直したいファイルだけを、設定のフォルダの同じ場所に写して直す。保存するとすぐに反映する。
+
+```sh
+# macOS / Linux
+mkdir -p ~/.config/syake/scheme/syake
+cp ~/.local/share/syake/current/runtime/scheme/syake/calendar.scm ~/.config/syake/scheme/syake/
+```
+
+```powershell
+# Windows
+New-Item -ItemType Directory -Force "$env:APPDATA\syake\scheme\syake" | Out-Null
+Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\runtime\scheme\syake\calendar.scm" "$env:APPDATA\syake\scheme\syake\"
+```
+
+- 写したものは、syake を新しくしてもそのまま使われる（同梱のものの改良は入らない）。更新で動かなくなったら、新しい `runtime/` と見比べるか、写したものを消して同梱のものに戻す
+- テーマ（`themes/`）とアイコン（`icons.toml`）は、変えたい項目だけを書けば足りる（下の各節）
+
+以下の説明に出てくる `docs/` と `crates/` は、リポジトリの中のパス（配布物には入っていない）。
+
 ## scheme/（同梱の Steel の拡張）
 
 | ファイル | モジュール | 中身 |
