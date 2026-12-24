@@ -8881,3 +8881,60 @@ fn m_x_に付けた数引数は_選んだコマンドに渡る() {
     mx(&mut e, "my-arg");
     assert_eq!(echo(&e), "none");
 }
+
+#[test]
+fn 拡張の_find_file_は相対パスとチルダを絶対パスにする() {
+    let (mut e, t) = ext_ed("", "");
+    std::fs::create_dir(t.path("sub")).unwrap();
+    std::fs::write(t.path("sub").join("a.txt"), "a").unwrap();
+    std::fs::write(t.path("sub").join("b.txt"), "b").unwrap();
+    // 相対パスは、いまのウィンドウのフォルダから
+    open(&mut e, &t.path("sub").join("a.txt"));
+    eval(&mut e, r#"(find-file! "b.txt")"#);
+    assert_eq!(text(&e), "b");
+    assert_eq!(e.cur(1).file.as_ref().unwrap().path, t.path("sub").join("b.txt"));
+    assert_eq!(e.default_directory(1), t.path("sub"));
+    // 絶対パスはそのまま。もう開いているファイルなら、同じバッファを出す
+    let n = e.bufs.len();
+    eval(&mut e, &format!("(find-file! {:?})", t.path("sub").join("a.txt").display().to_string()));
+    assert_eq!((text(&e).as_str(), e.bufs.len()), ("a", n));
+    // ~ はホーム（無いファイルなので、開くだけで何も書かない）
+    eval(&mut e, r#"(find-file! "~/syake-test-no-such-file.txt")"#);
+    let home = std::env::home_dir().unwrap();
+    assert_eq!(e.cur(1).file.as_ref().unwrap().path, home.join("syake-test-no-such-file.txt"));
+}
+
+/// 関数の一覧（docs/extend/functions.adoc）が、作ってあるものと合っているか。関数、フック、色、モードラインの
+/// 要素、言語を足したり消したりしたら、文書も直す
+#[test]
+fn 関数の一覧の文書が作ってあるものと合っている() {
+    const DOC: &str = include_str!("../../../../docs/extend/functions.adoc");
+    let find = |re: &str, s: &str| -> std::collections::BTreeSet<String> {
+        regex::Regex::new(re).unwrap().captures_iter(s).map(|c| c[1].to_string()).collect()
+    };
+    // 作ってあるもの: Rust で登録したもの（末尾が * のものは、包む関数の内側）と、Scheme で書いたもの
+    let src = include_str!("ext.rs");
+    let mut have = find(r#"register_(?:fn|type::<\w+>)\(\s*"([^"]+)""#, src);
+    have.extend(find(r#"\("([a-z-]+)", (?:false|true|Bias::\w+)\)"#, src));
+    have.extend(find(r"(?m)^\(define(?:-syntax)? \(?([^\s()]+)", src));
+    have.retain(|n| !n.ends_with('*') && n != "minibuffer-option");
+    // 文書の表の「関数」の列にあるもの
+    let doc = find(r"(?m)^\|?`\+\(([^\s()]+)[^`]*\+`(?: \+)?$", DOC);
+    assert_eq!(have.difference(&doc).collect::<Vec<_>>(), Vec::<&String>::new(), "文書に無い");
+    assert_eq!(doc.difference(&have).collect::<Vec<_>>(), Vec::<&String>::new(), "文書にだけある");
+    assert!(have.len() > 200, "{}", have.len());
+
+    let words = |s: &str| s.split('、').map(str::to_string).collect::<Vec<_>>();
+    for h in super::ext::HOOKS {
+        assert!(DOC.contains(&format!("\n|`{h}` |")), "フック {h} が文書に無い");
+    }
+    for f in words(super::ext::FACE_NAMES) {
+        assert!(DOC.contains(&format!("`'{f}`")), "色 {f} が文書に無い");
+    }
+    for m in words(super::ext::ML_ELEMENTS) {
+        assert!(DOC.contains(&format!("`{m}`")), "モードラインの要素 {m} が文書に無い");
+    }
+    for l in crate::syntax::LANGS {
+        assert!(DOC.contains(&format!("`{}`", l.name)), "言語 {} が文書に無い", l.name);
+    }
+}

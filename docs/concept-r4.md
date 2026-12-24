@@ -1843,6 +1843,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
   - `docs/index.adoc`: 入り口
   - `docs/guide/features.adoc`（機能の一覧）、`docs/guide/configuration.adoc`（設定）
   - `docs/extend/init-scm.adoc`（Scheme で拡張する）
+  - `docs/extend/functions.adoc`（Scheme の関数、フック、色の名前の一覧。2026-12-24 に足した。`ext.rs` に登録したものとそろっているかを、テストで確かめる）
   - `docs/internals/building.adoc`（ビルド、テスト、配布物、リポジトリの構成）
 - GitHub では AsciiDoc の `include` が展開されないので、1 つのファイルで読み切れる形にする。日本語の文字に接する等幅は、バッククォートを 2 つにしないと効かない
 - 前の README の「進み具合」（Phase ごとの記録）は、§10 と同じ内容なので、移さずに削った
@@ -2072,3 +2073,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 85） | 2026-12-24 | README を初めての人向けに書き直し、詳しい内容を `docs/` の AsciiDoc の文書に移した（§10-8） |
 | r4（追記 86） | 2026-12-24 | 履歴を書き直して、新しいリポジトリに移した（§10-8）。版を 0.3.0 に上げた |
 | r4（追記 87） | 2026-12-24 | v0.3.0 を出し、リポジトリを公開した（§10-8）。インストールのスクリプトから、`gh` に切り替える処理を消した |
+| r4（追記 88） | 2026-12-24 | Scheme の関数の一覧（`docs/extend/functions.adoc`）を書き、実装とそろっているかを確かめるテストを足した（§10-8）。`find-file!` に渡した `~` と相対パスを、`read-file` と同じく絶対パスにするようにした |

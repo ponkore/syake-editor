@@ -1,0 +1,948 @@
+= Scheme の関数一覧
+:toc:
+:toclevels: 2
+
+`init.scm` や自分の拡張で使える、syake の関数の一覧です。書き方の説明と短い例は、link:init-scm.adoc[Scheme で拡張する]にあります。
+
+[#conventions]
+== 読む前に
+
+いまのバッファ::
+バッファを引数に取らない関数は、「いまのバッファ」に効きます。コマンドの中では、コマンドを実行したウィンドウのバッファです。`set-buffer!` か `with-current-buffer` で、ほかのバッファに変えられます。
+
+位置::
+位置は、**0 から始まるバイト数**です（UTF-8 で数えます）。文字の数ではないので、日本語を含む文字列の `string-length` を足すと、ずれるか、「文字の境界ではない」というエラーになります。文字の数で動くには `forward-chars` を、入れた文字列の終わりを知るには、入れた後の `(point)` を使ってください。
+
+行と桁::
+行の番号は 1 から、桁は 0 から始まります。桁は画面での幅で、全角の文字は 2 桁です。
+
+無いとき::
+値が無いときは `+#f+` を返します。範囲の外の位置や、消したバッファを渡すと、エラーになります。
+
+使える場所::
+ウィンドウとミニバッファの関数は、コマンドと、そこから始めたコールバックやタイマーの中で使えます。`init.scm` を読んでいる間や、シェルや端末の出力から動くフックの中では、どの画面のことか決まらないので使えません。
+
+関数を渡すもの::
+`read-string` や `run-process` のように関数を渡すものは、**答えや結果を待たずに、すぐに戻ります**。続きの処理は、渡す関数の中に書いてください。
+
+描くための関数の中::
+モードライン、候補の注記、migemo の関数は、画面を描いたり検索したりするたびに呼ばれます。この中では、バッファやポイントを変えられません。
+
+表の `[ ]` は省ける引数、`…` は繰り返しです。`f` は関数、`b` はバッファ、`w` はウィンドウ、`pos`、`start`、`end` は位置を表します。
+
+[#commands]
+== コマンドと知らせ
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(define-command! 名前 説明 f)+`
+|`M-x` から呼べるコマンドを作ります。`f` は引数の無い関数です。組み込みのコマンドと同じ名前は使えません。1 回の実行での編集は、1 回の undo で戻ります。
+
+|`+(run-command 名前)+`
+|組み込みのコマンドを実行します（例: `(run-command "save-buffer")`）。`init.scm` で作ったコマンドは呼べないので、関数として呼んでください。
+
+|`+(prefix-arg)+`
+|コマンドに付けた数引数です（`C-u` だけなら 4）。無ければ `+#f+` です。
+
+|`+(message 値)+`
+|画面の一番下（エコー領域）に出します。文字列のほかの値も渡せます。
+
+|`+(command-doc 名前)+`
+|コマンドの説明です。無ければ `+#f+` です。
+
+|`+(key-bindings b)+`
+|そのバッファで効くキーを、`(キー コマンド 表の名前 効いているか)` のリストで返します。
+|===
+
+[#buffers]
+== バッファ
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(current-buffer)+`
+|いまのバッファです。
+
+|`+(set-buffer! b)+`
+|いまのバッファを変えます。画面は変わりません。
+
+|`+(with-current-buffer b 式 …)+`
+|`b` をいまのバッファにして式を動かし、元に戻します。最後の式の値を返します。
+
+|`+(switch-to-buffer! b)+`
+|いまのウィンドウに出します。
+
+|`+(find-file! パス)+`
+|ファイルを開いて、いまのウィンドウに出します。`+~+` と、いまのウィンドウのフォルダからの相対パスも使えます。
+
+|`+(save-buffer! b)+`
+|保存します。ファイルのバッファでなければエラーです。
+
+|`+(get-buffer 名前)+`
+|その名前のバッファです。無ければ `+#f+` です。
+
+|`+(get-buffer-create 名前)+`
+|その名前のバッファです。無ければ作ります。
+
+|`+(kill-buffer! b)+`
+|閉じます。保存していないファイルと、動いているシェルや端末は、閉じずにエラーになります。
+
+|`+(buffer-list)+`
+|すべてのバッファを、最近出した順に返します。
+
+|`+(other-buffer)+`
+|`C-x b` で既定になるバッファです。無ければ `+#f+` です。
+
+|`+(buffer? 値)+` +
+`+(buffer-live? b)+`
+|バッファかどうか、まだ閉じられていないかを調べます。
+
+|`+(buffer-name b)+` +
+`+(buffer-file-name b)+`
+|バッファの名前と、ファイルのパスです。ファイルのバッファでなければ、パスは `+#f+` です。
+
+|`+(buffer-modified? b)+`
+|保存していない変更があるかを調べます。
+
+|`+(set-buffer-modified! b #f)+`
+|変更の印を外します。付けることはできません。
+
+|`+(buffer-language b)+` +
+`+(set-buffer-language! b 言語)+`
+|言語の名前です（`"rust"` など。<<languages,言語の名前>>）。決められるのは、ファイルではないバッファだけです。`+#f+` で外します。
+
+|`+(buffer-read-only? b)+` +
+`+(set-buffer-read-only! b 真偽)+`
+|読み取り専用かを調べ、変えます。拡張からの編集も断るようになります。
+
+|`+(buffer-disable-undo! b)+`
+|元に戻すための記録をやめます。出力を書き続けるバッファなどに使います。
+|===
+
+[#positions]
+== 位置と範囲
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(point)+` +
+`+(goto-char! pos)+`
+|ポイント（カーソル）の位置です。`goto-char!` で動かします。
+
+|`+(point-min)+` +
+`+(point-max)+`
+|バッファの始まり（0）と終わりの位置です。
+
+|`+(forward-chars pos 数)+`
+|`pos` から、文字の数だけ進んだ位置を返します。負の数なら戻ります。ポイントは動きません。バッファの端を越えるとエラーです。
+
+|`+(save-excursion 式 …)+`
+|式の中でポイントを動かしても、後で元の場所に戻します。
+
+|`+(mark)+` +
+`+(set-mark! pos)+`
+|マークの位置です。無ければ `+#f+` です。`set-mark!` だけでは、範囲を選んだ状態にはなりません。
+
+|`+(region-active?)+`
+|範囲を選んでいるかを調べます。
+
+|`+(region-beginning)+` +
+`+(region-end)+`
+|マークとポイントのうち、前のほうと後ろのほうの位置です。範囲を選んでいるかどうかは、`region-active?` で調べてください。マークが無ければエラーです。
+
+|`+(deactivate-mark!)+`
+|範囲を選ぶのをやめます。
+
+|`+(rectangle-mark-active?)+`
+|矩形を選んでいるか（`C-x SPC`）を調べます。
+
+|`+(goal-column)+`
+|`C-n`、`C-p` で上下に動くときに保っている桁です。無ければ `+#f+` です。
+|===
+
+=== 行と桁
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(line-count)+`
+|行の数です。
+
+|`+(line-number-at-pos pos)+`
+|その位置の行の番号です。
+
+|`+(line-start 行)+` +
+`+(line-end 行)+`
+|行の番号から、行頭と行末の位置を返します。
+
+|`+(line-beginning-position)+` +
+`+(line-end-position)+`
+|ポイントのある行の、行頭と行末の位置です。
+
+|`+(current-column)+` +
+`+(column-at pos)+`
+|ポイントの桁と、その位置の桁です。
+
+|`+(pos-at-column 行 桁)+`
+|その行の、その桁の位置です。行が短ければ、行末を返します。
+|===
+
+=== 編集しても付いてくる位置（Anchor）
+
+位置を覚えておくと、前の部分を編集したときにずれます。Anchor は、編集に合わせて動きます。使い終えたら消してください。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(make-anchor pos)+` +
+`+(make-anchor-after pos)+`
+|Anchor を作ります。ちょうどその位置に文字が入ったとき、`make-anchor` は前に残り、`make-anchor-after` は入った文字の後ろへ動きます。
+
+|`+(anchor-pos a)+` +
+`+(anchor-buffer a)+`
+|いまの位置と、バッファです。
+
+|`+(move-anchor! a pos)+` +
+`+(delete-anchor! a)+`
+|動かします。消します。
+
+|`+(anchor? 値)+`
+|Anchor かどうかを調べます。
+|===
+
+[#text]
+== 文字を読む、変える
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(buffer-string)+` +
+`+(buffer-substring start end)+`
+|バッファの全体と、範囲の文字列です。
+
+|`+(char-after pos)+` +
+`+(char-before pos)+`
+|その位置の後ろと前の文字です。端なら `+#f+` です。
+
+|`+(word-at-point)+`
+|ポイントの所の単語です。無ければ `+#f+` です。
+
+|`+(insert! 文字列)+`
+|ポイントに入れます。ポイントは、入れた文字の後ろへ動きます。
+
+|`+(delete-region! start end)+` +
+`+(replace-region! start end 文字列)+`
+|範囲を消します。範囲を置き換えます。
+
+|`+(kill-new 文字列)+`
+|`C-y` で貼り付けられるようにします。設定に応じて、OS のクリップボードにも入れます。
+
+|`+(comment-ranges start end)+`
+|範囲に掛かるコメントを、`(始まり 終わり)` のリストで返します。言語の分からないバッファや、開いた直後で構文を調べ終えていないときは `+#f+` です。
+|===
+
+=== 読み取り専用の範囲
+
+バッファの一部だけを、変えられないようにします。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(put-read-only! start end)+` +
+`+(remove-read-only! start end)+`
+|範囲を読み取り専用にします。範囲の中の読み取り専用を外します。
+
+|`+(clear-read-only!)+`
+|バッファの中のものを、すべて外します。
+
+|`+(read-only-at? pos)+`
+|その位置が読み取り専用かを調べます。
+
+|`+(with-inhibit-read-only 式 …)+`
+|式の中では、読み取り専用の範囲も変えられます。バッファの全体を読み取り専用にしたときは、変えられません。
+
+|`+(inhibit-read-only?)+` +
+`+(set-inhibit-read-only! 真偽)+`
+|上の構文が使っているものです。関数を呼び終えると、`+#f+` に戻ります。
+|===
+
+[#search]
+== 探す
+
+正規表現は https://docs.rs/regex/latest/regex/#syntax[Rust の regex] の書き方です。Scheme の文字列の中では、``&#92;`` を 2 つ重ねます（`+"\\d"+`）。
+
+=== バッファの中
+
+`+^+` と `$` は、行の先頭と末尾に合います。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(search-forward 正規表現)+` +
+`+(search-backward 正規表現)+`
+|見つけた所の端へポイントを動かし、その位置を返します。無ければ `+#f+` です。emacs と違い、文字列ではなく**正規表現**です。
+
+|`+(looking-at? 正規表現)+`
+|ポイントのすぐ後ろが合うかを調べます。
+
+|`+(match-beginning n)+` +
+`+(match-end n)+` +
+`+(match-string n)+`
+|最後に合った所の、`n` 番目のグループの始まり、終わり、文字列です。0 は全体です。
+
+|`+(regex-quote 文字列)+`
+|記号の働きを消して、そのままの文字として探せる正規表現にします。
+|===
+
+=== 文字列の中
+
+`+^+` と `$` は、文字列の始まりと終わりに合います。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(regex-match 正規表現 文字列)+`
+|最初に合った所の、グループのリストです。先頭は全体です。合わなければ `+#f+` です。
+
+|`+(regex-match-all 正規表現 文字列)+`
+|合った所のすべてを、同じ形のリストにして返します。
+
+|`+(regex-replace-all 正規表現 文字列 置き換え)+`
+|合った所をすべて置き換えます。`$1` でグループを使えます。
+|===
+
+=== ローマ字での検索
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(set-isearch-migemo-function! f)+`
+|`C-s` で打った文字列を受け取って、正規表現を返す関数を決めます。`+#f+` を返せば、文字列のまま探します。関数の代わりに `+#f+` を渡すと、決めた関数を外します。
+|===
+
+[#hooks]
+== フック
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(add-hook! 名前 f)+`
+|決まった時に動く関数を足します。名前は `'after-save` のように書きます。`-hook` を付けてもかまいません。
+|===
+
+外す関数はありません。`init.scm` から消して保存すると、外れます。
+
+[cols="2,2,3"]
+|===
+|名前 |関数に渡すもの |動く時
+
+|`before-save` |バッファ |保存の前。ここでの編集も保存されます。拡張のコマンドの中で保存したときは動きません
+|`after-save` |バッファ |保存の後
+|`after-open` |バッファ |ファイルを開いた後
+|`after-mode-change` |バッファ、言語の名前か `+#f+` |バッファの言語が変わった後
+|`minibuffer-setup` |カテゴリ、プロンプト |ミニバッファを開いた後
+|`minibuffer-change` |カテゴリ、いまの入力 |ミニバッファの入力が変わった後
+|`minibuffer-exit` |カテゴリ、決めた文字列 |ミニバッファを閉じた後。`C-g` なら文字列は `+#f+` です
+|`comint-start` |バッファ、シェルのプログラム（パス） |`M-x shell` のシェルが始まった後
+|`comint-input` |バッファ、送った文字列 |シェルに入力を送った後
+|`comint-output` |バッファ、出力 |シェルの出力が決まった後
+|`comint-directory` |バッファ、フォルダ |シェルのフォルダが変わった後
+|`comint-exit` |バッファ、終了コードか `+#f+` |シェルが終わった後
+|`terminal-start` |バッファ、コマンド |`M-x vterm` の端末が始まった後
+|`terminal-title` |バッファ、タイトル |端末のタイトルが変わった後
+|`terminal-directory` |バッファ、フォルダ |端末のシェルのフォルダが変わった後
+|`terminal-exit` |バッファ、終了コードか `+#f+` |端末のコマンドが終わった後
+|`kmacro-start` |数引数か `+#f+` |キーボードマクロの記録を始めた後
+|===
+
+[#modes]
+== モード
+
+モードは、バッファごとのキーと名前の組です。モードのキーは、組み込みのキーより先に効きます。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(define-mode! 名前 表示名 キー)+`
+|モードを作ります。キーは `'(("C-c C-c" "コマンド") …)` の形です。表示名はモードラインに出ます。
+
+|`+(set-buffer-mode! b 名前)+` +
+`+(buffer-mode b)+`
+|バッファにモードを付けます。`+#f+` で外します。`buffer-mode` は、付いているモードの名前です。
+
+|`+(set-language-mode! 言語 名前)+`
+|その言語のバッファに、いつもモードを付けます。`+#f+` で外します。
+
+|`+(add-mode-hook! 名前 f)+`
+|バッファがそのモードになったときに、バッファを渡して動かします。
+
+|`+(buffer-mode-name b)+`
+|画面に見せるモードの名前です（`"Rust"`、`"Shell"` など）。
+
+|`+(set-buffer-mode-line-name! b 文字列)+`
+|モードラインに出す名前を、そのバッファだけ変えます。`+#f+` で戻します。
+|===
+
+[#languages]
+=== 言語の名前
+
+`rust`、`toml`、`json`、`python`、`javascript`、`javascriptreact`、`typescript`、`typescriptreact`、`scheme`、`emacs-lisp`、`markdown`、`shellscript`、`php`、`html`、`css`、`csharp`、`scss`、`yaml`、`sql`、`asciidoc`、`latex` です。
+
+[#minibuffer]
+== ミニバッファ
+
+=== 尋ねる
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(read-string プロンプト f [指定 …])+`
+|文字列を尋ね、答えを `f` に渡します。
+
+|`+(completing-read プロンプト 候補 f [指定 …])+`
+|候補から選んでもらい、答えを `f` に渡します。候補は `"名前"` か `("名前" . "注記")` のリストです。
+
+|`+(y-or-n-p プロンプト f)+`
+|y か n で尋ね、`+#t+` か `+#f+` を `f` に渡します。
+|===
+
+`C-g` で取りやめたときは、`f` を呼びません。指定は `'(名前 . 値)` の形で、いくつでも並べられます。
+
+[cols="1,3"]
+|===
+|指定 |働き
+
+|`initial` |始めから入れておく文字列
+|`default` |何も打たずに `RET` を押したときの答え
+|`history` |入力の履歴の名前。同じ名前どうしで、履歴を共有します
+|`category` |カテゴリの名前（既定は `ext`）。下の関数やフックで見分けるのに使います
+|`require-match` |候補にあるものだけを受け付けるか（既定は `+#t+`）。`completing-read` だけで使えます
+|===
+
+[source,scheme]
+----
+(define-command! "pick-color" "色を選んで、ポイントに入れる"
+  (lambda ()
+    (completing-read "色: " '(("red" . "赤") ("blue" . "青"))
+                     (lambda (s) (insert! s))
+                     '(default . "red")
+                     '(history . "color"))))
+----
+
+=== 見た目とキーを変える
+
+カテゴリは、どのミニバッファかを表す名前です。組み込みのものは `file`、`buffer`、`command`、`line`、`coding`、`replace`、`shell`、`eval`、`rename`、`xref`、`conflict`、`shell-history`、`send-target`、`pane` です。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(set-annotation-function! カテゴリ f)+`
+|候補の右に出す注記を作ります。`f` は候補の文字列を受け取り、文字列か `+#f+` を返します。関数の代わりに `+#f+` を渡すと、元に戻ります。
+
+|`+(set-minibuffer-keymap! カテゴリ モード)+`
+|`define-mode!` で作ったモードのキーを、そのミニバッファで使います。カテゴリを `+#f+` にすると、すべてに効きます。
+|===
+
+=== 開いているミニバッファを扱う
+
+`set-minibuffer-keymap!` のキーで呼ぶコマンドや、ミニバッファのフックの中で使います。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(minibuffer-active?)+`
+|ミニバッファが開いているかを調べます（y か n で尋ねているときは `+#f+`）。
+
+|`+(minibuffer-prompt)+` +
+`+(minibuffer-category)+`
+|プロンプトとカテゴリです。
+
+|`+(minibuffer-contents)+` +
+`+(set-minibuffer-contents! 文字列)+`
+|いまの入力です。入力を変えます。
+
+|`+(minibuffer-candidates)+` +
+`+(minibuffer-selected)+`
+|絞り込んだ後の候補のリストと、選んでいる候補です。
+
+|`+(minibuffer-select! n)+`
+|`n` 番目（0 から）の候補を選びます。`+#f+` なら、候補ではなく、打った入力を選びます（候補にあるものだけを受け付けるときは、エラーになります）。
+
+|`+(minibuffer-exit!)+` +
+`+(minibuffer-exit-input!)+` +
+`+(minibuffer-quit!)+`
+|`RET`、`M-RET`（打った入力のまま決める）、`C-g` と同じです。
+|===
+
+[#windows]
+== ウィンドウ
+
+コマンドを実行した画面のウィンドウを扱います。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(selected-window)+` +
+`+(window-list)+`
+|選んでいるウィンドウと、すべてのウィンドウです。
+
+|`+(window-live? w)+`
+|まだあるかを調べます。
+
+|`+(select-window! w)+`
+|選びます。いまのバッファも、そのウィンドウのバッファになります。
+
+|`+(window-buffer w)+` +
+`+(set-window-buffer! w b)+`
+|出しているバッファです。バッファを変えます。
+
+|`+(window-point w)+` +
+`+(set-window-point! w pos)+`
+|そのウィンドウのポイントです。ポイントを動かします。
+
+|`+(window-width w)+` +
+`+(window-height w)+`
+|幅と高さです。高さは、モードラインを含みます。
+
+|`+(split-window! w 向き)+`
+|`'below`（上下）か `'right`（左右）に分けて、新しいウィンドウを返します。選んでいるウィンドウは変わりません。
+
+|`+(delete-window! w)+` +
+`+(delete-other-windows! w)+`
+|閉じます。そのほかをすべて閉じます。
+
+|`+(display-buffer b)+`
+|ほかのウィンドウにバッファを出して、そのウィンドウを返します。選んでいるウィンドウは変わりません。
+
+|`+(pop-to-buffer! b)+`
+|ほかのウィンドウにバッファを出して、そこへ移ります。
+
+|`+(get-buffer-window b)+`
+|バッファを出しているウィンドウです。無ければ `+#f+` です。
+|===
+
+[#faces]
+== 色と注記
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(put-face! start end 色)+` +
+`+(clear-faces!)+`
+|範囲に色を付けます。いまのバッファに付けた色を、すべて外します。色は編集に付いて動きます。
+
+|`+(define-face! 名前 文字の色 背景 飾り)+`
+|色に名前を付けます。例: `+(define-face! 'my-warn "#ffaa00" #f '(bold))+`
+
+|`+(put-annotation! start end 文字列 色 字下げ)+`
+|範囲の終わりの行の下に、バッファの中身ではない行を出します。ファイルには保存されません。
+
+|`+(remove-annotations! start end)+`
+|範囲に重なる注記を消し、消した数を返します。
+|===
+
+色には、次のどれかを渡します。
+
+* 決まった名前: `'comment`、`'string`、`'keyword`、`'function`、`'type`、`'constant`、`'attribute`、`'error`、`'warning`、`'info`、`'added`、`'removed`、`'heading`、`'bold`、`'italic`、`'link`、`'strike`、`'markup`、`'underline`、`'highlight`、`'region`、`'dim`
+* `define-face!` で付けた名前
+* その場で決めた色: `+'(face "#rrggbb" #f bold)+`（文字の色、背景、飾りの順）
+
+文字の色と背景は、`+"#rrggbb"+`、0〜255 の番号、`+#f+`（変えない）のどれかです。飾りは `bold`、`italic`、`underline`、`reverse` です。
+
+=== テーマとアイコン
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(theme-names)+` +
+`+(current-theme)+`
+|使えるテーマの名前のリストと、いまのテーマの名前です。
+
+|`+(load-theme! 名前)+`
+|その端末だけ、テーマを変えます。コマンドの中で使います。いつも使うテーマは、`config.toml` に書いてください。
+
+|`+(theme-file 名前)+` +
+`+(theme-template 名前 元のテーマ)+`
+|自分のテーマのファイルのパスと、ひな形の文字列です。`M-x edit-theme` が使っています。
+
+|`+(nerd-font-available?)+`
+|アイコンを出す設定になっているかを調べます。
+
+|`+(file-icon 名前)+` +
+`+(buffer-icon b)+`
+|ファイルとバッファのアイコンを、`(文字 色)` で返します。出さない設定なら `+#f+` です。名前の後ろに `/` を付けると、フォルダのアイコンになります。
+|===
+
+[#mode-line]
+== モードライン
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(set-mode-line! f)+`
+|モードラインを作る関数を決めます。`f` は引数を取らず、下の部品のリストを返します。関数の代わりに `+#f+` を渡すと、元に戻ります。
+
+|`+(mode-line-element 名前)+`
+|モードラインの要素を読みます。`set-mode-line!` に渡した関数の中でだけ使えます。
+|===
+
+部品は次のとおりです。
+
+[cols="2,3"]
+|===
+|部品 |働き
+
+|`"文字列"` |そのまま出します
+|`(list "文字列" 色)` |色を付けて出します。色は `define-face!` で付けた名前か、`'(face …)` です
+|`'fill` か `(list 'fill "─" 色)` |残りの幅を埋めます
+|`+#f+` か `'()` |何も出しません
+|===
+
+要素の名前は、`buffer-name`、`state`（`+--+`、`+**+`、`+%%+` など）、`modified?`、`read-only?`、`position`（`All`、`Top`、`Bot`、`NN%`）、`line`、`column`、`coding`、`mode`、`project`、`git-branch`、`git-added`、`git-changed`、`git-removed`、`lsp`、`lsp-name`、`errors`、`warnings`、`flags`、`overlay`、`shell`、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）です。無いものは `+#f+` です。
+
+[source,scheme]
+----
+(set-mode-line!
+  (lambda ()
+    (list " " (list (mode-line-element 'buffer-name) '(face "#88c0d0" #f bold))
+          (if (mode-line-element 'modified?) " *" #f)
+          'fill
+          "L" (mode-line-element 'line) " ")))
+----
+
+[#processes]
+== プログラム、時間、HTTP
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(run-process '(プログラム 引数 …) f)+`
+|動かして、終わったら `f` に出力と終了コードを渡します。シェルは通しません。
+
+|`+(start-process '(プログラム 引数 …) f g [環境変数])+`
+|出力が届くたびに `f` に渡し、終わったら `g` に終了コードを渡します。環境変数は `'(("名前" . "値") …)` です。
+
+|`+(kill-process! n)+` +
+`+(process-live? n)+`
+|上の 2 つが返した番号のプログラムを止めます。動いているかを調べます。止めたときの終了コードは `+#f+` です。
+
+|`+(run-at-time 秒 f)+` +
+`+(cancel-timer! n)+`
+|指定した秒の後に `f` を動かし、番号を返します。`cancel-timer!` で取り消します。繰り返すには、`f` の中でもう一度呼びます。
+
+|`+(http-request メソッド URL ヘッダー 本文 秒 f)+`
+|要求を送り、`f` に状態の番号と本文を渡します。届かなければ、`+#f+` と理由を渡します。ヘッダーは `'(("名前" . "値") …)`、本文は文字列です。使わないものは `+#f+` にします（秒が `+#f+` なら 30 秒）。
+
+|`+(http-cancel! n)+` +
+`+(http-live? n)+`
+|要求の結果を捨てます（送った要求は取り消せません）。まだ終わっていないかを調べます。
+|===
+
+[source,scheme]
+----
+(define-command! "http-status" "サイトの状態を調べる"
+  (lambda ()
+    (http-request "GET" "https://example.com" #f #f 10
+                  (lambda (status body)
+                    (message (if status status body))))))
+----
+
+=== 1 行ずつ問い合わせるプログラム
+
+動かしたままのプログラムに 1 行を送り、答えの 1 行を**その場で待って**受け取ります。すぐに答えるプログラムに使ってください。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(pipe-process-open '(プログラム 引数 …))+`
+|動かして、番号を返します。
+
+|`+(pipe-process-query n 文字列 [ミリ秒])+`
+|1 行を送り、答えの 1 行を返します。待つのは 1000 ミリ秒までです（変えられます）。間に合わなければ `+#f+` です。
+
+|`+(pipe-process-live? n)+` +
+`+(pipe-process-close! n)+`
+|動いているかを調べます。閉じます。
+|===
+
+[#files]
+== ファイルと環境
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(read-file パス)+`
+|ファイルの中身（UTF-8）です。パスは `find-file!` と同じように書けます。読めなければエラーです。
+
+|`+(expand-file-name パス)+`
+|`+~+` や相対パスを、絶対パスにします。
+
+|`+(file-name-nondirectory パス)+`
+|パスの最後の名前です。
+
+|`+(default-directory)+` +
+`+(project-root)+`
+|いまのウィンドウのフォルダと、プロジェクトのルートです。プロジェクトの外なら、ルートは `+#f+` です。
+
+|`+(executable-find 名前)+`
+|`PATH` からプログラムを探します。無ければ `+#f+` です。
+
+|`+(getenv 名前)+`
+|環境変数です。無ければ `+#f+` です。バックエンドが起動したときのものです。
+
+|`+(system-type)+`
+|`"macos"`、`"linux"`、`"windows"` などです。
+|===
+
+[#strings]
+== 文字列
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(string-width 文字列)+`
+|画面での幅です。全角の文字は 2 と数えます。
+
+|`+(base64-encode 文字列)+`
+|base64 にします。
+
+|`+(json-quote 文字列)+` +
+`+(shell-quote 文字列)+`
+|JSON の文字列と、sh に渡す 1 つの語の形にします。
+
+|`+(xml-parse 文字列)+`
+|XML を `(名前 ((属性 値) …) 子 …)` の形にします。読めなければ `+#f+` です。
+|===
+
+[#shell]
+== シェル（M-x shell）
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(start-shell! 新しく)+`
+|シェルを出して、バッファを返します。`+#t+` なら、新しいシェルを始めます。
+
+|`+(shell-buffer? b)+` +
+`+(comint-running? b)+`
+|シェルのバッファか、シェルが動いているかを調べます。
+
+|`+(comint-program b)+` +
+`+(comint-directory b)+` +
+`+(comint-exit-code b)+`
+|シェルのプログラム（パス）、いまのフォルダ、終了コードです。分からなければ `+#f+` です。
+
+|`+(comint-history b)+`
+|入力の履歴を、古い順に返します。
+
+|`+(comint-input)+` +
+`+(set-comint-input! 文字列)+` +
+`+(comint-send-input)+`
+|打っている途中の入力です。入力を変えます。`RET` と同じく送ります。3 つとも、いまのウィンドウに出しているシェルに効きます。
+
+|`+(comint-send-string b 文字列)+`
+|文字列をそのまま送ります。改行は付けません。
+
+|`+(comint-send-control b 文字)+`
+|Ctrl とその文字を送ります。例: `+(comint-send-control b #\c)+`
+|===
+
+[#terminal]
+== 端末（M-x vterm）
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(start-terminal! 名前 コマンド フォルダ 閉じるか)+`
+|端末を開いて、バッファを返します。コマンドは `"zsh -l"` か `'("zsh" "-l")`、フォルダは `+#f+` ならいまのフォルダです。最後は、終わったらバッファを閉じるかで、`+#t+`、`+#f+`、`'default`（設定に従う）のどれかです。
+
+|`+(terminal-shells)+`
+|設定にあるシェルの一覧です。先頭が既定のものです。
+
+|`+(terminal-buffer? b)+` +
+`+(terminal-running? b)+`
+|端末のバッファか、コマンドが動いているかを調べます。
+
+|`+(terminal-command b)+` +
+`+(terminal-title b)+` +
+`+(terminal-directory b)+` +
+`+(terminal-exit-code b)+`
+|コマンド、タイトル、いまのフォルダ、終了コードです。終了コードは、動いている間は `+#f+` です。
+
+|`+(terminal-mode b)+` +
+`+(set-terminal-mode! モード)+`
+|キーの扱いです。`"semi-char"`、`"char"`、`"emacs"`、`"copy"` のどれかです。変えられるのは、いまのウィンドウに出している端末だけです。
+
+|`+(terminal-send-string b 文字列)+` +
+`+(terminal-paste b 文字列)+`
+|文字列をそのまま送ります。貼り付けとして送ります。
+
+|`+(terminal-send-key b キー)+`
+|キーを送ります。例: `(terminal-send-key b "C-c")`
+|===
+
+[#kmacro]
+== キーボードマクロ
+
+キーの並びは、`"C-a C-k"` のような文字列で表します。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(execute-kbd-macro キー [回数])+`
+|キーを打ったのと同じように動かします。動くのは、いまのコマンドが終わった後です。回数が 0 なら、エラーになるまで繰り返します。
+
+|`+(last-kbd-macro)+` +
+`+(set-last-kbd-macro! キー)+`
+|最後に記録したマクロです。無ければ `+#f+` です。
+
+|`+(kbd-macro-ring)+` +
+`+(set-kbd-macro-ring! リスト)+`
+|それより前のマクロを、新しい順に並べたリストです。
+
+|`+(kbd-macro-recording?)+`
+|記録しているところかを調べます。
+|===
+
+[#csv]
+== CSV と TSV
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(csv-separator b)+` +
+`+(set-csv-separator! b 文字列)+`
+|区切りの文字です。CSV でなければ `+#f+` です。
+
+|`+(csv-align? b)+` +
+`+(set-csv-align! b 真偽)+`
+|列をそろえて見せるかです。
+
+|`+(csv-header? b)+` +
+`+(set-csv-header! b 真偽)+`
+|1 行目を見出しとして扱うかです。
+
+|`+(csv-fields 行)+`
+|いまのバッファの行の項目を、`(始まり 終わり)` のリストで返します。
+|===
+
+[#filer]
+== ファイラーと外側の端末
+
+`C-x d` で yazi をどう出すかを決めるための関数です。使い方は、link:../../scheme/syake/filer.scm[filer.scm] の説明をご覧ください。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(set-filer-launcher! f)+`
+|ファイラーの出し方を決める関数です。`f` は、プログラム、始める場所、選んだファイルを書くファイル、フォルダを受け取ります。`+#f+` を渡すと、端末の全体を使う形になります。
+
+|`+(filer-run '(プログラム 引数 …) [閉じるコマンド])+`
+|`f` の中で呼びます。動かして、終わるのを待ちます。
+
+|`+(filer-run-pane '(プログラム 引数 …) [閉じるコマンド])+`
+|`f` の中で呼びます。出力をペインの番号とみて、そのペインが閉じるのを待ちます。
+
+|`+(filer-env)+` +
+`+(filer-wrap-env '(プログラム 引数 …))+`
+|ファイラーに渡す環境変数と、それを付けて動かす形にしたコマンドです。
+
+|`+(term-kind)+` +
+`+(term-pane)+`
+|syake を動かしている端末（`"tmux"`、`"rex"`、`"wezterm"`）と、そのペインの番号です。分からなければ `+#f+` です。
+
+|`+(term-env 名前)+`
+|その端末の環境変数です（`TMUX`、`+WEZTERM_PANE+` など、端末に関わるものだけ）。無ければ `+#f+` です。
+|===
+
+[#bundled]
+== 同梱の拡張の関数
+
+同梱の拡張を `require` すると、設定や部品として使える関数があります。設定できる項目と細かい説明は、それぞれのファイルの先頭にあります（link:../../scheme/syake[scheme/syake/]）。
+
+[cols="2,3,3"]
+|===
+|拡張 |主な関数 |働き
+
+|`syake/mode-line`
+|`(mode-line-preset! 'starship)`、`(ml 名前)`、`(powerline …)`
+|モードラインの見本の形と、自分で作るための部品です。形は `'starship`、`'emoji`、`'default` です
+
+|`syake/minibuffer`
+|`(minibuffer-setup-keys!)`、`(minibuffer-annotate-buffers!)`
+|ミニバッファに、単語やファイル名を入れるキーと、`C-x b` の注記を足します
+
+|`syake/shell`
+|`(shell-setup-keys!)`
+|シェルに、履歴を選ぶキー（`C-c C-l`）を足します
+
+|`syake/vterm`
+|`(vterm-app 名前 コマンド フォルダ)`
+|決まったコマンドを端末で開きます
+
+|`syake/calendar`
+|`(calendar-set-week-start! 1)`、`(calendar-holiday-name 年 月 日)`、`(calendar-holidays 年 月)`、`(calendar-day-of-week 年 月 日)`
+|週の始まり（0 が日曜）を決めます。日本の祝日と曜日を調べます
+
+|`syake/translate`、`syake/plamo`、`syake/deepl`
+|`(translate-set! 項目 値)`、`(plamo-set! 項目 値)`、`(deepl-set! 項目 値)`
+|翻訳の設定です
+
+|`syake/ai`
+|`(ai-define-provider! 名前 ハッシュ)`、`(ai-set! 項目 値)`
+|翻訳に使うものを足します
+
+|`syake/migemo`
+|`(migemo-set-command! パス)`、`(migemo-set-dictionary! パス)`、`(migemo-pattern 文字列)`
+|cmigemo と辞書の場所を決めます
+
+|`syake/filer`
+|`(set-filer-float-size! "80%" "80%")`、`(set-filer-split-direction! "below")`、`(set-filer-split-percent! 50)`
+|yazi を出すペインの大きさと向きを決めます。向きは `"above"`、`"below"`、`"left"`、`"right"` です
+
+|`syake/rect`
+|`(rect-bounds)`、`(rect-for-each! f)`、`(rect-extract)`、`(rect-insert-lines! リスト)`
+|選んだ矩形を扱います
+|===
+
+NOTE: `syake/shell` の `shell-quote` は、この文書の `shell-quote` と名前が同じで、引数が違います（文字列と、シェルの名前）。`(require "syake/shell")` と書いたファイルでは、`syake/shell` のものになります。
+
+[#steel]
+== Scheme そのものの関数
+
+`map`、`filter`、`string-append`、`hash` などの、言語そのものの関数は、 https://mattwparas.github.io/steel/book/[Steel の文書]をご覧ください。日付や JSON の関数は、先に読み込むと使えます。
+
+[source,scheme]
+----
+(require-builtin steel/time)
+(require-builtin steel/json)
+----

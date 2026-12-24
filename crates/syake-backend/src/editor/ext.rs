@@ -57,7 +57,7 @@ const FILER_MODULE: &str = "syake/filer";
 const MIGEMO_MODULE: &str = "syake/migemo";
 
 /// フックの名前（引数）
-const HOOKS: &[&str] = &[
+pub(super) const HOOKS: &[&str] = &[
     // 保存の前（バッファ）。ここでの編集も保存する
     "before-save",
     // 保存の後（バッファ）
@@ -249,7 +249,7 @@ fn face_named(name: &str) -> Option<(u8, u8)> {
     })
 }
 
-const FACE_NAMES: &str = "comment、string、keyword、function、type、constant、attribute、error、warning、info、added、removed、heading、bold、italic、link、strike、markup、underline、highlight、region、dim";
+pub(super) const FACE_NAMES: &str = "comment、string、keyword、function、type、constant、attribute、error、warning、info、added、removed、heading、bold、italic、link、strike、markup、underline、highlight、region、dim";
 
 /// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明）。emacs の autoload の印と同じ書き方
 fn autoloads(src: &str) -> Vec<(String, String)> {
@@ -2398,11 +2398,13 @@ fn install_modes(e: &mut Engine) {
     e.register_fn("theme-template", |name: String, inherits: String| {
         with_ed(|ed, _| Ok(crate::theme::template(&name, &inherits, ed.theme_dir().as_deref())))
     });
+    // `~` と相対パスは、read-file と同じく絶対パスにする（相対のまま開くと、バッファのフォルダが決まらない）
     e.register_fn("find-file!", |path: String| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
-            ed.find_file(id, Path::new(&path), false);
+            let path = ed.ext_path(ctx, &path);
+            ed.find_file(id, &path, false);
             ctx.buf = ed.views[&id].buf;
             Ok(())
         })
@@ -2616,7 +2618,7 @@ pub(super) struct ModeLineInfo {
     pub default: String,
 }
 
-const ML_ELEMENTS: &str = "state、modified?、read-only?、buffer-name、flags、position、line、column、coding、mode、lsp、lsp-name、errors、warnings、overlay、shell、git-branch、git-added、git-changed、git-removed、project、active?、width、default";
+pub(super) const ML_ELEMENTS: &str = "state、modified?、read-only?、buffer-name、flags、position、line、column、coding、mode、lsp、lsp-name、errors、warnings、overlay、shell、git-branch、git-added、git-changed、git-removed、project、active?、width、default";
 
 impl ModeLineInfo {
     fn get(&self, name: &str) -> Result<SteelVal, String> {
