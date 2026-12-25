@@ -1,0 +1,410 @@
+//! フォルダの下のファイルをまとめて探す（`M-x project-search`）。外部の rg は呼ばず、ripgrep の部品（ignore クレート）で
+//! ファイルをたどり、regex クレートで探す。
+//!
+//! - 裏のスレッドで動かし、終わったら結果を溜めて編集スレッドを起こす。動かすのは 1 つだけ（新しく始めたら前のものは止める）
+//! - `.gitignore`、`.ignore`、git の全体の除外の設定に合うファイルと、`.git`、バイナリファイルは除く。`.` で始まるファイルは探す。
+//!   シンボリックリンクはたどらない
+//! - 開いているファイルは、バッファの内容（スナップショット）を探す（未保存の変更も、文字コードの指定も効く）
+//! - 1 行ずつ探す（一致は行をまたがない。ripgrep と同じ）。行と桁は、バッファにしたときのもの（桁は行の先頭からのバイト）
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ignore::overrides::Override;
+use ignore::{WalkBuilder, WalkState};
+use regex::Regex;
+use syake_buffer::Snapshot;
+
+use crate::file::{self, Coding, EditorConfig};
+
+/// 起こしてもらう
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// 一覧に出す行の数の上限
+pub const MAX_LINES: usize = 10_000;
+/// これより大きいファイルは探さない
+const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// 一覧に出す 1 行の長さ（文字の数）の上限と、一致がそれより後ろにあるときに前に残す長さ
+const MAX_TEXT: usize = 240;
+const LEAD: usize = 40;
+
+/// 探すもの
+pub struct Request {
+    pub re: Regex,
+    /// 探すフォルダ
+    pub root: PathBuf,
+    /// ファイルの絞り込み（`*.rs` など。無ければすべて）
+    pub filter: Option<Override>,
+    /// 開いているファイルの内容（パスは [`key`] の形）
+    pub buffers: HashMap<PathBuf, Snapshot>,
+    /// 中身から推測する前に試す文字コード（設定の files.charset）
+    pub coding: Option<Coding>,
+}
+
+/// 一致のある行
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub line: usize,
+    /// 最初の一致の桁（行の先頭からのバイトと、文字の数）
+    pub col: usize,
+    pub chars: usize,
+    /// 一覧に出す文字（前の空白を除き、長ければ一致の前後だけ）と、その中の一致
+    pub text: String,
+    pub marks: Vec<Range<usize>>,
+    /// この行の一致の数
+    pub count: usize,
+}
+
+/// 一致のあるファイル
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileHits {
+    /// 探したフォルダからの相対パス
+    pub rel: PathBuf,
+    pub lines: Vec<Line>,
+}
+
+/// 結果（ファイルはパスの順）
+#[derive(Debug, Default)]
+pub struct Found {
+    pub files: Vec<FileHits>,
+    /// 一致の数
+    pub matches: usize,
+    /// 読めなかったか、大きすぎて探さなかったファイルの数
+    pub skipped: usize,
+    /// 行の数が上限を超えたので、途中でやめた
+    pub truncated: bool,
+}
+
+#[derive(Default)]
+pub struct GrepJobs {
+    wake: Option<Wake>,
+    done: Arc<Mutex<Vec<(u64, Found)>>>,
+    /// 動いているものと、止める印
+    running: Option<(u64, Arc<AtomicBool>)>,
+    next: u64,
+}
+
+impl GrepJobs {
+    pub fn set_wake(&mut self, w: Wake) {
+        self.wake = Some(w);
+    }
+
+    /// 探し始める（前のものは止める）
+    pub fn start(&mut self, req: Request) -> std::io::Result<()> {
+        self.cancel();
+        self.next += 1;
+        let job = self.next;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done, wake, st) = (self.done.clone(), self.wake.clone(), stop.clone());
+        std::thread::Builder::new().name("search".into()).spawn(move || {
+            let r = run(&req, &st);
+            // 開いているファイルのスナップショットを、結果を渡す前に手放す
+            drop(req);
+            done.lock().expect("毒されない").push((job, r));
+            if let Some(w) = wake {
+                w();
+            }
+        })?;
+        self.running = Some((job, stop));
+        Ok(())
+    }
+
+    /// 止める（結果は捨てる）
+    pub fn cancel(&mut self) {
+        if let Some((_, stop)) = self.running.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// 終わっていれば、その結果（止めたものは除く）
+    pub fn take(&mut self) -> Option<Found> {
+        let all = std::mem::take(&mut *self.done.lock().expect("毒されない"));
+        let job = self.running.as_ref()?.0;
+        let found = all.into_iter().find(|(j, _)| *j == job)?.1;
+        self.running = None;
+        Some(found)
+    }
+}
+
+/// 開いているファイルと突き合わせるときのパス（リンクをたどったもの。Windows では大文字と小文字を区別しない）
+pub fn key(path: &Path) -> PathBuf {
+    fold_case(&syake_protocol::project::canonical(path))
+}
+
+fn fold_case(path: &Path) -> PathBuf {
+    if cfg!(windows) { path.to_string_lossy().to_lowercase().into() } else { path.to_path_buf() }
+}
+
+/// `root` の下のファイルを探す
+pub fn run(req: &Request, stop: &AtomicBool) -> Found {
+    let root = syake_protocol::project::canonical(&req.root);
+    let files: Mutex<Vec<FileHits>> = Mutex::default();
+    let (lines, skipped, truncated) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
+    let mut walk = WalkBuilder::new(&root);
+    // git のリポジトリでなくても .gitignore を読む
+    let filter = req.filter.clone();
+    walk.hidden(false).require_git(false).filter_entry(move |e| {
+        let dir = e.file_type().is_some_and(|t| t.is_dir());
+        // 絞り込みの `!名前` で除いたフォルダには入らない
+        e.file_name() != ".git"
+            && (e.depth() == 0 || filter.as_ref().is_none_or(|f| !f.matched(e.path(), dir).is_ignore()))
+    });
+    walk.threads(std::thread::available_parallelism().map_or(1, |n| n.get()).min(8));
+    walk.build_parallel().run(|| {
+        Box::new(|entry| {
+            if stop.load(Ordering::Relaxed) || truncated.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry else {
+                skipped.fetch_add(1, Ordering::Relaxed);
+                return WalkState::Continue;
+            };
+            let path = entry.path();
+            if !entry.file_type().is_some_and(|t| t.is_file()) {
+                return WalkState::Continue;
+            }
+            let text = match req.buffers.get(&fold_case(path)) {
+                Some(s) => Some(s.text()),
+                None => match read(path, entry.metadata().map_or(0, |m| m.len()), &req.re, req.coding) {
+                    Ok(t) => t,
+                    Err(()) => {
+                        skipped.fetch_add(1, Ordering::Relaxed);
+                        return WalkState::Continue;
+                    }
+                },
+            };
+            let Some(mut found) = text.map(|t| find_lines(&t, &req.re)).filter(|l| !l.is_empty()) else {
+                return WalkState::Continue;
+            };
+            let before = lines.fetch_add(found.len(), Ordering::Relaxed);
+            if before + found.len() > MAX_LINES {
+                truncated.store(true, Ordering::Relaxed);
+                found.truncate(MAX_LINES.saturating_sub(before));
+            }
+            if !found.is_empty() {
+                let rel = path.strip_prefix(&root).unwrap_or(path).to_path_buf();
+                files.lock().expect("毒されない").push(FileHits { rel, lines: found });
+            }
+            WalkState::Continue
+        })
+    });
+    let mut files = files.into_inner().expect("毒されない");
+    files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Found {
+        matches: files.iter().flat_map(|f| &f.lines).map(|l| l.count).sum(),
+        files,
+        skipped: skipped.into_inner(),
+        truncated: truncated.into_inner(),
+    }
+}
+
+/// ファイルを読む。一致が無いかバイナリなら None、読めないか大きすぎれば Err
+fn read(path: &Path, len: u64, re: &Regex, coding: Option<Coding>) -> Result<Option<String>, ()> {
+    if len > MAX_FILE {
+        return Err(());
+    }
+    let bytes = std::fs::read(path).map_err(|_| ())?;
+    if file::looks_binary(&bytes) {
+        return Ok(None);
+    }
+    // ほとんどのファイルは UTF-8 なので、写さずに確かめる。ほかの文字コードらしいものは、開くときと同じに読む
+    // （ESC は ISO-2022-JP、先頭の EF、FE、FF は BOM かもしれない）
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(s) if !bytes.contains(&0x1B) && !matches!(bytes.first(), Some(0xEF | 0xFE | 0xFF)) => {
+            if bytes.contains(&b'\r') { Cow::Owned(s.replace("\r\n", "\n")) } else { Cow::Borrowed(s) }
+        }
+        _ => {
+            let mut ec = EditorConfig::for_path(path);
+            ec.charset = ec.charset.or(coding.map(|c| (c.charset, c.bom)));
+            Cow::Owned(file::decode(&bytes, &ec).text)
+        }
+    };
+    Ok(re.is_match(&text).then(|| text.into_owned()))
+}
+
+/// 一致のある行をすべて（長さ 0 の一致は除く）
+fn find_lines(text: &str, re: &Regex) -> Vec<Line> {
+    let mut out = Vec::new();
+    for (i, line) in text.split('\n').enumerate() {
+        let hits: Vec<Range<usize>> = re.find_iter(line).map(|m| m.range()).filter(|r| !r.is_empty()).collect();
+        let Some(first) = hits.first() else { continue };
+        let (col, chars) = (first.start, line[..first.start].chars().count());
+        let (text, marks) = excerpt(line, &hits);
+        out.push(Line { line: i, col, chars, text, marks, count: hits.len() });
+        if out.len() > MAX_LINES {
+            break;
+        }
+    }
+    out
+}
+
+/// 一覧に出す文字と、その中の一致。前後の空白を除き（一致が空白なら残す）、長ければ最初の一致の前後だけにする
+fn excerpt(line: &str, hits: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
+    let first = hits[0].start;
+    let mut start = (line.len() - line.trim_start().len()).min(first);
+    let end = line.trim_end().len().max(hits[0].end);
+    let mut out = String::new();
+    // 一致が 1 行の幅に入らないほど後ろなら、その少し前から出す
+    if line[start..hits[0].end].chars().count() > MAX_TEXT
+        && let Some((n, _)) = line[start..first].char_indices().rev().nth(LEAD - 1)
+        && n > 0
+    {
+        start += n;
+        out.push('…');
+    }
+    let lead = out.len();
+    let cut = line[start..end].char_indices().nth(MAX_TEXT).map_or(end, |(n, _)| start + n);
+    out.push_str(&line[start..cut]);
+    if cut < end {
+        out.push('…');
+    }
+    let marks = hits
+        .iter()
+        .take_while(|r| r.start < cut)
+        .map(|r| r.start - start + lead..r.end.min(cut) - start + lead)
+        .collect();
+    (out, marks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ignore::overrides::OverrideBuilder;
+    use syake_buffer::Buffer;
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("syake-grep-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+        fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+            let p = self.0.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        fn req(&self, re: &str) -> Request {
+            Request {
+                re: regex::RegexBuilder::new(re).multi_line(true).build().unwrap(),
+                root: self.0.clone(),
+                filter: None,
+                buffers: HashMap::new(),
+                coding: None,
+            }
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// `ファイル:行:桁` の並び（行は 1 から）
+    fn list(f: &Found) -> Vec<String> {
+        let rel = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        f.files
+            .iter()
+            .flat_map(|f| f.lines.iter().map(move |l| format!("{}:{}:{}", rel(&f.rel), l.line + 1, l.col)))
+            .collect()
+    }
+
+    fn go(r: &Request) -> Found {
+        run(r, &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn 除くファイルを除いて_パスの順に並べる() {
+        let t = Tmp::new("walk");
+        t.write("b.txt", "x\nfoo foo\n");
+        t.write("a/z.txt", "  foo\n");
+        t.write(".github/ci.yml", "foo");
+        t.write(".gitignore", "target\n*.log\n");
+        t.write("target/x.txt", "foo");
+        t.write("a/y.log", "foo");
+        t.write(".git/config", "foo");
+        t.write("bin", b"foo\0foo");
+        let f = go(&t.req("foo"));
+        assert_eq!(list(&f), [".github/ci.yml:1:0", "a/z.txt:1:2", "b.txt:2:0"]);
+        assert_eq!((f.matches, f.skipped, f.truncated), (4, 0, false));
+        // 絞り込み。.gitignore で除いたものは、指定しても出さない
+        let mut r = t.req("foo");
+        let root = syake_protocol::project::canonical(&t.0);
+        let filter = |gs: &[&str]| {
+            let mut b = OverrideBuilder::new(&root);
+            for g in gs {
+                b.add(g).unwrap();
+            }
+            Some(b.build().unwrap())
+        };
+        r.filter = filter(&["*.txt", "*.log"]);
+        assert_eq!(list(&go(&r)), ["a/z.txt:1:2", "b.txt:2:0"]);
+        r.filter = filter(&["!*.txt"]);
+        assert_eq!(list(&go(&r)), [".github/ci.yml:1:0"]);
+        r.filter = filter(&["!a", "!.github"]);
+        assert_eq!(list(&go(&r)), ["b.txt:2:0"]);
+    }
+
+    #[test]
+    fn 文字コードと改行と行の頭と末尾() {
+        let t = Tmp::new("coding");
+        let (sjis, ..) = encoding_rs::SHIFT_JIS.encode("これは日本語の文章です。\n設定を読み込む処理\n");
+        t.write("sjis.txt", &sjis);
+        t.write("bom.txt", "\u{feff}設定\r\nx設定\r\n");
+        t.write("crlf.txt", "設定\r\n");
+        assert_eq!(list(&go(&t.req("^設定"))), ["bom.txt:1:0", "crlf.txt:1:0", "sjis.txt:2:0"]);
+        assert_eq!(list(&go(&t.req("設定$"))), ["bom.txt:1:0", "bom.txt:2:1", "crlf.txt:1:0"]);
+        // 行をまたがない
+        assert!(go(&t.req(r"設定\s+x")).files.is_empty());
+    }
+
+    #[test]
+    fn 開いているファイルはバッファの内容を探す() {
+        let t = Tmp::new("buffer");
+        t.write("a.txt", "old\n");
+        let mut r = t.req("new");
+        r.buffers.insert(key(&t.0.join("a.txt")), Buffer::from_text("x\nnew\n").snapshot());
+        assert_eq!(list(&go(&r)), ["a.txt:2:0"]);
+        r.re = Regex::new("old").unwrap();
+        assert!(go(&r).files.is_empty());
+    }
+
+    #[test]
+    fn 上限で止め_止めれば結果を出さない() {
+        let t = Tmp::new("limit");
+        t.write("a.txt", "foo\n".repeat(MAX_LINES + 5));
+        let f = go(&t.req("foo"));
+        assert!(f.truncated);
+        assert_eq!(f.matches, MAX_LINES);
+        assert!(run(&t.req("foo"), &AtomicBool::new(true)).files.is_empty());
+        let mut j = GrepJobs::default();
+        j.start(t.req("foo")).unwrap();
+        j.cancel();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(j.take().is_none());
+    }
+
+    #[test]
+    fn 長い行は一致の前後だけにする() {
+        let one = |line: &str, re: &str| find_lines(line, &Regex::new(re).unwrap()).remove(0);
+        let l = one("\t  let x = 日本; // 日本  ", "日本");
+        assert_eq!(l.text, "let x = 日本; // 日本");
+        assert_eq!(l.marks.iter().map(|r| &l.text[r.clone()]).collect::<Vec<_>>(), ["日本", "日本"]);
+        assert_eq!((l.col, l.chars, l.count), (11, 11, 2));
+        let long = format!("{}foo{}foo", "あ".repeat(500), "い".repeat(500));
+        let l = one(&long, "foo");
+        assert!(l.text.starts_with("…あ") && l.text.ends_with("い…"), "{}", l.text);
+        assert_eq!(l.text.chars().count(), MAX_TEXT + 2);
+        assert_eq!(l.marks.len(), 1);
+        assert_eq!(&l.text[l.marks[0].clone()], "foo");
+        assert_eq!((l.col, l.chars, l.count), (1500, 500, 2));
+        // 一致そのものが長い、空白だけの一致
+        assert_eq!(one(&"x".repeat(1000), "x+").marks, vec![0..MAX_TEXT]);
+        assert_eq!(one("a  ", " +$").text, "a  ");
+    }
+}

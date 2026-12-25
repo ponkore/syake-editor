@@ -28,6 +28,7 @@ mod ext;
 mod file;
 mod filer;
 mod git;
+mod grep;
 mod http;
 mod icons;
 mod image;
@@ -148,6 +149,8 @@ enum Ev {
     Shell,
     /// 端末のペインのファイラー（§5-8）が終わった
     Filer,
+    /// プロジェクト全体の検索が終わった
+    Search,
     /// comint（M-x shell）のシェルの出力が届いたか、終わった
     Comint,
     /// 拡張（Steel）の Engine ができた
@@ -351,6 +354,11 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     ed.shell.set_wake(Arc::new(move || {
         let _ = w.send(Ev::Shell);
     }));
+    // プロジェクト全体の検索（専用のスレッドで探す）
+    let w = etx.clone();
+    ed.grep.set_wake(Arc::new(move || {
+        let _ = w.send(Ev::Search);
+    }));
     // ファイラー（端末のペインで動かす形。§5-8。専用のスレッドが起こす）
     let w = etx.clone();
     ed.filer_jobs.set_wake(Arc::new(move || {
@@ -440,6 +448,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 Ev::Git => ed.poll_git(),
                 Ev::Lsp => ed.poll_lsp(),
                 Ev::Shell => ed.poll_shell(),
+                Ev::Search => ed.poll_search(),
                 // ファイラーがファイルを動かしたかもしれないので、外部変更も確かめる
                 Ev::Filer => {
                     check(&mut ed);

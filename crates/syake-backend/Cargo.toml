@@ -12,6 +12,7 @@ syake-vt.workspace = true
 syake-pty.workspace = true
 steel-core.workspace = true
 regex.workspace = true
+ignore.workspace = true
 ureq.workspace = true
 rustls.workspace = true
 roxmltree.workspace = true

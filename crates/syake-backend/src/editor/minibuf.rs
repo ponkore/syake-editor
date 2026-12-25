@@ -50,6 +50,14 @@ pub enum Read {
     ReplaceFrom(bool),
     /// 置き換えた後の文字列（置き換える文字列、正規表現か）
     ReplaceTo(String, bool),
+    /// プロジェクト全体で探す文字列（正規表現か、絞り込みも尋ねるか、何も打たなかったときに探すもの。C-x p g）
+    Search {
+        regex: bool,
+        ask: bool,
+        word: Option<String>,
+    },
+    /// 探すファイルの絞り込み（探す文字列、正規表現か、プロジェクトのルート。C-u C-x p g）
+    SearchFiles(Box<(String, bool, PathBuf)>),
     /// シェルのコマンド（M-!、M-|、M-&）
     Shell(super::shell::ShellKind),
     /// Steel の式（M-:）
@@ -104,6 +112,9 @@ impl Read {
             Read::ReplaceFrom(false) => "replace-from",
             Read::ReplaceFrom(true) => "replace-regexp-from",
             Read::ReplaceTo(..) => "replace-to",
+            Read::Search { regex: false, .. } => "project-search",
+            Read::Search { regex: true, .. } => "project-search-regexp",
+            Read::SearchFiles(_) => "project-search-files",
             // 3 つのコマンドで履歴を分けない（emacs の shell-command-history と同じ）
             Read::Shell(_) => "shell",
             Read::Eval => "eval",
@@ -126,6 +137,7 @@ impl Read {
             Read::SendPane(_) => "pane",
             Read::Xref(_) => "xref",
             Read::ReplaceFrom(_) | Read::ReplaceTo(..) => "replace",
+            Read::Search { .. } | Read::SearchFiles(_) => "search",
             Read::Shell(_) => "shell",
             Read::Eval => "eval",
             Read::Rename(_) => "rename",
@@ -351,6 +363,8 @@ impl Editor {
             Read::GotoLine
             | Read::ReplaceFrom(_)
             | Read::ReplaceTo(..)
+            | Read::Search { .. }
+            | Read::SearchFiles(_)
             | Read::Shell(_)
             | Read::Eval
             | Read::Rename(_)
@@ -593,6 +607,11 @@ impl Editor {
                 v.echo = "C-c-".into();
                 return;
             }
+        }
+        // プロジェクト全体の検索の M-r: 文字列と正規表現を切り替える
+        if ev == KeyEv::alt('r') && matches!(m.kind, Kind::Read(Read::Search { .. })) {
+            self.search_toggle_regex(id);
+            return;
         }
         let files = m.comp.as_ref().is_some_and(|c| c.source == Source::Files);
         // ファイル名では、C-l は DEL と同じ（区切りの直後なら 1 つ上へ）
@@ -851,6 +870,8 @@ impl Editor {
             Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
             Read::Xref(p) => self.xref_chosen(id, *p, &text),
             Read::ReplaceFrom(regex) => self.replace_from_read(id, text, regex),
+            Read::Search { regex, ask, .. } => self.search_read_done(id, text, regex, ask),
+            Read::SearchFiles(q) => self.search_files_done(id, text, *q),
             Read::Eval => self.ext_eval(id, text),
             Read::Rename(from) => self.lsp_rename_to(id, from, text),
             Read::Conflict(b) => self.resolve_conflict(id, b, &text),

@@ -230,7 +230,12 @@ impl Editor {
             .map(|(l, label)| {
                 // `ファイル:行:桁: その行` を、見出しのファイルと `行:桁: その行` に分ける
                 let (file, rest) = split_label(label);
-                super::loclist::Entry { loc: l.clone(), file: file.to_string(), text: rest.to_string() }
+                super::loclist::Entry {
+                    loc: l.clone(),
+                    file: file.to_string(),
+                    text: rest.to_string(),
+                    marks: Vec::new(),
+                }
             })
             .collect();
         let title = tr!("{what} ({n})", what = pick.what, n = pick.locs.len());

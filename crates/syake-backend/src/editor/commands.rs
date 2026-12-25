@@ -747,6 +747,7 @@ impl Editor {
                 self.diagnostics_list(id, Some(b))?;
             }
             FlymakeShowProjectDiagnostics => self.diagnostics_list(id, None)?,
+            ProjectSearch => self.project_search(id, raw),
             XrefGotoXref => self.loc_goto(id, true)?,
             XrefShowLocation => self.loc_goto(id, false)?,
             XrefNextLine => self.loc_next(id, n)?,
@@ -880,7 +881,14 @@ impl Editor {
 
     /// 読み取り専用のバッファ `name` に `text` を入れて表示する（あれば中身を入れ替える）
     pub(super) fn show_text(&mut self, id: u32, name: &str, text: &str) {
-        let b = match self.buffer_by_name(name) {
+        let b = self.fill_text(name, text);
+        self.switch_to(id, b);
+        self.set_point(id, 0);
+    }
+
+    /// 読み取り専用のバッファ `name` を `text` にする（無ければ作る。画面には出さない）
+    pub(super) fn fill_text(&mut self, name: &str, text: &str) -> u32 {
+        match self.buffer_by_name(name) {
             Some(b) => {
                 let e = self.bufs.get_mut(&b).expect("ある");
                 let len = e.buf.len_bytes();
@@ -894,9 +902,7 @@ impl Editor {
                 self.bufs.get_mut(&b).expect("作った").read_only = true;
                 b
             }
-        };
-        self.switch_to(id, b);
-        self.set_point(id, 0);
+        }
     }
 }
 

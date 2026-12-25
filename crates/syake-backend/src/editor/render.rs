@@ -908,11 +908,15 @@ impl Editor {
             _ => None,
         };
         // 拡張が付けた色（見えている範囲の分）
-        let ext_faces = e
+        let mut ext_faces = e
             .ext_faces
             .as_ref()
             .map(|fs| fs.visible(b, b.line_start(shown.start)..b.line_start(shown.end)))
             .unwrap_or_default();
+        // 場所の一覧の、ファイルの見出しと一致
+        if let Some(l) = &e.locs {
+            ext_faces.extend(l.faces(b, shown.clone()));
+        }
         let ext_face_at =
             |off: usize| ext_faces.iter().rev().find(|(r, f, ..)| *f != 0 && r.contains(&off)).map(|x| x.1);
         let ext_style_at =

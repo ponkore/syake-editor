@@ -9985,3 +9985,157 @@ fn 拡張の文を訳す() {
     assert_eq!(eval(&mut e, r#"(tr "No arguments")"#), "No arguments");
     assert!(eval(&mut e, r#"(tr "{n}" 'n)"#).contains("name value"), "{}", echo(&e));
 }
+
+// ---------------------------------------------------------------------------
+// プロジェクト全体の検索（C-x p g）
+// ---------------------------------------------------------------------------
+
+fn search_wait(e: &mut Editor) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while e.search_run.is_some() {
+        assert!(std::time::Instant::now() < until, "検索が終わらない");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        e.poll_search();
+    }
+}
+
+/// a.rs と sub/b.txt のあるプロジェクトで、a.rs を開いた状態
+fn search_project(t: &Tmp) -> Editor {
+    std::fs::create_dir_all(t.path("sub")).unwrap();
+    std::fs::create_dir_all(t.path(".git")).unwrap();
+    std::fs::write(t.path("a.rs"), "fn foo() {}\nlet x = Foo + foo;\n").unwrap();
+    std::fs::write(t.path("sub/b.txt"), "  foo.bar\n  foo_bar\n").unwrap();
+    let mut e = ed("");
+    e.resize(1, 80, 20);
+    e.find_file(1, &t.path("a.rs"), false);
+    e
+}
+
+#[test]
+fn プロジェクトを検索して_移って_探し直す() {
+    let t = Tmp::new("search-basic");
+    let mut e = search_project(&t);
+    // ポイントの語が既定。大文字が無ければ区別しない
+    keys(&mut e, "M-f C-f C-x p g");
+    assert!(echo_line(&mut e).contains("プロジェクトから検索（既定は foo）: "), "{}", echo_line(&mut e));
+    keys(&mut e, "RET");
+    search_wait(&mut e);
+    assert_eq!(e.cur(1).name, "*search*");
+    assert_eq!(
+        text(&e),
+        "検索: foo（5 件、2 ファイル）\na.rs\n  1:4: fn foo() {}\n  2:9: let x = Foo + foo;\nsub/b.txt\n  1:3: foo.bar\n  2:3: foo_bar\n"
+    );
+    assert_eq!(lc(&e), (2, 0), "最初の項目の行");
+    assert!(echo(&e).contains("5 件見つかった"), "{}", echo(&e));
+    // 一致とファイルの見出しに色が付く
+    let l = e.cur(1).locs.as_ref().unwrap();
+    let faces = l.faces(&e.cur(1).buf, 0..4);
+    let at: Vec<_> = faces.iter().map(|f| e.cur(1).buf.slice(f.0.clone())).collect();
+    assert_eq!(at, ["a.rs\n", "foo", "Foo", "foo"]);
+    // n で見せ、RET で移り、M-, で戻る
+    keys(&mut e, "n RET");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("a.rs", (1, 8)));
+    // 未保存の変更も、g で探し直すと出る（ポイントの行は保つ）
+    keys(&mut e, "M-<");
+    typing(&mut e, 1, "// foo\n");
+    keys(&mut e, "C-x o g");
+    search_wait(&mut e);
+    assert_eq!(e.cur(1).name, "*search*");
+    assert!(
+        text(&e).starts_with("検索: foo（6 件、2 ファイル）\na.rs\n  1:4: // foo\n  2:4: fn foo() {}\n"),
+        "{}",
+        text(&e)
+    );
+    assert_eq!(lc(&e).0, 3);
+    // q で閉じる
+    keys(&mut e, "q");
+    assert_ne!(e.cur(1).name, "*search*");
+}
+
+#[test]
+fn 正規表現と範囲を指定して検索する() {
+    let t = Tmp::new("search-regex");
+    let mut e = search_project(&t);
+    // 文字列では . はそのままの文字
+    keys(&mut e, "C-x p g");
+    typing(&mut e, 1, "foo.bar\n");
+    search_wait(&mut e);
+    assert!(text(&e).starts_with("検索: foo.bar（1 件、1 ファイル）"), "{}", text(&e));
+    // M-r で正規表現に（打った文字は残る）
+    keys(&mut e, "C-x 1 C-x p g");
+    typing(&mut e, 1, "foo.b");
+    keys(&mut e, "M-r");
+    assert!(echo_line(&mut e).contains("正規表現"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "ar\n");
+    search_wait(&mut e);
+    assert!(text(&e).starts_with("正規表現の検索: foo.bar（2 件、1 ファイル）"), "{}", text(&e));
+    // 誤った正規表現
+    keys(&mut e, "C-x p g M-r");
+    typing(&mut e, 1, "(\n");
+    assert!(echo(&e).contains("正規表現"), "{}", echo(&e));
+    // 範囲: 形とフォルダ
+    for (files, want) in [
+        ("*.rs", "（3 件、1 ファイル） 範囲: *.rs\na.rs\n"),
+        ("sub", "（2 件、1 ファイル） 範囲: sub\nsub/b.txt\n"),
+        ("sub *.rs", "（5 件、2 ファイル）"),
+        ("!sub", "（3 件、1 ファイル）"),
+    ] {
+        keys(&mut e, "C-u C-x p g");
+        typing(&mut e, 1, "foo\n");
+        assert!(echo_line(&mut e).contains("探す範囲"), "{}", echo_line(&mut e));
+        typing(&mut e, 1, &format!("{files}\n"));
+        search_wait(&mut e);
+        assert!(text(&e).contains(want), "{files}: {}", text(&e));
+    }
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "a.rs");
+    keys(&mut e, "C-u C-x p g");
+    typing(&mut e, 1, "foo\n/nowhere-at-all\n");
+    assert!(echo(&e).contains("フォルダではない"), "{}", echo(&e));
+}
+
+#[test]
+fn 検索の途中でやめるか_ほかのことをしていれば_画面を変えない() {
+    let t = Tmp::new("search-quit");
+    let mut e = search_project(&t);
+    let start = |e: &mut Editor| {
+        keys(e, "C-x p g");
+        typing(e, 1, "foo\n");
+    };
+    start(&mut e);
+    keys(&mut e, "C-g");
+    assert_eq!(echo(&e), "検索をやめた");
+    assert!(e.search_run.is_none() && e.buffer_by_name("*search*").is_none());
+    // ミニバッファを使っている
+    start(&mut e);
+    keys(&mut e, "M-x");
+    search_wait(&mut e);
+    assert!(e.views[&1].mini.is_some());
+    assert_eq!(e.cur(1).name, "a.rs");
+    assert!(e.buffer_by_name("*search*").is_some());
+    keys(&mut e, "C-g");
+    // ポイントを動かした
+    start(&mut e);
+    keys(&mut e, "C-n");
+    search_wait(&mut e);
+    assert_eq!(e.cur(1).name, "a.rs");
+    assert!(echo(&e).contains("*search* に出した"), "{}", echo(&e));
+    // 見つからない
+    keys(&mut e, "C-x p g");
+    typing(&mut e, 1, "zzz\n");
+    search_wait(&mut e);
+    assert_eq!((e.cur(1).name.as_str(), echo(&e).as_str()), ("a.rs", "zzz は見つからない"));
+}
+
+#[test]
+fn 拡張からプロジェクトを検索する() {
+    let t = Tmp::new("search-ext");
+    let mut e = search_project(&t);
+    e.ext_start_now(vec![t.path("init.scm")]);
+    let _ = eval(&mut e, r#"(project-search "fo+\\." #t "*.txt")"#);
+    search_wait(&mut e);
+    assert!(text(&e).starts_with("正規表現の検索: fo+\\.（1 件、1 ファイル） 範囲: *.txt\n"), "{}", text(&e));
+    let _ = eval(&mut e, r#"(project-search "foo")"#);
+    search_wait(&mut e);
+    assert!(text(&e).starts_with("検索: foo（5 件"), "{}", text(&e));
+}

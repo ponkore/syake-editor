@@ -77,6 +77,8 @@ sys-locale = "0.3"
 steel-core = { version = "=0.8.3", features = ["sync"] }
 # 拡張の search-forward などの正規表現
 regex = "1"
+# プロジェクト全体の検索で、.gitignore を読みながらファイルをたどる（ripgrep の部品）
+ignore = "0.4"
 # 拡張の HTTPS（http-request）。TLS は rustls と ring。証明書は OS の信頼ストアで確かめる（platform-verifier）。
 # ureq の既定の rustls feature は aws-lc-rs（Windows で NASM などが要る）と webpki-roots（CDLA-Permissive-2.0）を
 # 引くので使わない

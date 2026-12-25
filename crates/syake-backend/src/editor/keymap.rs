@@ -264,6 +264,8 @@ commands! {
     FlymakeShowBufferDiagnostics = "flymake-show-buffer-diagnostics", "List the LSP diagnostics of this buffer";
     FlymakeShowProjectDiagnostics = "flymake-show-project-diagnostics",
         "List the diagnostics of all buffers connected to LSP";
+    ProjectSearch = "project-search",
+        "Search the files of the project and list the matches (C-u to choose the files, M-r for regexp)";
     XrefGotoXref = "xref-goto-xref", "Go to the place on this line of the list (in another window)";
     XrefShowLocation = "xref-show-location-at-point", "Show the place on this line of the list in another window";
     XrefNextLine = "xref-next-line", "Move to the next item in the list and show its place";
@@ -425,6 +427,7 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x v [", Cmd::VcPreviousChange),
     ("C-x v l", Cmd::VcPrintLog),
     ("C-x v g", Cmd::VcAnnotate),
+    ("C-x p g", Cmd::ProjectSearch),
     ("C-x #", Cmd::ServerEdit),
     // --wait のクライアントだけが送ってくる（ほかのクライアントは自分で終わる）
     ("C-x C-c", Cmd::SaveBuffersKillTerminal),

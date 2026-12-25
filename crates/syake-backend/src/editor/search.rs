@@ -40,6 +40,14 @@ pub fn smart_fold_regex(pat: &str) -> bool {
     true
 }
 
+/// 正規表現を作る（`^` と `$` は行の先頭と末尾。書き方が誤っていれば、その理由）
+pub fn build_regex(pat: &str, fold: bool) -> Result<Regex, String> {
+    RegexBuilder::new(pat).case_insensitive(fold).multi_line(true).build().map_err(|e| match e {
+        regex::Error::Syntax(s) => s.lines().last().unwrap_or(&tr!("invalid regular expression")).trim().to_string(),
+        e => e.to_string(),
+    })
+}
+
 /// 探すもの（文字列か正規表現）
 pub enum Pattern {
     /// 比べる形にした文字列
@@ -58,12 +66,7 @@ impl Pattern {
 
     /// 正規表現（書き方が誤っていれば、その理由）
     pub fn regex(pat: &str, fold: bool) -> Result<Self, String> {
-        RegexBuilder::new(pat).case_insensitive(fold).multi_line(true).build().map(Self::Regex).map_err(|e| match e {
-            regex::Error::Syntax(s) => {
-                s.lines().last().unwrap_or(&tr!("invalid regular expression")).trim().to_string()
-            }
-            e => e.to_string(),
-        })
+        build_regex(pat, fold).map(Self::Regex)
     }
 
     pub fn is_empty(&self) -> bool {

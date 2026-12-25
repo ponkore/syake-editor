@@ -1560,6 +1560,12 @@ const PRELUDE: &str = r#"
                 (minibuffer-option opts 'history "")
                 (minibuffer-option opts 'category "")))
 
+;; (project-search "文字列" [正規表現か] ["*.rs" などの絞り込み])
+(define (project-search text . opts)
+  (project-search* text
+                   (if (and (pair? opts) (car opts)) #t #f)
+                   (if (and (pair? opts) (pair? (cdr opts)) (cadr opts)) (cadr opts) "")))
+
 ;; (completing-read "プロンプト: " 候補 f '(require-match . #f) ...)
 ;; 候補は "名前" でも ("名前" . "注記") でもよい
 (define (completing-read prompt cands f . opts)
@@ -4634,6 +4640,17 @@ fn install_more(e: &mut Engine) {
             let d = ctx.view.filter(|v| ed.views.contains_key(v)).map(|v| ed.default_directory(v));
             let p = syake_protocol::project::Project::detect(&d.unwrap_or_else(|| ed.default_dir.clone()));
             Ok(p.root().map(|r| r.display().to_string()))
+        })
+    });
+    // プロジェクト全体を探し、*search* に並べる（C-x p g の、尋ねない形）
+    e.register_fn("project-search*", |text: String, regex: bool, files: String| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = ctx
+                .view
+                .filter(|v| ed.views.contains_key(v))
+                .ok_or_else(|| tr!("{name} is available only in a command", name = "project-search"))?;
+            ed.search_from_ext(id, text, regex, files)
         })
     });
     // 最後の区切りより後ろ（emacs と同じ名前）

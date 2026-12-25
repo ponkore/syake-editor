@@ -576,7 +576,7 @@
 
 === 見た目とキーを変える
 
-カテゴリは、どのミニバッファかを表す名前です。組み込みのものは `file`、`buffer`、`command`、`line`、`coding`、`replace`、`shell`、`eval`、`rename`、`xref`、`conflict`、`shell-history`、`send-target`、`pane` です。
+カテゴリは、どのミニバッファかを表す名前です。組み込みのものは `file`、`buffer`、`command`、`line`、`coding`、`replace`、`search`、`shell`、`eval`、`rename`、`xref`、`conflict`、`shell-history`、`send-target`、`pane` です。
 
 [cols="2,3"]
 |===
@@ -840,6 +840,9 @@
 |`+(default-directory)+` +
 `+(project-root)+`
 |いまのウィンドウのフォルダと、プロジェクトのルートです。プロジェクトの外なら、ルートは `+#f+` です。
+
+|`+(project-search 文字列 [正規表現か] [範囲])+`
+|プロジェクト全体を探し、結果を `+*search*+` バッファに並べます（`C-x p g` の、尋ねない形）。正規表現で探すなら、2 つめを `+#t+` にします。範囲は、フォルダか `+"*.rs"+` のような形です。例: `+(project-search "TODO.*:" #t "src")+`。コマンドの中で使えます。
 
 |`+(executable-find 名前)+`
 |`PATH` からプログラムを探します。無ければ `+#f+` です。

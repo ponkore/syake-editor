@@ -1,4 +1,4 @@
-<!-- cargo xtask licenses で作った。Cargo.lock 7c5a4a3c588d721324f6c34e1db27641c2f42d369279f28dfda5da318277c295 / third-party/manual.md 3b316fdb44eeb651f65ad99e6435f139a2368035745c1bd1ef6c35eaf8a1c7de -->
+<!-- cargo xtask licenses で作った。Cargo.lock d3ab66fe88918f86be5161210245aec13663b3daa8316ddea8968841289d018f / third-party/manual.md 3b316fdb44eeb651f65ad99e6435f139a2368035745c1bd1ef6c35eaf8a1c7de -->
 
 # 第三者のライセンス（Cargo の依存）
 
@@ -8,7 +8,7 @@ syake-editor は次のクレートを含みます。ライセンスごとに、�
 
 | ライセンス | クレートの数 |
 |---|---|
-| MIT License | 353 |
+| MIT License | 357 |
 | ISC License | 26 |
 | Unicode License v3 | 20 |
 | Apache License 2.0 | 11 |
@@ -6219,6 +6219,8 @@ SOFTWARE.
 - aho-corasick 1.1.5（https://github.com/BurntSushi/aho-corasick）
 - byteorder-lite 0.1.0（https://github.com/image-rs/byteorder-lite）
 - byteorder 1.5.1（https://github.com/BurntSushi/byteorder）
+- globset 0.4.22（https://github.com/BurntSushi/ripgrep/tree/master/crates/globset）
+- ignore 0.4.35（https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore）
 - jiff-core 1.1.1（https://github.com/BurntSushi/jiff）
 - jiff-tzdb-platform 1.0.0（https://github.com/BurntSushi/jiff）
 - jiff-tzdb 1.0.0（https://github.com/BurntSushi/jiff）
@@ -6715,6 +6717,8 @@ SOFTWARE.
 
 使っているクレート:
 - crossbeam-channel 0.5.17（https://github.com/crossbeam-rs/crossbeam）
+- crossbeam-deque 0.8.8（https://github.com/crossbeam-rs/crossbeam）
+- crossbeam-epoch 0.9.21（https://github.com/crossbeam-rs/crossbeam）
 - crossbeam-queue 0.3.14（https://github.com/crossbeam-rs/crossbeam）
 - crossbeam-utils 0.8.23（https://github.com/crossbeam-rs/crossbeam）
 
