@@ -5330,6 +5330,21 @@ fn comint_で_zsh_を動かす() {
     comint_real_unix("zsh", "% ");
 }
 
+/// つないだときに、もう出力が溜まっていても、comint-start が先に来る
+#[test]
+fn 拡張のシェルのフックは始まりから順に来る() {
+    let scm = r#"(define notes "")
+(define (note! s) (set! notes (string-append notes s "|")))
+(add-hook! 'comint-start (lambda (b program) (note! "start")))
+(add-hook! 'comint-directory (lambda (b d) (note! "dir")))"#;
+    let (mut e, _t) = ext_ed("", scm);
+    let s = crate::comint::Session::detached(30, 6);
+    s.feed(b"\x1b]7;file://localhost/syake-hook-order\x07$ ");
+    e.comint_test_open(1, s);
+    e.ext_flush();
+    assert_eq!(eval(&mut e, "notes"), "start|dir|");
+}
+
 /// 本物のシェルで、拡張のフック（comint-start / -output / -directory / -exit）と shell-cd-here を確かめる
 #[cfg(unix)]
 fn comint_hooks_unix(program: &str, prompt_end: &'static str) {

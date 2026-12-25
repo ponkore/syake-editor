@@ -279,12 +279,13 @@ impl Editor {
                 });
             }
         }
-        // 最初のプロンプトが来る前に、もう出力が溜まっているかもしれない
-        self.comint_refresh(b);
-        // 拡張のフック（起動し直したときも）。ここで set-buffer-mode! すると、キーを足せる
+        // 拡張のフック（起動し直したときも）。ここで set-buffer-mode! すると、キーを足せる。
+        // 溜まっている出力のフック（comint-directory など）より先に積む
         let program = self.bufs[&b].comint.as_ref().expect("ある").program.clone();
         let args = vec![super::ext::buffer_value(b), SteelVal::StringV(program.into())];
         self.ext_hook(None, b, "comint-start", args);
+        // 最初のプロンプトが来る前に、もう出力が溜まっているかもしれない
+        self.comint_refresh(b);
     }
 
     /// テスト: PTY を使わないシェルの *shell* を作って表示する
