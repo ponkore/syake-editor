@@ -1,6 +1,6 @@
 //! 括弧と引用符の自動補完（emacs の electric-pair-mode、smartparens。設定の editor.smartparens）。
 //!
-//! 言語の決まったバッファで:
+//! 編集できるバッファで（シェルと、拡張が作った専用のバッファを除く）:
 //! - 開き括弧（`(` `[` `{`）や引用符を打つと、対の閉じ括弧を入れて、ポイントは間に置く
 //! - リージョンがあるときに打つと、リージョンを囲む（ポイントは、もとの側の中身の端）
 //! - 閉じ括弧や引用符を打ったとき、ポイントの直後が同じ文字なら、入れずに飛び越える
@@ -11,7 +11,8 @@
 //! 対を入れないのは: 直後が語の文字（`(foo` の前）、直後が同じ文字、エスケープ（`\`）の直後。引用符では
 //! さらに、直前が語の文字（`don't`、Rust の `'a`）か、文字列やコメントの中のとき
 //!
-//! 対にする引用符は言語ごと（Rust と Lisp の `'`、Lisp の `` ` `` は quote なので対にしない）。文字列や
+//! 言語の無いバッファ（.txt など）では、括弧だけを対にする（引用符は、ふつうの文章の記号なので。emacs の
+//! text-mode と同じ）。対にする引用符は言語ごと（Rust と Lisp の `'`、Lisp の `` ` `` は quote なので対にしない）。文字列や
 //! コメントの中かは、構文木があればそれで、無ければ行の先頭からの軽い走査で見分ける（`sexp` と同じ）。
 
 use super::Editor;
@@ -87,7 +88,14 @@ impl Editor {
     /// このバッファで括弧を自動で閉じるか
     pub(super) fn smartparens(&self, id: u32) -> bool {
         let e = self.cur(id);
-        self.views[&id].settings.smartparens && e.comint.is_none() && !e.read_only && e.lang.is_some()
+        // 拡張が作った専用のバッファ（*Edit Macro* など。書くのは文章でもプログラムでもない）では働かない
+        let special = e.ext_mode.is_some() && e.lang.is_none() && e.file.is_none();
+        self.views[&id].settings.smartparens && e.comint.is_none() && !e.read_only && !special
+    }
+
+    /// このバッファで対にする引用符（言語が無ければ、対にしない）
+    fn pair_quotes(&self, id: u32) -> &'static [char] {
+        self.cur(id).lang.map_or(&[], |l| quotes(l.name))
     }
 
     /// このバッファの言語の名前（決まっていなければ空）
@@ -123,8 +131,7 @@ impl Editor {
         if !self.smartparens(id) {
             return false;
         }
-        let lang = self.lang_name(id);
-        let quote = quotes(lang).contains(&c);
+        let quote = self.pair_quotes(id).contains(&c);
         let close = closer_of(c);
         // リージョンがあれば囲む
         if (close.is_some() || quote)
@@ -175,7 +182,7 @@ impl Editor {
         }
         let (before, after) = self.around(id);
         let (Some(b), Some(a)) = (before, after) else { return false };
-        let pair = closer_of(b) == Some(a) || (b == a && quotes(self.lang_name(id)).contains(&b));
+        let pair = closer_of(b) == Some(a) || (b == a && self.pair_quotes(id).contains(&b));
         if !pair {
             return false;
         }

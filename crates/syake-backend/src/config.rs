@@ -198,7 +198,7 @@ settings! {
     electric_indent: bool = true, "editor.electric_indent", View, Check::Any,
         "言語の決まったバッファ（Markdown を除く）で、RET で次の行を字下げし、TAB で今の行を字下げする（emacs の electric-indent-mode と indent-for-tab-command）。閉じ括弧を打ったときも字下げし直す。1 段の幅は editorconfig の indent_size、無ければ言語ごとの既定（多くは 2、Rust、Python、C#、PHP、SQL、シェルは 4）";
     smartparens: bool = true, "editor.smartparens", View, Check::Any,
-        "言語の決まったバッファで、開き括弧や引用符を打つと対の閉じ括弧を入れ、閉じ括弧を打つと飛び越え、空の対の中の DEL で両方を消し、リージョンがあれば囲む（emacs の electric-pair-mode、smartparens）。対の中の RET は、間に行を開く";
+        "開き括弧や引用符を打つと対の閉じ括弧を入れ、閉じ括弧を打つと飛び越え、空の対の中の DEL で両方を消し、リージョンがあれば囲む（emacs の electric-pair-mode、smartparens）。対の中の RET は、間に行を開く。言語の無いバッファ（.txt など）では括弧だけ";
     show_paren: bool = true, "editor.show_paren", View, Check::Any,
         "ポイントの括弧（直後の開き括弧か、直前の閉じ括弧）と、対になる括弧に色を付ける（emacs の show-paren-mode）。対にならなければ別の色";
     percent_match: bool = true, "editor.percent_match", View, Check::Any,

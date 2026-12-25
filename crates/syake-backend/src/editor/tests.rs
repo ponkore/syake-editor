@@ -5541,6 +5541,43 @@ fn 対を入れないとき() {
 }
 
 #[test]
+fn 言語の無いバッファでは括弧だけを対にする() {
+    let t = Tmp::new("sp-text");
+    // まだ無いファイルでも、あるファイルでも同じ
+    let mut e = ed("");
+    open(&mut e, &t.path("new.txt"));
+    typing(&mut e, 1, "a (b");
+    assert_eq!((text(&e), e.point(1)), ("a (b)".into(), 4));
+    typing(&mut e, 1, ") [");
+    assert_eq!(text(&e), "a (b) []", "閉じ括弧は飛び越える");
+    keys(&mut e, "DEL");
+    assert_eq!(text(&e), "a (b) ", "空の対は両方消す");
+    // 引用符は、ふつうの文章の記号なので対にしない
+    typing(&mut e, 1, "\"x\" '");
+    assert_eq!(text(&e), "a (b) \"x\" '");
+    keys(&mut e, "DEL");
+    assert_eq!(text(&e), "a (b) \"x\" ");
+    let (mut e, _) = opened(&t, "old.txt", "abc\n");
+    keys(&mut e, "C-SPC C-e");
+    typing(&mut e, 1, "{");
+    assert_eq!(text(&e), "{abc}\n", "リージョンを囲む");
+    // 対の中の RET は、字下げをしないので、ただの改行
+    let (mut e, _) = opened(&t, "ret.txt", "");
+    typing(&mut e, 1, "{");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "{\n}");
+    // 拡張が作った専用のバッファでは働かない。拡張のモードを付けたファイルでは働く
+    let (mut e, _t) = ext_ed("", r#"(define-mode! "m" "M" '())"#);
+    eval(&mut e, r#"(let ([b (get-buffer-create "*x*")]) (switch-to-buffer! b) (set-buffer-mode! b "m"))"#);
+    typing(&mut e, 1, "(");
+    assert_eq!(text(&e), "(");
+    open(&mut e, &t.path("mode.txt"));
+    eval(&mut e, r#"(set-buffer-mode! (current-buffer) "m")"#);
+    typing(&mut e, 1, "(");
+    assert_eq!(text(&e), "()");
+}
+
+#[test]
 fn 構文木があれば_コメントの中かどうかを構文木で見分ける() {
     let t = Tmp::new("sp-syntax");
     let mut e = ed("");
