@@ -3464,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "syake"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-backend",
  "syake-client",
@@ -3473,7 +3473,7 @@ dependencies = [
 
 [[package]]
 name = "syake-backend"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chardetng",
  "clipboard-win",
@@ -3513,14 +3513,14 @@ dependencies = [
 
 [[package]]
 name = "syake-buffer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crop",
 ]
 
 [[package]]
 name = "syake-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crossterm",
  "serde_json",
@@ -3531,11 +3531,11 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "syake-grammar-asciidoc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3545,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-asciidoc-inline"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3555,7 +3555,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-bash"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3564,7 +3564,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-c-sharp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3573,7 +3573,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-css"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3582,7 +3582,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-elisp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3591,7 +3591,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-html"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-javascript"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3609,7 +3609,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-json"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter-json",
@@ -3617,7 +3617,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-latex"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "codebook-tree-sitter-latex",
  "syake-grammar",
@@ -3626,7 +3626,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-markdown"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3635,7 +3635,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-markdown-inline"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3644,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-php"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3653,7 +3653,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-php-only"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3662,7 +3662,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-python"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter-python",
@@ -3670,7 +3670,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-rust"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter-rust",
@@ -3678,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-scheme"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3687,7 +3687,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-scss"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3698,7 +3698,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-sql"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3707,7 +3707,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-toml"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter-toml-ng",
@@ -3715,7 +3715,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-tsx"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3725,7 +3725,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-typescript"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3735,7 +3735,7 @@ dependencies = [
 
 [[package]]
 name = "syake-grammar-yaml"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syake-grammar",
  "tree-sitter",
@@ -3744,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "syake-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "postcard",
@@ -3755,7 +3755,7 @@ dependencies = [
 
 [[package]]
 name = "syake-pty"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "windows",
@@ -3763,7 +3763,7 @@ dependencies = [
 
 [[package]]
 name = "syake-term"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "syake-protocol",
@@ -3771,7 +3771,7 @@ dependencies = [
 
 [[package]]
 name = "syake-vt"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "png",
 ]
@@ -4748,7 +4748,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "xxhash-rust"

@@ -33,9 +33,9 @@ Claude Code などのエージェントを隣のペインで動かしながら�
 |---|---|---|
 | macOS | Apple Silicon（arm64） | あります |
 | Windows | x64 | あります |
-| Linux | x86_64、arm64 | まだありません。[ソースからビルド](docs/internals/building.adoc)してください（テストは CI で通しています） |
+| Linux | x86_64、arm64 | あります（glibc 2.28 以降。Alpine などの musl では動きません） |
 
-### macOS
+### macOS、Linux
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/install.sh | sh
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/install.
 syake には、emacs の dired に当たる機能がありません。フォルダの中を見て回ったり、ファイルをコピー、改名、削除したりするのは、ファイラーの [yazi](https://github.com/sxyazi/yazi) に任せています。無くても編集はできますが、`C-x d` などが使えないので、できるだけ一緒に入れてください。
 
 ```sh
-brew install yazi            # macOS
+brew install yazi            # macOS（Linux は、下の yazi の説明をご覧ください）
 ```
 
 ```powershell
@@ -149,13 +149,14 @@ theme = "nord"      # M-x load-theme で、見ながら選べます
 |---|---|
 | LSP | 言語ごとのサーバー（rust-analyzer、ruff、intelephense など）。`PATH` にあれば自動で起動します |
 | ファイラー（`C-x d`、`C-x C-f` でフォルダを選んだとき） | [yazi](https://github.com/sxyazi/yazi)（dired の代わりです。[入れておくのがおすすめです](#yazi-も入れておくおすすめ)） |
+| Linux でのクリップボード | wl-copy と wl-paste（Wayland）、または xclip（X11） |
 | ローマ字での日本語の検索 | cmigemo |
 | 翻訳（`C-c T`） | llama-server と PLaMo 3 Translate のモデル、または DeepL の API キー |
 
 ## いまの制限
 
 - 画面のメッセージと文書は日本語だけです。
-- Linux と Intel の Mac の配布物はありません。
+- Intel の Mac の配布物はありません。[ソースからビルド](docs/internals/building.adoc)してください。
 - emacs lisp は動きません。拡張は Scheme（Steel）で書きます。
 - Scheme でできるのは、用意された関数を使ってコマンドやフックなどを足すことです。エディタの本体は Rust で書いてあり、emacs のように、動いている内部の関数や変数を書き換えることはできません。関数を 1 つだけ評価し直す `C-M-x` もありません（[emacs とのちがい](docs/extend/init-scm.adoc#emacs-differences)）。
 - dired はありません。代わりに yazi を使います。

@@ -1799,7 +1799,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 1. `cargo xtask dist` で、OS ごとの書庫（macOS と Linux は .tar.gz、Windows は .zip）を 1 つ作る。中身は、実行ファイル、文法のライブラリ、`THIRD_PARTY_LICENSES`、README、LICENSE、同梱の拡張やテーマと設定の見本（2026-12-24 に加えた）、Windows では再配布版の ConPTY（C13）。SHA256 も出す。**2026-12-23 に作った**（下の「作った内容」）
 2. 書庫は GitHub Releases に置く。**2026-12-23 に、private のリポジトリに v0.1.0 を作った**（macOS の arm64 と Windows の x64）。版を上げるのは Release を出すときだけで、出した版の書庫は差し替えない。手順は、(1) `Cargo.toml` の版を上げて `cargo xtask licenses`、コミット、push、(2) CI を手動（workflow_dispatch）で動かして 3 つの OS で確かめる、(3) 同じコミットから各 OS で `cargo xtask dist`、(4) タグを付けて Release に載せる
 3. 入れるのは（公開してから。まだ）、macOS（と Linux）は自分の Homebrew の tap、Windows は自分の scoop の bucket。どちらも Releases の書庫を指す。private の間は認証が要るので、`gh release download` で取って置く小さなスクリプトにする。スクリプトは**作った**（`scripts/install.sh`、`scripts/install.ps1`。下の「作った内容（取って置くスクリプト）」）
-4. Linux の書庫（x86_64 と arm64）は、Docker の中の古い環境で作る。**2026-12-25 に作り方を用意した**（下の「作った内容（Linux の書庫）」）。Release に載せるのは次の版から。BSD は要望が出てから
+4. Linux の書庫（x86_64 と arm64）は、Docker の中の古い環境で作る。**2026-12-25 に作り方を用意した**（下の「作った内容（Linux の書庫）」）。Release に載せるのは v0.3.1 から。BSD は要望が出てから
 
 **作った内容（`cargo xtask dist` と `cargo xtask licenses`）**（2026-12-23）
 - 書庫: `target/dist/syake-<版>-<ターゲット>.tar.gz`（Windows は .zip）と `.sha256`。ビルドは `target/dist-build` に分け、ふだんの `target/release` には触らない。macOS は、作った人の名前と拡張属性を入れない
@@ -1874,7 +1874,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 - 手動のワークフロー `.github/workflows/dist-linux.yml` が、x86_64 と arm64 のランナーで同じスクリプトを動かし、書庫を artifact に置く。Release に載せるのは手で行う
 - C の `assert` に入る `__FILE__`（tree-sitter）にビルドした環境のパスが残っていたので、Linux では `-ffile-prefix-map` を付ける（C19）
 - 手元の Docker では、メモリが 2.5 GB だと、並んで動くコンパイラが止められた。CPU を 3 つ、cargo の並列を 1 つに絞ると、2.8 GB（スワップを含めて 3.2 GB）で通った（約 12 分）
-- 確かめたこと（arm64。macOS の Docker）: AlmaLinux 8（glibc 2.28）、Debian 11、Ubuntu 24.04、Fedora 45 で、編集、保存、色、`M-x shell`、`M-x vterm` が動くこと。`install.sh` で入ること（Debian 11、AlmaLinux 8）。**x86_64 はまだ**（ワークフローを push してから確かめる）
+- 確かめたこと（arm64。macOS の Docker）: AlmaLinux 8（glibc 2.28）、Debian 11、Ubuntu 24.04、Fedora 45 で、編集、保存、色、`M-x shell`、`M-x vterm` が動くこと。`install.sh` で入ること（Debian 11、AlmaLinux 8）。x86_64 は、ワークフローで作ったものが、GitHub の実機の Debian 11、Ubuntu 20.04 / 24.04、Fedora で起動し、AlmaLinux 8 と Ubuntu 24.04（macOS の Docker のエミュレーション）で同じ操作ができること
 ---
 
 ## 11. 参考プロジェクト
@@ -2085,3 +2085,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 88） | 2026-12-24 | Scheme の関数の一覧（`docs/extend/functions.adoc`）を書き、実装とそろっているかを確かめるテストを足した（§10-8）。`find-file!` に渡した `~` と相対パスを、`read-file` と同じく絶対パスにするようにした |
 | r4（追記 89） | 2026-12-25 | Linux の書庫の作り方（`scripts/dist-linux.sh` と手動のワークフロー）を用意した（§10-8） |
 | r4（追記 90） | 2026-12-25 | 括弧の自動補完を、言語の無いバッファ（`.txt` など）でも効くようにした（括弧だけ。§5-1） |
+| r4（追記 91） | 2026-12-25 | 版を 0.3.1 に上げた。Linux の書庫（x86_64 と arm64）を Release に載せる最初の版。README に Linux のインストールを書いた（§10-8） |
