@@ -6937,6 +6937,69 @@ fn use_mode_は同梱の拡張のモードを_読む前に調整できる() {
     assert!(e.bufs[&b].buf.text().contains(want), "{}", e.bufs[&b].buf.text());
 }
 
+/// 「モードの作り方」（docs/extend/modes.adoc）に載せた例を、そのまま拡張として動かす
+#[test]
+fn モードの作り方の文書の例が動く() {
+    const DOC: &str = include_str!("../../../../docs/extend/modes.adoc");
+    let blocks: Vec<&str> =
+        DOC.split("[source,scheme]\n----\n").skip(1).map(|s| s.split("\n----\n").next().unwrap()).collect();
+    let [memo, todo, init, review] = blocks.as_slice() else { panic!("例は 4 つ: {}", blocks.len()) };
+    let t = Tmp::new("modes-doc");
+    std::fs::create_dir_all(t.path("scheme")).unwrap();
+    std::fs::write(t.path("scheme/todo.scm"), todo).unwrap();
+    std::fs::write(t.path("init.scm"), format!("{memo}\n{init}\n{review}")).unwrap();
+    let mut e = ed("");
+    e.ext_start_now(vec![t.path("init.scm")]);
+    e.resize(1, 100, 40);
+    e.ext_flush();
+    assert_eq!(echo(&e), "");
+    let open = |e: &mut Editor, f: &str, s: &str| {
+        std::fs::write(t.path(f), s).unwrap();
+        e.find_file(1, &t.path(f), false);
+        e.ext_flush();
+    };
+
+    open(&mut e, "a.memo", "");
+    keys(&mut e, "C-c C-l");
+    assert_eq!(text(&e), "----------\n");
+
+    open(&mut e, "a.todo", "# 買い物\n[ ] 牛乳\n[ ] 卵\n");
+    assert!(mode_line(&mut e).contains("(Todo:2)"), "{}", mode_line(&mut e));
+    keys(&mut e, "C-c C-t");
+    assert_eq!(echo(&e), "項目の行ではありません");
+    keys(&mut e, "C-n C-c C-t");
+    assert_eq!(text(&e), "# 買い物\n[✓] 牛乳\n[ ] 卵\n");
+    assert!(mode_line(&mut e).contains("(Todo:1)"), "{}", mode_line(&mut e));
+    keys(&mut e, "C-c d");
+    assert_eq!(text(&e), "# 買い物\n[ ] 牛乳\n[ ] 卵\n");
+    keys(&mut e, "C-c d C-n C-c C-a");
+    typing(&mut e, 1, "パン");
+    assert_eq!(text(&e), "# 買い物\n[✓] 牛乳\n[ ] 卵\n[ ] パン\n");
+    keys(&mut e, "C-c C-l");
+    assert_eq!(text(&e), "3: [ ] 卵\n4: [ ] パン\n");
+    assert!(e.cur(1).read_only);
+    keys(&mut e, "n RET");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("a.todo", (3, 0)));
+    keys(&mut e, "C-c C-t C-c C-l");
+    assert_eq!(text(&e), "3: [ ] 卵\n");
+    keys(&mut e, "g");
+    assert_eq!(text(&e), "3: [ ] 卵\n");
+    keys(&mut e, "C-h m");
+    assert!(text(&e).contains("引き継いだモード: special-mode"), "{}", text(&e));
+
+    keys(&mut e, "C-x 1");
+    e.find_file(1, &t.path("a.memo"), false);
+    mx(&mut e, "review-mode");
+    e.ext_flush();
+    assert!(mode_line(&mut e).contains("(Memo Review)"), "{}", mode_line(&mut e));
+    keys(&mut e, "M-< C-c C-r");
+    assert!(text(&e).starts_with("TODO: ---"));
+    assert!(e.cur(1).ext_faces.is_some());
+    mx(&mut e, "review-mode");
+    e.ext_flush();
+    assert!(e.cur(1).ext_faces.is_none(), "外れたときに色も消す");
+}
+
 /// Steel のモジュールの中では、組み込みの関数の名前が書き換わる。項目の名前がそれと重ならないこと
 #[test]
 fn define_mode_はモジュールの中でも使える() {

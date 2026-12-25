@@ -129,7 +129,7 @@ syake は、設定のフォルダの `init.scm` に書いた Scheme で拡張で
   (cmd review-todo "C-c r" "TODO を入れる" (insert! "TODO: ")))
 ----
 
-すべての項目は、link:functions.adoc#modes[関数一覧の「モード」]をご覧ください。
+作り方の手順と決まりは、link:modes.adoc[モードの作り方]をご覧ください。すべての項目は、link:functions.adoc#modes[関数一覧の「モード」]にあります。
 
 == ファイルを分ける
 

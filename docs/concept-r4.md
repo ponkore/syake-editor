@@ -2108,3 +2108,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 93） | 2026-12-25 | モードを項目の並びで書く `define-mode` と、`M-x describe-mode`（`C-h m`）を作り、カレンダーを書き直した（§4-5、§5-21） |
 | r4（追記 94） | 2026-12-25 | 重ねて付けるモード（`define-minor-mode`）を作り、同梱の `shell-mode` を移した（§4-5、§5-6） |
 | r4（追記 95） | 2026-12-25 | モードの引き継ぎ（`parent` と `special-mode`）、設定（`option` と `define-options`）、あるモードの調整（`use-mode`）を作り、残りの同梱の拡張を `define-mode` に移した（§4-5） |
+| r4（追記 96） | 2026-12-25 | 「モードの作り方」（`docs/extend/modes.adoc`）を書いた。載せた例は、テストで拡張として動かす（§4-5） |

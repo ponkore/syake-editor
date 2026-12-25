@@ -19,6 +19,9 @@ link:../config-sample.toml[config-sample.toml]::
 xref:extend/init-scm.adoc[Scheme で拡張する]::
 `init.scm` に、コマンド、フック、言語ごとのモードを書く方法です。
 
+xref:extend/modes.adoc[モードの作り方]::
+ファイルの種類ごとのモードや、結果を見せるバッファを作る手引きです。1 つの例を使って、順に説明しています。
+
 xref:extend/functions.adoc[Scheme の関数一覧]::
 `init.scm` で使える、syake の関数、フック、色の名前の一覧です。
 

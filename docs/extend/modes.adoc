@@ -1,0 +1,279 @@
+= モードの作り方
+:toc:
+
+自分のファイルの種類や、結果を見せるバッファのために、モードを作る手引きです。`todo.scm` という 1 つの例を使って、順に説明します。項目と関数のすべては、link:functions.adoc#modes[関数一覧の「モード」]にあります。
+
+== どれを使うか
+
+[cols="3,2"]
+|===
+|したいこと |使うもの
+
+|ある種類のファイルに、キーやコマンドを用意する
+|`define-mode`
+
+|一覧や検索の結果などを、専用のバッファに見せる
+|`define-mode` と `(parent special-mode)`
+
+|ほかのモードに重ねて、キーを足したり外したりする
+|`define-minor-mode`
+
+|すでにあるモードの、キーや設定を少し変える
+|`use-mode`
+|===
+
+== 小さく始める
+
+`init.scm` に次のように書いて保存すると、すぐに使えます。
+
+[source,scheme]
+----
+(define-mode memo-mode "Memo"
+  (doc "メモを書くモードです。")
+  (files "*.memo")
+  (cmd memo-line "C-c C-l" "区切りの線を入れる"
+    (insert! "----------\n")))
+----
+
+`a.memo` を開くと、モードラインに `(Memo)` と出て、`C-c C-l` が使えます。`C-h m` を押すと、書いた説明とキーの一覧が出ます。必要な項目だけを書けばよいので、ここから少しずつ足していけます。
+
+== 1 つのファイルにまとめる
+
+長くなってきたら、別のファイルに分けます。次の例は、やることの一覧を扱うモードです。設定のフォルダに `scheme/todo.scm` として置きます。
+
+[source,scheme]
+----
+;;; scheme/todo.scm — やることの一覧（*.todo）
+;;;
+;;; 1 行に 1 つ、「[ ] 牛乳を買う」のように書く。済んだものは [x] になる。
+
+(provide todo-open-items)
+
+;; この行が項目なら #t（match-string 1 が [ ] の中の文字）
+(define (todo-item?)
+  (save-excursion
+    (goto-char! (line-beginning-position))
+    (looking-at? "\\[(.)\\] ")))
+
+;; バッファ b の、まだ済んでいない項目。(行の番号 行の文字列) のリスト
+(define (todo-open-items b)
+  (with-current-buffer b
+    (let loop ([n (line-count)] [items '()])
+      (if (= n 0)
+          items
+          (let ([text (buffer-substring (line-start n) (line-end n))])
+            (loop (- n 1)
+                  (if (regex-match "^\\[ \\] " text) (cons (list n text) items) items)))))))
+
+;; モードラインの名前に、残りの数を付ける（Todo:2）
+(define (todo-show-count! b)
+  (set-buffer-mode-line-name!
+    b (string-append "Todo:" (number->string (length (todo-open-items b))))))
+
+;; ---------------------------------------------------------------------------
+;; 残りの一覧（*Todo List*）
+;; ---------------------------------------------------------------------------
+
+;; 一覧の元のバッファ
+(define todo-source #f)
+
+(define (todo-list-draw! b)
+  (let ([items (todo-open-items todo-source)])
+    (with-current-buffer b
+      (set-buffer-read-only! b #f)
+      (delete-region! (point-min) (point-max))
+      (for-each (lambda (item)
+                  (insert! (string-append (number->string (car item)) ": " (cadr item) "\n")))
+                items)
+      (goto-char! (point-min))
+      (set-buffer-modified! b #f)
+      (set-buffer-read-only! b #t))))
+
+(define-mode todo-list-mode "Todo List"
+  (parent special-mode)
+  (doc "まだ済んでいない項目の一覧です。")
+  (cmd todo-list-visit "RET" "この行の項目へ移る"
+    (when (save-excursion
+            (goto-char! (line-beginning-position))
+            (looking-at? "([0-9]+): "))
+      (let ([line (string->number (match-string 1))])
+        (pop-to-buffer! todo-source)
+        (goto-char! (line-start (min line (line-count)))))))
+  (cmd todo-list-revert "g" "一覧を作り直す"
+    (todo-list-draw! (current-buffer))))
+
+;; ---------------------------------------------------------------------------
+;; モード
+;; ---------------------------------------------------------------------------
+
+(define-mode todo-mode "Todo"
+  (doc "やることの一覧を扱います。
+1 行に 1 つ、[ ] に続けて書きます。")
+  (files "*.todo" "TODO")
+  (grammar markdown)
+  (option done-mark "x" "済んだ項目の [ ] の中に入れる文字")
+  (cmd todo-add "C-c C-a" "次の行に項目を足す"
+    (goto-char! (line-end-position))
+    (insert! "\n[ ] ")
+    (todo-show-count! (current-buffer)))
+  (cmd todo-toggle "C-c C-t" "この行の項目を、済みにするか、元に戻す"
+    (if (todo-item?)
+        (replace-region! (match-beginning 1) (match-end 1)
+                         (if (equal? (match-string 1) " ") (option-ref 'todo-mode 'done-mark) " "))
+        (message "項目の行ではありません"))
+    (todo-show-count! (current-buffer)))
+  (cmd todo-list "C-c C-l" "まだ済んでいない項目の一覧を出す"
+    (set! todo-source (current-buffer))
+    (let ([b (get-buffer-create "*Todo List*")])
+      (set-buffer-mode! b 'todo-list-mode)
+      (todo-list-draw! b)
+      (pop-to-buffer! b)))
+  (hook todo-show-count!))
+----
+
+`init.scm` から読みます。設定を変えるときも、`todo.scm` は直さずに、`use-mode` を書きます。
+
+[source,scheme]
+----
+(require "scheme/todo.scm")
+
+(use-mode todo-mode
+  (option done-mark "✓")
+  (keys ("C-c d" todo-toggle)))
+----
+
+`init.scm` は保存すると読み直しますが、`todo.scm` のように `require` で読むファイルは、直した後に `M-x reload-config` が要ります。
+
+== 項目ごとの考え方
+
+=== 対象を決める
+
+拡張子や名前で決めるなら `files`、syake が知っている言語なら `language` を使います。どちらも書かなければ、自動では付きません。上の `todo-list-mode` のように、コマンドの中から `set-buffer-mode!` で付けるモードは、それでかまいません。
+
+`grammar` は、自分の種類のファイルを、似た言語として色付けしたいときに書きます。`language` で対象を決めたモードでは、もうその言語になっているので要りません。
+
+=== 説明を書く
+
+`doc` の 1 行目に、何のためのモードかを 1 文で書いてください。続けて、書式や使い方を書けます。`cmd` の説明は、`M-x` の候補、`C-h m`、`C-h b` に出るので、「区切りの線を入れる」のように、動作を短く書きます。
+
+=== コマンドとキー
+
+`cmd` の本体が長くなったら、処理をふつうの関数（`define`）に出して、`cmd` からは呼ぶだけにします。モードの項目を見れば、できることが一目で分かるようになります。
+
+キーは、次のように使い分けると、ほかの拡張やほかの人の設定とぶつかりにくくなります。
+
+[cols="2,3"]
+|===
+|キー |使い道
+
+|`C-c C-英字` |モードのコマンド
+|`C-c 英字` |使う人が、自分で割り当てるキー。人に渡すモードでは使わずに空けておきます
+|`g`、`RET`、`d` などの 1 文字 |文字を打たない、読み取り専用のバッファ。`g` は作り直す、`RET` は行の先へ移る、がおなじみの使い方です
+|===
+
+=== 設定を作る
+
+使う人によって変えたい値は、`define` ではなく `option` にします。`use-mode` で変えられて、`C-h m` にいまの値も出ます。読むときは、使う所で毎回 `option-ref` を呼んでください。先に変数へ取っておくと、後から変えた値が効きません。
+
+=== フックを使う
+
+`hook` は、バッファがそのモードになったときに 1 度だけ動きます。`init.scm` を読み直しても、もう開いているバッファでは動かし直しません。フックを直したときは、バッファを閉じて、ファイルを開き直して確かめてください。
+
+フックの中では、どのウィンドウのことかが決まりません。`message` の文は、画面には出ずに `+*Messages*+` に残ります。いつも見せたいことは、上の例の `todo-show-count!` のように、モードラインに出してください。
+
+使う人は、`use-mode` の `hook` で、自分の処理を後ろに足せます。そのためのフックを、モードの側に用意する必要はありません。
+
+== 結果を見せるバッファ
+
+`(parent special-mode)` と書くと、バッファは読み取り専用になり、`q` で閉じる、`n` と `p` で行を動く、といったキーが付きます。
+
+中身を書き換えるのは、`todo-list-draw!` のように 1 つの関数にまとめます。順は次のとおりです。
+
+. `set-buffer-read-only!` で、読み取り専用を外す
+. 中身を消して、書き直す
+. `set-buffer-modified!` で、未保存の印を消す
+. `set-buffer-read-only!` で、読み取り専用に戻す
+
+バッファの名前は `+*Todo List*+` のように `+*+` で囲みます。
+
+== 重ねて付けるモード
+
+ファイルの種類によらず使うキーは、`define-minor-mode` で作ります。`M-x` で付け外しするコマンドも、同じ名前でできます。
+
+[source,scheme]
+----
+;; バッファの TODO に色を付ける
+(define (review-paint! b)
+  (with-current-buffer b
+    (clear-faces!)
+    (save-excursion
+      (goto-char! 0)
+      (let loop ()
+        (when (search-forward "TODO")
+          (put-face! (match-beginning 0) (match-end 0) 'error)
+          (loop))))))
+
+(define-minor-mode review-mode "Review"
+  (doc "TODO に色を付け、書き足すキーを使います。")
+  (cmd review-todo "C-c C-r" "TODO を入れる"
+    (insert! "TODO: ")
+    (review-paint! (current-buffer)))
+  (hook review-paint!)
+  (off-hook (lambda (b) (with-current-buffer b (clear-faces!)))))
+----
+
+`hook` で始めたことは、`off-hook` で元に戻します。上の例では、付けた色を外しています。
+
+いつも使うなら `+(global #t)+` を、決まったファイルだけなら `files` か `language` を足します。
+
+== 名前の付け方
+
+[cols="1,2,2"]
+|===
+|もの |付け方 |例
+
+|モード |`-mode` で終える |`todo-mode`
+|コマンド、関数 |モードの名前から `-mode` を除いたもので始める |`todo-toggle`、`todo-item?`
+|バッファなどを変える関数 |`!` で終える |`todo-list-draw!`
+|設定 |短い名前にする。モードごとに分かれているので、頭に何も付けない |`done-mark`
+|===
+
+`require` で読むファイルの関数と変数は、`provide` に書いたものだけが外から見えます。モード、コマンド、設定は、`provide` に書かなくても使えます。
+
+`doc`、`files`、`option` など、項目と同じ名前の変数や関数は作らないでください。項目として読めなくなります。
+
+== 確かめ方
+
+* `C-h m` で、説明、対象、設定、キーが、書いたとおりに出るかを見ます。
+* `C-h b` で、キーがほかの表に隠されていないかを見ます。State の列が `shadowed` のキーは効きません。
+* `M-:` で `(buffer-mode (current-buffer))` を評価すると、いま付いているモードが分かります。
+* 間違いの場所と内容は、`+*Messages*+` に出ます。
+
+[cols="2,3"]
+|===
+|知らせ |見直すところ
+
+|「… という項目は無い」
+|項目の名前の打ち間違いです。使える名前も一緒に出ます。`global` と `off-hook` は `define-minor-mode` だけ、`grammar` と `parent` は `define-mode` だけの項目です。
+
+|「… に割り当てた … というコマンドは無い」
+|`keys` に書いたコマンドの名前です。
+
+|「parent の … というモードは無い」
+|引き継ぐモードは、先に作っておきます。順を入れ替えてください。
+
+|「use-mode の … というモードは無い」
+|モードの名前か、`require` の書き忘れです。
+
+|「… は読み取り専用」
+|書き換える前に `set-buffer-read-only!` で外しているかを見ます。
+|===
+
+== ほかの例
+
+同梱の拡張も、同じ書き方です。
+
+* link:../../scheme/syake/calendar.scm[calendar.scm]: キーの多いモード
+* link:../../scheme/syake/buffer-list.scm[buffer-list.scm]: 印を付けてまとめて動かす一覧
+* link:../../scheme/syake/translate.scm[translate.scm]: 設定の多いモード
+* link:../../scheme/syake/shell.scm[shell.scm]: 重ねて付けるモード
