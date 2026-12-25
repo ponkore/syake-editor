@@ -35,7 +35,24 @@ Claude Code などのエージェントを隣のペインで動かしながら�
 | Windows | x64 | あります |
 | Linux | x86_64、arm64 | あります（glibc 2.28 以降。Alpine などの musl では動きません） |
 
-### macOS、Linux
+### Homebrew（macOS、Linux）
+
+```sh
+brew install ponkore/tap/syake
+```
+
+### Scoop（Windows）
+
+```powershell
+scoop bucket add ponkore https://github.com/ponkore/scoop-bucket
+scoop install ponkore/syake
+```
+
+### スクリプトで入れる
+
+Homebrew や Scoop を使っていなければ、次のスクリプトで入れられます。両方で入れると、`PATH` で先にあるほうが動くので、どちらか一方にしてください。
+
+macOS と Linux では、次を実行します。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/install.sh | sh
@@ -43,9 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/i
 
 `~/.local/share/syake/` に展開し、`~/.local/bin/syake` からリンクを張ります。`~/.local/bin` が `PATH` に入っていなければ、シェルの設定で加えてください。
 
-### Windows
-
-PowerShell で実行します。
+Windows では、PowerShell で次を実行します。
 
 ```powershell
 irm https://raw.githubusercontent.com/ponkore/syake-editor/main/scripts/install.ps1 | iex
@@ -70,8 +85,13 @@ winget install sxyazi.yazi   # Windows（scoop install yazi でも入ります�
 ### 確認、更新、削除
 
 - **確認**: `syake --version` で版が出れば使えます。
-- **更新**: 同じコマンドをもう一度実行し、`syake kill-all` で古いバックエンドを止めます。先に保存しておくと安心です。保存していない変更があれば、次にそのファイルを開いたときに、復元するかどうかを尋ねます。
-- **削除**: `syake kill-all` の後で、上のフォルダと、リンク（Windows は `Path` の項目）を消します。
+- **更新**: `syake kill-all` でバックエンドを止めてから、入れた方法に合わせて次を実行します。先に保存しておくと安心です。保存していない変更があれば、次にそのファイルを開いたときに、復元するかどうかを尋ねます。
+  - Homebrew: `brew update && brew upgrade syake`
+  - Scoop: `scoop update` に続けて `scoop update syake`
+  - スクリプト: インストールと同じコマンド
+- **削除**: `syake kill-all` の後で、`brew uninstall syake` か `scoop uninstall syake` を実行します。スクリプトで入れたときは、上のフォルダと、リンク（Windows は `Path` の項目）を消します。
+
+新しい版が Homebrew と Scoop に届くまでには、公開から 1 日ほどかかることがあります。
 
 スクリプトは [GitHub Releases](https://github.com/ponkore/syake-editor/releases) から書庫を取り、SHA256 を確かめてから置きます。実行ファイルには署名をしていないので、ブラウザで書庫を取って展開すると、OS が警告を出すことがあります。
 

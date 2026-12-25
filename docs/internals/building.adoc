@@ -73,7 +73,7 @@ scripts/dist-linux.sh          # いまの CPU
 scripts/dist-linux.sh x86_64   # CPU を選ぶ（ほかに aarch64）
 ----
 
-GitHub Actions でも、手動で動かすワークフロー（link:../../.github/workflows/dist-linux.yml[dist-linux.yml]）が、同じスクリプトで両方の CPU のものを作ります。
+GitHub Actions でも、手動で動かすワークフロー（link:../../.github/workflows/release.yml[release.yml]）が、macOS、Windows、Linux の書庫を作り、下書きの Release に載せます。Linux では、同じスクリプトで両方の CPU のものを作ります。
 
 書庫を自分で展開して使うときは、フォルダごと置き、中の `syake` へのリンクを `PATH` の通った所に張ります。文法のライブラリは `syake` の隣の `grammars/` から探すので、`syake` だけを移さないでください。
 

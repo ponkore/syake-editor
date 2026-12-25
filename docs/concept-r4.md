@@ -1816,7 +1816,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 **方式**
 1. `cargo xtask dist` で、OS ごとの書庫（macOS と Linux は .tar.gz、Windows は .zip）を 1 つ作る。中身は、実行ファイル、文法のライブラリ、`THIRD_PARTY_LICENSES`、README、LICENSE、同梱の拡張やテーマと設定の見本（2026-12-24 に加えた）、Windows では再配布版の ConPTY（C13）。SHA256 も出す。**2026-12-23 に作った**（下の「作った内容」）
 2. 書庫は GitHub Releases に置く。**2026-12-23 に、private のリポジトリに v0.1.0 を作った**（macOS の arm64 と Windows の x64）。版を上げるのは Release を出すときだけで、出した版の書庫は差し替えない。手順は、(1) `Cargo.toml` の版を上げて `cargo xtask licenses`、コミット、push、(2) CI を手動（workflow_dispatch）で動かして 3 つの OS で確かめる、(3) 同じコミットから各 OS で `cargo xtask dist`、(4) タグを付けて Release に載せる
-3. 入れるのは（公開してから。まだ）、macOS（と Linux）は自分の Homebrew の tap、Windows は自分の scoop の bucket。どちらも Releases の書庫を指す。private の間は認証が要るので、`gh release download` で取って置く小さなスクリプトにする。スクリプトは**作った**（`scripts/install.sh`、`scripts/install.ps1`。下の「作った内容（取って置くスクリプト）」）
+3. 入れるのは（公開してから。**2026-12-25 に作った**。下の「Homebrew の tap と scoop の bucket」）、macOS（と Linux）は自分の Homebrew の tap、Windows は自分の scoop の bucket。どちらも Releases の書庫を指す。private の間は認証が要るので、`gh release download` で取って置く小さなスクリプトにする。スクリプトは**作った**（`scripts/install.sh`、`scripts/install.ps1`。下の「作った内容（取って置くスクリプト）」）
 4. Linux の書庫（x86_64 と arm64）は、Docker の中の古い環境で作る。**2026-12-25 に作り方を用意した**（下の「作った内容（Linux の書庫）」）。Release に載せるのは v0.3.1 から。BSD は要望が出てから
 
 **作った内容（`cargo xtask dist` と `cargo xtask licenses`）**（2026-12-23）
@@ -1889,12 +1889,22 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 **作った内容（Linux の書庫）**（2026-12-25）
 - `scripts/dist-linux.sh` が、manylinux_2_28（AlmaLinux 8。glibc 2.28）のコンテナの中で `cargo xtask dist` を動かす。実行ファイルは、ビルドした環境より古い glibc では動かないため。文法のライブラリを `dlopen` で読むので、musl の静的リンクにはできず、Alpine などでは動かない（`install.sh` が理由を出して止まる）
 - コンテナのイメージは digest で、Zig は SHA256 で固定する。Rust はそのときの安定版。渡すのは git が管理しているファイルだけ
-- 手動のワークフロー `.github/workflows/dist-linux.yml` が、x86_64 と arm64 のランナーで同じスクリプトを動かし、書庫を artifact に置く。Release に載せるのは手で行う
+- （2026-12-25 に、4 つの書庫を作る `release.yml` に置き換えた。下の「Release のワークフロー」）手動のワークフロー `.github/workflows/dist-linux.yml` が、x86_64 と arm64 のランナーで同じスクリプトを動かし、書庫を artifact に置く。Release に載せるのは手で行う
 - C の `assert` に入る `__FILE__`（tree-sitter）にビルドした環境のパスが残っていたので、Linux では `-ffile-prefix-map` を付ける（C19）
 - 手元の Docker では、メモリが 2.5 GB だと、並んで動くコンパイラが止められた。CPU を 3 つ、cargo の並列を 1 つに絞ると、2.8 GB（スワップを含めて 3.2 GB）で通った（約 12 分）
 - 確かめたこと（arm64。macOS の Docker）: AlmaLinux 8（glibc 2.28）、Debian 11、Ubuntu 24.04、Fedora 45 で、編集、保存、色、`M-x shell`、`M-x vterm` が動くこと。`install.sh` で入ること（Debian 11、AlmaLinux 8）。x86_64 は、ワークフローで作ったものが、GitHub の実機の Debian 11、Ubuntu 20.04 / 24.04、Fedora で起動し、AlmaLinux 8 と Ubuntu 24.04（macOS の Docker のエミュレーション）で同じ操作ができること
 - **v0.3.1 の Release** に、macOS（arm64）、Windows（x64）、Linux（x86_64 と arm64）の書庫を載せた（2026-12-25）。公開したものが、README のコマンドで macOS、Windows（PowerShell 7 と 5.1）、Ubuntu 24.04（x86_64 と arm64）に入ることを確かめた
 - **v0.4.0 の Release**（2026-12-25）: 同じ 4 つの書庫を、同じ手順で載せた。README のコマンドで、macOS、Windows（PowerShell 7 と 5.1）、Ubuntu 24.04（x86_64 と arm64）に入ることを確かめた
+
+**Homebrew の tap と scoop の bucket**（2026-12-25）
+- リポジトリは `ponkore/homebrew-tap`（`Formula/syake.rb`）と `ponkore/scoop-bucket`（`bucket/syake.json`）。どちらも Release の書庫を置くだけで、ビルドはしない。入れるのは `brew install ponkore/tap/syake`（この書き方なら、Homebrew 6 からの「tap の信頼」は syake の分だけがその場で済む）と、`scoop bucket add ponkore …` の後の `scoop install ponkore/syake`
+- cask ではなく formula にした（cask は macOS の署名の検査を通す決まり）。書庫の中身は `libexec` に置き、`bin/syake` からリンクを張る。scoop は shim から起動する。どちらでも、文法のライブラリは実行ファイルの隣に見つかる
+- 版の更新は、それぞれのワークフロー `update.yml` が 1 日 1 回 Release を見に来て、入れて動くことを確かめてから反映する。syake-editor の側から書き込まないので、鍵は要らない。すぐに反映するときは `gh workflow run update.yml -R ponkore/homebrew-tap`（と `ponkore/scoop-bucket`）。公開のリポジトリの定期実行は、60 日動きが無いと GitHub が止める
+- 確かめたこと: GitHub の macOS（arm64）、Linux（x86_64、arm64）、Windows で、インストールと起動。macOS と Linux は、色付け、編集、保存も。0.3.1 に戻したブランチから、0.4.0 に自動で上がること。手元の macOS と Windows にも入れた
+
+**Release のワークフロー**（2026-12-25）
+- `.github/workflows/release.yml`（手動）が、CI の成功を確かめ、4 つの書庫を作って起動を確かめ、下書きの Release に載せる。文面を書いて公開するのは人が行う（タグは公開したときに付く）。`-f draft=false` なら書庫を作るだけ
+- 公開した版と同じ版では、下書きを作らずに失敗する
 ---
 
 ## 11. 参考プロジェクト
@@ -2115,3 +2125,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 98） | 2026-12-25 | ページめくり（C-v）が、最後のページを残して止まるようにした。設定 `editor.next_screen_context_lines` と `editor.scroll_error_top_bottom` を加えた（§5-2） |
 | r4（追記 99） | 2026-12-25 | 版を 0.4.0 に上げた。モードの書き方（`define-mode`、`define-minor-mode`、`use-mode`、`C-h m`。§4-5）と、ページめくりの止まり方（§5-2）を入れた版（§10-8） |
 | r4（追記 100） | 2026-12-25 | v0.4.0 を公開した（§10-8） |
+| r4（追記 101） | 2026-12-25 | Homebrew の tap と scoop の bucket を作った。Release の下書きまでを作るワークフローを書いた（§10-8） |

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux の配布物を、Docker の中で作る（docs/concept-r4.md §10-8）。CI（.github/workflows/dist-linux.yml）も手元もこれを使う。
+# Linux の配布物を、Docker の中で作る（docs/concept-r4.md §10-8）。CI（.github/workflows/release.yml）も手元もこれを使う。
 #   使い方: scripts/dist-linux.sh [x86_64|aarch64]    無ければこのマシンの CPU。できたものは target/dist/ に置く
 # 古いディストリビューションでも動くように、glibc 2.28 の環境（manylinux_2_28。AlmaLinux 8）で作る。実行ファイルは、
 # ビルドした環境より古い glibc では動かない。文法のライブラリを dlopen で読むので、musl の静的リンクにはできない。

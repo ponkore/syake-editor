@@ -1,0 +1,138 @@
+# 配布物を 4 つ作り、下書きの Release に載せる（docs/concept-r4.md §10-8）。手動で動かす
+#   下書きまで: gh workflow run release.yml
+#   作るだけ:   gh workflow run release.yml --ref <ブランチ> -f draft=false（書庫は、この実行の artifact に置く）
+# 版は Cargo.toml のもの。下書きは、文面を書いてから人が公開する（公開したときに、タグが付く）。
+# 公開すると、ponkore/homebrew-tap と ponkore/scoop-bucket が 1 日 1 回見に来て、自分で版を上げる
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: 下書きの Release を作る（切ると、配布物を作るだけ）
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          version=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Cargo.toml | head -n 1)
+          [ -n "$version" ] || { echo "::error::Cargo.toml の版を読めない"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          [ "$DRAFT" = true ] || exit 0
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
+            echo "::error::v$version は公開してある。Cargo.toml の版を上げる"; exit 1
+          fi
+          ok=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          [ "$ok" -gt 0 ] || { echo "::error::このコミットの CI が成功していない"; exit 1; }
+
+  dist:
+    name: dist (${{ matrix.target }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, linux: x86_64 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, linux: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: syake-${{ needs.check.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # macOS と Windows。配るものなので、キャッシュは使わず、いつも初めから作る
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.linux }}
+      - uses: mlugg/setup-zig@v2
+        if: ${{ !matrix.linux }}
+        with:
+          version: 0.17.1
+          use-cache: false
+      - name: dist
+        if: ${{ !matrix.linux }}
+        run: |
+          cargo xtask ghostty-vt
+          cargo xtask dist
+      # Linux は、古い glibc でも動くように、コンテナの中で作る
+      - name: dist (Linux)
+        if: matrix.linux
+        run: scripts/dist-linux.sh ${{ matrix.linux }}
+      - name: check
+        if: ${{ !matrix.linux }}
+        run: |
+          mkdir target/check
+          cd target/check
+          if [ "$RUNNER_OS" = Windows ]; then 7z x "../dist/$NAME.zip" >/dev/null; else tar -xzf "../dist/$NAME.tar.gz"; fi
+          "$NAME/syake" --version
+      # ビルドの道具の入っていない、古いものと新しいもので起動するか
+      - name: check (Linux)
+        if: matrix.linux
+        run: |
+          for image in debian:11-slim ubuntu:20.04 ubuntu:24.04 fedora:latest; do
+            echo "== $image"
+            docker run --rm -v "$PWD/target/dist:/dist:ro" "$image" sh -euc '
+              cd /tmp
+              tar -xzf /dist/syake-*-linux-gnu.tar.gz
+              ./syake-*/syake --version'
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            target/dist/*.tar.gz
+            target/dist/*.zip
+            target/dist/*.sha256
+          if-no-files-found: error
+
+  draft:
+    needs: [check, dist]
+    if: inputs.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          cd dist
+          ls -l
+          sha256sum -c ./*.sha256
+          for f in aarch64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip x86_64-unknown-linux-gnu.tar.gz aarch64-unknown-linux-gnu.tar.gz; do
+            test -f "syake-$VERSION-$f"
+            test -f "syake-$VERSION-$f.sha256"
+          done
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes ./syake-*

@@ -4,14 +4,16 @@
 
 ## インストールしたものを元に、自分用に直す
 
-配布物にも、同梱のファイルと設定の見本（`config-sample.toml`）が入っている。インストールのスクリプトで入れると、次の場所にある。
+配布物にも、同梱のファイルと設定の見本（`config-sample.toml`）が入っている。入れた方法によって、次の場所にある。
 
-| | 同梱のファイル | 設定のフォルダ |
+| 入れた方法 | 同梱のファイル | 設定のフォルダ |
 |---|---|---|
-| macOS / Linux | `~/.local/share/syake/current/` | `~/.config/syake/` |
-| Windows | `%LOCALAPPDATA%\Programs\syake\current\` | `%APPDATA%\syake\` |
+| Homebrew（macOS / Linux） | `$(brew --prefix syake)/libexec/` | `~/.config/syake/` |
+| スクリプト（macOS / Linux） | `~/.local/share/syake/current/` | `~/.config/syake/` |
+| Scoop（Windows） | `%USERPROFILE%\scoop\apps\syake\current\` | `%APPDATA%\syake\` |
+| スクリプト（Windows） | `%LOCALAPPDATA%\Programs\syake\current\` | `%APPDATA%\syake\` |
 
-**同梱のファイルを直しても、動作は変わらない**（syake は、実行ファイルに埋め込んだ同じ内容のものを使う）。直したいファイルだけを、設定のフォルダの同じ場所に写して直す。保存するとすぐに反映する。
+**同梱のファイルを直しても、動作は変わらない**（syake は、実行ファイルに埋め込んだ同じ内容のものを使う）。直したいファイルだけを、設定のフォルダの同じ場所に写して直す。保存するとすぐに反映する。次は、スクリプトで入れたときの例。
 
 ```sh
 # macOS / Linux
