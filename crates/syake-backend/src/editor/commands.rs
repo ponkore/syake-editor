@@ -356,9 +356,10 @@ impl Editor {
             MouseSetPoint => self.mouse_set_point(id)?,
             MouseDragRegion => self.mouse_drag_region(id)?,
             ScrollUp | ScrollDown => {
-                let page = self.views[&id].text_rows().saturating_sub(2).max(1) as isize;
+                let v = &self.views[&id];
+                let page = v.text_rows().saturating_sub(v.settings.next_screen_context_lines).max(1) as isize;
                 let rows = if raw { n as isize } else { page * n.signum() as isize };
-                self.scroll(id, if cmd == ScrollUp { rows } else { -rows })?;
+                self.scroll_page(id, if cmd == ScrollUp { rows } else { -rows }, raw)?;
             }
             Recenter => self.recenter(id),
             ShellCommand => self.shell_command_read(id, ShellKind::Command { insert: raw })?,

@@ -582,7 +582,39 @@ impl Editor {
         v.recenter_cycle = cycle + 1;
     }
 
-    /// C-v / M-v: 画面の行で `delta` だけ表示を動かし、ポイントを画面の中に入れる
+    /// C-v / M-v（`lines` は、数引数で行の数を決めた）。emacs と同じく、先へは `delta` 行をまるごと動かせるときだけ
+    /// 動かす（最後のページを残して止まる）。設定の scroll_error_top_bottom なら、止まったときにポイントを端へ移す
+    pub(super) fn scroll_page(&mut self, id: u32, delta: isize, lines: bool) -> Result<(), String> {
+        let term = self.vterm_live(self.views[&id].buf);
+        let r = if delta > 0 && !term && !self.can_advance(id, delta as usize) {
+            Err("バッファの末尾".into())
+        } else {
+            self.scroll(id, delta)
+        };
+        let b = &self.cur(id).buf;
+        let (p, end) = (self.point(id), if delta > 0 { b.len_bytes() } else { 0 });
+        if r.is_ok() || term || delta == 0 || p == end || !self.views[&id].settings.scroll_error_top_bottom {
+            return r;
+        }
+        // 行の数を決めたときは、その数だけポイントを動かす（emacs の forward-line）
+        let to = match b.line_of(p).checked_add_signed(delta) {
+            Some(l) if lines && l < b.line_count() => b.line_start(l),
+            _ => end,
+        };
+        self.set_point(id, to);
+        self.views.get_mut(&id).expect("ある").goal = None;
+        Ok(())
+    }
+
+    /// 表示を `n` 画面行先へ動かしても、先頭がバッファの末尾に届かないか
+    fn can_advance(&self, id: u32, n: usize) -> bool {
+        let top = self.views[&id].top;
+        let to = self.advance(id, top, n);
+        let b = &self.cur(id).buf;
+        self.rows_between(id, top, to, n) >= n && b.line_start(to.line) < b.len_bytes()
+    }
+
+    /// 画面の行で `delta` だけ表示を動かし、ポイントを画面の中に入れる（バッファの端で止まる）
     pub(super) fn scroll(&mut self, id: u32, delta: isize) -> Result<(), String> {
         self.vterm_before_scroll(id, delta)?;
         let v = &self.views[&id];

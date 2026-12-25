@@ -1046,6 +1046,64 @@ fn スクロールと_recenter() {
     assert_eq!(e.top(1).line, 78);
 }
 
+/// emacs 31.1（-Q -nw）で測ったものと比べる: 100 行、本文 13 行のウィンドウ
+#[test]
+fn ページめくりは_emacs_と同じ所で止まる() {
+    let body: String = (1..=100).map(|i| format!("{i}\n")).collect();
+    let open = |context, error_top_bottom| {
+        let mut e = ed(&body);
+        e.resize(1, 80, 15);
+        e.render(1);
+        assert_eq!(e.views[&1].text_rows(), 13);
+        let s = &mut e.views.get_mut(&1).unwrap().settings;
+        (s.next_screen_context_lines, s.scroll_error_top_bottom) = (context, error_top_bottom);
+        e
+    };
+    // (先頭の行, ポイントの行)。1 から数える
+    let press = |e: &mut Editor, k: &str, n: usize| -> Vec<(usize, usize)> {
+        (0..n)
+            .map(|_| {
+                keys(e, k);
+                e.render(1);
+                (e.top(1).line + 1, lc(e).0 + 1)
+            })
+            .collect()
+    };
+    let d = crate::config::Settings::default();
+    assert_eq!((d.next_screen_context_lines, d.scroll_error_top_bottom), (2, false), "既定は emacs と同じ");
+
+    // 既定: 動かせなければ、そのまま知らせる
+    let mut e = open(2, false);
+    assert_eq!(press(&mut e, "C-v", 9).last(), Some(&(100, 100)));
+    assert_eq!(press(&mut e, "C-v", 1), [(100, 100)]);
+    assert_eq!(echo(&e), "バッファの末尾");
+    assert_eq!(press(&mut e, "M-v", 2), [(89, 100), (78, 90)]);
+    let mut e = open(1, false);
+    assert_eq!(press(&mut e, "C-v", 9)[6..], [(85, 85), (97, 97), (97, 97)], "最後の 4 行を残す");
+    assert_eq!(echo(&e), "バッファの末尾");
+
+    // 端で、ポイントを末尾と先頭へ
+    let mut e = open(1, true);
+    assert_eq!(press(&mut e, "C-v", 9)[7..], [(97, 97), (97, 101)]);
+    assert_eq!(press(&mut e, "C-v", 1), [(97, 101)]);
+    assert_eq!(echo(&e), "バッファの末尾");
+    assert_eq!(press(&mut e, "M-v", 8).last().unwrap().0, 1);
+    assert_eq!(press(&mut e, "M-v", 1), [(1, 1)]);
+    assert_eq!(press(&mut e, "M-v", 1), [(1, 1)]);
+    assert_eq!(echo(&e), "バッファの先頭");
+
+    // 数引数
+    let mut e = open(2, false);
+    assert_eq!(press(&mut e, "M-3 M-0 C-v", 4), [(31, 31), (61, 61), (91, 91), (91, 91)]);
+    let mut e = open(2, true);
+    assert_eq!(press(&mut e, "M-3 M-0 C-v", 4)[2..], [(91, 91), (91, 101)]);
+
+    // 1 画面に収まるバッファは動かない
+    let mut e = ed("a\nb\n");
+    e.resize(1, 80, 15);
+    assert_eq!(press(&mut e, "C-v", 1), [(1, 1)]);
+}
+
 #[test]
 fn モードライン() {
     let mut e = ed("a\nb\n");

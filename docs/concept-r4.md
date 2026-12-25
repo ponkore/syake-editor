@@ -572,6 +572,7 @@
 - XON/XOFF は無効にし、C-s と C-q を使えるようにする。
 - **【案】** キーバインドの初期値は emacs の標準に合わせる（§8 の B5）。Phase 1 の手順 6 で作ったもの（一覧は `crates/syake-backend/src/editor/keymap.rs`。C-h k でキーのコマンドを見られる）:
   - 移動: C-f / C-b / C-n / C-p / C-a / C-e（と矢印、Home、End）、M-m、M-f / M-b、M-{ / M-}、M-< / M->、C-v / M-v（と PageDown / PageUp）、C-l、M-g g
+  - ページめくり（2026-12-25 に直した。利用者の要望）: 先へは、1 画面分（本文の行数 − 残す行）をまるごと動かせるときだけ動かし、足りなければ「バッファの末尾」と知らせて止まる。前は残りが足りなくても最後の行まで詰めたので、ほとんど空白の画面になった。emacs 31.1（`-Q -nw`）で測ったものとそろえた。設定は `editor.next_screen_context_lines`（既定 2）と `editor.scroll_error_top_bottom`（既定 false。true なら、止まった所でもう一度押すとポイントを端へ移す）で、既定も emacs と同じ。マウスのホイールは、これまでどおり最後の行まで動く
   - 検索: C-s、C-r（手順 8。検索中のキーは §5-1 の「作った内容（手順 8）」）。正規表現で C-M-s、C-M-r（検索の中の M-r で切り替える）。置き換えは M-%、正規表現で C-M-%（2026-12-20）
   - 段落の詰め直し: M-q（2026-12-20）
   - ウィンドウ: C-x 2、C-x 3、C-x o、C-x 0、C-x 1、大きさは C-x ^、C-x }、C-x {、C-x +、ほかのウィンドウで C-x 4 f（C-x 4 C-f）、C-x 4 b、C-x 4 C-o、C-x 4 0（2026-12-20）
@@ -2110,3 +2111,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 95） | 2026-12-25 | モードの引き継ぎ（`parent` と `special-mode`）、設定（`option` と `define-options`）、あるモードの調整（`use-mode`）を作り、残りの同梱の拡張を `define-mode` に移した（§4-5） |
 | r4（追記 96） | 2026-12-25 | 「モードの作り方」（`docs/extend/modes.adoc`）を書いた。載せた例は、テストで拡張として動かす（§4-5） |
 | r4（追記 97） | 2026-12-25 | Windows のバッファの一覧で、`C-x C-f` で開いたファイルのパスも `~` で短く出し、区切りを `display.path_separator` に合わせた。拡張の関数 `abbreviate-file-name` を加えた（§5-18） |
+| r4（追記 98） | 2026-12-25 | ページめくり（C-v）が、最後のページを残して止まるようにした。設定 `editor.next_screen_context_lines` と `editor.scroll_error_top_bottom` を加えた（§5-2） |

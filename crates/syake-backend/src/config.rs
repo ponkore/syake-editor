@@ -207,6 +207,10 @@ settings! {
         "マウスを使う（クリックでポイントを置いてウィンドウを選ぶ、ドラッグでリージョン、モードラインと区切りの線のドラッグでウィンドウの大きさを変える、ホイールでスクロール）。使うと、端末の文字の選択は Shift を押しながらになる";
     fill_column: usize = 70, "editor.fill_column", View, Check::Range(10, 1000),
         "M-q で段落を詰め直すときの、行の幅（桁）";
+    next_screen_context_lines: usize = 2, "editor.next_screen_context_lines", View, Check::Range(0, 100),
+        "C-v / M-v でページをめくったときに、前の画面から残す行の数（emacs の next-screen-context-lines）";
+    scroll_error_top_bottom: bool = false, "editor.scroll_error_top_bottom", View, Check::Any,
+        "C-v / M-v でこれ以上めくれないとき、ポイントをバッファの末尾 / 先頭へ移す（emacs の scroll-error-top-bottom）。false なら、動かさずに知らせるだけ";
     kill_ring_max: usize = crate::editor::KILL_RING_MAX, "editor.kill_ring_max", Global, Check::Range(1, 10_000),
         "kill ring に残す数";
     ambiguous_width: usize = 1, "display.ambiguous_width", View, Check::Range(1, 2),

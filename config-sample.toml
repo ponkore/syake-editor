@@ -64,6 +64,14 @@
 # M-q で段落を詰め直すときの、行の幅（桁）。10〜1000。端末ごと
 # fill_column = 70
 
+# C-v / M-v（PageDown / PageUp）でページをめくったときに、前の画面から残す行の数
+# （emacs の next-screen-context-lines）。0〜100。端末ごと
+# next_screen_context_lines = 2
+
+# C-v / M-v でこれ以上めくれないとき、ポイントをバッファの末尾 / 先頭へ移す（emacs の scroll-error-top-bottom）。
+# false なら、動かさずに知らせるだけ。端末ごと
+# scroll_error_top_bottom = false
+
 # kill ring（C-k や M-w で取ったもの。M-y でさかのぼる）に残す数。1〜10000
 # kill_ring_max = 120
 
