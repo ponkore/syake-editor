@@ -46,34 +46,34 @@
 (define (kmacro-form name keys)
   (let ([n (kmacro-quote name)]
         [k (kmacro-quote keys)])
-    (string-append "(define-command! \"" n "\" \"キーボードマクロ: " k "\"\n"
+    (string-append "(define-command! \"" n "\" \"" (tr "Keyboard macro: {keys}" 'keys k) "\"\n"
                    "  (lambda () (execute-kbd-macro \"" k "\" (or (prefix-arg) 1))))\n")))
 
 (define (kmacro-last-or-error)
   (let ([keys (last-kbd-macro)])
     (when (not keys)
-      (error "キーボードマクロが無い（C-x ( で記録する）"))
+      (error (tr "No keyboard macro (C-x ( records one)")))
     keys))
 
 ;;;###autoload
 (define-command! "kmacro-name-last-macro" "Name the last keyboard macro and make it a command (and copy the code for init.scm to the kill ring)"
   (lambda ()
     (let ([keys (kmacro-last-or-error)])
-      (read-string "マクロの名前（M-x で呼ぶ名前）: "
+      (read-string (tr "Name of the macro (to run it with M-x): ")
                    (lambda (name)
                      (when (equal? name "")
-                       (error "名前が空"))
-                     (define-command! name (string-append "キーボードマクロ: " keys)
+                       (error (tr "The name is empty")))
+                     (define-command! name (tr "Keyboard macro: {keys}" 'keys keys)
                        (lambda () (execute-kbd-macro keys (or (prefix-arg) 1))))
                      (kill-new (kmacro-form name keys))
-                     (message (string-append "M-x " name " で動かせる（init.scm に書く形を kill ring に入れた。C-y で貼る）")))
+                     (message (tr "M-x {name} runs it (the text for init.scm is in the kill ring; C-y inserts it)" 'name name)))
                    '(history . "kmacro-name")))))
 
 ;;;###autoload
 (define-command! "insert-kbd-macro" "Insert the last keyboard macro at point as code for init.scm"
   (lambda ()
     (let ([keys (kmacro-last-or-error)])
-      (read-string "マクロの名前（M-x で呼ぶ名前）: "
+      (read-string (tr "Name of the macro (to run it with M-x): ")
                    (lambda (name) (insert! (kmacro-form name keys)))
                    '(history . "kmacro-name")))))
 
@@ -134,7 +134,7 @@
   (read-string prompt
                (lambda (s)
                  (let ([n (string->number s)])
-                   (if (and n (integer? n)) (k n) (error (string-append "数でない: " s)))))
+                   (if (and n (integer? n)) (k n) (error (tr "Not a number: {text}" 'text s)))))
                '(history . "kmacro-counter")))
 
 ;;;###autoload
@@ -149,26 +149,26 @@
     (let ([set (lambda (n)
                  (set! km-counter n)
                  (unless (kbd-macro-recording?) (set! km-initial n))
-                 (message (string-append "カウンタ: " (number->string n))))])
-      (if (prefix-arg) (set (prefix-arg)) (km-read-number "カウンタの値: " set)))))
+                 (message (tr "Counter: {n}" 'n n)))])
+      (if (prefix-arg) (set (prefix-arg)) (km-read-number (tr "Counter value: ") set)))))
 
 ;;;###autoload
 (define-command! "kmacro-add-counter" "Add to the keyboard macro counter (from the prefix argument or the minibuffer)"
   (lambda ()
     (let ([add (lambda (n)
                  (set! km-counter (+ km-counter n))
-                 (message (string-append "カウンタ: " (number->string km-counter))))])
-      (if (prefix-arg) (add (prefix-arg)) (km-read-number "カウンタに足す数: " add)))))
+                 (message (tr "Counter: {n}" 'n km-counter)))])
+      (if (prefix-arg) (add (prefix-arg)) (km-read-number (tr "Add to the counter: ") add)))))
 
 ;;;###autoload
 (define-command! "kmacro-set-format" "Set the format of the keyboard macro counter (%d, %03d, %x etc.; empty means %d)"
   (lambda ()
-    (read-string "カウンタの書式（%d、%03d、%x など）: "
+    (read-string (tr "Counter format (such as %d, %03d or %x): ")
                  (lambda (s)
                    (let ([f (if (equal? s "") "%d" s)])
                      (set! km-format f)
                      (unless (kbd-macro-recording?) (set! km-default-format f))
-                     (message (string-append "カウンタの書式: " f " （例: " (kmacro-format-counter f km-counter) "）"))))
+                     (message (tr "Counter format: {format} (example: {example})" 'format f 'example (kmacro-format-counter f km-counter)))))
                  '(history . "kmacro-format"))))
 
 ;; ---------------------------------------------------------------------------
@@ -178,12 +178,14 @@
 (define (km-show)
   (let ([last (last-kbd-macro)] [n (length (kbd-macro-ring))])
     (message (if last
-                 (string-append "マクロ: " last (if (= n 0) "" (string-append "（リングにほか " (number->string n) " 個）")))
-                 "キーボードマクロが無い"))))
+                 (if (= n 0)
+                     (tr "Macro: {keys}" 'keys last)
+                     (tr "Macro: {keys} ({n} more in the ring)" 'keys last 'n n))
+                 (tr "No keyboard macro")))))
 
 (define (km-ring-or-error)
   (let ([ring (kbd-macro-ring)])
-    (when (null? ring) (error "リングにほかのマクロが無い"))
+    (when (null? ring) (error (tr "No other macros in the ring")))
     ring))
 
 (define (km-butlast xs) (reverse (cdr (reverse xs))))
@@ -234,8 +236,11 @@
 
 (define km-edit-buffer-name "*Edit Macro*")
 (define km-edit-return #f)
-(define km-edit-header
-  ";; キーボードマクロを直す。C-c C-c で決め、C-c C-k でやめる。\n;; キーは空白か改行で区切って書く（例: C-a C-k C-n、SPC は空白、RET は改行）。;; で始まる行は注記\n")
+(define (km-edit-header)
+  (string-append
+   ";; " (tr "Edit the keyboard macro. C-c C-c finishes, C-c C-k cancels.") "\n"
+   ";; " (tr "Separate keys with spaces or newlines (such as C-a C-k C-n; SPC is a space, RET is a newline). Lines that start with ;; are comments")
+   "\n"))
 
 ;; 空白で区切った語のリスト
 (define (km-words s)
@@ -295,23 +300,23 @@
       (switch-to-buffer! b)
       (set-buffer-read-only! b #f)
       (delete-region! (point-min) (point-max))
-      (insert! km-edit-header)
+      (insert! (km-edit-header))
       (let ([body (point)])
         (insert! (km-layout (km-words keys)))
         (goto-char! body))
       (set-buffer-mode! b 'kmacro-edit-mode)
       (set-buffer-modified! b #f)
-      (message "C-c C-c で決め、C-c C-k でやめる"))))
+      (message (tr "C-c C-c finishes, C-c C-k cancels")))))
 
 (define-mode kmacro-edit-mode "Edit Macro"
-  (doc "キーボードマクロを直すバッファ。キーを空白か改行で区切って書く。")
+  (doc "A buffer to edit a keyboard macro. Separate keys with spaces or newlines.")
   (cmd kmacro-edit-finish "C-c C-c" "Make the contents of *Edit Macro* the last keyboard macro"
     (let ([spec (km-parse (buffer-string))])
       (when (equal? spec "")
-        (error "キーが無い（やめるなら C-c C-k）"))
+        (error (tr "No keys (C-c C-k cancels)")))
       (set-last-kbd-macro! spec)
       (km-edit-close)
-      (message (string-append "マクロを直した: " spec))))
+      (message (tr "Changed the macro: {keys}" 'keys spec))))
   (cmd kmacro-edit-abort "C-c C-k" "Leave *Edit Macro* without changing the macro"
     (km-edit-close)
-    (message "マクロを直すのをやめた")))
+    (message (tr "Canceled editing the macro"))))

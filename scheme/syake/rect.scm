@@ -47,7 +47,7 @@
 (define (rect-bounds)
   (let ([m (mark)])
     (when (not m)
-      (error "マークが無い（C-SPC で置き、ポイントとで矩形の角を決める）"))
+      (error (tr "The mark is not set (set it with C-SPC; the mark and point are the corners of the rectangle)")))
     (let* ([p (point)]
            [lp (line-number-at-pos p)]
            [lm (line-number-at-pos m)]
@@ -147,7 +147,7 @@
       (rect-delete!)
       (rect-goto-corner b)
       (deactivate-mark!)
-      (message (string-append "矩形を消して覚えた（" (number->string (length lines)) " 行）")))))
+      (message (tr "Killed the rectangle ({n} lines)" 'n (length lines))))))
 
 ;;;###autoload
 (define-command! "copy-rectangle-as-kill" "Copy the rectangle (it also goes to the kill ring)"
@@ -155,7 +155,7 @@
     (let ([lines (rect-extract)])
       (rect-remember! lines)
       (deactivate-mark!)
-      (message (string-append "矩形を覚えた（" (number->string (length lines)) " 行）")))))
+      (message (tr "Copied the rectangle ({n} lines)" 'n (length lines))))))
 
 ;;;###autoload
 (define-command! "delete-rectangle" "Delete the rectangle (without copying it)"
@@ -169,7 +169,7 @@
 (define-command! "yank-rectangle" "Yank the last killed rectangle with its top left corner at point"
   (lambda ()
     (when (null? rect-killed)
-      (error "覚えた矩形が無い（C-x r k か C-x r M-w で覚える）"))
+      (error (tr "No rectangle has been killed (C-x r k or C-x r M-w saves one)")))
     (let ([p (point)])
       (rect-insert-lines! rect-killed)
       (set-mark! p))))
@@ -205,7 +205,7 @@
 (define-command! "string-rectangle" "Replace each line of the rectangle with a string (empty deletes the rectangle)"
   (lambda ()
     (let ([b (rect-bounds)])
-      (read-string "矩形を置き換える文字列: "
+      (read-string (tr "Replace the rectangle with: ")
                    (lambda (str)
                      (let loop ([l (list-ref b 0)])
                        (when (<= l (list-ref b 1))

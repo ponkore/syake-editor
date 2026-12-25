@@ -81,8 +81,8 @@
 (define (shell-insert-history!)
   (let ([h (comint-history (current-buffer))])
     (if (or (not h) (null? h))
-        (message "入力の履歴は無い")
-        (completing-read "履歴: " (reverse h)
+        (message (tr "The input history is empty"))
+        (completing-read (tr "History: ") (reverse h)
                          (lambda (s) (set-comint-input! s))
                          '(category . "shell-history-ext")
                          '(require-match . #f)))))
@@ -93,7 +93,7 @@
   (let* ([f (buffer-file-name (current-buffer))]
          [d (and f (shell-dirname f))])
     (if (not d)
-        (message "ファイルのバッファではない")
+        (message (tr "This buffer is not visiting a file"))
         (begin
           (let ([b (start-shell! #f)])
             (set-comint-input! (shell-cd-command d (comint-program b)))
@@ -117,4 +117,4 @@
 (define-command! "shell-setup-keys" "Turn on shell-mode from syake/shell in shell buffers"
   (lambda ()
     (shell-setup-keys!)
-    (message "これから起動するシェルに shell-mode を付ける（C-c C-l で履歴を選ぶ）")))
+    (message (tr "shell-mode is added to shells started from now on (C-c C-l chooses from the history)"))))

@@ -71,7 +71,7 @@
 (define (set-filer-split-direction! d)
   (if (member d (list "above" "below" "left" "right"))
       (set! split-direction d)
-      (error "set-filer-split-direction!: above / below / left / right のどれか" d)))
+      (error (tr "set-filer-split-direction!: the direction must be above, below, left or right") d)))
 
 ;; WezTerm の split-pane の向きの引数
 (define (wezterm-direction d)

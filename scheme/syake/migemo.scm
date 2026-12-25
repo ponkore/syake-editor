@@ -96,12 +96,11 @@
 (define (migemo-start!)
   (let ([exe (executable-find migemo-command)])
     (when (not exe)
-      (error (string-append migemo-command
-                            " が見つからない（PATH に無い。brew install cmigemo などで入れるか、"
-                            "(migemo-set-command! \"…\") で指定する）")))
+      (error (tr "{command} was not found (not in PATH). Install it (such as with brew install cmigemo), or set it with (migemo-set-command! \"…\")"
+                 'command migemo-command)))
     (let ([dict (migemo-dictionary-path)])
       (when (not dict)
-        (error "migemo の辞書（utf-8 の migemo-dict）が見つからない（(migemo-set-dictionary! \"…\") で指定する）"))
+        (error (tr "The migemo dictionary (migemo-dict in utf-8) was not found (set it with (migemo-set-dictionary! \"…\"))")))
       (set! migemo-proc
             (pipe-process-open
              (append (list exe "-q" "-n" "-d" dict)

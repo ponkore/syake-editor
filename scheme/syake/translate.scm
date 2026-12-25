@@ -142,7 +142,7 @@
 (define (tr-comment-units s t)
   (let ([ranges (comment-ranges s t)])
     (unless ranges
-      (error "このバッファのコメントは分からない（構文木が無い。M-x で構文のハイライトを確かめる）"))
+      (error (tr "The comments of this buffer are unknown (it has no syntax tree; check that syntax highlighting is on)")))
     (let loop ([rs ranges] [cur #f] [fence #f] [acc '()])
       ;; cur は (始め 終わり 桁 文章)。fence は ``` の中か
       (let ([flush (lambda ()
@@ -204,16 +204,18 @@
     b))
 
 (define (tr-progress what i total)
-  (message (string-append what "を翻訳中... " (number->string i) "/" (number->string total))))
+  (message (tr "Translating {what}... {i}/{total}" 'what what 'i i 'total total)))
 
 ;; 終わりの知らせ
 (define (tr-finish what done total errors extra)
-  (message (string-append what "の翻訳が" (if (< done total) "途中で止まった（" "終わった（")
-                          (number->string done) (if (< done total) (string-append "/" (number->string total)) "") " 件"
-                          (if (> errors 0) (string-append "、" (number->string errors) " 件失敗") "")
-                          extra "）")))
+  (let ([failed (if (> errors 0) (tr ", {n} failed" 'n errors) "")])
+    (message (if (< done total)
+                 (tr "Stopped translating {what} ({done}/{total}{failed}{extra})"
+                     'what what 'done done 'total total 'failed failed 'extra extra)
+                 (tr "Finished translating {what} ({done} done{failed}{extra})"
+                     'what what 'done done 'failed failed 'extra extra)))))
 
-(define (tr-lost-text lost) (string-append "原文にあって訳文に無い: " (string-join lost " ")))
+(define (tr-lost-text lost) (tr "In the original but not in the translation: {words}" 'words (string-join lost " ")))
 
 ;; ---------------------------------------------------------------------------
 ;; リージョンか段落
@@ -248,7 +250,7 @@
           [name (translate-get 'provider)]
           [opts (tr-opts)]
           [from (buffer-name (current-buffer))])
-      (when (null? segments) (error "訳すものが無い"))
+      (when (null? segments) (error (tr "Nothing to translate")))
       (deactivate-mark!)
       (ai-prepare name segments opts
         (lambda ()
@@ -263,17 +265,17 @@
                 (and (= token tr-token)
                      (buffer-live? b)
                      (let ([lost (if err '() (translate-lost src dst))])
-                       (tr-progress "段落" i total)
+                       (tr-progress (tr "paragraphs") i total)
                        (tr-append! b
                          (append
                           (list (cons (string-append src "\n\n") 'dim))
                           (list (if err
-                                    (cons (string-append "訳せなかった: " err "\n") 'error)
+                                    (cons (string-append (tr "Could not translate: {error}" 'error err) "\n") 'error)
                                     (cons (string-append dst "\n") #f)))
-                          (if (null? lost) '() (list (cons (string-append "（" (tr-lost-text lost) "）\n") 'warning)))
+                          (if (null? lost) '() (list (cons (string-append (tr "({text})" 'text (tr-lost-text lost)) "\n") 'warning)))
                           (list (cons "\n" #f))))
                        #t)))
-              (lambda (done total errors) (tr-finish "段落" done total errors "")))))))))
+              (lambda (done total errors) (tr-finish (tr "paragraphs") done total errors "")))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; コメント
@@ -296,12 +298,12 @@
               (and (buffer-live? b)
                    (let ([from (anchor-pos (car range))] [to (anchor-pos (cdr range))]
                          [lost (if err '() (translate-lost src dst))])
-                     (tr-progress "コメント" i total)
+                     (tr-progress (tr "comments") i total)
                      (when (< from to)
                        (with-current-buffer b
                          (put-annotation! from to
                                           (string-append (translate-get 'comment-prefix)
-                                                         (if err (string-append "（訳せなかった: " err "）") dst)
+                                                         (if err (tr "(could not translate: {error})" 'error err) dst)
                                                          (if (null? lost) "" (string-append " [" (tr-lost-text lost) "]")))
                                           (if err 'error (translate-get 'comment-face))
                                           (column-at from))))
@@ -309,7 +311,7 @@
                      (delete-anchor! (cdr range))
                      #t)))
             (lambda (done total errors)
-              (tr-finish "コメント" done total errors "。C-c T x で消す"))))))))
+              (tr-finish (tr "comments") done total errors (tr ". C-c T x hides them")))))))))
 
 ;;;###autoload
 (define-command! "translate-comments" "Translate the comments in the region or buffer and show each translation below it (C-u uses the careful model)"
@@ -322,12 +324,12 @@
            [name (translate-get 'provider)]
            [opts (tr-opts)]
            [n (length units)])
-      (when (null? units) (error "訳すコメントが無い（もう訳す先の言葉か、短すぎる）"))
+      (when (null? units) (error (tr "No comments to translate (already in the target language, or too short)")))
       (deactivate-mark!)
       (if (> n (translate-get 'ask-threshold))
-          (y-or-n-p (string-append "コメント " (number->string n) " 件を訳す？")
+          (y-or-n-p (tr "Translate {n} comments?" 'n n)
                     (lambda (yes)
-                      (if yes (tr-comments-run! b units name opts s t) (message "やめた"))))
+                      (if yes (tr-comments-run! b units name opts s t) (message (tr "Canceled")))))
           (tr-comments-run! b units name opts s t)))))
 
 ;;;###autoload
@@ -336,7 +338,7 @@
     (let ([n (if (region-active?)
                  (remove-annotations! (region-beginning) (region-end))
                  (remove-annotations! (point-min) (point-max)))])
-      (message (if (= n 0) "コメントの訳は出ていない" (string-append "コメントの訳を " (number->string n) " 件消した"))))))
+      (message (if (= n 0) (tr "No translations of comments are shown") (tr "Hid the translations of {n} comments" 'n n))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Markdown
@@ -531,7 +533,7 @@
            [opts (tr-opts)]
            [out-name (string-append "*translation: " (buffer-name src-buf) "*")]
            [kept 0])
-      (when (null? units) (error "訳すものが無い（もう訳す先の言葉か、記法だけ）"))
+      (when (null? units) (error (tr "Nothing to translate (already in the target language, or only markup)")))
       (deactivate-mark!)
       (ai-prepare name (map cdr units) opts
         (lambda ()
@@ -558,8 +560,8 @@
                     (tr-with-buffer b
                       (lambda ()
                         (for-each (lambda (r) (tr-md-align! (anchor-pos (car r)) (anchor-pos (cdr r)))) tables))))
-                  (tr-finish "Markdown " done total errors
-                             (if (> kept 0) (string-append "、" (number->string kept) " 件は原文のまま") "")))))))))))
+                  (tr-finish (tr "Markdown") done total errors
+                             (if (> kept 0) (tr ", {n} kept as they are" 'n kept) "")))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; そのほか
@@ -568,25 +570,26 @@
 ;;;###autoload
 (define-command! "translate-cancel" "Cancel the translation in progress"
   (lambda ()
-    (message (if (> (ai-cancel!) 0) "翻訳をやめた" "動いている翻訳は無い"))))
+    (message (if (> (ai-cancel!) 0) (tr "Canceled the translation") (tr "No translation is running")))))
 
 ;;;###autoload
 (define-command! "translate-select-provider" "Choose the AI provider for translation (while this backend is running)"
   (lambda ()
-    (completing-read "翻訳に使うもの: "
+    (completing-read (tr "Translate with: ")
                      (map (lambda (n) (cons n (ai-provider-label n))) (ai-provider-names))
                      (lambda (name)
                        (translate-set! 'provider name)
-                       (message (string-append "翻訳に " (ai-provider-label name) " を使う")))
+                       (message (tr "Translations now use {name}" 'name (ai-provider-label name))))
                      (cons 'default (translate-get 'provider)))))
 
 ;;;###autoload
 (define-command! "translate-status" "Show the state of the translation provider"
   (lambda ()
     (let* ([name (translate-get 'provider)] [status (ai-provider-call name 'status)] [n (ai-running)])
-      (message (string-append "翻訳: " (ai-provider-label name) " → " (translate-get 'target)
-                              (if (> n 0) (string-append "（翻訳中 " (number->string n) " 件）") "")
-                              (if status (string-append "。" status) ""))))))
+      (message (string-append (tr "Translation: {name} → {target}"
+                                  'name (ai-provider-label name) 'target (translate-get 'target))
+                              (if (> n 0) (tr " (translating {n})" 'n n) "")
+                              (if status (tr ". {status}" 'status status) ""))))))
 
 ;;;###autoload
 (define-command! "translate-stop-server" "Stop the server started for translation"
@@ -594,22 +597,22 @@
     (ai-cancel!)
     (let ([n (or (ai-provider-call (translate-get 'provider) 'stop) 0)])
       (message (if (> n 0)
-                   (string-append "翻訳サーバーを " (number->string n) " つ止めた")
-                   "この syake が起動した翻訳サーバーは動いていない")))))
+                   (tr "Stopped {n} translation servers" 'n n)
+                   (tr "No translation server started by this syake is running"))))))
 
 (define-mode translate-mode "Translate"
   (parent special-mode)
-  (doc "翻訳の結果を見せるバッファ（C-c T t、C-c T m）。設定は、すべての翻訳のコマンドに効く。")
-  (option provider "plamo" "使うプロバイダの名前")
-  (option target "ja" "訳す先")
-  (option source #f "元の言語（#f なら任せる）")
-  (option form "plain" "日本語の文体（plain は常体、polite は敬体、#f なら任せる）")
-  (option quality 'fast "前置引数の無いときの質")
-  (option alt-quality 'best "前置引数のあるときの質")
-  (option comment-prefix "▸ " "コメントの訳の頭に付ける印")
-  (option comment-face 'dim "コメントの訳の色")
+  (doc "A buffer that shows translations (C-c T t, C-c T m). The options apply to all the translation commands.")
+  (option provider "plamo" "Name of the provider to use")
+  (option target "ja" "Target language")
+  (option source #f "Source language (#f leaves it to the provider)")
+  (option form "plain" "Style of Japanese (plain, polite, or #f to leave it to the provider)")
+  (option quality 'fast "Quality without a prefix argument")
+  (option alt-quality 'best "Quality with a prefix argument")
+  (option comment-prefix "▸ " "Mark at the beginning of translated comments")
+  (option comment-face 'dim "Color of translated comments")
   ;; TODO や ok のような断片を訳さないため
-  (option comment-min-letters 10 "英字がこれより少ないコメントは訳さない")
-  (option ask-threshold 40 "これより多いコメントを訳すときは、確かめる")
+  (option comment-min-letters 10 "Comments with fewer letters than this are not translated")
+  (option ask-threshold 40 "Ask before translating more comments than this")
   ;; 目次のリンクは、原文の見出しから作った名前を指すので、消すと切れる
-  (option keep-heading #t "見出しの訳に、原文を括弧で添えるか"))
+  (option keep-heading #t "Whether translated headings keep the original in parentheses"))

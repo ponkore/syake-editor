@@ -44,11 +44,11 @@
                   (put-face! s (point) 'keyword))
                 (insert! (string-append (help-pad "" (- kw (string-width (cadr r)))) "  "
                                         (help-pad (car r) cw) "  "
-                                        (or (command-doc (car r)) "（コマンドが無い）") "\n")))
+                                        (or (command-doc (car r)) (tr "(no such command)")) "\n")))
               rows)))
 
 (define (help-insert-list! title xs)
-  (unless (null? xs) (insert! (string-append title ": " (help-join xs "、") "\n"))))
+  (unless (null? xs) (insert! (string-append title ": " (help-join xs (tr ", ")) "\n"))))
 
 ;; バッファで効くキーの、表の名前（全体のキーを除く。先に引く順）
 (define (help-contexts bindings)
@@ -61,22 +61,22 @@
 (define (help-title label mode)
   (cond [(not mode) label]
         [(or (not label) (equal? label "")) mode]
-        [else (string-append label "（" mode "）")]))
+        [else (tr "{label} ({mode})" 'label label 'mode mode)]))
 
 ;; モード mode（#f なら組み込みのモード）の、説明と対象
 (define (help-insert-about! mode)
   (when mode
     (let ([d (mode-info mode 'doc)] [fs (mode-info mode 'files)] [ls (mode-info mode 'languages)])
       (when d (insert! (string-append d "\n")))
-      (help-insert-list! "対象のファイル" (or fs '()))
-      (help-insert-list! "対象の言語" (or ls '())))))
+      (help-insert-list! (tr "Files") (or fs '()))
+      (help-insert-list! (tr "Languages") (or ls '())))))
 
 ;; 設定と、いまの値
 (define (help-insert-options! mode)
   (let ([os (or (and mode (mode-info mode 'options)) '())])
     (unless (null? os)
       (insert! "\n")
-      (help-insert-heading! "設定")
+      (help-insert-heading! (tr "Options"))
       (let* ([value (lambda (o) (let ([v (cadr o)]) (if (string? v) (string-append "\"" v "\"") (to-string v))))]
              [nw (apply max (map (lambda (o) (string-width (car o))) os))]
              [vw (min 24 (apply max (map (lambda (o) (string-width (value o))) os)))])
@@ -100,11 +100,11 @@
          [keys (if (null? own) rows (filter (lambda (k) (member (car k) shown)) own))])
     (unless (null? keys)
       (insert! "\n")
-      (help-insert-heading! (string-append "キー（" context "）"))
+      (help-insert-heading! (tr "Keys ({context})" 'context context))
       (help-insert-keys! (help-by-command keys)))
     (unless (null? rest)
       (insert! "\n")
-      (help-insert-heading! "キーの無いコマンド")
+      (help-insert-heading! (tr "Commands without keys"))
       (help-insert-keys! (map (lambda (c) (list c "M-x")) rest)))))
 
 ;; バッファ b のモードを説明する
@@ -126,22 +126,22 @@
         (goto-char! 0)
         (help-insert-heading! (help-title label mode))
         (help-insert-about! mode)
-        (when lang (insert! (string-append "このバッファの言語: " lang "\n")))
+        (when lang (insert! (string-append (tr "Language of this buffer: {language}" 'language lang) "\n")))
         (when (and mode (mode-info mode 'parent))
-          (insert! (string-append "引き継いだモード: " (mode-info mode 'parent) "\n")))
+          (insert! (string-append (tr "Parent mode: {mode}" 'mode (mode-info mode 'parent)) "\n")))
         (help-insert-options! mode)
         (if (null? contexts)
-            (insert! "このモードだけのキーは無い。\n")
+            (insert! (string-append (tr "This mode has no keys of its own.") "\n"))
             (for-each (lambda (c) (help-insert-context! c bindings)) contexts))
         ;; 重ねているモード（キーを先に引く順）
         (for-each (lambda (m)
                     (insert! "\n")
-                    (help-insert-heading! (string-append "重ねているモード: " (help-title (mode-info m 'label) m)))
+                    (help-insert-heading! (tr "Minor mode: {mode}" 'mode (help-title (mode-info m 'label) m)))
                     (help-insert-about! m)
                     (help-insert-options! m)
                     (help-insert-context! m bindings))
                   minors)
-        (insert! "\n全体のキーを含む一覧は C-h b で見られる。\n")
+        (insert! (string-append "\n" (tr "C-h b lists all the keys, including the global ones.") "\n"))
         (goto-char! 0)
         (set-buffer-read-only! out #t)
         (set-buffer-modified! out #f)
@@ -154,4 +154,4 @@
 
 (define-mode help-mode "Help"
   (parent special-mode)
-  (doc "説明を読むバッファ。"))
+  (doc "A buffer to read help in."))

@@ -18,9 +18,9 @@
 (require-builtin steel/json)
 
 (define-options deepl
-  (key '(env "DEEPL_API_KEY") "API キーの取り出し方（syake/ai の ai-secret）")
-  (endpoint #f "つなぐ先（\"https://…\"。#f ならキーから決める）")
-  (timeout 60 "1 つの要求を待つ秒数"))
+  (key '(env "DEEPL_API_KEY") "How to get the API key (ai-secret of syake/ai)")
+  (endpoint #f "Where to connect (\"https://…\"; #f decides it from the key)")
+  (timeout 60 "Seconds to wait for one request"))
 
 (define (deepl-get key) (option-ref 'deepl key))
 (define (deepl-set! key value) (option-set! 'deepl key value))
@@ -57,10 +57,10 @@
           'model_type (and (equal? (hash-try-get opts 'quality) 'best) "prefer_quality_optimized")))))
 
 (define (deepl-error status)
-  (cond [(equal? status 403) "認証に失敗した（API キーを確かめる）"]
-        [(equal? status 413) "文章が長すぎる"]
-        [(equal? status 429) "要求が多すぎる（少し待ってからやり直す）"]
-        [(equal? status 456) "使える文字数の上限に達した"]
+  (cond [(equal? status 403) (tr "Authentication failed (check the API key)")]
+        [(equal? status 413) (tr "The text is too long")]
+        [(equal? status 429) (tr "Too many requests (try again in a moment)")]
+        [(equal? status 456) (tr "The character limit was reached")]
         [else (string-append "HTTP " (number->string status))]))
 
 (define (deepl-result body)
@@ -82,7 +82,7 @@
             (cond
               [(not status) (k #f body)]
               [(equal? status 200)
-               (let ([r (deepl-result body)]) (if r (k r #f) (k #f "応答を読めない")))]
+               (let ([r (deepl-result body)]) (if r (k r #f) (k #f (tr "Cannot read the response"))))]
               [else (k #f (deepl-error status))])))))))
 
 (ai-define-provider! "deepl"

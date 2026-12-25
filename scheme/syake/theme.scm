@@ -20,22 +20,21 @@
     (when (= (point-max) 0)
       (insert! (theme-template name inherits))
       (goto-char! 0))
-    (message (string-append "テーマ " name " を直す（保存すると、すぐに反映する。M-x load-theme で " name " を選ぶ）"))))
+    (message (tr "Edit the theme {name} (saving applies it at once; choose {name} with M-x load-theme)" 'name name))))
 
 ;;;###autoload
 (define-command! "load-theme" "Choose a theme and use it in this terminal (colors.theme does not change)"
   (lambda ()
-    (completing-read (string-append "テーマ（いまは " (current-theme) "）: ") (theme-names)
+    (completing-read (tr "Theme (now {name}): " 'name (current-theme)) (theme-names)
                      (lambda (name)
                        (load-theme! name)
-                       (message (string-append "テーマを " name " にした（いつも使うなら、config.toml の [colors] に theme = \""
-                                               name "\"）")))
+                       (message (tr "The theme is now {name} (to use it always, write theme = \"{name}\" in [colors] of config.toml)" 'name name)))
                      '(category . "theme"))))
 
 ;;;###autoload
 (define-command! "edit-theme" "Open a theme file (created from a template to inherit from if there is none; saving applies it at once)"
   (lambda ()
-    (completing-read "直すテーマ（新しい名前なら、いまのテーマを受け継いで作る）: " (theme-names)
+    (completing-read (tr "Theme to edit (a new name makes one that inherits the current theme): ") (theme-names)
                      theme-edit!
                      '(require-match . #f)
                      (cons 'default (current-theme))

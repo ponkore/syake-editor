@@ -248,13 +248,13 @@
 
 (define (kh-check!)
   (unless (equal? (buffer-name (current-buffer)) kh-buffer-name)
-    (error "キーバインドの一覧（C-h b）の中で使う")))
+    (error (tr "Available only in the list of key bindings (C-h b)"))))
 
 ;; ポイントの行の中身。無ければ知らせて #f
 (define (kh-row)
   (kh-check!)
   (let ([r (hash-try-get kh-lines (kh-current-line))])
-    (unless r (message "キーの行ではない"))
+    (unless r (message (tr "Not on the line of a key")))
     r))
 
 ;; ポイントのある列（列の後ろの空白は、その列）
@@ -288,7 +288,7 @@
       (set! kh-saved #f))))
 
 (define-mode keyhelp-filter-mode ""
-  (doc "キーバインドの一覧の絞り込みを入れる間のキー。")
+  (doc "Keys while typing a filter for the list of key bindings.")
   (cmd keyhelp-filter-cycle-field "TAB" "Change the column to filter (while filtering)"
     (set! kh-field (kh-next-field kh-field))
     (kh-draw! 2)
@@ -297,12 +297,12 @@
 
 (define-mode keyhelp-mode "KeyHelp"
   (parent special-mode)
-  (doc "キーバインドの一覧（C-h b）。Context はキーを決めている表の名前で、State が shadowed なら、先に引く表に
-隠されていて効かない。")
+  (doc "The list of key bindings (C-h b). Context is the name of the table that decides the key. If State is shadowed,
+another table that is looked up first hides the key, so it has no effect.")
   (cmd keyhelp-filter ("/" "C-s") "Filter the list as you type (TAB changes the column, C-g restores the list)"
     (kh-check!)
     (set! kh-saved (list kh-query kh-field))
-    (read-string (string-append "Filter [" (kh-label kh-field) "] (TAB:列): ")
+    (read-string (tr "Filter [{column}] (TAB: column): " 'column (kh-label kh-field))
                  ;; 打つたびに当てはめてあるので、決めたときにすることは無い
                  (lambda (s) #t)
                  (cons 'initial kh-query) '(history . "keyhelp") '(category . "keyhelp")))
@@ -310,7 +310,7 @@
     (kh-check!)
     (set! kh-field (kh-next-field kh-field))
     (kh-draw! (kh-current-line))
-    (message (string-append "絞り込みの対象: " (kh-label kh-field))))
+    (message (tr "Column to filter: {column}" 'column (kh-label kh-field))))
   (cmd keyhelp-clear-filter "DEL" "Clear the filter"
     (kh-check!)
     (set! kh-query "")
@@ -318,8 +318,10 @@
   (cmd keyhelp-describe "RET" "Describe the command on this line"
     (let ([r (kh-row)])
       (when r
-        (message (string-append (car r) " は " (cadr r) ": " (or (command-doc (cadr r)) "（説明が無い）")
-                                (if (kh-active? r) "" "（ほかの表に隠されていて効かない）"))))))
+        (message (string-append
+                  (tr "{key} runs {command}: {doc}"
+                      'key (car r) 'command (cadr r) 'doc (or (command-doc (cadr r)) (tr "(no description)")))
+                  (if (kh-active? r) "" (tr " (shadowed by another table, so it has no effect)")))))))
   (cmd keyhelp-copy-key "w" "Copy the key on this line to the kill ring"
     (let ([r (kh-row)])
       (when r
@@ -329,14 +331,14 @@
     (kh-check!)
     (set! kh-shadowed (not kh-shadowed))
     (kh-draw! (kh-current-line))
-    (message (if kh-shadowed "隠されたキー: 出す" "隠されたキー: 出さない")))
+    (message (if kh-shadowed (tr "Showing shadowed keys") (tr "Hiding shadowed keys"))))
   (cmd keyhelp-toggle-local-only "L" "Toggle leaving out the global keys"
     (kh-check!)
     (set! kh-local-only (not kh-local-only))
     (kh-collect!)
     (kh-measure!)
     (kh-draw! 2)
-    (message (if kh-local-only "全体のキー: 除く" "全体のキー: 含む")))
+    (message (if kh-local-only (tr "Hiding global keys") (tr "Showing global keys"))))
   (cmd keyhelp-sort "S" "Sort by the column at point (again to reverse, once more for the original order)"
     (kh-check!)
     (let ([f (kh-field-at-point)] [col (current-column)])
@@ -353,4 +355,4 @@
           (kh-collect!)
           (kh-measure!)
           (kh-draw! (kh-current-line)))
-        (message "元のバッファが無い"))))
+        (message (tr "The original buffer does not exist")))))

@@ -16,7 +16,7 @@
 
 (define (csv-check!)
   (unless (csv-separator (current-buffer))
-    (error "CSV のバッファではない（M-x csv-align-mode で、列をそろえて見せる）")))
+    (error (tr "Not a CSV buffer (M-x csv-align-mode aligns the columns)"))))
 
 ;; 行 `line` の `n` 番目（0 から。負なら最後）の項目の始めへ
 (define (csv-goto-field line n)
@@ -40,12 +40,12 @@
       [(> dir 0)
        (cond [(< (+ i 1) n) (csv-goto-field line (+ i 1))]
              [(< line (line-count)) (csv-goto-field (+ line 1) 0)]
-             [else (error "最後の項目")])]
+             [else (error (tr "Last field"))])]
       ;; 項目の途中なら、まずその項目の始めへ
       [(> (point) (car (list-ref (csv-fields line) i))) (csv-goto-field line i)]
       [(> i 0) (csv-goto-field line (- i 1))]
       [(> line 1) (csv-goto-field (- line 1) -1)]
-      [else (error "最初の項目")])))
+      [else (error (tr "First field"))])))
 
 ;; 数引数の数だけ動く（負なら逆へ）
 (define (csv-move-times dir)
@@ -68,7 +68,7 @@
   (lambda ()
     (let* ([b (current-buffer)] [on (not (csv-align? b))])
       (set-csv-align! b on)
-      (message (if on "列をそろえて見せる" "列をそろえない")))))
+      (message (if on (tr "Aligning the columns") (tr "Not aligning the columns"))))))
 
 ;;;###autoload
 (define-command! "csv-header-line" "Toggle keeping the first CSV row at the top of the window"
@@ -76,17 +76,17 @@
     (csv-check!)
     (let* ([b (current-buffer)] [on (not (csv-header? b))])
       (set-csv-header! b on)
-      (message (if on "1 行目を上に固定する" "1 行目を固定しない")))))
+      (message (if on (tr "Keeping the first line at the top") (tr "Not keeping the first line at the top"))))))
 
 ;;;###autoload
 (define-command! "csv-set-separator" "Change the CSV separator (empty guesses it again from the first row)"
   (lambda ()
     (let ([b (current-buffer)])
-      (read-string "区切りの文字（TAB は tab、空なら推測する）: "
+      (read-string (tr "Delimiter (tab for TAB; empty: guess): ")
                    (lambda (s)
                      (set-csv-separator! b (cond [(equal? s "") #f]
                                                  [(equal? (string-downcase s) "tab") "\t"]
                                                  [else s]))
                      (let ([now (csv-separator b)])
-                       (message (string-append "区切り: " (if (equal? now "\t") "TAB" now)))))
+                       (message (tr "Delimiter: {text}" 'text (if (equal? now "\t") "TAB" now)))))
                    '(category . "csv")))))

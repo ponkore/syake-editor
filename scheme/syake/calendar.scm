@@ -96,46 +96,46 @@
   (define (h m d name) (list (list m d name)))
   (define none '())
   (append
-   (h 1 1 "元日")
-   (if (>= y 2000) (h 1 (cal-nth-weekday y 1 2 1) "成人の日") (h 1 15 "成人の日"))
-   (if (>= y 1967) (h 2 11 "建国記念の日") none)
-   (if (>= y 2020) (h 2 23 "天皇誕生日") none)
-   (h 3 (cal-equinox y 20.8431) "春分の日")
-   (cond [(>= y 2007) (h 4 29 "昭和の日")]
-         [(>= y 1989) (h 4 29 "みどりの日")]
-         [else (h 4 29 "天皇誕生日")])
-   (h 5 3 "憲法記念日")
-   (if (>= y 2007) (h 5 4 "みどりの日") none)
-   (h 5 5 "こどもの日")
+   (h 1 1 "New Year's Day")
+   (if (>= y 2000) (h 1 (cal-nth-weekday y 1 2 1) "Coming of Age Day") (h 1 15 "Coming of Age Day"))
+   (if (>= y 1967) (h 2 11 "National Foundation Day") none)
+   (if (>= y 2020) (h 2 23 "The Emperor's Birthday") none)
+   (h 3 (cal-equinox y 20.8431) "Vernal Equinox Day")
+   (cond [(>= y 2007) (h 4 29 "Showa Day")]
+         [(>= y 1989) (h 4 29 "Greenery Day")]
+         [else (h 4 29 "The Emperor's Birthday")])
+   (h 5 3 "Constitution Memorial Day")
+   (if (>= y 2007) (h 5 4 "Greenery Day") none)
+   (h 5 5 "Children's Day")
    ;; 2020 年と 2021 年は、東京オリンピックのために海の日、山の日、スポーツの日を動かした
-   (cond [(= y 2020) (h 7 23 "海の日")]
-         [(= y 2021) (h 7 22 "海の日")]
-         [(>= y 2003) (h 7 (cal-nth-weekday y 7 3 1) "海の日")]
-         [(>= y 1996) (h 7 20 "海の日")]
+   (cond [(= y 2020) (h 7 23 "Marine Day")]
+         [(= y 2021) (h 7 22 "Marine Day")]
+         [(>= y 2003) (h 7 (cal-nth-weekday y 7 3 1) "Marine Day")]
+         [(>= y 1996) (h 7 20 "Marine Day")]
          [else none])
-   (cond [(= y 2020) (h 8 10 "山の日")]
-         [(= y 2021) (h 8 8 "山の日")]
-         [(>= y 2016) (h 8 11 "山の日")]
+   (cond [(= y 2020) (h 8 10 "Mountain Day")]
+         [(= y 2021) (h 8 8 "Mountain Day")]
+         [(>= y 2016) (h 8 11 "Mountain Day")]
          [else none])
-   (cond [(>= y 2003) (h 9 (cal-nth-weekday y 9 3 1) "敬老の日")]
-         [(>= y 1966) (h 9 15 "敬老の日")]
+   (cond [(>= y 2003) (h 9 (cal-nth-weekday y 9 3 1) "Respect for the Aged Day")]
+         [(>= y 1966) (h 9 15 "Respect for the Aged Day")]
          [else none])
-   (h 9 (cal-equinox y 23.2488) "秋分の日")
-   (cond [(= y 2020) (h 7 24 "スポーツの日")]
-         [(= y 2021) (h 7 23 "スポーツの日")]
-         [(>= y 2022) (h 10 (cal-nth-weekday y 10 2 1) "スポーツの日")]
-         [(>= y 2000) (h 10 (cal-nth-weekday y 10 2 1) "体育の日")]
-         [(>= y 1966) (h 10 10 "体育の日")]
+   (h 9 (cal-equinox y 23.2488) "Autumnal Equinox Day")
+   (cond [(= y 2020) (h 7 24 "Sports Day")]
+         [(= y 2021) (h 7 23 "Sports Day")]
+         [(>= y 2022) (h 10 (cal-nth-weekday y 10 2 1) "Sports Day")]
+         [(>= y 2000) (h 10 (cal-nth-weekday y 10 2 1) "Health and Sports Day")]
+         [(>= y 1966) (h 10 10 "Health and Sports Day")]
          [else none])
-   (h 11 3 "文化の日")
-   (h 11 23 "勤労感謝の日")
-   (if (and (>= y 1989) (<= y 2018)) (h 12 23 "天皇誕生日") none)
+   (h 11 3 "Culture Day")
+   (h 11 23 "Labor Thanksgiving Day")
+   (if (and (>= y 1989) (<= y 2018)) (h 12 23 "The Emperor's Birthday") none)
    ;; その年だけの祝日
-   (cond [(= y 1959) (h 4 10 "皇太子明仁親王の結婚の儀")]
-         [(= y 1989) (h 2 24 "昭和天皇の大喪の礼")]
-         [(= y 1990) (h 11 12 "即位礼正殿の儀")]
-         [(= y 1993) (h 6 9 "皇太子徳仁親王の結婚の儀")]
-         [(= y 2019) (append (h 5 1 "天皇の即位の日") (h 10 22 "即位礼正殿の儀の行われる日"))]
+   (cond [(= y 1959) (h 4 10 "Wedding of Crown Prince Akihito")]
+         [(= y 1989) (h 2 24 "State Funeral of Emperor Showa")]
+         [(= y 1990) (h 11 12 "Enthronement Ceremony")]
+         [(= y 1993) (h 6 9 "Wedding of Crown Prince Naruhito")]
+         [(= y 2019) (append (h 5 1 "Day of the Emperor's Accession") (h 10 22 "Day of the Enthronement Ceremony"))]
          [else none])))
 
 (define (cal-insert-all t y xs)
@@ -154,7 +154,7 @@
             (let ([k (+ (car ks) 1)])
               (loop (cdr ks)
                     (if (and (hash-contains? t (+ k 1)) (not (hash-contains? t k)) (not (= 0 (cal-dow-of-days k))))
-                        (hash-insert acc k "国民の休日")
+                        (hash-insert acc k "Citizens' Holiday")
                         acc)))))))
 
 ;; 日曜の祝日の後の、最初の祝日でない日は、振替休日（1973 年から。2007 年からの決まりで数える）
@@ -166,9 +166,9 @@
         (if (null? ks)
             acc
             (let ([k (car ks)])
-              (loop (cdr ks) (if (= 0 (cal-dow-of-days k)) (hash-insert acc (next-free acc (+ k 1)) "振替休日") acc)))))))
+              (loop (cdr ks) (if (= 0 (cal-dow-of-days k)) (hash-insert acc (next-free acc (+ k 1)) "Substitute Holiday") acc)))))))
 
-;; 年の祝日（日数 → 名前）。年ごとに覚えておく
+;; 年の祝日（日数 → 名前。英語の原文で、見せるときに訳す）。年ごとに覚えておく
 (define cal-holiday-cache (hash))
 (define (cal-year-holidays y)
   (let ([c (hash-try-get cal-holiday-cache y)])
@@ -182,7 +182,7 @@
 
 ;; その日の祝日の名前（祝日でなければ #f）
 (define (calendar-holiday-name y m d)
-  (hash-try-get (cal-year-holidays y) (calendar-date->days y m d)))
+  (let ([name (hash-try-get (cal-year-holidays y) (calendar-date->days y m d))]) (if name (tr name) #f)))
 
 ;; 年（と月）の祝日を日付の順に: ((年 月 日) 名前) のリスト。m が #f なら 1 年分
 (define (calendar-holidays y m)
@@ -194,7 +194,7 @@
           acc
           (loop (- k 1)
                 (let ([name (hash-try-get t k)])
-                  (if name (cons (list (calendar-days->date k) name) acc) acc)))))))
+                  (if name (cons (list (calendar-days->date k) (tr name)) acc) acc)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; 表示
@@ -205,8 +205,12 @@
 (define cal-week-start 0)
 (define (calendar-set-week-start! n) (set! cal-week-start (modulo n 7)))
 
-(define cal-day-names '("日" "月" "火" "水" "木" "金" "土"))
-(define (cal-day-name dow) (list-ref cal-day-names dow))
+(define cal-day-names '("Su" "Mo" "Tu" "We" "Th" "Fr" "Sa"))
+(define (cal-day-name dow) (tr (list-ref cal-day-names dow)))
+(define cal-month-names
+  '("January" "February" "March" "April" "May" "June"
+    "July" "August" "September" "October" "November" "December"))
+(define (cal-month-name m) (tr (list-ref cal-month-names (- m 1))))
 
 ;; 1 か月の幅は 20 桁（2 桁の日と空白を 7 つ）。左に 1 桁、月の間に 4 桁空ける
 (define cal-block-width 20)
@@ -224,11 +228,11 @@
     (if (null? cs) n (loop (cdr cs) (+ n (if (< (char->integer (car cs)) 128) 1 2))))))
 
 (define (cal-spaces n) (make-string (max 0 n) #\space))
-(define (cal-title y m) (string-append (number->string y) "年" (number->string m) "月"))
+(define (cal-title y m) (tr "{month} {year}" 'month (cal-month-name m) 'year y))
 (define (cal-format date)
-  (string-append (number->string (car date)) "年" (number->string (cadr date)) "月"
-                 (number->string (list-ref date 2)) "日（"
-                 (cal-day-name (calendar-day-of-week (car date) (cadr date) (list-ref date 2))) "）"))
+  (tr "{month} {day}, {year} ({weekday})"
+      'weekday (cal-day-name (calendar-day-of-week (car date) (cadr date) (list-ref date 2)))
+      'month (cal-month-name (cadr date)) 'day (list-ref date 2) 'year (car date)))
 
 ;; 書き出し: 空白は溜めておき、空白でないものを書くときに書く（行末に空白を残さない）
 (define cal-pending "")
@@ -316,7 +320,7 @@
                     (let ([ym (cal-index->month (+ (cal-month-index y m) (car is)))])
                       (loop (cdr is) (append acc (calendar-holidays (car ym) (cadr ym)))))))])
       (if (null? hs)
-          (insert! " （この 3 か月に祝日は無い）\n")
+          (insert! (string-append " " (tr "(no holidays in these three months)") "\n"))
           (for-each (lambda (h)
                       (let ([s (point)])
                         (insert! (string-append " " (cal-format (car h)) " " (cadr h) "\n"))
@@ -346,7 +350,7 @@
 
 (define (cal-check!)
   (unless (equal? (buffer-name (current-buffer)) cal-buffer-name)
-    (error "カレンダー（M-x calendar）の中で使う"))
+    (error (tr "Available only in the calendar (M-x calendar)")))
   ;; 拡張を読み直した後は、描いた内容を覚えていないので描き直す
   (unless cal-shown
     (let ([d (cal-cursor-date)]) (cal-draw! (car d) (cadr d)))))
@@ -399,8 +403,8 @@
   (and (>= y 1) (<= y 9999) (>= m 1) (<= m 12) (>= d 1) (<= d (cal-days-in-month y m))))
 
 (define-mode calendar-mode "Calendar"
-  (doc "3 か月分のカレンダー（M-x calendar）。日曜と祝日は赤、土曜は青、今日には下線が付く。
-動くキーには、数引数（C-u 3 C-f など）も使える。")
+  (doc "A calendar of three months (M-x calendar). Sundays and Japanese holidays are red, Saturdays are blue, and today is underlined.
+The keys that move also accept a prefix argument (such as C-u 3 C-f).")
 
   ;; 動く
   (cmd calendar-forward-day ("C-f" "<right>") "Move forward one day"
@@ -442,22 +446,22 @@
   (cmd calendar-goto-today "." "Go to today" (cal-check!) (cal-goto! (cal-today)))
   (cmd calendar-goto-date "g d" "Go to a date you enter (such as 2027-1-5)"
     (cal-check!)
-    (read-string "日付（年-月-日）: "
+    (read-string (tr "Date (year-month-day): ")
                  (lambda (s)
                    (let ([ns (cal-numbers s)])
                      (if (and (= (length ns) 3) (cal-valid? (car ns) (cadr ns) (list-ref ns 2)))
                          (cal-goto! ns)
-                         (message (string-append s " は日付ではない（2027-1-5 のように入れる）")))))))
+                         (message (tr "Not a date: {text} (enter it like 2027-1-5)" 'text s)))))))
   (cmd calendar-other-month "o" "Show a month you enter (such as 2027-1) in the middle"
     (cal-check!)
-    (read-string "年-月: "
+    (read-string (tr "Year-month: ")
                  (lambda (s)
                    (let ([ns (cal-numbers s)])
                      (if (and (= (length ns) 2) (cal-valid? (car ns) (cadr ns) 1))
                          (let ([d (cal-cursor-date)])
                            (cal-draw! (car ns) (cadr ns))
                            (cal-goto! (if (cal-visible? d) d (list (car ns) (cadr ns) 1))))
-                         (message (string-append s " は年と月ではない（2027-1 のように入れる）")))))))
+                         (message (tr "Not a year and a month: {text} (enter them like 2027-1)" 'text s)))))))
 
   ;; 調べる、閉じる
   (cmd calendar-print-day-of-year "p d" "Show the day of the year of the selected date"
@@ -466,12 +470,13 @@
            [z (cal-key d)]
            [n (+ 1 (- z (calendar-date->days (car d) 1 1)))]
            [rest (- (calendar-date->days (car d) 12 31) z)])
-      (message (string-append (cal-format d) "は 1 年の " (number->string n) " 日目（残り "
-                              (number->string rest) " 日）"))))
+      (message (tr "{date} is day {n} of the year ({rest} days left)" 'date (cal-format d) 'n n 'rest rest))))
   (cmd calendar-cursor-holidays "h" "Show the holidays on the selected date"
     (cal-check!)
     (let* ([d (cal-cursor-date)] [h (calendar-holiday-name (car d) (cadr d) (list-ref d 2))])
-      (message (string-append (cal-format d) (if h (string-append " は " h) " は祝日ではない")))))
+      (message (if h
+                   (tr "{date} is {holiday}" 'date (cal-format d) 'holiday h)
+                   (tr "{date} is not a holiday" 'date (cal-format d))))))
   (cmd calendar-exit "q" "Close the calendar"
     (let ([b (get-buffer cal-buffer-name)])
       (set! cal-shown #f)

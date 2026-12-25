@@ -7,7 +7,7 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 ### 追加
 
 - Homebrew（`brew install ponkore/tap/syake`）と Scoop（`scoop install ponkore/syake`）でインストールできるようにしました。中身は 0.4.0 と同じです。
-- コマンドの説明（`M-x`、`C-h k` など）、エコー領域などのメッセージ、設定の説明（`M-x describe-settings`）と `M-x find-config-file` が入れる雛形を、英語と日本語で切り替えられるようにしました。設定 `display.language` で決めます。既定の `"auto"` では、環境の言語が日本語なら日本語、ほかは英語になります。モードの説明、同梱の拡張のメッセージ、`syake` コマンドの出力は、まだ日本語だけです。
+- コマンドの説明（`M-x`、`C-h k` など）、エコー領域などのメッセージ、設定の説明（`M-x describe-settings`）と `M-x find-config-file` が入れる雛形、同梱の拡張（カレンダー、ヘルプ、翻訳など）を、英語と日本語で切り替えられるようにしました。設定 `display.language` で決めます。既定の `"auto"` では、環境の言語が日本語なら日本語、ほかは英語になります。`syake` コマンドの出力は、まだ日本語だけです。
 - 訳を、設定のフォルダの `messages/ja.toml` で変えられるようにしました。拡張には、文を訳す `tr` と、いまの言語を返す `ui-language` を加えました。
 
 ## [0.4.0] - 2026-12-25

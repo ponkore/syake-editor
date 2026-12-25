@@ -211,4 +211,4 @@
     [(equal? name 'starship) (set-mode-line! mode-line-starship)]
     [(equal? name 'emoji) (set-mode-line! mode-line-emoji)]
     [(equal? name 'default) (set-mode-line! #f)]
-    [else (error "mode-line-preset!: starship、emoji、default のどれか" name)]))
+    [else (error (tr "mode-line-preset!: the name must be starship, emoji or default") name)]))

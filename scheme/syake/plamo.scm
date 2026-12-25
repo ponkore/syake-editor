@@ -25,19 +25,19 @@
 (require-builtin steel/time)
 
 (define-options plamo
-  (command #f "llama-server の場所（#f なら search-dirs の下の llama.cpp* → PATH の順に探す）")
-  (search-dirs '("~/.local/opt" "~/opt") "llama.cpp* のフォルダを探す所")
-  (model-dir "~/.local/share/plamo-models" "モデルの置き場")
+  (command #f "Path of llama-server (#f looks in llama.cpp* under search-dirs, then in PATH)")
+  (search-dirs '("~/.local/opt" "~/opt") "Where to look for llama.cpp* directories")
+  (model-dir "~/.local/share/plamo-models" "Directory of the models")
   (profiles '((fast "0.8b" 18080 "PLaMo 3 0.8b")
               (best "-2b" 18081 "PLaMo 3 2b"))
-            "モデルの使い分け（質 ファイルの名前に含む文字列 ポート 見せる名前）")
-  (server-args '("-ngl" "99" "-c" "4096" "--parallel" "1" "-b" "512" "-ub" "256" "--no-webui") "サーバーの引数")
+            "Which model to use (quality, text in the file name, port, name to show)")
+  (server-args '("-ngl" "99" "-c" "4096" "--parallel" "1" "-b" "512" "-ub" "256" "--no-webui") "Arguments of the server")
   ;; Windows の Intel の GPU（Vulkan）は、協調行列を切らないとサーバーごと落ちる
   (server-env (if (equal? (system-type) "windows") '(("GGML_VK_DISABLE_COOPMAT" . "1")) '())
-              "サーバーに足す環境変数")
-  (start-timeout 90 "起動を待つ秒数")
-  (timeout 180 "1 つの文章を待つ秒数")
-  (idle-stop 1800 "使わなければ止めるまでの秒数（#f なら止めない）"))
+              "Environment variables added for the server")
+  (start-timeout 90 "Seconds to wait for the server to start")
+  (timeout 180 "Seconds to wait for one text")
+  (idle-stop 1800 "Seconds without use before the server is stopped (#f never stops it)"))
 
 (define (plamo-get key) (option-ref 'plamo key))
 (define (plamo-set! key value) (option-set! 'plamo key value))
@@ -98,10 +98,10 @@
 (define (plamo-start! p)
   (let ([exe (plamo-command)] [model (plamo-model p)] [port (plamo-port p)])
     (cond
-      [(not exe) "llama-server が見つからない（macOS なら brew install llama.cpp で入る）"]
-      [(not model) (string-append (plamo-get 'model-dir) " に、名前に " (plamo-match p) " を含む .gguf が無い")]
+      [(not exe) (tr "llama-server was not found (on macOS, brew install llama.cpp installs it)")]
+      [(not model) (tr "{dir} has no .gguf file with {text} in its name" 'dir (plamo-get 'model-dir) 'text (plamo-match p))]
       [else
-       (message (string-append "翻訳サーバー（" (plamo-label p) "）を起動している..."))
+       (message (tr "Starting the translation server ({name})..." 'name (plamo-label p)))
        (set! plamo-logs (hash-insert plamo-logs port ""))
        (set! plamo-procs
              (hash-insert plamo-procs port
@@ -126,11 +126,11 @@
              [path (and (hash? o) (hash-try-get o 'model_path))]
              [port (number->string (plamo-port p))])
         (cond
-          [(not (string? path)) (k (string-append "ポート " port " は、llama-server ではないものが使っている"))]
+          [(not (string? path)) (k (tr "Port {port} is used by something other than llama-server" 'port port))]
           [(string-contains? path (plamo-match p))
            (set! plamo-up (hash-insert plamo-up (plamo-port p) #t))
            (k #f)]
-          [else (k (string-append "ポート " port " の llama-server は、別のモデルを動かしている（" path "）"))])))))
+          [else (k (tr "llama-server on port {port} is running another model ({path})" 'port port 'path path))])))))
 
 ;; サーバーが答えるまで待って (k #f)。だめなら (k 理由)
 (define (plamo-ensure p k)
@@ -141,14 +141,14 @@
         (lambda (status body)
           (cond
             [(equal? status 200) (plamo-check-model p k)]
-            [(> (current-milliseconds) until) (k "翻訳サーバーが答えない（時間切れ）")]
+            [(> (current-milliseconds) until) (k (tr "The translation server does not answer (timed out)"))]
             ;; モデルを読んでいる
             [(equal? status 503) (again started)]
-            [status (k (string-append "ポート " (number->string port) " は、llama-server ではないものが使っている"))]
+            [status (k (tr "Port {port} is used by something other than llama-server" 'port port))]
             [(plamo-ours? port) (again #t)]
             ;; 起動したのに落ちた
-            [started (k (string-append "翻訳サーバーが落ちた: "
-                                       (trim (plamo-tail (or (hash-try-get plamo-logs port) "") 300))))]
+            [started (k (tr "The translation server crashed: {log}"
+                            'log (trim (plamo-tail (or (hash-try-get plamo-logs port) "") 300))))]
             [else (let ([err (plamo-start! p)]) (if err (k err) (again #t)))]))))
     (if (hash-try-get plamo-up port) (k #f) (try #f))))
 
@@ -170,16 +170,16 @@
 
 (define (plamo-status)
   (if (not (plamo-command))
-      "llama-server が見つからない"
+      (tr "llama-server was not found")
       (string-join
        (map (lambda (p)
               (string-append (plamo-label p) ": "
-                             (cond [(plamo-ours? (plamo-port p)) "動いている"]
-                                   [(hash-try-get plamo-up (plamo-port p)) "ほかで起動したものを使っている"]
-                                   [(plamo-model p) "止まっている"]
-                                   [else "モデルが無い"])))
+                             (cond [(plamo-ours? (plamo-port p)) (tr "running")]
+                                   [(hash-try-get plamo-up (plamo-port p)) (tr "using one started elsewhere")]
+                                   [(plamo-model p) (tr "stopped")]
+                                   [else (tr "no model")])))
             (plamo-get 'profiles))
-       "、")))
+       (tr ", "))))
 
 ;; ---------------------------------------------------------------------------
 ;; 訳す
@@ -222,7 +222,7 @@
      (plamo-touch! p)
      (let ([o (and (equal? status 200) (plamo-json body))])
        (cond
-         [(and (hash? o) (equal? (hash-try-get o 'stop_type) "limit")) (k #f "生成が長すぎるので打ち切った")]
+         [(and (hash? o) (equal? (hash-try-get o 'stop_type) "limit")) (k #f (tr "Cut off, because the output is too long"))]
          [(and (hash? o) (string? (hash-try-get o 'content))) (k (trim (hash-ref o 'content)) #f)]
          [status (k #f (string-append "HTTP " (number->string status)))]
          ;; サーバーが止まっていた（しばらく使わなかった、落ちた、起動した側が終わった）。一度だけ起動し直す
@@ -235,11 +235,11 @@
   (let ([p (plamo-profile opts)])
     (if (string-contains? text plamo-reserved)
         ;; そのまま渡すと、文章の中から翻訳の指定を書き換えられてしまう
-        (k #f (string-append "モデルの予約語（" plamo-reserved "…）を含んでいる"))
+        (k #f (tr "The text has a reserved word of the model ({word}…)" 'word plamo-reserved))
         (plamo-post p text opts #t k))))
 
 (ai-define-provider! "plamo"
-  (hash 'label "PLaMo（手元）"
+  (hash 'label "PLaMo (local)"
         'remote (lambda () #f)
         'ready (lambda (opts k) (plamo-ensure (plamo-profile opts) k))
         'translate plamo-translate

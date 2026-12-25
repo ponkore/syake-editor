@@ -681,6 +681,13 @@ impl Ext {
         e.lang.map(|l| l.label).or(own).or_else(|| self.mode_label(e.ext_mode.as_deref()?))
     }
 
+    /// モードと設定（option）の説明の原文（訳がそろっているかのテスト）
+    #[cfg(test)]
+    pub(super) fn mode_docs(&self) -> Vec<String> {
+        let options = self.options.values().flatten().map(|o| o.doc.clone()).filter(|d| !d.is_empty());
+        self.modes.values().filter_map(|m| m.decl.doc.clone()).chain(options).collect()
+    }
+
     /// Engine を作っている（テスト用）
     #[cfg(test)]
     pub(super) fn building(&self) -> bool {

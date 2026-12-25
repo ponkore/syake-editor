@@ -43,8 +43,8 @@
 ;; ---------------------------------------------------------------------------
 
 (define-options ai
-  (confirm-remote #t "外に送る前に、送る内容を見せて確かめるか")
-  (max-failures 3 "続けてこの回数だけ失敗したら、残りをやめる（認証の誤りなどで、すべてを試し続けないように）"))
+  (confirm-remote #t "Whether to show what is sent and ask before sending it outside")
+  (max-failures 3 "Give up the rest after this number of failures in a row (so that an authentication error does not try everything)"))
 
 (define (ai-get key) (option-ref 'ai key))
 (define (ai-set! key value) (option-set! 'ai key value))
@@ -62,10 +62,10 @@
 
 (define (ai-find name)
   (or (hash-try-get ai-providers name)
-      (error (string-append "AI プロバイダ " name " は無い（" (string-join (ai-provider-names) "、") "）"))))
+      (error (tr "There is no AI provider named {name} ({names})" 'name name 'names (string-join (ai-provider-names) (tr ", "))))))
 
 (define (ai-provider-label name)
-  (or (hash-try-get (ai-find name) 'label) name))
+  (let ([label (hash-try-get (ai-find name) 'label)]) (if label (tr label) name)))
 
 ;; プロバイダの、引数の要らない関数（'status、'stop、'remote）を呼ぶ。無ければ #f
 (define (ai-provider-call name key)
@@ -90,24 +90,23 @@
      (let ([v (getenv (cadr spec))])
        (if (and v (not (equal? (trim v) "")))
            (k (trim v) #f)
-           (k #f (string-append "環境変数 " (cadr spec) " に API キーが無い"))))]
+           (k #f (tr "The environment variable {name} has no API key" 'name (cadr spec)))))]
     [(equal? (car spec) 'command)
      (if (not (executable-find (cadr spec)))
-         (k #f (string-append "API キーを取り出すコマンド " (cadr spec) " が見つからない"))
+         (k #f (tr "The command that gets the API key was not found: {command}" 'command (cadr spec)))
          (run-process (map ai-expand-arg (cdr spec))
                       (lambda (out code)
                         (let ([v (trim out)])
                           ;; 出力そのものは、キーかもしれないので見せない
                           (cond
                             [(not (equal? code 0))
-                             (k #f (string-append "API キーを取り出すコマンド " (cadr spec) " が失敗した"))]
+                             (k #f (tr "The command that gets the API key failed: {command}" 'command (cadr spec)))]
                             [(or (equal? v "") (regex-match "\\s" v))
-                             (k #f (string-append "API キーを取り出すコマンド " (cadr spec)
-                                                  " の出力が 1 つの語ではない（キーだけを出すようにする）"))]
+                             (k #f (tr "The output of the command that gets the API key is not one word (print only the key): {command}" 'command (cadr spec)))]
                             [else
                              (set! ai-secrets (hash-insert ai-secrets spec v))
                              (k v #f)])))))]
-    [else (error "API キーの取り出し方は '(env \"名前\") か '(command \"プログラム\" \"引数\" …)")]))
+    [else (error (tr "Write how to get the API key as '(env \"name\") or '(command \"program\" \"argument\" …)"))]))
 
 ;; ---------------------------------------------------------------------------
 ;; 送る前の用意と確かめ
@@ -122,7 +121,7 @@
     (with-current-buffer b
       (set-buffer-read-only! b #f)
       (delete-region! (point-min) (point-max))
-      (insert! (string-append where " へ送る内容\n\n" (string-join texts "\n\n") "\n"))
+      (insert! (string-append (tr "What is sent to {where}" 'where where) "\n\n" (string-join texts "\n\n") "\n"))
       (goto-char! 0)
       (set-buffer-modified! b #f)
       (set-buffer-read-only! b #t))
@@ -137,13 +136,12 @@
                (let ([where (ai-provider-call name 'remote)])
                  (if (and where (ai-get 'confirm-remote))
                      (let ([b (ai-show-texts! texts where)])
-                       (y-or-n-p (string-append (ai-provider-label name) "（" where "）へ "
-                                                (number->string (length texts)) " 件、"
-                                                (number->string (ai-count-chars texts))
-                                                " 文字を送る？（内容は " ai-send-buffer "）")
+                       (y-or-n-p (tr "Send {n} texts ({chars} characters) to {name} ({where})? (see {buffer})"
+                                    'name (ai-provider-label name) 'where where 'n (length texts)
+                                    'chars (ai-count-chars texts) 'buffer ai-send-buffer)
                                  (lambda (yes)
                                    (when (buffer-live? b) (kill-buffer! b))
-                                   (if yes (k) (message "送るのをやめた")))))
+                                   (if yes (k) (message (tr "Not sent"))))))
                      (k))))])
     (if ready
         (ready opts (lambda (err)
@@ -177,7 +175,7 @@
 ;;   chain が #t なら、前の文章を opts の 'context に入れる（続いた文では、訳語が安定する）
 (define (ai-each name op units opts chain on-each on-done)
   (let ([f (or (hash-try-get (ai-find name) op)
-               (error (string-append (ai-provider-label name) " は " (symbol->string op) " をできない")))]
+               (error (tr "{name} cannot do {op}" 'name (ai-provider-label name) 'op (symbol->string op))))]
         [epoch ai-epoch]
         [total (length units)])
     (define (finish done errors)

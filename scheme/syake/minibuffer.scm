@@ -46,19 +46,19 @@
 ;; M-i: ポイントの所の単語を入れる（emacs の M-n が「その場のもの」を出すのに当たる）
 (define (minibuffer-insert-word!)
   (let ([w (word-at-point)])
-    (if w (mb-append! w) (message "ポイントの所に単語が無い"))))
+    (if w (mb-append! w) (message (tr "No word at point")))))
 
 ;; C-c C-f: いまのバッファのファイルの名前（パス）を入れる
 (define (minibuffer-insert-file-name!)
   (let ([f (buffer-file-name (current-buffer))])
-    (if f (mb-append! f) (message "ファイルのバッファではない"))))
+    (if f (mb-append! f) (message (tr "This buffer is not visiting a file")))))
 
 ;; C-c C-w: いまのバッファの名前を入れる
 (define (minibuffer-insert-buffer-name!)
   (mb-append! (buffer-name (current-buffer))))
 
 (define-mode minibuffer-mode ""
-  (doc "ミニバッファに、いまのバッファのものを入れるキー（M-x minibuffer-setup-keys で付ける）。")
+  (doc "Keys that insert things from the current buffer into the minibuffer (M-x minibuffer-setup-keys adds them).")
   (cmd minibuffer-insert-word "M-i" "Insert the word at point into the minibuffer" (minibuffer-insert-word!))
   (cmd minibuffer-insert-file-name "C-c C-f" "Insert the current buffer's file name into the minibuffer"
     (minibuffer-insert-file-name!))
@@ -73,7 +73,7 @@
 (define-command! "minibuffer-setup-keys" "Set up the default syake/minibuffer keys in the minibuffer"
   (lambda ()
     (minibuffer-setup-keys!)
-    (message "ミニバッファのキー（M-i、C-c C-f、C-c C-w）を付けた")))
+    (message (tr "Added the minibuffer keys (M-i, C-c C-f, C-c C-w)"))))
 
 ;; ---------------------------------------------------------------------------
 ;; 注記
@@ -91,4 +91,4 @@
 (define-command! "minibuffer-annotate-buffers" "Show file paths next to the C-x b candidates"
   (lambda ()
     (minibuffer-annotate-buffers!)
-    (message "バッファの候補に、ファイルのパスを出すようにした")))
+    (message (tr "Buffer candidates now show the paths of the files"))))

@@ -31,8 +31,8 @@
 ;; シェルを候補から選び、選んだもの（コマンドの行）で `f` を呼ぶ。一覧に無いものを打ってもよい
 (define (vterm-select-shell f)
   (let ([shells (terminal-shells)])
-    (completing-read (string-append "シェル（既定は " (car shells) "）: ")
-                     (cons (cons (car shells) "既定") (cdr shells))
+    (completing-read (tr "Shell (default {name}): " 'name (car shells))
+                     (cons (cons (car shells) (tr "default")) (cdr shells))
                      (lambda (s) (f (if (equal? (trim s) "") (car shells) s)))
                      (cons 'default (car shells))
                      (cons 'history "vterm-shell")
@@ -73,14 +73,14 @@
 (define-command! "vterm-project" "Open a terminal at the project root (C-u chooses a shell and opens a new one)"
   (lambda ()
     (let ([root (project-root)])
-      (unless root (error "プロジェクトの中ではない"))
+      (unless root (error (tr "Not in a project")))
       (vterm-open (string-append "*vterm(" (file-name-nondirectory root) ")*") root (prefix-arg)))))
 
 ;;;###autoload
 (define-command! "vterm-run" "Run a command in a terminal (its output stays after it exits)"
   (lambda ()
-    (read-string "端末で動かすコマンド: "
+    (read-string (tr "Command to run in a terminal: ")
                  (lambda (s)
-                   (when (equal? (trim s) "") (error "コマンドが空"))
+                   (when (equal? (trim s) "") (error (tr "The command is empty")))
                    (start-terminal! (string-append "*" (trim s) "*") s #f #f))
                  (cons 'history "vterm-run"))))

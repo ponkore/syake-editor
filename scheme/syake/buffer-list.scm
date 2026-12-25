@@ -142,13 +142,13 @@
 
 (define (bl-check!)
   (unless (equal? (buffer-name (current-buffer)) bl-buffer-name)
-    (error "バッファの一覧（C-x C-b）の中で使う")))
+    (error (tr "Available only in the buffer list (C-x C-b)"))))
 
 ;; ポイントの行のバッファ。無ければ知らせて #f
 (define (bl-target)
   (bl-check!)
   (let ([b (bl-buffer-at-point)])
-    (unless b (message "バッファの行ではない（消えたバッファかもしれない。g で作り直す）"))
+    (unless b (message (tr "Not on the line of a buffer (it may have been killed; g refreshes)")))
     b))
 
 (define (bl-redraw! line)
@@ -186,8 +186,8 @@
 
 (define-mode buffer-menu-mode "Buffer Menu"
   (parent special-mode)
-  (doc "バッファの一覧（C-x C-b）。列は、C（. は一覧を開く前のバッファ、D は消す印）、R（% は読み取り専用）、
-M（* は未保存、S は保存する印）、名前、バイト数、モード、ファイル。")
+  (doc "The buffer list (C-x C-b). The columns are C (. is the buffer before the list was opened, D is marked to kill),
+R (% is read-only), M (* is unsaved, S is marked to save), the name, the size in bytes, the mode and the file.")
   (keys ("SPC" next-line))
   (cmd Buffer-menu-this-window ("RET" "f") "Show this line's buffer in this window"
     (let ([b (bl-target)]) (when b (switch-to-buffer! b))))
@@ -224,11 +224,11 @@ M（* は未保存、S は保存する印）、名前、バイト数、モード
              [(equal? mark 'save)
               (if (buffer-file-name b)
                   (begin (save-buffer! b) (set! saved (+ saved 1)))
-                  (set! errors (cons (string-append (buffer-name b) " はファイルのバッファではない") errors)))]
+                  (set! errors (cons (tr "{name} is not visiting a file" 'name (buffer-name b)) errors)))]
              [(equal? mark 'delete)
               (let ([name (buffer-name b)])
                 (if (and (buffer-file-name b) (buffer-modified? b))
-                    (set! errors (cons (string-append name " は未保存なので消さない") errors))
+                    (set! errors (cons (tr "{name} has unsaved changes and was not killed" 'name name) errors))
                     (begin
                       (when (equal? b bl-return) (set! bl-return #f))
                       (kill-buffer! b)
@@ -237,7 +237,7 @@ M（* は未保存、S は保存する印）、名前、バイト数、モード
       (set! bl-marks (hash))
       (bl-redraw! line)
       (message (if (null? errors)
-                   (string-append "保存 " (number->string saved) "、消した " (number->string killed))
+                   (tr "Saved {saved}, killed {killed}" 'saved saved 'killed killed)
                    (car errors)))))
   (cmd Buffer-menu-not-modified "~" "Clear the modified flag (without saving)"
     (let ([b (bl-target)])
@@ -253,7 +253,7 @@ M（* は未保存、S は保存する印）、名前、バイト数、モード
     (bl-check!)
     (set! bl-files-only (not bl-files-only))
     (bl-redraw! 2)
-    (message (if bl-files-only "ファイルのバッファだけを見せる" "すべてのバッファを見せる")))
+    (message (if bl-files-only (tr "Showing only file buffers") (tr "Showing all buffers"))))
   (cmd revert-buffer-list "g" "Rebuild the list"
     (bl-check!)
     (bl-redraw! (bl-current-line)))

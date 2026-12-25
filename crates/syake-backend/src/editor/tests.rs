@@ -9663,7 +9663,7 @@ fn has_japanese(s: &str) -> bool {
     s.chars().any(|c| matches!(c, '\u{3000}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}'))
 }
 
-/// 同梱の拡張のコマンド（読む前の、autoload の分）と、読んだ後のものの説明の原文
+/// 同梱の拡張のコマンド（読む前の、autoload の分と、読んだ後のもの）、モード、設定の説明の原文
 fn bundled_docs() -> Vec<String> {
     let (mut e, _t) = ext_ed("", "");
     let mut docs: Vec<String> = Vec::new();
@@ -9674,6 +9674,8 @@ fn bundled_docs() -> Vec<String> {
         }
         docs.extend(e.ext_command_names().into_iter().map(|(_, d)| d));
     });
+    // モードの説明と、設定（option）の説明
+    docs.extend(e.ext.mode_docs());
     docs
 }
 
@@ -9749,6 +9751,27 @@ fn 英語では知らせに日本語が混ざらない() {
             assert!(!has_japanese(&echo(&e)), "{k}: {}", echo(&e));
         }
     });
+}
+
+/// 言語が英語なら、同梱の拡張のバッファにも日本語が出ない
+#[test]
+fn 英語では拡張のバッファに日本語が混ざらない() {
+    let (mut e, _t) = ext_ed("one\ntwo\n", "");
+    syake_i18n::with(Default::default(), || {
+        for name in ["calendar", "describe-mode", "list-buffers", "describe-bindings"] {
+            mx(&mut e, name);
+            let bufs: Vec<u32> = e.bufs.iter().filter(|(_, b)| b.read_only).map(|(id, _)| *id).collect();
+            for b in bufs {
+                let t = e.bufs[&b].buf.text();
+                let bad = t.lines().find(|l| has_japanese(l) && !l.contains("syake-editor-test"));
+                assert!(bad.is_none() || e.bufs[&b].name == "*Messages*", "{name}: {bad:?}");
+            }
+            assert!(!has_japanese(&echo(&e)), "{name}: {}", echo(&e));
+        }
+        assert_eq!(eval(&mut e, "(calendar-holiday-name 2027 1 1)"), "New Year's Day");
+        assert_eq!(eval(&mut e, "(cadr (car (calendar-holidays 2027 5)))"), "Constitution Memorial Day");
+    });
+    assert_eq!(eval(&mut e, "(calendar-holiday-name 2027 1 1)"), "元日");
 }
 
 /// コードの `tr!("…")` と `(tr "…")` には訳があり、訳の左の文はどれもコードにある
