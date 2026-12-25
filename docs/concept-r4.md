@@ -2112,3 +2112,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 96） | 2026-12-25 | 「モードの作り方」（`docs/extend/modes.adoc`）を書いた。載せた例は、テストで拡張として動かす（§4-5） |
 | r4（追記 97） | 2026-12-25 | Windows のバッファの一覧で、`C-x C-f` で開いたファイルのパスも `~` で短く出し、区切りを `display.path_separator` に合わせた。拡張の関数 `abbreviate-file-name` を加えた（§5-18） |
 | r4（追記 98） | 2026-12-25 | ページめくり（C-v）が、最後のページを残して止まるようにした。設定 `editor.next_screen_context_lines` と `editor.scroll_error_top_bottom` を加えた（§5-2） |
+| r4（追記 99） | 2026-12-25 | 版を 0.4.0 に上げた。モードの書き方（`define-mode`、`define-minor-mode`、`use-mode`、`C-h m`。§4-5）と、ページめくりの止まり方（§5-2）を入れた版（§10-8） |
