@@ -380,6 +380,17 @@ fn decode(bytes: &[u8], coding: Coding) -> Option<String> {
     Some(file::decode_as(bytes, coding, &EditorConfig::default()).text)
 }
 
+impl MarkKind {
+    /// 基準での行の範囲と、いまの行の範囲から決める
+    pub fn of(old: &Range<usize>, new: &Range<usize>) -> Self {
+        match (old.is_empty(), new.is_empty()) {
+            (_, true) => Self::Removed,
+            (true, false) => Self::Added,
+            (false, false) => Self::Changed,
+        }
+    }
+}
+
 /// `base` から `text` への差分マーカー
 pub fn marks(base: &str, text: &str) -> Vec<RawMark> {
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
@@ -389,11 +400,7 @@ pub fn marks(base: &str, text: &str) -> Vec<RawMark> {
     merge::line_hunks(base, text)
         .into_iter()
         .map(|(old, new)| {
-            let kind = match (old.is_empty(), new.is_empty()) {
-                (_, true) => MarkKind::Removed,
-                (true, false) => MarkKind::Added,
-                (false, false) => MarkKind::Changed,
-            };
+            let kind = MarkKind::of(&old, &new);
             let (start, end) = if new.is_empty() {
                 (start_of(new.start), start_of(new.start))
             } else {

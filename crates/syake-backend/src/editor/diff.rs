@@ -11,6 +11,7 @@
 //! 差分のバッファでは 1 文字のキーが使える（[`super::keymap::DIFF_KEYS`]）。
 //! 差分は作った時点のもの。元のバッファが変わったら、モードラインに「古い」と出し、`g` で作り直す。
 
+use std::ops::Range;
 use syake_buffer::{Bias, Buffer, Version};
 use syake_i18n::tr;
 use syake_protocol::msg::face;
@@ -48,6 +49,8 @@ pub(super) struct DiffBuf {
     targets: Vec<Option<(usize, usize, bool)>>,
     /// 変更の塊の見出し（`@@`）の行
     hunks: Vec<usize>,
+    /// 行ごとの、変更の塊の番号（`@@` の行なら、その下のすべて。文脈の行なら空）
+    pub changes: Vec<Range<usize>>,
 }
 
 /// unified diff の本文（見出しの `---` / `+++` は含めない）
@@ -59,6 +62,8 @@ pub(super) struct Unified {
     pub targets: Vec<Option<(usize, bool)>>,
     /// `@@` の行
     pub hunks: Vec<usize>,
+    /// 行ごとの、変更の塊の番号（[`DiffBuf::changes`]）
+    pub changes: Vec<Range<usize>>,
 }
 
 /// `\n` で区切った行（`\n` は含めない）と、最後の行に改行があるか
@@ -84,10 +89,11 @@ pub(super) fn unified(old: &str, new: &str, context: usize) -> Unified {
     let (nl, nnl) = split_lines(new);
     let hunks = merge::line_hunks(old, new);
     let mut u = Unified::default();
-    let push = |u: &mut Unified, text: String, f: u8, t: Option<(usize, bool)>| {
+    let push = |u: &mut Unified, text: String, f: u8, t: Option<(usize, bool)>, c: Range<usize>| {
         u.lines.push(text);
         u.faces.push(f);
         u.targets.push(t);
+        u.changes.push(c);
     };
     // 最後の行に改行が無いことを示す（diff と同じく、その行の直後に出す）
     let no_nl = |line: usize, lines: &[&str], ends_nl: bool| !ends_nl && line + 1 == lines.len();
@@ -107,29 +113,29 @@ pub(super) fn unified(old: &str, new: &str, context: usize) -> Unified {
         // 見出しから飛ぶ先は、最初に変わった行
         let head = format!("@@ -{} +{} @@", range_label(os, oe - os), range_label(ns, ne - ns));
         u.hunks.push(u.lines.len());
-        push(&mut u, head, face::DIFF_HUNK, Some((first.1.start, false)));
+        push(&mut u, head, face::DIFF_HUNK, Some((first.1.start, false)), i..j);
         let (mut o, mut n) = (os, ns);
         let context_line = |u: &mut Unified, o: usize, n: usize| {
-            push(u, format!(" {}", nl[n]), face::NONE, Some((n, true)));
+            push(u, format!(" {}", nl[n]), face::NONE, Some((n, true)), 0..0);
             if no_nl(n, &nl, nnl) || no_nl(o, &ol, onl) {
-                push(u, no_nl_text.clone(), face::COMMENT, None);
+                push(u, no_nl_text.clone(), face::COMMENT, None, 0..0);
             }
         };
-        for h in &hunks[i..j] {
+        for (c, h) in (i..j).zip(&hunks[i..j]) {
             while o < h.0.start {
                 context_line(&mut u, o, n);
                 (o, n) = (o + 1, n + 1);
             }
             for k in h.0.clone() {
-                push(&mut u, format!("-{}", ol[k]), face::DIFF_REMOVED, Some((h.1.start, false)));
+                push(&mut u, format!("-{}", ol[k]), face::DIFF_REMOVED, Some((h.1.start, false)), c..c + 1);
                 if no_nl(k, &ol, onl) {
-                    push(&mut u, no_nl_text.clone(), face::COMMENT, None);
+                    push(&mut u, no_nl_text.clone(), face::COMMENT, None, c..c + 1);
                 }
             }
             for k in h.1.clone() {
-                push(&mut u, format!("+{}", nl[k]), face::DIFF_ADDED, Some((k, true)));
+                push(&mut u, format!("+{}", nl[k]), face::DIFF_ADDED, Some((k, true)), c..c + 1);
                 if no_nl(k, &nl, nnl) {
-                    push(&mut u, no_nl_text.clone(), face::COMMENT, None);
+                    push(&mut u, no_nl_text.clone(), face::COMMENT, None, c..c + 1);
                 }
             }
             (o, n) = (h.0.end, h.1.end);
@@ -233,9 +239,11 @@ impl Editor {
         let label = e.file.as_ref().map_or(e.name.clone(), |f| self.show_path(&f.path));
         let help = match kind {
             DiffKind::Reviewed => {
-                tr!("n / p: next / previous change  RET: go there  r: mark as reviewed  g: refresh  q: quit")
+                tr!(
+                    "n / p: next / previous change  RET: go there  u: undo it  r: mark as reviewed  g: refresh  q: quit"
+                )
             }
-            _ => tr!("n / p: next / previous change  RET: go there  g: refresh  q: quit"),
+            _ => tr!("n / p: next / previous change  RET: go there  u: undo it  g: refresh  q: quit"),
         };
         let header = vec![
             (title, face::DIFF_HEADER),
@@ -262,6 +270,8 @@ impl Editor {
         let mut text: String = header.iter().map(|(t, _)| format!("{t}\n")).collect();
         let mut faces: Vec<u8> = header.iter().map(|(_, f)| *f).collect();
         let mut targets = vec![None; skip];
+        let mut changes = vec![0..0; skip];
+        changes.extend(u.changes.iter().cloned());
         if u.lines.is_empty() {
             text.push_str(&tr!("(no changes)\n"));
             faces.push(face::COMMENT);
@@ -278,7 +288,7 @@ impl Editor {
         }
         let hunks = u.hunks.iter().map(|h| h + skip).collect::<Vec<_>>();
         let basis = self.diff_basis(source, kind).expect("ある");
-        let info = DiffBuf { source, kind, basis, faces, targets, hunks };
+        let info = DiffBuf { source, kind, basis, faces, targets, hunks, changes };
 
         let name = format!("*diff {}*", self.bufs[&source].name);
         let b = match self.bufs.values().find(|x| x.diff.as_ref().is_some_and(|d| d.source == source)) {

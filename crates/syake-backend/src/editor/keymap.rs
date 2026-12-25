@@ -525,6 +525,9 @@ pub const DIFF_KEYS: &[(&str, Cmd)] = &[
     ("DEL", Cmd::ScrollDown),
 ];
 
+/// 差分のバッファのキーのうち、拡張のコマンド（同梱の syake/changes）に割り当てるもの
+pub const DIFF_EXT_KEYS: &[(&str, &str)] = &[("u", "diff-revert-hunk")];
+
 /// 矩形の選択（rectangle-mark-mode）の間のキー。拡張のコマンド（同梱の syake/rect）に割り当てる（emacs の
 /// rectangle-mark-mode-map と、リージョンに効くコマンドを矩形にしたもの）
 pub const RECT_MARK_KEYS: &[(&str, &str)] = &[
@@ -702,6 +705,8 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     // プロジェクト全体の検索と置き換え（syake/project-search）
     ("C-x p g", "project-search"),
     ("C-x p r", "project-replace"),
+    // 変更の塊を戻す（syake/changes。emacs の diff-hl と同じキー）
+    ("C-x v n", "diff-hl-revert-hunk"),
     // キーバインドの一覧（syake/keyhelp）
     ("C-h b", "describe-bindings"),
     // いまのモードの説明（syake/help）
@@ -753,12 +758,16 @@ impl Default for Keymap {
 impl Keymap {
     /// 拡張のコマンドの表から作る（矩形の選択のキー）
     pub fn from_ext_table(table: &[(&str, &str)]) -> Self {
-        let mut m = Keymap { bindings: HashMap::new(), prefixes: HashMap::new() };
+        Keymap { bindings: HashMap::new(), prefixes: HashMap::new() }.with_ext_table(table)
+    }
+
+    /// 拡張のコマンドの割り当てを足す
+    pub fn with_ext_table(mut self, table: &[(&str, &str)]) -> Self {
         for (spec, name) in table {
             let keys: Vec<KeyEv> = spec.split(' ').map(parse_key).collect();
-            m.set(&keys, Some(Bound::Ext((*name).into()))).expect("表の割り当ては重ならない");
+            self.set(&keys, Some(Bound::Ext((*name).into()))).expect("表の割り当ては重ならない");
         }
-        m
+        self
     }
 
     /// 表から作る（差分のバッファのキーなど）

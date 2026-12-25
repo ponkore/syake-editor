@@ -38,6 +38,7 @@
 
 mod annot;
 mod capf;
+mod changes;
 mod comint;
 mod commands;
 pub(crate) mod complete;
@@ -501,7 +502,7 @@ impl Editor {
             next_buf: 1,
             views: BTreeMap::new(),
             keymap: Keymap::default(),
-            diff_keymap: Keymap::from_table(keymap::DIFF_KEYS),
+            diff_keymap: Keymap::from_table(keymap::DIFF_KEYS).with_ext_table(keymap::DIFF_EXT_KEYS),
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
             locs_keymap: Keymap::from_table(keymap::LOCS_KEYS),
             preview_keymap: Keymap::from_table(keymap::PREVIEW_KEYS),

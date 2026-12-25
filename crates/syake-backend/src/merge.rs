@@ -14,7 +14,7 @@ use std::ops::Range;
 use imara_diff::{Algorithm, Diff, InternedInput};
 
 /// 各行の先頭のバイトのオフセット（最後に末尾を加える）。行は `\n` を含む
-fn line_starts(s: &str) -> Vec<usize> {
+pub fn line_starts(s: &str) -> Vec<usize> {
     let mut v = vec![0];
     v.extend(s.match_indices('\n').map(|(i, _)| i + 1));
     if *v.last().expect("空ではない") != s.len() {

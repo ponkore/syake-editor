@@ -36,11 +36,14 @@ use syake_i18n::tr;
 
 use syake_term::detect;
 
+use super::changes::Change;
+use super::diff::DiffKind;
 use super::keymap::{self, Bound, Cmd, Keymap};
 use super::psearch::{Attention, Match, Query, Results};
 use super::{Arg, BufEntry, Buffer, Editor, SCRATCH, read_only_text};
 use crate::ext::Ctl;
 use crate::filer::Wait;
+use crate::git::MarkKind;
 use crate::grep;
 use crate::syntax::Lang;
 use syake_protocol::msg::{Attr, Rgb, Row, Span, attr, face, style};
@@ -177,6 +180,13 @@ impl Custom for AnchorRef {
 impl Custom for Match {
     fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
         Some(Ok(format!("#<grep-match {}:{}>", self.label(), self.line() + 1)))
+    }
+}
+
+/// 変更の塊（Steel の値）。中身は `change-…` で読む
+impl Custom for Change {
+    fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
+        Some(Ok(format!("#<change {}-{}>", self.lines.start + 1, self.lines.end)))
     }
 }
 
@@ -4866,6 +4876,59 @@ fn install_more(e: &mut Engine) {
     });
     // バックエンドを起動したプロジェクトのルート（プロジェクトの外なら #f）
     e.register_fn("backend-project-root", || with_ed(|ed, _| Ok(ed.project.as_ref().map(|p| p.display().to_string()))));
+
+    // --- 変更の塊（どれを戻すかとキーは、同梱の syake/changes）
+    e.register_type::<Change>("change?");
+    e.register_fn("buffer-changes", |b: BufRef, base: SteelVal| {
+        with_ed(|ed, ctx| {
+            let b = ed.ext_buffer(b)?;
+            let kind = match name_of(&base).as_deref() {
+                Some("head") => DiffKind::Head,
+                Some("reviewed") => DiffKind::Reviewed,
+                Some("saved") => DiffKind::File,
+                _ => return Err(tr!("The base of the changes must be 'head, 'reviewed or 'saved")),
+            };
+            ed.buffer_changes(b, kind).map_err(|e| user_err(ctx, e))
+        })
+    });
+    // 差分の画面の行（1 から）の変更。変更の行かだけなら diff-change-line?（塊を作らないので速い）
+    e.register_fn("diff-line-changes", |b: BufRef, line: usize| {
+        with_ed(|ed, ctx| ed.diff_line_changes(ed.ext_buffer(b)?, line.wrapping_sub(1)).map_err(|e| user_err(ctx, e)))
+    });
+    e.register_fn("diff-change-line?", |b: BufRef, line: usize| {
+        with_ed(|ed, _| {
+            let d = ed.bufs[&ed.ext_buffer(b)?].diff.as_ref();
+            Ok(d.and_then(|d| d.changes.get(line.wrapping_sub(1))).is_some_and(|r| !r.is_empty()))
+        })
+    });
+    // バッファに重ねている差分の相手（重ねていなければ #f）
+    e.register_fn("diff-overlay-base", |b: BufRef| {
+        with_ed(|ed, _| {
+            let o = ed.bufs[&ed.ext_buffer(b)?].overlay.as_ref();
+            Ok(o.map_or(SteelVal::BoolV(false), |o| SteelVal::SymbolV(if o.head { "head" } else { "reviewed" }.into())))
+        })
+    });
+    e.register_fn("change-kind", |c: Change| {
+        SteelVal::SymbolV(
+            match c.kind {
+                MarkKind::Added => "added",
+                MarkKind::Changed => "changed",
+                MarkKind::Removed => "removed",
+            }
+            .into(),
+        )
+    });
+    e.register_fn("change-start", |c: Change| int(c.range.start));
+    e.register_fn("change-end", |c: Change| int(c.range.end));
+    e.register_fn("change-first-line", |c: Change| int(c.lines.start + 1));
+    e.register_fn("change-last-line", |c: Change| int(c.lines.end));
+    e.register_fn("change-old-text", |c: Change| c.old.to_string());
+    e.register_fn("change-revert!", |items: Vec<Change>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.revert_changes(items).map_err(|e| user_err(ctx, e))
+        })
+    });
 
     // --- プロジェクト全体の検索と置き換え（一覧は同梱の syake/project-search）
     e.register_type::<Match>("grep-match?");

@@ -3407,6 +3407,161 @@ fn head_からの差分と_head_が変わったとき() {
 }
 
 #[test]
+fn ポイントの所の変更の塊を_head_に戻す() {
+    let t = repo("revert-hunk", &[("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n")]);
+    // 2 行目を変え、3 の後ろに加え、5 を消し、末尾の 8 を消した
+    let now = "1\nB\n3\nnew\n4\n6\n7\n";
+    let mut e = ed_git(&t, "a.txt", now);
+    e.ext_start_now(vec![]);
+    keys(&mut e, "M-< C-x v n");
+    assert_eq!(echo(&e), "変更した行ではない");
+    assert_eq!(text(&e), now);
+    // 変えた行。1 回の undo で戻る
+    keys(&mut e, "C-n C-x v n");
+    assert_eq!(text(&e), "1\n2\n3\nnew\n4\n6\n7\n");
+    assert_eq!(echo(&e), "変更を 1 か所、HEAD に戻した（未保存。C-/ で取り消し）");
+    assert_eq!(lc(&e).0, 1);
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), now);
+    // 加えた行
+    keys(&mut e, "M-< C-n C-n C-n C-x v n");
+    assert_eq!(text(&e), "1\nB\n3\n4\n6\n7\n");
+    // 消した行（印は、その後ろの行に付く）
+    keys(&mut e, "C-n C-x v n");
+    assert_eq!(text(&e), "1\nB\n3\n4\n5\n6\n7\n");
+    // 末尾の消した行（印は最後の行に付く）
+    keys(&mut e, "M-> C-p C-x v n");
+    assert_eq!(text(&e), "1\nB\n3\n4\n5\n6\n7\n8\n");
+    // 保存はしていない
+    assert_eq!(std::fs::read_to_string(t.path("repo").join("a.txt")).unwrap(), now);
+}
+
+#[test]
+fn リージョンの中の変更をまとめて戻す() {
+    let t = repo("revert-region", &[("a.txt", "1\n2\n3\n4\n5\n6\n7\n")]);
+    let now = "1\nB\n3\nD\n5\nF\n7\n";
+    let mut e = ed_git(&t, "a.txt", now);
+    e.ext_start_now(vec![]);
+    // 2 行目から、6 行目の先頭まで（6 行目は入らない）
+    keys(&mut e, "M-< C-n C-SPC C-n C-n C-n C-n C-x v n");
+    assert_eq!(text(&e), "1\n2\n3\n4\n5\nF\n7\n");
+    assert!(echo(&e).starts_with("変更を 2 か所、HEAD に戻した"), "{}", echo(&e));
+    // まとめて 1 回で取り消せる
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), now);
+    keys(&mut e, "M-< C-SPC C-n C-x v n");
+    assert_eq!(echo(&e), "リージョンの中に変更は無い");
+}
+
+#[test]
+fn 重ねた差分の相手に戻す() {
+    let t = repo("revert-overlay", &[("a.txt", "1\n2\n3\n")]);
+    // 開いた時点で、HEAD から 2 行目が変わっている
+    let mut e = ed_git(&t, "a.txt", "1\nB\n3\n");
+    e.ext_start_now(vec![]);
+    keys(&mut e, "M-< C-n C-k");
+    typing(&mut e, 1, "C");
+    keys(&mut e, "C-c C-d C-x v n");
+    assert_eq!(text(&e), "1\nB\n3\n", "前回見た時点に戻る");
+    assert!(echo(&e).starts_with("変更を 1 か所、前回見た時点に戻した"), "{}", echo(&e));
+    // HEAD と比べて重ねていれば、HEAD に
+    keys(&mut e, "C-u C-c C-d C-x v n");
+    assert_eq!(text(&e), "1\n2\n3\n");
+}
+
+#[test]
+fn 差分の画面から変更を戻す() {
+    let t = Tmp::new("diff-revert");
+    let old: String = (1..=30).map(|i| format!("line{i}\n")).collect();
+    let (mut e, p) = opened(&t, "a.txt", &old);
+    e.ext_start_now(vec![]);
+    // line3 と line5 は 1 つの @@ に、line20 は別の @@ に入る
+    let agent = old.replace("line3\n", "LINE3\n").replace("line5\n", "LINE5\n").replace("line20\n", "LINE20\nmore\n");
+    std::fs::write(&p, &agent).unwrap();
+    e.check_files();
+    keys(&mut e, "C-x C-d");
+    let line = |e: &Editor| text(e).lines().nth(lc(e).0).unwrap_or_default().to_string();
+    let source = |e: &Editor| {
+        let b = e.bufs.iter().find(|(_, x)| x.name == "a.txt").unwrap().1;
+        b.buf.text()
+    };
+    // 文脈の行と、上の見出しでは戻さない
+    keys(&mut e, "C-n");
+    assert_eq!(line(&e), " line1");
+    keys(&mut e, "u");
+    assert_eq!(echo(&e), "変更の行ではない（n と p で変更へ移る）");
+    keys(&mut e, "M-< u");
+    assert_eq!(echo(&e), "変更の行ではない（n と p で変更へ移る）");
+    assert_eq!(source(&e), agent);
+    // + の行では、その変更だけ。次の変更へ移る
+    keys(&mut e, "n C-n C-n C-n C-n");
+    assert_eq!(line(&e), "+LINE3");
+    keys(&mut e, "u");
+    assert_eq!(source(&e), agent.replace("LINE3\n", "line3\n"));
+    assert_eq!(e.cur(1).name, "*diff a.txt*");
+    assert_eq!(line(&e), "-line5");
+    assert!(!text(&e).contains("LINE3"), "{}", text(&e));
+    assert!(echo(&e).starts_with("変更を 1 か所、元に戻した"), "{}", echo(&e));
+    // @@ の行では、その下のすべて
+    keys(&mut e, "g M-< n n");
+    assert!(line(&e).starts_with("@@ "), "{}", line(&e));
+    keys(&mut e, "u");
+    assert_eq!(source(&e), old.replace("line5\n", "LINE5\n"));
+    keys(&mut e, "M-< n u");
+    assert_eq!(source(&e), old);
+    assert_eq!(diff_body(&e), ["（変更は無い）"]);
+    // 保存はしていない。元のファイルで、1 つずつ取り消せる
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), agent);
+    keys(&mut e, "q C-/");
+    assert_eq!(text(&e), old.replace("line5\n", "LINE5\n"));
+}
+
+#[test]
+fn 古い差分とコミットの差分からは戻さない() {
+    let t = repo("revert-stale", &[("a.txt", "1\n2\n3\n")]);
+    let mut e = ed_git(&t, "a.txt", "1\nB\n3\n");
+    e.ext_start_now(vec![]);
+    let src = e.views[&1].buf;
+    keys(&mut e, "C-x v =");
+    e.bufs.get_mut(&src).unwrap().buf.edit(0..0, "x\n");
+    keys(&mut e, "C-n C-n u");
+    assert_eq!(echo(&e), "差分を作った後にバッファが変わった（g で作り直す）");
+    assert_eq!(e.bufs[&src].buf.text(), "x\n1\nB\n3\n");
+    // 読み取り専用のバッファは変えない
+    keys(&mut e, "g");
+    e.bufs.get_mut(&src).unwrap().read_only = true;
+    keys(&mut e, "M-< n u");
+    assert!(echo(&e).contains("読み取り専用"), "{}", echo(&e));
+    assert_eq!(e.bufs[&src].buf.text(), "x\n1\nB\n3\n");
+    // コミットの差分
+    keys(&mut e, "q C-x v l");
+    settle(&mut e);
+    keys(&mut e, "RET");
+    settle(&mut e);
+    assert!(text(&e).contains("\n+2\n"), "{}", text(&e));
+    keys(&mut e, "u");
+    assert_eq!(echo(&e), "コミットの差分からは、元に戻せない");
+}
+
+#[test]
+fn 変更の塊を拡張から読んで戻す() {
+    let t = repo("changes-ext", &[("a.txt", "1\n2\n3\n4\n")]);
+    let mut e = ed_git(&t, "a.txt", "1\nB\n3\n4\nadd");
+    e.ext_start_now(vec![]);
+    let q = "(map (lambda (c) (list (change-kind c) (change-first-line c) (change-last-line c) (change-start c) (change-end c) (change-old-text c))) (buffer-changes (current-buffer) 'head))";
+    assert_eq!(eval(&mut e, q), r#"((changed 2 2 2 4 "2\n") (added 5 5 8 11 ""))"#);
+    assert_eq!(eval(&mut e, "(length (buffer-changes (current-buffer) 'reviewed))"), "0");
+    assert!(eval(&mut e, "(buffer-changes (current-buffer) 'x)").contains("変更の相手は"));
+    // 読んだ後に変わったら、戻さない
+    let stale =
+        "(let ([cs (buffer-changes (current-buffer) 'head)]) (goto-char! 0) (insert! \"x\") (change-revert! cs))";
+    assert!(eval(&mut e, stale).contains("その間に a.txt が変わった"), "{}", echo(&e));
+    assert_eq!(text(&e), "x1\nB\n3\n4\nadd");
+    eval(&mut e, "(change-revert! (buffer-changes (current-buffer) 'head))");
+    assert_eq!(text(&e), "1\n2\n3\n4\n");
+}
+
+#[test]
 fn 履歴は改名をたどり_コミットの変更を見せる() {
     let t = repo("git-log", &[("old.txt", "a\nb\nc\n")]);
     std::fs::write(t.path("repo").join("old.txt"), "a\nB\nc\n").unwrap();

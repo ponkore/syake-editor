@@ -958,6 +958,56 @@
 
 `grep-replace!` は、置き換えの前に 1 行ずつ確かめます。探した後に変わった行、読み取り専用のファイル、復元していない自動保存が残っているファイルは、置き換えません。保存もしません。ファイルごとに、1 回の `C-/` で戻せます。返すハッシュの中身は、渡した順に置き換えたかを並べたリスト `done`、置き換えた数 `count`、ファイルの数 `files`、置き換えなかった数 `skipped`、その理由 `reason`（無ければ `+#f+`）です。
 
+[#changes]
+=== 変更の塊を読んで、元に戻す
+
+`C-x v n` と、差分の画面の `u` は、同梱の拡張 `syake/changes`（link:../../scheme/syake/changes.scm[changes.scm]）が、次の関数で作っています。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(buffer-changes バッファ 相手)+`
+|変更の塊のリストを、前から順に返します。相手は `+'head+`（git の HEAD）、`+'reviewed+`（前回見た時点）、`+'saved+`（ディスクの内容）のどれかです。HEAD に無いファイルなど、比べられないときは、`user-error` と同じ形で知らせて終わります。
+
+|`+(change-revert! 塊のリスト)+`
+|塊を元の内容に戻します。保存はしません。まとめて 1 回の `C-/` で取り消せます。塊を読んだ後にバッファが変わっていれば、何も戻さずに、知らせて終わります。読み取り専用のバッファも変えません。
+
+|`+(diff-line-changes バッファ 行)+`
+|差分の画面の行（1 から）が表す変更のリストです。`@@` の行なら、その下のすべてです。変更の行でなければ、空のリストです。
+
+|`+(diff-change-line? バッファ 行)+`
+|差分の画面の行が、変更の行か `@@` の行なら `+#t+` です。
+
+|`+(diff-overlay-base バッファ)+`
+|`C-c C-d` で重ねている差分の相手（`+'head+` か `+'reviewed+`）です。重ねていなければ `+#f+` です。
+
+|`+(change? 値)+`
+|変更の塊かどうかを調べます。
+
+|`+(change-kind c)+`
+|`added`（加えた）、`changed`（変えた）、`removed`（消した）のどれかのシンボルです。
+
+|`+(change-first-line c)+` +
+`+(change-last-line c)+`
+|最初と最後の行（1 から）です。消しただけの塊では、印の付く行（消した所の後ろの行）です。
+
+|`+(change-start c)+` +
+`+(change-end c)+`
+|いまの内容での範囲です。消しただけの塊では、同じ位置になります。
+
+|`+(change-old-text c)+`
+|元の内容です。加えただけの塊では、空の文字列です。
+|===
+
+たとえば、ファイルのすべての変更を HEAD に戻すコマンドは、次のように書けます。
+
+[source,scheme]
+----
+(define-command! "revert-to-head" "すべての変更を HEAD に戻す"
+  (lambda () (change-revert! (buffer-changes (current-buffer) 'head))))
+----
+
 [#strings]
 == 文字列
 
@@ -1137,6 +1187,10 @@
 |`syake/project-search`
 |`(project-search 文字列 [正規表現か] [範囲])`、`(project-replace 文字列 置き換えた後 [正規表現か] [範囲])`
 |`C-x p g` と `C-x p r` の、尋ねない形です。例: `+(project-search "TODO.*:" #t "src")+`。`project-replace` は並べるだけで、置き換えるのは、一覧で `SPC` や `C-c C-c` を押したときです
+
+|`syake/changes`
+|`(changes-in-lines 塊のリスト 行 行)`
+|`C-x v n` と、差分の画面の `u` です。`changes-in-lines` は、`buffer-changes` で読んだ塊から、2 つの行の間にかかるものを選びます
 
 |`syake/mode-line`
 |`(mode-line-preset! 'starship)`、`(ml 名前)`、`(powerline …)`
