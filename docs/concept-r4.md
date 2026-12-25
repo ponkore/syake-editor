@@ -1894,6 +1894,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
 - 手元の Docker では、メモリが 2.5 GB だと、並んで動くコンパイラが止められた。CPU を 3 つ、cargo の並列を 1 つに絞ると、2.8 GB（スワップを含めて 3.2 GB）で通った（約 12 分）
 - 確かめたこと（arm64。macOS の Docker）: AlmaLinux 8（glibc 2.28）、Debian 11、Ubuntu 24.04、Fedora 45 で、編集、保存、色、`M-x shell`、`M-x vterm` が動くこと。`install.sh` で入ること（Debian 11、AlmaLinux 8）。x86_64 は、ワークフローで作ったものが、GitHub の実機の Debian 11、Ubuntu 20.04 / 24.04、Fedora で起動し、AlmaLinux 8 と Ubuntu 24.04（macOS の Docker のエミュレーション）で同じ操作ができること
 - **v0.3.1 の Release** に、macOS（arm64）、Windows（x64）、Linux（x86_64 と arm64）の書庫を載せた（2026-12-25）。公開したものが、README のコマンドで macOS、Windows（PowerShell 7 と 5.1）、Ubuntu 24.04（x86_64 と arm64）に入ることを確かめた
+- **v0.4.0 の Release**（2026-12-25）: 同じ 4 つの書庫を、同じ手順で載せた。README のコマンドで、macOS、Windows（PowerShell 7 と 5.1）、Ubuntu 24.04（x86_64 と arm64）に入ることを確かめた
 ---
 
 ## 11. 参考プロジェクト
@@ -2113,3 +2114,4 @@ tree-sitter の処理の時間（tree-sitter 0.27、tree-sitter-rust 0.24、1 �
 | r4（追記 97） | 2026-12-25 | Windows のバッファの一覧で、`C-x C-f` で開いたファイルのパスも `~` で短く出し、区切りを `display.path_separator` に合わせた。拡張の関数 `abbreviate-file-name` を加えた（§5-18） |
 | r4（追記 98） | 2026-12-25 | ページめくり（C-v）が、最後のページを残して止まるようにした。設定 `editor.next_screen_context_lines` と `editor.scroll_error_top_bottom` を加えた（§5-2） |
 | r4（追記 99） | 2026-12-25 | 版を 0.4.0 に上げた。モードの書き方（`define-mode`、`define-minor-mode`、`use-mode`、`C-h m`。§4-5）と、ページめくりの止まり方（§5-2）を入れた版（§10-8） |
+| r4（追記 100） | 2026-12-25 | v0.4.0 を公開した（§10-8） |
