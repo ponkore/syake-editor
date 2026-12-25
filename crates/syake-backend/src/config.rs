@@ -200,194 +200,194 @@ macro_rules! settings {
 
 settings! {
     tab_width: usize = 8, "editor.tab_width", View, Check::Range(1, 16),
-        "タブの幅（桁）";
+        "Width of a tab, in columns";
     electric_indent: bool = true, "editor.electric_indent", View, Check::Any,
-        "言語の決まったバッファ（Markdown を除く）で、RET で次の行を字下げし、TAB で今の行を字下げする（emacs の electric-indent-mode と indent-for-tab-command）。閉じ括弧を打ったときも字下げし直す。1 段の幅は editorconfig の indent_size、無ければ言語ごとの既定（多くは 2、Rust、Python、C#、PHP、SQL、シェルは 4）";
+        "In buffers with a language (except Markdown), RET indents the new line and TAB indents the current line (like electric-indent-mode and indent-for-tab-command in emacs). Typing a closing bracket indents the line again. The width of one level is indent_size of editorconfig, or the default of the language (2 for most, 4 for Rust, Python, C#, PHP, SQL and shell)";
     smartparens: bool = true, "editor.smartparens", View, Check::Any,
-        "開き括弧や引用符を打つと対の閉じ括弧を入れ、閉じ括弧を打つと飛び越え、空の対の中の DEL で両方を消し、リージョンがあれば囲む（emacs の electric-pair-mode、smartparens）。対の中の RET は、間に行を開く。言語の無いバッファ（.txt など）では括弧だけ";
+        "Typing an opening bracket or a quotation mark inserts the closing one, typing a closing one skips over it, DEL in an empty pair deletes both, and with a region the pair surrounds it (like electric-pair-mode and smartparens in emacs). RET in a pair opens a line between. In buffers without a language (such as .txt), only brackets are paired";
     show_paren: bool = true, "editor.show_paren", View, Check::Any,
-        "ポイントの括弧（直後の開き括弧か、直前の閉じ括弧）と、対になる括弧に色を付ける（emacs の show-paren-mode）。対にならなければ別の色";
+        "Highlight the bracket at point (the opening one after point, or the closing one before it) and the matching one (like show-paren-mode in emacs). Unmatched brackets get another color";
     percent_match: bool = true, "editor.percent_match", View, Check::Any,
-        "ポイントの直後（カーソルの下）が括弧（( ) [ ] { }）のときに % を打つと、対になる括弧へ飛ぶ（vim の %。飛ぶ前にマークを置くので、C-u C-SPC で戻れる）。括弧の上でなければ、ふつうに % を入れる。数引数を付けた % と C-q % は、いつも % を入れる";
+        "When a bracket (( ) [ ] { }) is right after point (under the cursor), % jumps to the matching one (like % in vim; the mark is set first, so C-u C-SPC returns). Elsewhere, % is inserted as usual. % with a prefix argument and C-q % always insert %";
     mouse: bool = true, "editor.mouse", View, Check::Any,
-        "マウスを使う（クリックでポイントを置いてウィンドウを選ぶ、ドラッグでリージョン、モードラインと区切りの線のドラッグでウィンドウの大きさを変える、ホイールでスクロール）。使うと、端末の文字の選択は Shift を押しながらになる";
+        "Use the mouse (click to set point and select a window, drag to select a region, drag a mode line or a dividing line to resize windows, and scroll with the wheel). To select text with the terminal itself, hold Shift";
     fill_column: usize = 70, "editor.fill_column", View, Check::Range(10, 1000),
-        "M-q で段落を詰め直すときの、行の幅（桁）";
+        "Line width, in columns, when M-q fills a paragraph";
     next_screen_context_lines: usize = 2, "editor.next_screen_context_lines", View, Check::Range(0, 100),
-        "C-v / M-v でページをめくったときに、前の画面から残す行の数（emacs の next-screen-context-lines）";
+        "Number of lines kept from the previous screen when C-v / M-v turns a page (next-screen-context-lines in emacs)";
     scroll_error_top_bottom: bool = false, "editor.scroll_error_top_bottom", View, Check::Any,
-        "C-v / M-v でこれ以上めくれないとき、ポイントをバッファの末尾 / 先頭へ移す（emacs の scroll-error-top-bottom）。false なら、動かさずに知らせるだけ";
+        "When C-v / M-v cannot scroll any further, move point to the end / beginning of the buffer (scroll-error-top-bottom in emacs). With false, only a message is shown";
     kill_ring_max: usize = crate::editor::KILL_RING_MAX, "editor.kill_ring_max", Global, Check::Range(1, 10_000),
-        "kill ring に残す数";
+        "Number of entries kept in the kill ring";
     ambiguous_width: usize = 1, "display.ambiguous_width", View, Check::Range(1, 2),
-        "幅が曖昧な文字（○、※、①、ギリシャ文字など）の幅。端末の設定に合わせる";
+        "Width of characters whose width is ambiguous (such as ○, ※, ① and Greek letters). Match it to the terminal";
     language: String = "auto".into(), "display.language", Global, Check::OneOf(&["auto", "en", "ja"]),
-        "画面のメッセージの言語（\"auto\": 環境の言語。\"en\"、\"ja\"）。auto では、環境変数の SYAKE_LANG、LC_ALL、LC_MESSAGES、LANG、OS の設定の順に見て、日本語なら日本語、ほかは英語にする。訳は、設定のフォルダの messages/<言語>.toml で変えられる";
+        "Language of messages (\"auto\": the language of the environment, \"en\", \"ja\"). auto checks the environment variables SYAKE_LANG, LC_ALL, LC_MESSAGES and LANG, then the OS settings; Japanese if they say so, otherwise English. messages/<language>.toml in the configuration directory can change the messages";
     nerd_font_available: bool = false, "display.nerd_font_available", View, Check::Any,
-        "端末のフォントに Nerd Font（v3）のアイコンがある。true なら、ミニバッファの候補（C-x C-f、C-x b、M-x など）とバッファの一覧（C-x C-b）に、ファイルの種類ごとのアイコンを出す。あるかどうかは調べられないので、端末ごとに [profile] で決める。アイコンは設定のフォルダの icons.toml で変えられる";
+        "The font of the terminal has the icons of Nerd Font (v3). With true, minibuffer candidates (C-x C-f, C-x b, M-x and so on) and the buffer list (C-x C-b) show an icon for each kind of file. This cannot be detected, so set it for each terminal with [profile]. icons.toml in the configuration directory can change the icons";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
-        "Windows で、ミニバッファやエコー領域に見せるパスの区切り（\"/\" か \"\\\\\"）。どちらで打っても開ける。macOS と Linux では、いつも /";
+        "On Windows, the path separator shown in the minibuffer and the echo area (\"/\" or \"\\\\\"). You can type either one. macOS and Linux always use /";
     color_theme: String = "default".into(), "colors.theme", View, Check::Theme,
-        "カラーテーマ（\"default\": 端末の 16 色だけ、\"dark\" / \"light\": 暗い背景と明るい背景の端末に合わせた色（背景は端末のまま）、\"solarized-dark\"、\"solarized-light\"、\"gruvbox-dark\"、\"gruvbox-light\"、\"nord\"、\"dracula\"（背景も塗る）。設定のフォルダの themes/<名前>.toml も使える。M-x load-theme で試し、M-x edit-theme で作る）。[colors] のほかの色で、テーマの色を 1 つずつ変えられる";
+        "Color theme (\"default\": only the 16 terminal colors; \"dark\" / \"light\": colors for terminals with a dark / light background, which is left as it is; \"solarized-dark\", \"solarized-light\", \"gruvbox-dark\", \"gruvbox-light\", \"nord\", \"dracula\": these fill the background too). themes/<name>.toml in the configuration directory also works. Try themes with M-x load-theme, and make one with M-x edit-theme. The other settings in [colors] change single colors of the theme";
     color_comment: String = String::new(), "colors.comment", View, Check::Color,
-        "コメントの色（空ならテーマの色）";
+        "Color of comments (empty: the color of the theme)";
     color_string: String = String::new(), "colors.string", View, Check::Color,
-        "文字列の色（空ならテーマの色）";
+        "Color of strings (empty: the color of the theme)";
     color_keyword: String = String::new(), "colors.keyword", View, Check::Color,
-        "キーワードの色（空ならテーマの色）";
+        "Color of keywords (empty: the color of the theme)";
     color_function: String = String::new(), "colors.function", View, Check::Color,
-        "関数の名前の色（空ならテーマの色）";
+        "Color of function names (empty: the color of the theme)";
     color_type: String = String::new(), "colors.type", View, Check::Color,
-        "型の名前の色（空ならテーマの色）";
+        "Color of type names (empty: the color of the theme)";
     color_constant: String = String::new(), "colors.constant", View, Check::Color,
-        "定数（数、真偽値など）の色（空ならテーマの色）";
+        "Color of constants such as numbers and booleans (empty: the color of the theme)";
     color_attribute: String = String::new(), "colors.attribute", View, Check::Color,
-        "属性（Rust の #[...]、マクロなど）の色（空ならテーマの色）";
+        "Color of attributes such as #[...] of Rust and macros (empty: the color of the theme)";
     color_region_bg: String = String::new(), "colors.region_bg", View, Check::Color,
-        "リージョンの背景の色（空ならテーマの色）";
+        "Background of the region (empty: the color of the theme)";
     color_paren_match_bg: String = String::new(), "colors.paren_match_bg", View, Check::Color,
-        "対応する括弧の背景の色（空ならテーマの色）";
+        "Background of matching brackets (empty: the color of the theme)";
     color_paren_mismatch_bg: String = String::new(), "colors.paren_mismatch_bg", View, Check::Color,
-        "対応しない括弧の背景の色（空ならテーマの色）";
+        "Background of unmatched brackets (empty: the color of the theme)";
     color_popup_bg: String = String::new(), "colors.popup_bg", View, Check::Color,
-        "補完の小窓の背景の色（空ならテーマの色。default は \"#303030\"）";
+        "Background of the completion popup (empty: the color of the theme; \"#303030\" in default)";
     color_popup_selected_bg: String = String::new(), "colors.popup_selected_bg", View, Check::Color,
-        "補完の小窓で、選んでいる候補の背景の色（空ならテーマの色。default は \"#264f78\"）";
+        "Background of the selected candidate in the completion popup (empty: the color of the theme; \"#264f78\" in default)";
     color_popup_selected_fg: String = String::new(), "colors.popup_selected_fg", View, Check::Color,
-        "補完の小窓で、選んでいる候補の文字の色（空ならテーマの色。default は \"15\"）";
+        "Text color of the selected candidate in the completion popup (empty: the color of the theme; \"15\" in default)";
     color_popup_annotation_fg: String = String::new(), "colors.popup_annotation_fg", View, Check::Color,
-        "補完の小窓の、候補の注釈（型など）の文字の色（空ならテーマの色。default は \"246\"）";
+        "Text color of annotations, such as types, in the completion popup (empty: the color of the theme; \"246\" in default)";
     color_popup_match_fg: String = String::new(), "colors.popup_match_fg", View, Check::Color,
-        "補完の小窓で、打った文字に合った所の文字の色（太字にする。空ならテーマの色。default は \"11\"）";
+        "Text color of what matches the typed text in the completion popup, shown in bold (empty: the color of the theme; \"11\" in default)";
     color_snippet_field_bg: String = String::new(), "colors.snippet_field_bg", View, Check::Color,
-        "スニペットの欄（TAB で移る所）の背景の色（空ならテーマの色。default は \"#4a401c\"）";
+        "Background of snippet fields, where TAB moves (empty: the color of the theme; \"#4a401c\" in default)";
     clipboard_os: bool = true, "clipboard.os", Global, Check::Any,
-        "OS のクリップボードと kill ring をつなぐ（kill したら書き、C-y の前に読む。ほかのアプリでコピーしたものがあれば、kill ring の先頭に入れる）";
+        "Connect the kill ring with the OS clipboard (killing writes to it, and C-y reads it first; text copied in another application goes to the front of the kill ring)";
     clipboard_osc52: bool = true, "clipboard.osc52", View, Check::Any,
-        "kill したら、端末のクリップボードにも書く（OSC 52。SSH 越しでも手元の端末に届く。tmux の中では set-clipboard を on にする）";
+        "Killing also writes to the clipboard of the terminal (OSC 52; it reaches your local terminal even over SSH. In tmux, turn on set-clipboard)";
     minibuffer_history_size: usize = 100, "minibuffer.history_size", Global, Check::Range(0, 100_000),
-        "ミニバッファの入力の履歴（M-p / M-n）を、種類ごとにいくつまでファイルに残すか（emacs の history-length と同じ 100。0 なら残さない。そのときの候補から選ぶだけの種類（場所、文字コードなど）は、もともと残さない）";
+        "Number of minibuffer inputs (M-p / M-n) kept in a file for each kind (100, like history-length in emacs; 0 keeps none). Kinds that only choose from the candidates of the moment, such as locations and coding systems, are never kept";
     completion_rows: usize = crate::editor::complete::MAX_ROWS, "completion.max_rows", View, Check::Range(1, 50),
-        "completion の候補を並べる行の数の上限（端末の高さの 1/4 までに収める）";
+        "Maximum number of rows for minibuffer candidates (at most 1/4 of the height of the terminal)";
     completion_auto: bool = true, "completion.auto", Global, Check::Any,
-        "LSP の補完の候補を自動で出す（サーバーが決めた文字の後と、単語を打って止まったとき）。false なら M-TAB / C-M-i で出す";
+        "Show LSP completions automatically (after characters that the server defines, and when you pause after typing a word). With false, M-TAB / C-M-i shows them";
     completion_auto_delay_ms: u64 = 150, "completion.auto_delay_ms", Global, Check::Range(0, 5000),
-        "単語を打ってから、補完の候補を自動で頼むまでのミリ秒";
+        "Milliseconds from typing a word to asking for completions automatically";
     completion_auto_prefix: usize = 2, "completion.auto_prefix", Global, Check::Range(1, 20),
-        "補完の候補を自動で出す、単語の文字の数";
+        "Number of characters in a word needed to show completions automatically";
     hover_auto: bool = true, "hover.auto", Global, Check::Any,
-        "ポイントが記号の上で止まったら、型や関数の形（LSP の hover）をエコー領域に出す（emacs の eldoc）";
+        "When point rests on a symbol, show its type or signature (LSP hover) in the echo area (like eldoc in emacs)";
     hover_auto_delay_ms: u64 = 500, "hover.auto_delay_ms", Global, Check::Range(0, 10_000),
-        "ポイントが止まってから、説明を自動で頼むまでのミリ秒";
+        "Milliseconds from the moment point rests to asking for the documentation automatically";
     signature_auto: bool = true, "signature.auto", Global, Check::Any,
-        "LSP の引数のヒントを自動で出す（サーバーが決めた文字、`(` や `,` を打ったとき）。false なら M-x lsp-signature-activate で出す";
+        "Show LSP argument hints automatically (when you type characters that the server defines, such as `(` and `,`). With false, M-x lsp-signature-activate shows them";
     search_migemo: bool = false, "search.migemo", Global, Check::Any,
-        "インクリメンタルサーチを migemo（ローマ字で日本語も探す）で始める。cmigemo と辞書が要る（同梱の拡張 syake/migemo が使う）。検索の中の M-m で切り替える";
+        "Start incremental search with migemo (romaji also finds Japanese). It needs cmigemo and its dictionary (used by the bundled extension syake/migemo). M-m switches it during a search";
     search_lazy_count: bool = true, "search.lazy_count", Global, Check::Any,
-        "インクリメンタルサーチのプロンプトに、いまの一致が何番目か、全部でいくつかを出す（3/10 I-search: のように。emacs の isearch-lazy-count。8 MiB より大きいバッファでは出さない）";
+        "Show the number of the current match and the total in the incremental search prompt (like 3/10 I-search:; isearch-lazy-count in emacs. Not shown in buffers larger than 8 MiB)";
     case_fold: String = "smart".into(), "search.case_fold", Global, Check::OneOf(&["smart", "ignore", "respect"]),
-        "インクリメンタルサーチで大文字と小文字を区別するか。smart は、大文字を打ったときだけ区別する";
+        "Case sensitivity of incremental search. smart is case-sensitive only when you type an uppercase letter";
     charset: String = String::new(), "files.charset", Global, Check::Coding { allow_empty: true },
-        "ファイルを開くときに、中身から推測する前に試す文字コード（BOM と editorconfig の方が先。改行コードの指定は使わない）。空なら推測するだけ";
+        "Coding system to try when opening a file, before guessing from the contents (the BOM and editorconfig come first; a line ending in it is ignored). Empty: only guess";
     new_file_coding: String = "utf-8-unix".into(), "files.new_file_coding", Global, Check::Coding { allow_empty: false },
-        "新しいファイルの文字コードと改行コード（editorconfig の方が先）。utf-8-dos なら CRLF";
+        "Coding system and line endings of new files (editorconfig comes first). utf-8-dos means CRLF";
     large_file_mib: u64 = file::LARGE_FILE >> 20, "files.large_file_mib", Global, Check::Range(1, 1 << 20),
-        "これより大きいファイル（MiB）は、開く前に尋ねる";
+        "Ask before opening a file larger than this (MiB)";
     autosave: bool = true, "autosave.enabled", Global, Check::Any,
-        "未保存の変更を自動保存する";
+        "Auto-save unsaved changes";
     autosave_idle_secs: u64 = crate::autosave::IDLE.as_secs(), "autosave.idle_secs", Global, Check::Range(1, 3600),
-        "編集が止まってから自動保存するまでの秒数";
+        "Seconds from the last edit to auto-saving";
     autosave_edits: u64 = crate::autosave::EDITS, "autosave.edits", Global, Check::Range(1, 1_000_000),
-        "編集を続けていても、この回数ごとに自動保存する";
+        "Auto-save after this number of edits, even while you keep editing";
     syntax: bool = true, "syntax.enabled", Global, Check::Any,
-        "tree-sitter で構文に色を付ける（文法のある言語だけ。いまは Rust、TOML、JSON、Python、JavaScript、TypeScript）";
+        "Highlight syntax with tree-sitter (only for languages that have a grammar)";
     gutter_git: bool = true, "gutter.git", View, Check::Any,
-        "行の左に、git の HEAD からの変更の印（+ 加えた、~ 変えた、- 消した）の列を出す（git のリポジトリのファイルだけ）";
+        "Show a column at the left of lines for changes from HEAD of git (+ added, ~ changed, - removed), for files in a git repository";
     gutter_line_numbers: bool = false, "gutter.line_numbers", View, Check::Any,
-        "行の左に、行番号の列を出す（M-x display-line-numbers-mode で、バッファごとに切り替えられる）";
+        "Show line numbers at the left of lines (M-x display-line-numbers-mode switches them for each buffer)";
     filer_yazi_ctrl_g: bool = true, "filer.yazi_ctrl_g", Global, Check::Any,
-        "yazi の中の C-g で、選ばずに閉じる（利用者の yazi の設定に C-g を足した設定のフォルダを作り、YAZI_CONFIG_HOME で渡す。~/.config/yazi はそのまま使う）";
+        "C-g in yazi closes it without choosing a file (syake makes a settings directory that adds C-g to your yazi settings and passes it in YAZI_CONFIG_HOME; ~/.config/yazi is used as it is)";
     filer_program: String = "yazi".into(), "filer.program", Global, Check::Program,
-        "C-x d で使うファイラー（yazi）の実行ファイル。PATH から探す。yazi と同じく --chooser-file を受け付けるもの";
+        "Executable of the file manager (yazi) for C-x d, looked up in PATH. It must accept --chooser-file like yazi";
     markdown_preview_split: String = "auto".into(), "markdown.preview_split", Global, Check::OneOf(&["right", "below", "auto"]),
-        "M-x preview（markdown-preview など。Markdown、AsciiDoc、LaTeX のプレビューに共通）で、ウィンドウを分けてプレビューを出す向き（\"right\": 右に、\"below\": 下に、\"auto\": 端末の画面が縦長なら下に、横長なら右に）。ウィンドウが 2 つ以上なら、分けずにほかのウィンドウに出す。出した後は M-x markdown-preview-toggle-split で切り替えられる";
+        "Where M-x preview (also markdown-preview and so on; for Markdown, AsciiDoc and LaTeX) splits the window (\"right\", \"below\", or \"auto\": below if the terminal screen is tall, right if it is wide). With two or more windows, another window is used without splitting. M-x markdown-preview-toggle-split changes it afterwards";
     markdown_preview_follow: bool = true, "markdown.preview_follow", Global, Check::Any,
-        "文書のプレビュー（Markdown、AsciiDoc、LaTeX）を、元のバッファのポイントに追従させる（ポイントのブロックが、元のウィンドウでのポイントの行と同じ高さに来るようにスクロールする）。M-x markdown-preview-toggle-follow で、プレビューごとに切り替えられる";
+        "The preview of a document (Markdown, AsciiDoc or LaTeX) follows point in the original buffer (it scrolls so that the block at point is at the same height as the line of point in the original window). M-x markdown-preview-toggle-follow switches it for each preview";
     markdown_preview_margin: usize = 2, "markdown.preview_margin", Global, Check::Range(0, 40),
-        "文書のプレビュー（Markdown、AsciiDoc、LaTeX）の左右に空ける余白（桁）。ウィンドウが狭ければ、本文に 20 桁は残るように詰める";
+        "Left and right margins of the preview of a document (Markdown, AsciiDoc or LaTeX), in columns. In a narrow window they shrink so that the text keeps 20 columns";
     markdown_preview_table_margin: usize = 2, "markdown.preview_table_margin", Global, Check::Range(0, 40),
-        "文書のプレビューで、表の左右に、markdown.preview_margin の内側でさらに空ける余白（桁）";
+        "Extra left and right margins of tables in the preview of a document, inside markdown.preview_margin, in columns";
     markdown_preview_mermaid: bool = true, "markdown.preview_mermaid", Global, Check::Any,
-        "文書のプレビューで、mermaid のコードブロック（AsciiDoc は [mermaid] のブロック）を図にする（罫線の文字で描く。描けない図や、ウィンドウに収まらない図は、コードのまま出す）";
+        "Draw mermaid code blocks ([mermaid] blocks in AsciiDoc) as diagrams in the preview of a document (with line-drawing characters; diagrams that cannot be drawn or do not fit in the window stay as code)";
     markdown_preview_images: String = "auto".into(), "markdown.preview_images", Global, Check::OneOf(&["auto", "placeholder", "direct", "none"]),
-        "文書のプレビューで、mermaid の図と手元の画像のファイルを画像にする（\"auto\": 端末に合わせる。kitty graphics の Unicode の置き場の文字が使えれば（Rex、kitty、それらの上の tmux）それで、WezTerm（tmux の外）ならその場に置く。\"placeholder\" と \"direct\": その出し方を使えるものとする。\"none\": 画像にしない）。tmux の中では allow-passthrough を on にする";
+        "Show mermaid diagrams and local image files as images in the preview of a document (\"auto\": depends on the terminal; the Unicode placeholders of kitty graphics if available (Rex, kitty, and tmux in them), or placed directly in WezTerm (outside tmux). \"placeholder\" and \"direct\": assume that the method is available. \"none\": no images). In tmux, turn on allow-passthrough";
     markdown_preview_delay_ms: u64 = 300, "markdown.preview_delay_ms", Global, Check::Range(0, 10_000),
-        "元のバッファの編集が止まってから、文書のプレビューを描き直すまでのミリ秒";
+        "Milliseconds from the last edit of the original buffer to redrawing the preview of a document";
     csv_align: bool = true, "csv.align", Global, Check::Any,
-        "CSV / TSV のファイルを開いたら、列をそろえて見せる（見た目だけ。中身は変えない）。M-x csv-align-mode で、バッファごとに切り替えられる";
+        "Align the columns of CSV / TSV files when they are opened (only the display; the contents do not change). M-x csv-align-mode switches it for each buffer";
     csv_header_line: bool = true, "csv.header_line", Global, Check::Any,
-        "列をそろえている間、1 行目をウィンドウの上に固定して出す。M-x csv-header-line で、バッファごとに切り替えられる";
+        "While the columns are aligned, keep the first line at the top of the window. M-x csv-header-line switches it for each buffer";
     csv_max_width: usize = 60, "csv.max_width", Global, Check::Range(4, 1000),
-        "列の幅の上限（桁）。超えた分は … にして、ポイントが入ったら見せる。最後の列は切らない";
+        "Maximum width of a column, in columns of the screen. Longer text is cut with … and shown when point enters it. The last column is never cut";
     csv_separator: String = " │ ".into(), "csv.separator", Global, Check::Any,
-        "列をそろえている間、区切りの文字の代わりに描くもの。\"  \" なら、空白だけにする";
+        "What is drawn instead of the delimiter while the columns are aligned. \"  \" draws only spaces";
     shell_program: Vec<String> = Vec::new(), "shell.program", Global, Check::Program,
-        "M-! などで使うシェルと、コマンドの前に付ける引数（[\"pwsh\", \"-NoProfile\", \"-Command\"] など）。空なら、Unix は $SHELL -c（無ければ /bin/sh -c）、Windows は cmd.exe /d /s /c";
+        "Shell for M-! and so on, with the arguments before the command (such as [\"pwsh\", \"-NoProfile\", \"-Command\"]). Empty: $SHELL -c on Unix (/bin/sh -c if it is not set), and cmd.exe /d /s /c on Windows";
     shell_interactive: String = String::new(), "shell.interactive", Global, Check::Program,
-        "M-x shell で動かすシェル（\"zsh\"、\"pwsh\" など。引数は付けない）。空なら、Unix は $SHELL（無ければ /bin/sh）、Windows は pwsh（PATH に無ければ cmd.exe）。zsh、bash、pwsh、cmd は、ふだんの設定を読んだうえでシェル統合（OSC 133、OSC 7）を足して起動する";
+        "Shell for M-x shell (such as \"zsh\" or \"pwsh\"; without arguments). Empty: $SHELL on Unix (/bin/sh if it is not set), and pwsh on Windows (cmd.exe if it is not in PATH). zsh, bash, pwsh and cmd read your usual settings, and shell integration (OSC 133 and OSC 7) is added";
     shell_color: bool = true, "shell.color", Global, Check::Any,
-        "M-x shell で、出力の色（SGR）も写す";
+        "Keep the colors of the output (SGR) in M-x shell";
     shell_history_size: usize = 500, "shell.history_size", Global, Check::Range(0, 100_000),
-        "M-x shell の入力の履歴を、いくつまでファイルに残すか（emacs の comint-input-ring-size と同じ 500。0 なら残さない）";
+        "Number of inputs of M-x shell kept in a file (500, like comint-input-ring-size in emacs; 0 keeps none)";
     shell_prompt_regexp: String = r"^[^#$%>\n]*[#$%>] *".to_string(), "shell.prompt_regexp", Global, Check::Any,
-        "M-x shell で、シェル統合の印（OSC 133）の無いシェルのプロンプトの形（正規表現。emacs の shell-prompt-pattern と同じ）。空なら使わない";
+        "Regular expression for the prompt in M-x shell, for shells without the marks of shell integration (OSC 133) (like shell-prompt-pattern in emacs). Empty: not used";
     shell_error_buffer: String = "*Shell Command Errors*".into(), "shell.error_buffer", Global, Check::Any,
-        "M-! と M-| の標準エラーを入れるバッファ（emacs の shell-command-default-error-buffer）。空なら、標準出力と混ぜる";
+        "Buffer for the standard error of M-! and M-| (shell-command-default-error-buffer in emacs). Empty: mixed with the standard output";
     shell_coding: String = String::new(), "shell.coding", Global, Check::Coding { allow_empty: true },
-        "シェルのコマンドの入出力の文字コード。空なら、出力が UTF-8 として読めれば UTF-8、読めなければ OS の既定（Windows は OEM のコードページ。日本語なら CP932）で読み、入力は UTF-8 で渡す。入力の改行は Windows は CRLF、ほかは LF（-unix / -dos を付けるとそれに従う）";
+        "Coding system for the input and output of shell commands. Empty: output is read as UTF-8 if it is valid, otherwise in the default of the OS (the OEM code page on Windows; CP932 for Japanese), and input is sent in UTF-8. Line endings of the input are CRLF on Windows and LF elsewhere (-unix / -dos decides them)";
     terminal_macos_shell: String = String::new(), "terminal.macos_shell", Global, Check::Program,
-        "macOS の M-x vterm で動かす既定のシェル（\"zsh -l\" のように引数も書ける。空白を含むパスは \\\" で囲む）。空なら候補の最初のもの。候補も空なら $SHELL（無ければ zsh）";
+        "Default shell for M-x vterm on macOS (arguments are allowed, like \"zsh -l\"; put a path that has spaces in \\\"). Empty: the first of the choices, or $SHELL if there are none (zsh if it is not set)";
     terminal_macos_shells: Vec<String> = Vec::new(), "terminal.macos_shells", Global, Check::Program,
-        "macOS の C-u M-x vterm で選ぶ、シェルの候補（[\"zsh -l\", \"bash\", \"nu\"] など）。空なら、PATH にあるもの（zsh、bash、fish、nu、sh）";
+        "Shells to choose from with C-u M-x vterm on macOS (such as [\"zsh -l\", \"bash\", \"nu\"]). Empty: those in PATH (zsh, bash, fish, nu and sh)";
     terminal_linux_shell: String = String::new(), "terminal.linux_shell", Global, Check::Program,
-        "Linux（とほかの Unix）の M-x vterm で動かす既定のシェル。書き方と、空のときは macos_shell と同じ";
+        "Default shell for M-x vterm on Linux (and other Unix systems). Written like macos_shell, with the same meaning when empty";
     terminal_linux_shells: Vec<String> = Vec::new(), "terminal.linux_shells", Global, Check::Program,
-        "Linux（とほかの Unix）の C-u M-x vterm で選ぶ、シェルの候補";
+        "Shells to choose from with C-u M-x vterm on Linux (and other Unix systems)";
     terminal_windows_shell: String = String::new(), "terminal.windows_shell", Global, Check::Program,
-        "Windows の M-x vterm で動かす既定のシェル。空なら候補の最初のもの。候補も空なら pwsh（PATH に無ければ cmd.exe）";
+        "Default shell for M-x vterm on Windows. Empty: the first of the choices, or pwsh if there are none (cmd.exe if it is not in PATH)";
     terminal_windows_shells: Vec<String> = Vec::new(), "terminal.windows_shells", Global, Check::Program,
-        "Windows の C-u M-x vterm で選ぶ、シェルの候補。空なら、PATH にあるもの（pwsh、powershell、cmd、nyagos、nu）";
+        "Shells to choose from with C-u M-x vterm on Windows. Empty: those in PATH (pwsh, powershell, cmd, nyagos and nu)";
     terminal_editor_keys: Vec<String> = ["C-c", "C-x", "C-u", "C-h", "M-x", "M-:"].map(String::from).to_vec(),
         "terminal.editor_keys", Global, Check::Any,
-        "M-x vterm で、端末に送らずにエディタが受けるキー（C-c は、一覧に無くてもエディタが受ける）";
+        "Keys that the editor receives in M-x vterm instead of the terminal (the editor receives C-c even if it is not listed)";
     terminal_scrollback: usize = 10_000, "terminal.scrollback", Global, Check::Range(100, 1_000_000),
-        "M-x vterm で、画面から流れた行をいくつまで残すか";
+        "Number of lines kept after they scroll off the screen in M-x vterm";
     terminal_kill_buffer_on_exit: bool = true, "terminal.kill_buffer_on_exit", Global, Check::Any,
-        "M-x vterm のシェルが終わったら、バッファを閉じる（起動してすぐに失敗したときと、コピーモードの間は残す）";
+        "Kill the buffer when the shell of M-x vterm ends (it is kept if the shell failed right after starting, and in copy mode)";
     terminal_images: bool = true, "terminal.images", Global, Check::Any,
-        "M-x vterm のアプリ（yazi など）に、画像（kitty graphics）を使わせる。画像を出せる端末（Rex、kitty、WezTerm）でだけ効く。出し方は markdown.preview_images に従う（\"none\" なら \"auto\" とみなす）";
+        "Let applications in M-x vterm (such as yazi) show images (kitty graphics). It works only in terminals that can show images (Rex, kitty and WezTerm). The method follows markdown.preview_images (\"none\" is treated as \"auto\")";
     mcp_exclude: Vec<String> = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ecdsa*", "id_ed25519*", ".git/**"].map(String::from).to_vec(),
         "mcp.exclude", Global, Check::Guarded,
-        "MCP（syake mcp）でエージェントに見せないファイルのパターン（* は / をまたがず、** はまたぐ。/ を含まないパターンはファイルやフォルダの名前と比べる）";
+        "Patterns of files hidden from agents in MCP (syake mcp) (* does not match /, ** does. A pattern without / is compared with the names of files and directories)";
     lsp_enabled: bool = true, "lsp.enabled", Global, Check::Any,
-        "LSP を使う（言語ごとのサーバーのコマンドが PATH にあれば、その言語のファイルを開いたときに起動する）";
+        "Use LSP (if the command of the server for a language is in PATH, it starts when a file of that language is opened)";
     lsp_prestart: Vec<String> = vec!["rust".into()], "lsp.prestart", Global, Check::Any,
-        "バックエンドを起動したら、ファイルを開く前にサーバーを起動しておく言語（rust、typescript、python、php、csharp）。プロジェクトのルートにその言語の印（Cargo.toml、package.json、pyproject.toml、composer.json、*.sln か *.csproj）があるときだけ。rust-analyzer のように準備に時間のかかるサーバーを、先に動かしておく";
+        "Languages whose servers start with the backend, before a file is opened (rust, typescript, python, php and csharp). Only when the project root has a sign of the language (Cargo.toml, package.json, pyproject.toml, composer.json, *.sln or *.csproj). For servers that need time to get ready, such as rust-analyzer";
     lsp_rust: Vec<String> = vec!["rust-analyzer".into()], "lsp.rust.command", Global, Check::Program,
-        "Rust の LSP サーバーのコマンドと引数。空の配列なら使わない";
+        "Command and arguments of the LSP server for Rust. An empty array disables it";
     lsp_python: Vec<String> = vec!["ruff".into(), "server".into()], "lsp.python.command", Global, Check::Program,
-        "Python の LSP サーバーのコマンドと引数。空の配列なら使わない";
+        "Command and arguments of the LSP server for Python. An empty array disables it";
     lsp_toml: Vec<String> = vec!["taplo".into(), "lsp".into(), "stdio".into()], "lsp.toml.command", Global, Check::Program,
-        "TOML の LSP サーバーのコマンドと引数。空の配列なら使わない";
+        "Command and arguments of the LSP server for TOML. An empty array disables it";
     lsp_json: Vec<String> = vec!["vscode-json-language-server".into(), "--stdio".into()], "lsp.json.command", Global,
-        Check::Program, "JSON の LSP サーバーのコマンドと引数。空の配列なら使わない";
+        Check::Program, "Command and arguments of the LSP server for JSON. An empty array disables it";
     lsp_typescript: Vec<String> = vec!["tsc".into(), "--lsp".into(), "--stdio".into()], "lsp.typescript.command",
         Global, Check::Program,
-        "JavaScript と TypeScript（JSX、TSX も）の LSP サーバーのコマンドと引数。既定は TypeScript 7 の tsc。TypeScript 6 までなら [\"typescript-language-server\", \"--stdio\"]。同じルートなら 1 つのサーバーで扱う。空の配列なら使わない";
+        "Command and arguments of the LSP server for JavaScript and TypeScript (also JSX and TSX). The default is tsc of TypeScript 7. For TypeScript 6 and earlier, use [\"typescript-language-server\", \"--stdio\"]. One server handles all files with the same root. An empty array disables it";
     lsp_php: Vec<String> = vec!["intelephense".into(), "--stdio".into()], "lsp.php.command", Global, Check::Program,
-        "PHP の LSP サーバーのコマンドと引数。既定は intelephense（npm install -g intelephense）。phpactor なら [\"phpactor\", \"language-server\"]。空の配列なら使わない";
+        "Command and arguments of the LSP server for PHP. The default is intelephense (npm install -g intelephense). For phpactor, use [\"phpactor\", \"language-server\"]. An empty array disables it";
     lsp_csharp: Vec<String> = vec!["csharp-ls".into()], "lsp.csharp.command", Global, Check::Program,
-        "C# の LSP サーバーのコマンドと引数。既定は csharp-ls（dotnet tool install --global csharp-ls）。OmniSharp なら [\"OmniSharp\", \"-lsp\"]。空の配列なら使わない";
+        "Command and arguments of the LSP server for C#. The default is csharp-ls (dotnet tool install --global csharp-ls). For OmniSharp, use [\"OmniSharp\", \"-lsp\"]. An empty array disables it";
 }
 
 pub fn spec(key: &str) -> Option<&'static Spec> {
@@ -759,10 +759,13 @@ impl Config {
 
 /// 設定のファイルの雛形（設定の一覧から作る。どれもコメントにしておく）
 pub fn template() -> String {
-    let mut out = String::from(
-        "# syake-editor の設定。行頭の # を外すと有効になる。保存すると、すぐに反映する\n\
-         # （エラーがあれば、どの設定も当てはめず、前の設定のままにする）。\n\
-         # 設定の一覧と、いまの値は M-x describe-settings で見られる。\n",
+    let mut out = format!(
+        "# {}\n# {}\n# {}\n",
+        tr!(
+            "Settings of syake-editor. Remove the # at the beginning of a line to enable it. Saving applies them at once"
+        ),
+        tr!("(if there is an error, nothing is applied and the previous settings are kept)."),
+        tr!("M-x describe-settings shows all the settings and their current values.")
     );
     let mut section = "";
     for s in SCHEMA {
@@ -772,21 +775,23 @@ pub fn template() -> String {
             section = sec;
         }
         let def = Settings::default().get(s.key).expect("一覧にある");
-        let scope = if s.scope == Scope::View { "（端末のプロファイルで変えられる）" } else { "" };
-        out.push_str(&format!("# {}{scope}\n# {name} = {def}\n", s.doc));
+        let scope = if s.scope == Scope::View { tr!(" (terminal profiles can change it)") } else { String::new() };
+        out.push_str(&format!("# {}{scope}\n# {name} = {def}\n", syake_i18n::text(s.doc)));
     }
-    out.push_str(
-        "\n# キーバインド（左にキー、右にコマンドの名前。\"\" で割り当てを外す。init.scm で定義したコマンドも書ける）\n\
+    out.push_str(&format!(
+        "\n# {}\n\
          # [keys]\n\
          # \"C-x C-g\" = \"keyboard-quit\"\n\
          # \"C-z\" = \"undo\"\n\
          \n\
-         # 端末や OS ごとの設定（プロファイル）。term は端末の TERM_PROGRAM（WezTerm など）\n\
+         # {}\n\
          # [profile.wezterm-win]\n\
-         # when = { os = \"windows\", term = \"wezterm\" }\n\
+         # when = {{ os = \"windows\", term = \"wezterm\" }}\n\
          # [profile.wezterm-win.display]\n\
          # ambiguous_width = 2\n",
-    );
+        tr!("Key bindings (the key at the left, the command name at the right; \"\" removes a binding. Commands defined in init.scm also work)"),
+        tr!("Settings for a terminal or an OS (profiles). term is TERM_PROGRAM of the terminal (such as WezTerm)")
+    ));
     out
 }
 
@@ -882,13 +887,25 @@ mod tests {
 
     #[test]
     fn 雛形は_toml_として読め_コメントを外しても通る() {
-        let t = template();
+        crate::test_ja();
+        let ja = template();
+        assert!(ja.contains("# タブの幅（桁）（端末のプロファイルで変えられる）\n# tab_width = 8\n"), "{ja}");
+        template_ok("template-ja", &ja);
+        let en = syake_i18n::with(Default::default(), template);
+        assert!(
+            en.contains("# Width of a tab, in columns (terminal profiles can change it)\n# tab_width = 8\n"),
+            "{en}"
+        );
+        template_ok("template-en", &en);
+    }
+
+    fn template_ok(name: &str, t: &str) {
         let uncommented: String = t
             .lines()
             .filter(|l| l.starts_with("# [") || l.contains(" = "))
             .map(|l| l.trim_start_matches("# ").to_string() + "\n")
             .collect();
-        let d = Dir::new("template");
+        let d = Dir::new(name);
         let p = d.write("c.toml", &uncommented);
         let cfg = Config::load(&[p]).unwrap_or_else(|e| panic!("{e:?}\n{uncommented}"));
         assert_eq!(cfg.resolve(&Ctx::global()).0, Settings::default());

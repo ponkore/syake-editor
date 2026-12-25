@@ -1,5 +1,5 @@
 # Dracula（Zeno Rocha らの配色。MIT）。背景も Dracula の色にする
-description = "Dracula（背景も塗る）"
+description = "Dracula (fills the background too)"
 background = "dark"
 
 [palette]

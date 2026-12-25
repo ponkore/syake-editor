@@ -9697,14 +9697,15 @@ fn コマンドの説明は英語で書いてあり_日本語の訳がそろっ�
     assert_eq!(missing, Vec::<&str>::new(), "messages/ja.toml に訳が無い");
 }
 
-/// 見せるときに訳す表（色の項目、文字コード、モードの項目）の説明にも、訳がある
+/// 見せるときに訳す表（設定、色の項目、文字コード、モードの項目）の説明にも、訳がある
 #[test]
 fn 表の説明は英語で書いてあり_訳がある() {
     let ja = syake_i18n::Catalog::load(syake_i18n::Lang::Ja, None).0;
     let have: std::collections::BTreeSet<&str> = ja.sources().collect();
     let faces = crate::theme::SYNTAX.iter().chain(crate::theme::UI).map(|(.., d)| *d);
     let codings = crate::file::CODINGS.iter().map(|(_, d)| *d);
-    let docs = faces.chain(codings).chain(super::ext::MODE_CLAUSES.iter().map(|(_, d)| *d));
+    let settings = crate::config::SCHEMA.iter().map(|s| s.doc);
+    let docs = settings.chain(faces).chain(codings).chain(super::ext::MODE_CLAUSES.iter().map(|(_, d)| *d));
     let bad: Vec<&str> =
         docs.filter(|d| has_japanese(d) || !(have.contains(d) || matches!(*d, "EUC-JP" | "UTF-8"))).collect();
     assert_eq!(bad, Vec::<&str>::new());

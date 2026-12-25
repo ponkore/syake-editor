@@ -1,5 +1,5 @@
 # 暗い背景の端末に合わせた 24 ビットの色（落ち着いた明るさで、コメントだけ沈める）。背景は端末のまま
-description = "暗い背景の端末に合わせた色（背景は端末のまま）"
+description = "Colors for terminals with a dark background (the background is left as it is)"
 background = "dark"
 
 [syntax]

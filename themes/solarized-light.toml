@@ -1,5 +1,5 @@
 # Solarized（Ethan Schoonover の配色。MIT）の明るい方。背景も Solarized の色にする
-description = "Solarized の明るい方（背景も塗る）"
+description = "The light Solarized (fills the background too)"
 background = "light"
 
 [palette]

@@ -1,5 +1,5 @@
 # Nord（Arctic Ice Studio の配色。MIT）。背景も Nord の色にする
-description = "Nord（背景も塗る）"
+description = "Nord (fills the background too)"
 background = "dark"
 
 [palette]

@@ -1,5 +1,5 @@
 # gruvbox（Pavel Pertsev の配色。MIT）の暗い方。背景も gruvbox の色にする
-description = "gruvbox の暗い方（背景も塗る）"
+description = "The dark gruvbox (fills the background too)"
 background = "dark"
 
 [palette]

@@ -399,25 +399,34 @@ pub fn fmt_look(l: &Look) -> String {
 /// 新しいテーマのひな形（`inherits` を受け継ぎ、すべての項目を、受け継ぐ色でコメントにして並べる）
 pub fn template(name: &str, inherits: &str, user_dir: Option<&Path>) -> String {
     let base = load(inherits, user_dir).unwrap_or_else(|_| Palette::base());
-    let mut s = format!(
-        "# syake のテーマ {name}（docs/concept-r4.md §5-13）。保存すると、すぐに反映する。\n\
-         # M-x load-theme で選ぶ。いつも使うなら、config.toml の [colors] に theme = \"{name}\" と書く。\n\
-         #\n\
-         # 色は \"#rrggbb\"、256 色の番号（\"0\"〜\"255\"）、端末の 16 色の名前（\"red\"、\"bright-black\" など。\n\
-         # 端末の配色に従う）、[palette] で付けた名前、\"none\"（色を付けない）。\n\
-         # 項目は、色だけ（文字の色）か、{{ fg = 色, bg = 色, underline = 色, bold = true, italic = true,\n\
-         # underlined = true, reverse = true, strike = true }}。書いた項目は、受け継いだ項目をまるごと置き換える。\n\
-         # 書かない項目は inherits のテーマのまま。下のコメントは {inherits} の色。\n\
-         \n\
-         inherits = \"{inherits}\"\n\
-         description = \"\"\n\
-         # background = \"dark\"  # \"dark\" か \"light\"（いまは説明のため）\n\
-         \n\
-         [palette]\n\
-         # accent = \"#7fc8f8\"\n\
-         \n\
-         [syntax]\n"
-    );
+    let head = [
+        tr!("Theme {name} of syake (docs/concept-r4.md §5-13). Saving applies it at once.", name),
+        tr!(
+            "Choose it with M-x load-theme. To use it always, write theme = \"{name}\" in [colors] of config.toml.",
+            name
+        ),
+        String::new(),
+        tr!(
+            "A color is \"#rrggbb\", a 256-color number (\"0\" to \"255\"), one of the 16 terminal color names (such as \"red\" and \"bright-black\","
+        ),
+        tr!("which follow the colors of the terminal), a name in [palette], or \"none\" (no color)."),
+        tr!(
+            "An item is a color (of the text), or {{ fg = color, bg = color, underline = color, bold = true, italic = true,"
+        ),
+        tr!(
+            "underlined = true, reverse = true, strike = true }}. An item written here replaces the whole inherited item."
+        ),
+        tr!(
+            "Items not written here stay as in the theme of inherits. The comments below are the colors of {inherits}.",
+            inherits
+        ),
+    ];
+    let mut s: String = head.iter().map(|l| format!("{}\n", format!("# {l}").trim_end())).collect();
+    s.push_str(&format!(
+        "\ninherits = \"{inherits}\"\ndescription = \"\"\n# background = \"dark\"  # {}\n\
+         \n[palette]\n# accent = \"#7fc8f8\"\n\n[syntax]\n",
+        tr!("\"dark\" or \"light\" (only a description for now)")
+    ));
     for (k, n, doc) in SYNTAX {
         let doc = syake_i18n::text(doc);
         s.push_str(&format!("# {k} = {}  # {doc}\n", fmt_look(&base.faces[*n as usize])));
@@ -537,6 +546,11 @@ text = { fg = "none", bg = "17" }
         assert!(t.contains("# mode_line = { reverse = true }"), "{t}");
         let p = parse(&t, "t", |n| load(n, None)).unwrap();
         assert_eq!(p, load("dark", None).unwrap());
+        // 英語でも同じ
+        let en = syake_i18n::with(Default::default(), || template("mine", "dark", None));
+        assert!(en.starts_with("# Theme mine of syake") && en.contains("  # Keywords, self and so on\n"), "{en}");
+        assert!(en.contains("or { fg = color,"), "{en}");
+        assert_eq!(parse(&en, "t", |n| load(n, None)).unwrap(), p);
         // 項目の書き方を読み戻せる
         for l in [Look::fg(Rgb::Index(3)), Look::bg(Rgb::Rgb(1, 2, 3)).with_flags(attr::BOLD | attr::STRIKE)] {
             let src = format!("[ui]\nregion = {}\n", fmt_look(&l));
