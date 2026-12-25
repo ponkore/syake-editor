@@ -3,8 +3,8 @@
 ;;; PTY で動かすこと、出力を写すこと、プロンプトの印は Rust が受け持ち（§5-6）、拡張はそこに差し込む。
 ;;; 差し込める所:
 ;;;
-;;;   キー    (set-buffer-mode! b "shell-mode") — シェルのバッファにもモードを付けられる。モードの
-;;;           キーは組み込みの comint のキーより先に引くので、RET も奪える（自己責任）
+;;;   キー    define-minor-mode で作ったモードを、シェルのバッファに重ねて付ける（下の shell-mode）。
+;;;           モードのキーは組み込みの comint のキーより先に引くので、RET も奪える（自己責任）
 ;;;   フック  comint-start（バッファ、プログラムの名前）、comint-input（バッファ、送った文字列）、
 ;;;           comint-output（バッファ、確定した出力）、comint-exit（バッファ、終了コードか #f）、
 ;;;           comint-directory（バッファ、ディレクトリ。シェル統合の印があるシェルだけ）
@@ -20,7 +20,9 @@
 ;;; init.scm から:
 ;;;
 ;;;   (require "syake/shell")
-;;;   (shell-setup-keys!)        ; シェルのバッファに shell-mode を付ける（C-c C-l で履歴を選ぶ）
+;;;   (shell-setup-keys!)        ; 起動したシェルに、いつも shell-mode を付ける（C-c C-l で履歴を選ぶ）
+;;;
+;;; いま開いているシェルだけなら、そのバッファで M-x shell-mode（もう一度で外す）。
 ;;;
 ;;; 自分で足すなら:
 ;;;
@@ -97,19 +99,19 @@
             (set-comint-input! (shell-cd-command d (comint-program b)))
             (comint-send-input))))))
 
-(define-command! "shell-insert-history" "入力の履歴を選んで、シェルの入力にする"
-  (lambda () (shell-insert-history!)))
-
 ;;;###autoload
 (define-command! "shell-cd-here" "いまのバッファのフォルダへ、シェルで cd する"
   (lambda () (shell-cd-here!)))
 
-(define-mode! "shell-mode" ""
-  '(("C-c C-l" "shell-insert-history")))
+;;;###autoload
+(define-minor-mode shell-mode ""
+  (doc "シェルのバッファ（M-x shell）で、入力の履歴を選ぶキーを足す。")
+  (cmd shell-insert-history "C-c C-l" "入力の履歴を選んで、シェルの入力にする"
+    (shell-insert-history!)))
 
 ;; シェルを起動したら shell-mode を付ける（起動し直したときも）
 (define (shell-setup-keys!)
-  (add-hook! 'comint-start (lambda (b program) (set-buffer-mode! b "shell-mode"))))
+  (add-hook! 'comint-start (lambda (b program) (set-minor-mode! b 'shell-mode #t))))
 
 ;;;###autoload
 (define-command! "shell-setup-keys" "シェルのバッファに、syake/shell の shell-mode を付ける"

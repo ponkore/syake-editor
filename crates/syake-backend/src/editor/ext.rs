@@ -207,7 +207,20 @@ struct Mode {
     checked: bool,
 }
 
-/// `define-mode` の項目
+impl Mode {
+    /// `files` のどれかに合うか（区切りを `/` にそろえたパス）
+    fn matches_file(&self, path: &str) -> bool {
+        self.decl.files.iter().any(|(_, re)| re.is_match(path))
+    }
+}
+
+/// 区切りを `/` にそろえたパス（`files` に当てるもの）
+fn slashed(path: &Path) -> Option<String> {
+    let p = path.to_str()?;
+    Some(if cfg!(windows) { p.replace('\\', "/") } else { p.to_string() })
+}
+
+/// `define-mode` と `define-minor-mode` の項目
 #[derive(Default)]
 struct ModeDecl {
     /// `define-mode` で作った（表示名を、言語の名前より先にモードラインに出す）
@@ -224,9 +237,19 @@ struct ModeDecl {
     /// `cmd` で作ったコマンド（書いた順）
     commands: Vec<String>,
     hooks: Vec<SteelVal>,
+    /// 重ねて付けるモード（`define-minor-mode`）
+    minor: bool,
+    /// すべてのバッファにまとめて付け外しする（`global`）なら、いま付けているか
+    global: Option<bool>,
+    /// 外れたときに動かす関数（`off-hook`）
+    off_hooks: Vec<SteelVal>,
 }
 
-/// `define-mode` の項目の書き方（名前、書き方）。書き方が違うときに見せる
+/// `define-minor-mode` だけの項目と、`define-mode` だけの項目
+const MINOR_CLAUSES: &[&str] = &["global", "off-hook"];
+const MAJOR_CLAUSES: &[&str] = &["grammar"];
+
+/// `define-mode` と `define-minor-mode` の項目の書き方（名前、書き方）。書き方が違うときに見せる
 const MODE_CLAUSES: &[(&str, &str)] = &[
     ("doc", "(doc \"説明\")"),
     ("files", "(files \"*.拡張子\" \"名前\" …)"),
@@ -235,6 +258,8 @@ const MODE_CLAUSES: &[(&str, &str)] = &[
     ("keys", "(keys (\"キー\" \"コマンド\") …)"),
     ("cmd", "(cmd 名前 \"キー\" \"説明\" 式 …)。キーは (\"C-f\" \"<right>\") のように並べられ、無ければ #f"),
     ("hook", "(hook 関数 …)"),
+    ("global", "(global #t)。初めは付けないなら (global #f)"),
+    ("off-hook", "(off-hook 関数 …)"),
 ];
 
 /// `files` の書き方（`*.ts`、`Makefile`、`.github/workflows/*.yml`）を正規表現にする。`*` と `?` はフォルダの
@@ -308,11 +333,16 @@ fn face_named(name: &str) -> Option<(u8, u8)> {
 
 pub(super) const FACE_NAMES: &str = "comment、string、keyword、function、type、constant、attribute、error、warning、info、added、removed、heading、bold、italic、link、strike、markup、underline、highlight、region、dim";
 
-/// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明）。emacs の autoload の印と同じ書き方
+/// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明）。emacs の autoload の印と同じ書き方。
+/// `define-minor-mode` なら付け外しのコマンド（名前のすぐ後に、表示名と `(doc "…")` を書く）
 fn autoloads(src: &str) -> Vec<(String, String)> {
-    let re = regex::Regex::new(r#";;;###autoload[ \t]*\r?\n[ \t]*\(define-command![ \t]+"([^"]+)"[ \t]+"([^"]*)""#)
-        .expect("正しい正規表現");
-    re.captures_iter(src).map(|c| (c[1].to_string(), c[2].to_string())).collect()
+    let mark = r";;;###autoload[ \t]*\r?\n[ \t]*";
+    let cmd = Regex::new(&format!(r#"{mark}\(define-command![ \t]+"([^"]+)"[ \t]+"([^"]*)""#)).expect("正しい正規表現");
+    let minor =
+        Regex::new(&format!(r#"{mark}\(define-minor-mode[ \t]+"?([^\s"]+)"?[ \t]+"[^"]*"\s+\(doc "([^"\r\n]*)"#))
+            .expect("正しい正規表現");
+    let cmds = cmd.captures_iter(src).map(|c| (c[1].to_string(), c[2].to_string()));
+    cmds.chain(minor.captures_iter(src).map(|c| (c[1].to_string(), toggle_doc(&c[2])))).collect()
 }
 
 /// 決まった名前、define-face! で決めた名前、(face 文字の色 背景 飾り…) のどれか →
@@ -479,18 +509,49 @@ impl Ext {
 
     /// 言語によらずに決まるモード
     fn named_mode<'a>(&'a self, e: &'a BufEntry) -> Option<&'a str> {
-        e.ext_mode.as_deref().or_else(|| self.file_mode(&e.file.as_ref()?.path))
+        let own = e.ext_mode.as_deref().filter(|m| !self.is_minor(m));
+        own.or_else(|| self.file_mode(&e.file.as_ref()?.path))
     }
 
     fn file_mode(&self, path: &Path) -> Option<&str> {
-        let mut modes = self.modes.iter().filter(|(_, m)| !m.decl.files.is_empty()).peekable();
+        let mut modes = self.modes.iter().filter(|(_, m)| !m.decl.minor && !m.decl.files.is_empty()).peekable();
         modes.peek()?;
-        let path = path.to_str()?;
-        let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
-        modes
-            .filter(|(_, m)| m.decl.files.iter().any(|(_, re)| re.is_match(&path)))
-            .max_by_key(|(_, m)| m.order)
-            .map(|(n, _)| n.as_str())
+        let path = slashed(path)?;
+        modes.filter(|(_, m)| m.matches_file(&path)).max_by_key(|(_, m)| m.order).map(|(n, _)| n.as_str())
+    }
+
+    fn is_minor(&self, mode: &str) -> bool {
+        self.modes.get(mode).is_some_and(|m| m.decl.minor)
+    }
+
+    /// バッファに重ねているモード（`define-minor-mode`）。キーを先に引くものから: そのバッファに付けたもの
+    /// （後から付けたものが先）、`global`・`files`・`language` で付くもの（後から作ったものが先）
+    pub(super) fn minor_modes(&self, e: &BufEntry) -> Vec<&str> {
+        let mut auto: Vec<(&str, &Mode)> =
+            self.modes.iter().filter(|(_, m)| m.decl.minor).map(|(n, m)| (n.as_str(), m)).collect();
+        if auto.is_empty() {
+            return Vec::new();
+        }
+        let set = |n: &str| e.minor.iter().find(|(m, _)| m == n).map(|(_, on)| *on);
+        let path = e.file.as_ref().and_then(|f| slashed(&f.path));
+        auto.retain(|(n, m)| {
+            set(n).is_none()
+                && (m.decl.global == Some(true)
+                    || path.as_deref().is_some_and(|p| m.matches_file(p))
+                    || e.lang.is_some_and(|l| m.decl.languages.contains(&l.name)))
+        });
+        auto.sort_by_key(|(_, m)| std::cmp::Reverse(m.order));
+        let on = e.minor.iter().rev().filter(|(_, on)| *on);
+        let own = on.filter_map(|(n, _)| self.modes.get_key_value(n)).filter(|(_, m)| m.decl.minor);
+        let own = own.map(|(n, _)| n.as_str());
+        own.chain(auto.into_iter().map(|(n, _)| n)).collect()
+    }
+
+    /// 重ねているモードの表示名（モードラインに出すもの。空のものは出さない）
+    pub(super) fn minor_labels(&self, e: &BufEntry) -> Option<String> {
+        let names = self.minor_modes(e);
+        let ls: Vec<&str> = names.into_iter().filter_map(|m| self.mode_label(m)).filter(|l| !l.is_empty()).collect();
+        (!ls.is_empty()).then(|| ls.join(" "))
     }
 
     /// モードが決めた、バッファを読む言語（`grammar`）
@@ -1280,12 +1341,19 @@ const PRELUDE: &str = r#"
 (define-syntax define-mode
   (syntax-rules ()
     [(_ name label clause ...)
-     (define-mode* 'name label (list (mode-clause* clause) ...))]))
+     (define-mode* 'name label (list (mode-clause* clause) ...) #f)]))
+
+;; 重ねて付けるモード。項目は define-mode と同じで、grammar の代わりに (global #t) と (off-hook 関数 ...) がある。
+;; 名前と同じコマンドができ、M-x で付け外しする
+(define-syntax define-minor-mode
+  (syntax-rules ()
+    [(_ name label clause ...)
+     (define-mode* 'name label (list (mode-clause* clause) ...) (lambda () (toggle-minor-mode* 'name)))]))
 
 ;; 項目の名前が変数や関数の名前と重なっていると（モジュールの中では、Steel の組み込みの関数とも）、項目として
 ;; 読めない。そのため command と syntax（Steel にある）は使わず、cmd と grammar にした
 (define-syntax mode-clause*
-  (syntax-rules (doc files language grammar keys cmd hook)
+  (syntax-rules (doc files language grammar keys cmd hook global off-hook)
     [(_ (doc s)) (list 'doc s)]
     [(_ (files f ...)) (list 'files f ...)]
     [(_ (language l ...)) '(language l ...)]
@@ -1293,6 +1361,8 @@ const PRELUDE: &str = r#"
     [(_ (keys k ...)) '(keys k ...)]
     [(_ (cmd c k d body0 body ...)) (list 'cmd 'c 'k d (lambda () body0 body ...))]
     [(_ (hook f ...)) (list 'hook f ...)]
+    [(_ (off-hook f ...)) (list 'off-hook f ...)]
+    [(_ (global x)) (list 'global x)]
     [(_ (other x ...)) '(bad other x ...)]
     [(_ other) '(bad other)]))
 
@@ -1752,6 +1822,39 @@ impl Editor {
         }
     }
 
+    /// 重ねているモードの付け外しに合わせて、フックを積む（`hook` と `off-hook`）。付くかどうかは、言語や名前や
+    /// global でも変わるので、まとめて前と見比べる
+    fn ext_sync_minors(&mut self) {
+        if self.ext.engine.is_none() || !self.ext.modes.values().any(|m| m.decl.minor) {
+            return;
+        }
+        let era = self.ext.era;
+        for (b, e) in &mut self.bufs {
+            let now: Vec<String> = self.ext.minor_modes(e).into_iter().map(str::to_string).collect();
+            if now == e.minor_ran {
+                continue;
+            }
+            let was = std::mem::replace(&mut e.minor_ran, now);
+            let off = was.iter().filter(|m| !e.minor_ran.contains(m)).map(|m| (m, true));
+            let on = e.minor_ran.iter().filter(|m| !was.contains(m)).map(|m| (m, false));
+            for (m, off) in off.chain(on) {
+                let Some(d) = self.ext.modes.get(m).map(|m| &m.decl) else { continue };
+                let mut fs = if off { d.off_hooks.clone() } else { d.hooks.clone() };
+                if !off {
+                    fs.extend(self.ext.mode_hooks.get(m).cloned().unwrap_or_default());
+                }
+                self.ext.hook_queue.extend(fs.into_iter().map(|f| Hook {
+                    era,
+                    view: None,
+                    buf: *b,
+                    name: "モードのフック",
+                    args: vec![buf_val(*b)],
+                    func: Some(f),
+                }));
+            }
+        }
+    }
+
     /// バッファの言語を、モードの `grammar` に合わせる（モードを付け外ししたとき、モードが変わったとき）
     fn ext_sync_grammar(&mut self, b: u32) {
         let Some(e) = self.bufs.get_mut(&b) else { return };
@@ -1831,6 +1934,7 @@ impl Editor {
         }
         // フックの中で保存すれば、またフックが積まれる。限りなく続かないように打ち切る
         for _ in 0..100 {
+            self.ext_sync_minors();
             if self.ext.hook_queue.is_empty() || self.ext.engine.is_none() {
                 return;
             }
@@ -2476,7 +2580,19 @@ fn mode_arg(ed: &Editor, mode: &SteelVal) -> Result<Option<String>, String> {
     if !ed.ext.modes.contains_key(&m) {
         return Err(format!("{m} というモードは無い（define-mode で作る）"));
     }
+    if ed.ext.is_minor(&m) {
+        return Err(format!("{m} は重ねて付けるモードなので、set-minor-mode! で付ける"));
+    }
     Ok(Some(m))
+}
+
+/// 重ねて付けるモードの引数
+fn minor_arg(ed: &Editor, mode: &SteelVal) -> Result<String, String> {
+    let m = name_of(mode).ok_or("モードの名前は、記号か文字列")?;
+    if !ed.ext.is_minor(&m) {
+        return Err(format!("{m} という重ねて付けるモードは無い（define-minor-mode で作る）"));
+    }
+    Ok(m)
 }
 
 impl Ext {
@@ -2489,7 +2605,7 @@ impl Ext {
                 }
             }
         }
-        for l in &decl.languages {
+        for l in decl.languages.iter().filter(|_| !decl.minor) {
             self.lang_modes.insert(l.to_string(), name.clone());
         }
         self.next_mode += 1;
@@ -2500,12 +2616,39 @@ impl Ext {
 }
 
 impl Editor {
-    /// `define-mode`: 項目（`(項目の名前 値 …)`。書き方が違えば `(bad 項目の名前)`）を確かめて、モードと
+    /// 重ねて付けるモードを、バッファに付けるか外す
+    fn ext_set_minor(&mut self, b: u32, mode: String, on: bool) {
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        e.minor.retain(|(m, _)| *m != mode);
+        e.minor.push((mode, on));
+    }
+
+    /// `global` のモードを、すべてのバッファに付けるか外す（バッファごとの付け外しは忘れる）
+    fn ext_set_global_minor(&mut self, mode: &str, on: bool) -> Result<(), String> {
+        let m = self.ext.modes.get_mut(mode).filter(|m| m.decl.global.is_some());
+        m.ok_or_else(|| format!("{mode} は、(global …) を書いたモードではない"))?.decl.global = Some(on);
+        for e in self.bufs.values_mut() {
+            e.minor.retain(|(m, _)| m != mode);
+        }
+        Ok(())
+    }
+}
+
+impl Editor {
+    /// `define-mode` と `define-minor-mode`（`toggle` は付け外しのコマンドの関数）: 項目（`(項目の名前 値 …)`。書き方が違えば `(bad 項目の名前)`）を確かめて、モードと
     /// コマンドを登録する
-    fn ext_define_mode(&mut self, name: &str, label: String, clauses: &[SteelVal]) -> Result<(), String> {
-        let mut d = ModeDecl { declared: true, ..Default::default() };
+    fn ext_define_mode(
+        &mut self,
+        name: &str,
+        label: String,
+        clauses: &[SteelVal],
+        toggle: Option<SteelVal>,
+    ) -> Result<(), String> {
+        let minor = toggle.is_some();
+        let mut d = ModeDecl { declared: true, minor, ..Default::default() };
         let mut keymap = Keymap::from_table(&[]);
         let mut cmds = Vec::new();
+        let other = if minor { MAJOR_CLAUSES } else { MINOR_CLAUSES };
         for c in clauses {
             let c = list_of(c).ok_or("項目は (doc …) のようなリスト")?;
             let (Some(head), rest) = (c.first().and_then(name_of), &c[1.min(c.len())..]) else {
@@ -2516,6 +2659,10 @@ impl Editor {
                 format!("{k} の書き方が違う。{u} と書く")
             };
             let wrong = || usage(&head);
+            if other.contains(&head.as_str()) {
+                let whose = if minor { "define-mode" } else { "define-minor-mode" };
+                return Err(format!("{head} は {whose} だけの項目"));
+            }
             let names = || rest.iter().map(|v| name_of(v).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>();
             match (head.as_str(), rest) {
                 ("doc", [SteelVal::StringV(s)]) => d.doc = Some(s.to_string()),
@@ -2532,6 +2679,8 @@ impl Editor {
                 }
                 ("grammar", [l]) => d.grammar = Some(lang_named(&name_of(l).ok_or_else(wrong)?)?),
                 ("hook", [_, ..]) if rest.iter().all(is_function) => d.hooks.extend(rest.iter().cloned()),
+                ("off-hook", [_, ..]) if rest.iter().all(is_function) => d.off_hooks.extend(rest.iter().cloned()),
+                ("global", [SteelVal::BoolV(on)]) => d.global = Some(*on),
                 ("keys", _) => {
                     for k in rest {
                         let k = list_of(k).ok_or_else(wrong)?;
@@ -2563,7 +2712,7 @@ impl Editor {
                     // モジュールの中で名前が重なると、Steel が前に印（##mm123__%#__）を付ける
                     let k = k.rsplit("__%#__").next().unwrap_or(&k);
                     let shape = match k {
-                        "doc" | "grammar" => args.len() == 1,
+                        "doc" | "grammar" | "global" => args.len() == 1,
                         "cmd" => args.len() >= 4,
                         _ => true,
                     };
@@ -2574,7 +2723,8 @@ impl Editor {
                         }
                         true => usage(k),
                         false => {
-                            let all: Vec<&str> = MODE_CLAUSES.iter().map(|(n, _)| *n).collect();
+                            let all: Vec<&str> =
+                                MODE_CLAUSES.iter().map(|(n, _)| *n).filter(|n| !other.contains(n)).collect();
                             format!("{k} という項目は無い（{}）", all.join("、"))
                         }
                     });
@@ -2588,9 +2738,27 @@ impl Editor {
             // key-bindings と同じ書き方にそろえる
             *spec = keymap::keys_name(&ks);
         }
+        if let Some(f) = toggle {
+            if Cmd::by_name(name).is_some() {
+                return Err("組み込みのコマンドの名前".into());
+            }
+            // 説明の 1 行目を、M-x で見せる説明にする
+            let what = d.doc.as_deref().and_then(|s| s.lines().next()).unwrap_or_default();
+            let doc = toggle_doc(what);
+            cmds.push((name.to_string(), ExtCmd { doc, func: Some(f), module: None }));
+        }
         self.ext.cmds.extend(cmds);
         self.ext.add_mode(name.to_string(), label, keymap, d);
         Ok(())
+    }
+}
+
+/// 重ねて付けるモードの、付け外しのコマンドの説明
+fn toggle_doc(what: &str) -> String {
+    if what.is_empty() {
+        "モードを付け外しする".into()
+    } else {
+        format!("モードを付け外しする: {what}")
     }
 }
 
@@ -2762,16 +2930,65 @@ fn install_modes(e: &mut Engine) {
             Ok(())
         })
     });
-    // define-mode（PRELUDE）の中身。項目をすべて確かめてから登録する
-    e.register_fn("define-mode*", |name: SteelVal, label: SteelVal, clauses: Vec<SteelVal>| {
+    // define-mode と define-minor-mode（PRELUDE）の中身。項目をすべて確かめてから登録する。4 つ目は、
+    // define-minor-mode なら付け外しのコマンドの関数、define-mode なら #f
+    e.register_fn("define-mode*", |name: SteelVal, label: SteelVal, clauses: Vec<SteelVal>, toggle: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
+            let toggle = is_function(&toggle).then_some(toggle);
             let name = name_of(&name).ok_or("define-mode のモードの名前は、記号か文字列")?;
             let r = match label {
-                SteelVal::StringV(l) => ed.ext_define_mode(&name, l.to_string(), &clauses),
+                SteelVal::StringV(l) => ed.ext_define_mode(&name, l.to_string(), &clauses, toggle),
                 _ => Err("2 つ目は、モードラインに出す名前（文字列）".into()),
             };
             r.map_err(|e| format!("{name}: {e}"))
+        })
+    });
+    // 重ねて付けるモード
+    e.register_fn("set-minor-mode!", |b: BufRef, mode: SteelVal, on: bool| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (b, m) = (ed.ext_buffer(b)?, minor_arg(ed, &mode)?);
+            ed.ext_set_minor(b, m, on);
+            Ok(())
+        })
+    });
+    e.register_fn("set-global-minor-mode!", |mode: SteelVal, on: bool| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let m = minor_arg(ed, &mode)?;
+            ed.ext_set_global_minor(&m, on)
+        })
+    });
+    e.register_fn("minor-modes", |b: BufRef| {
+        with_ed(|ed, _| {
+            let e = &ed.bufs[&ed.ext_buffer(b)?];
+            Ok(ed.ext.minor_modes(e).into_iter().map(str::to_string).collect::<Vec<String>>())
+        })
+    });
+    // 付け外しのコマンド（M-x <モードの名前>）。数引数が正なら付け、0 か負なら外す（emacs と同じ）
+    e.register_fn("toggle-minor-mode*", |mode: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let m = minor_arg(ed, &mode)?;
+            let global = ed.ext.modes[&m].decl.global;
+            let now = global.unwrap_or_else(|| ed.ext.minor_modes(&ed.bufs[&ctx.buf]).contains(&m.as_str()));
+            let on = ctx.arg.map_or(!now, |n| n > 0);
+            let msg = match (global.is_some(), on) {
+                (true, true) => format!("{m} をすべてのバッファに付けた"),
+                (true, false) => format!("{m} をすべてのバッファから外した"),
+                (false, true) => format!("{m} を付けた"),
+                (false, false) => format!("{m} を外した"),
+            };
+            if global.is_some() {
+                ed.ext_set_global_minor(&m, on)?;
+            } else {
+                ed.ext_set_minor(ctx.buf, m, on);
+            }
+            if let Some(id) = ctx.view.filter(|id| ed.views.contains_key(id)) {
+                ed.echo(id, msg);
+            }
+            Ok(())
         })
     });
     // モードの項目: (mode-info "calendar-mode" 'doc)。モードか項目が無ければ #f
@@ -2788,17 +3005,22 @@ fn install_modes(e: &mut Engine) {
                 "doc" => m.decl.doc.as_deref().map_or(none, s),
                 "files" => list(m.decl.files.iter().map(|(g, _)| s(g)).collect()),
                 "languages" => {
-                    let mut ls: Vec<&str> =
-                        ed.ext.lang_modes.iter().filter(|(_, m)| **m == name).map(|(l, _)| l.as_str()).collect();
+                    let mut ls: Vec<&str> = if m.decl.minor {
+                        m.decl.languages.clone()
+                    } else {
+                        ed.ext.lang_modes.iter().filter(|(_, m)| **m == name).map(|(l, _)| l.as_str()).collect()
+                    };
                     ls.sort_unstable();
                     list(ls.into_iter().map(s).collect())
                 }
                 "grammar" => m.decl.grammar.map_or(none, |l| s(l.name)),
                 "keys" => list(m.decl.keys.iter().map(|(k, c)| list(vec![s(k), s(c)])).collect()),
                 "commands" => list(m.decl.commands.iter().map(|c| s(c)).collect()),
+                "minor?" => SteelVal::BoolV(m.decl.minor),
+                "global" => SteelVal::BoolV(m.decl.global == Some(true)),
                 _ => {
                     return Err(format!(
-                        "{what} という項目は無い（label、doc、files、languages、grammar、keys、commands）"
+                        "{what} という項目は無い（label、doc、files、languages、grammar、keys、commands、minor?、global）"
                     ));
                 }
             })
@@ -2915,6 +3137,8 @@ pub(super) struct ModeLineInfo {
     pub coding: Option<String>,
     /// 言語かモードの名前（Rust、Calendar）
     pub mode: Option<String>,
+    /// 重ねているモードの表示名（空白でつないだもの）
+    pub minor_modes: Option<String>,
     /// LSP の表示（rust-analyzer E1 W2 など。括弧を除いたもの）と、サーバーの名前、エラーと警告の数
     pub lsp: Option<String>,
     pub lsp_name: Option<String>,
@@ -2936,7 +3160,7 @@ pub(super) struct ModeLineInfo {
     pub default: String,
 }
 
-pub(super) const ML_ELEMENTS: &str = "state、modified?、read-only?、buffer-name、flags、position、line、column、coding、mode、lsp、lsp-name、errors、warnings、overlay、shell、git-branch、git-added、git-changed、git-removed、project、active?、width、default";
+pub(super) const ML_ELEMENTS: &str = "state、modified?、read-only?、buffer-name、flags、position、line、column、coding、mode、minor-modes、lsp、lsp-name、errors、warnings、overlay、shell、git-branch、git-added、git-changed、git-removed、project、active?、width、default";
 
 impl ModeLineInfo {
     fn get(&self, name: &str) -> Result<SteelVal, String> {
@@ -2953,6 +3177,7 @@ impl ModeLineInfo {
             "column" => SteelVal::IntV(self.column as isize),
             "coding" => s(&self.coding),
             "mode" => s(&self.mode),
+            "minor-modes" => s(&self.minor_modes),
             "lsp" => s(&self.lsp),
             "lsp-name" => s(&self.lsp_name),
             "errors" => n(self.errors),

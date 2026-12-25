@@ -1,8 +1,9 @@
 ;;; syake/help — いまのモードの説明（emacs の describe-mode に当たるもの）
 ;;;
-;;; C-h m（M-x describe-mode）で *Help* に、いまのバッファのモードの説明、対象のファイルと言語、キーとコマンドを
-;;; 出す。中身は、define-mode に書いたもの（doc、files、language、grammar、keys、cmd）から作る。define-mode を
-;;; 使っていないモード（組み込みの差分や CSV など）では、キーとコマンドだけを出す。
+;;; C-h m（M-x describe-mode）で *Help* に、いまのバッファのモードと、重ねているモード（define-minor-mode）の
+;;; 説明、対象のファイルと言語、キーとコマンドを出す。中身は、define-mode に書いたもの（doc、files、language、
+;;; grammar、keys、cmd）から作る。define-mode を使っていないモード（組み込みの差分や CSV など）では、キーと
+;;; コマンドだけを出す。
 
 (provide help-describe-mode)
 
@@ -56,15 +57,47 @@
           [(or (equal? (list-ref (car bs) 2) "global") (member (list-ref (car bs) 2) acc)) (loop (cdr bs) acc)]
           [else (loop (cdr bs) (cons (list-ref (car bs) 2) acc))])))
 
+;; モードの名前。表示名があれば「表示名（名前）」
+(define (help-title label mode)
+  (cond [(not mode) label]
+        [(or (not label) (equal? label "")) mode]
+        [else (string-append label "（" mode "）")]))
+
+;; モード mode（#f なら組み込みのモード）の、説明と対象
+(define (help-insert-about! mode)
+  (when mode
+    (let ([d (mode-info mode 'doc)] [fs (mode-info mode 'files)] [ls (mode-info mode 'languages)])
+      (when d (insert! (string-append d "\n")))
+      (help-insert-list! "対象のファイル" (or fs '()))
+      (help-insert-list! "対象の言語" (or ls '())))))
+
+;; 表 context のキー（bindings は、効いているもの）と、キーの無いコマンド
+(define (help-insert-context! context bindings)
+  (let* ([rows (filter (lambda (r) (equal? (list-ref r 2) context)) bindings)]
+         [shown (map car rows)]
+         ;; define-mode で作ったモードは、書いた順に並べる
+         [own (or (mode-info context 'keys) '())]
+         [keyed (map cadr own)]
+         [rest (filter (lambda (c) (not (member c keyed))) (or (mode-info context 'commands) '()))]
+         [keys (if (null? own) rows (filter (lambda (k) (member (car k) shown)) own))])
+    (unless (null? keys)
+      (insert! "\n")
+      (help-insert-heading! (string-append "キー（" context "）"))
+      (help-insert-keys! (help-by-command keys)))
+    (unless (null? rest)
+      (insert! "\n")
+      (help-insert-heading! "キーの無いコマンド")
+      (help-insert-keys! (map (lambda (c) (list c "M-x")) rest)))))
+
 ;; バッファ b のモードを説明する
 (define (help-describe-mode b)
   (let* ([mode (buffer-mode b)]
          [label (buffer-mode-name b)]
          [lang (buffer-language b)]
-         [info (lambda (what) (and mode (mode-info mode what)))]
+         [minors (minor-modes b)]
          ;; 効いているキーだけ
          [bindings (filter (lambda (r) (list-ref r 3)) (key-bindings b))]
-         [contexts (help-contexts bindings)]
+         [contexts (filter (lambda (c) (not (member c minors))) (help-contexts bindings))]
          [out (get-buffer-create help-buffer-name)])
     (with-current-buffer out
       (begin
@@ -73,31 +106,19 @@
         (clear-faces!)
         (delete-region! (point-min) (point-max))
         (goto-char! 0)
-        (help-insert-heading! (if mode (string-append label "（" mode "）") label))
-        (when (info 'doc) (insert! (string-append (info 'doc) "\n")))
-        (insert! "\n")
-        (help-insert-list! "対象のファイル" (or (info 'files) '()))
-        (help-insert-list! "対象の言語" (or (info 'languages) '()))
+        (help-insert-heading! (help-title label mode))
+        (help-insert-about! mode)
         (when lang (insert! (string-append "このバッファの言語: " lang "\n")))
-        (when (null? contexts) (insert! "このモードだけのキーは無い。\n"))
-        (for-each
-         (lambda (c)
-           (let* ([rows (filter (lambda (r) (equal? (list-ref r 2) c)) bindings)]
-                  ;; define-mode で作ったモードは、書いた順に並べる
-                  [own (or (and (equal? c mode) (info 'keys)) '())]
-                  [shown (map car rows)])
-             (insert! "\n")
-             (help-insert-heading! (string-append "キー（" c "）"))
-             (help-insert-keys!
-              (help-by-command (if (null? own) rows (filter (lambda (k) (member (car k) shown)) own))))))
-         contexts)
-        ;; キーの無いコマンド
-        (let* ([keyed (map cadr (or (info 'keys) '()))]
-               [rest (filter (lambda (c) (not (member c keyed))) (or (info 'commands) '()))])
-          (unless (null? rest)
-            (insert! "\n")
-            (help-insert-heading! "キーの無いコマンド")
-            (help-insert-keys! (map (lambda (c) (list c "M-x")) rest))))
+        (if (null? contexts)
+            (insert! "このモードだけのキーは無い。\n")
+            (for-each (lambda (c) (help-insert-context! c bindings)) contexts))
+        ;; 重ねているモード（キーを先に引く順）
+        (for-each (lambda (m)
+                    (insert! "\n")
+                    (help-insert-heading! (string-append "重ねているモード: " (help-title (mode-info m 'label) m)))
+                    (help-insert-about! m)
+                    (help-insert-context! m bindings))
+                  minors)
         (insert! "\n全体のキーを含む一覧は C-h b で見られる。\n")
         (goto-char! 0)
         (set-buffer-read-only! out #t)

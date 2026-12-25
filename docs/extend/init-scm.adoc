@@ -119,6 +119,16 @@ syake は、設定のフォルダの `init.scm` に書いた Scheme で拡張で
 
 対象を拡張子で決めるときは、`language` の代わりに `+(files "*.ts" "*.tsx")+` のように書きます。モードが始まるときに動く関数は、`(hook (lambda (b) …))` で足せます。書いた説明とキーは、`C-h m`（`M-x describe-mode`）で見られます。
 
+ほかのモードに重ねて使うキーは、`define-minor-mode` で作ります。モードと同じ名前のコマンドで付け外しできます。
+
+[source,scheme]
+----
+;; M-x review-mode で付け外しする。(global #t) を足すと、すべてのバッファに付く
+(define-minor-mode review-mode "Review"
+  (doc "TODO を書き足すキーを使います。")
+  (cmd review-todo "C-c r" "TODO を入れる" (insert! "TODO: ")))
+----
+
 すべての項目は、link:functions.adoc#modes[関数一覧の「モード」]をご覧ください。
 
 == ファイルを分ける

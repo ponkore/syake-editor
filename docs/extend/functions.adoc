@@ -401,14 +401,47 @@
 |`+(hook f …)+` |バッファがこのモードになったときに、バッファを渡して動かします。
 |===
 
+[#minor-modes]
+=== 重ねて付けるモード
+
+`define-mode` のモードは、1 つのバッファに 1 つだけ付きます。ほかのモードに重ねて使うものは、`define-minor-mode` で作ります。いくつでも重ねられます。
+
+[source,scheme]
+----
+(define-minor-mode review-mode "Review"
+  (doc "コメントに TODO を書き足すキーを使います。")
+  (cmd review-todo "C-c r" "TODO を入れる"
+    (insert! "TODO: ")))
+----
+
+`review-mode` というコマンドも一緒にできます。`M-x review-mode` でいまのバッファに付け、もう一度で外します。
+
+項目は `define-mode` と同じですが、`grammar` は使えません。次の 2 つを加えて使えます。
+
+[cols="2,3"]
+|===
+|項目 |働き
+
+|`+(global #t)+` |すべてのバッファに付けます。`M-x` でも、すべてのバッファからまとめて外します。初めは付けないなら `+(global #f)+` と書きます。
+|`+(off-hook f …)+` |モードが外れたときに、バッファを渡して動かします。
+|===
+
+`files` か `language` を書くと、合ったバッファに自動で付きます。
+
+キーを調べる順は、重ねたモード（後から付けたものが先）、`define-mode` のモード、組み込みのバッファごとのキー、全体のキーです。表示名は、モードラインの括弧の中に `(Rust Review)` のように並びます。出したくなければ `""` にします。
+
+=== 書き方の決まり
+
 `files` の書き方::
 `+*+` は何文字にでも、`?` は 1 文字に合います。`Makefile` のように、名前をそのまま書くこともできます。`+.github/workflows/*.yml+` のように `/` を含めると、フォルダも合わせて調べます。大文字と小文字は区別しません。
 
 モードの決まり方::
-`set-buffer-mode!` で付けたモード、`files` に合ったモード、`language` に合ったモードの順に調べます。`files` がいくつものモードに合うときは、後から作ったモードになります。
+`define-mode` のモードは、`set-buffer-mode!` で付けたモード、`files` に合ったモード、`language` に合ったモードの順に調べます。`files` がいくつものモードに合うときは、後から作ったモードになります。
 
 間違いの知らせ方::
 書き方の間違いは、モードと項目の名前を添えてエコー領域に出します。無いコマンドにキーを割り当てたときも知らせます。項目と同じ名前の変数や関数（`files` など）を自分で作ると、項目として読めなくなるので、別の名前にしてください。
+
+=== モードの関数
 
 [cols="2,3"]
 |===
@@ -417,8 +450,18 @@
 |`+(define-mode 名前 表示名 項目 …)+`
 |上の項目を並べて、モードを作ります。表示名はモードラインに出ます。
 
+|`+(define-minor-mode 名前 表示名 項目 …)+`
+|重ねて付けるモードと、付け外しのコマンドを作ります。
+
+|`+(set-minor-mode! b 名前 on)+` +
+`+(minor-modes b)+`
+|重ねるモードを、バッファに付けるか（`+#t+`）、外します（`+#f+`）。`minor-modes` は、いま重なっているモードの名前のリストです。
+
+|`+(set-global-minor-mode! 名前 on)+`
+|`global` を書いたモードを、すべてのバッファに付けるか、外します。
+
 |`+(mode-info 名前 項目)+`
-|モードの項目を読みます。項目は `'label`、`'doc`、`'files`、`'languages`、`'grammar`、`'keys`、`'commands` です。無ければ `+#f+` です。
+|モードの項目を読みます。項目は `'label`、`'doc`、`'files`、`'languages`、`'grammar`、`'keys`、`'commands`、`'minor?`、`'global` です。無ければ `+#f+` です。
 
 |`+(define-mode! 名前 表示名 キー)+`
 |キーと表示名だけのモードを作る関数です。キーは `'(("C-c C-c" "コマンド") …)` の形です。
@@ -662,7 +705,7 @@
 |`+#f+` か `'()` |何も出しません
 |===
 
-要素の名前は、`buffer-name`、`state`（`+--+`、`+**+`、`+%%+` など）、`modified?`、`read-only?`、`position`（`All`、`Top`、`Bot`、`NN%`）、`line`、`column`、`coding`、`mode`、`project`、`git-branch`、`git-added`、`git-changed`、`git-removed`、`lsp`、`lsp-name`、`errors`、`warnings`、`flags`、`overlay`、`shell`、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）です。無いものは `+#f+` です。
+要素の名前は、`buffer-name`、`state`（`+--+`、`+**+`、`+%%+` など）、`modified?`、`read-only?`、`position`（`All`、`Top`、`Bot`、`NN%`）、`line`、`column`、`coding`、`mode`、`minor-modes`（重ねているモードの表示名）、`project`、`git-branch`、`git-added`、`git-changed`、`git-removed`、`lsp`、`lsp-name`、`errors`、`warnings`、`flags`、`overlay`、`shell`、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）です。無いものは `+#f+` です。
 
 [source,scheme]
 ----
@@ -947,7 +990,7 @@
 
 |`syake/shell`
 |`(shell-setup-keys!)`
-|シェルに、履歴を選ぶキー（`C-c C-l`）を足します
+|起動したシェルに、いつも `shell-mode`（`C-c C-l` で履歴を選ぶ）を付けます。いまのシェルだけなら `M-x shell-mode` で付けられます
 
 |`syake/vterm`
 |`(vterm-app 名前 コマンド フォルダ)`

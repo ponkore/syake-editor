@@ -1148,7 +1148,11 @@ impl Editor {
         // モードの名前（言語か拡張のモード。そのバッファだけ変えてあれば、それ）
         let csv_label = self.csv_label(id);
         let mode_label = self.ext.buffer_label(e, e.ext_label.as_deref()).or(csv_label.as_deref());
-        let lang = mode_label.map(|l| format!("  ({l})")).unwrap_or_default();
+        let minor_modes = self.ext.minor_labels(e);
+        let lang = match (mode_label, &minor_modes) {
+            (None, None) => String::new(),
+            (l, m) => format!("  ({})", [l, m.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ")),
+        };
         let lang = lang
             + &self.lsp_label(e.id).unwrap_or_default()
             + self.overlay_label(e.id).unwrap_or("")
@@ -1183,6 +1187,7 @@ impl Editor {
                 column: col,
                 coding: e.file.as_ref().map(|f| f.format.label().to_string()),
                 mode: mode_label.map(str::to_string),
+                minor_modes: minor_modes.clone(),
                 lsp: self.lsp_label(bid).and_then(strip),
                 lsp_name: self.lsp_server_name(bid),
                 errors,

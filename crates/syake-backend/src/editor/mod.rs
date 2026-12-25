@@ -183,6 +183,10 @@ pub struct BufEntry {
     ext_label: Option<String>,
     /// モードのフックを動かしたモード（`add-mode-hook!`。同じモードで何度も動かさないため）
     mode_ran: Option<String>,
+    /// 重ねて付けるモード（`define-minor-mode`）のうち、このバッファで付けた（true）か外した（false）もの。付けた順
+    minor: Vec<(String, bool)>,
+    /// フックを動かした、重ねているモード
+    minor_ran: Vec<String>,
     /// モードが決めた、バッファを読む言語（`define-mode` の `grammar`。モードが変われば `lang` を決め直す）
     mode_grammar: Option<&'static Lang>,
     /// editorconfig の字下げ（タブを使うか、幅）。言語を決めるときに読む
@@ -600,6 +604,8 @@ impl Editor {
             ext_mode: None,
             ext_label: None,
             mode_ran: None,
+            minor: Vec::new(),
+            minor_ran: Vec::new(),
             mode_grammar: None,
             indent_ec: (None, None),
             locs: None,
@@ -1466,7 +1472,7 @@ impl Editor {
     }
 
     /// バッファで効くキーの表（先に引くものから。名前は describe-bindings の Context）。矩形の選択の間のキー、
-    /// 拡張のモード（言語につないだモードも。組み込みのバッファにも付けられる）、組み込みのモード（差分、履歴、
+    /// 重ねているモード、拡張のモード（言語につないだモードも。組み込みのバッファにも付けられる）、組み込みのモード（差分、履歴、
     /// comint、xref、プレビュー）、全体のキーの順（§4-5 の「モード」）
     pub(super) fn active_keymaps(&self, b: u32) -> Vec<(String, &Keymap)> {
         let e = &self.bufs[&b];
@@ -1474,6 +1480,10 @@ impl Editor {
         // 矩形の選択の間は、その間だけのキー（C-w で矩形を kill するなど）を先に引く
         if e.mark_active && e.rect_mark {
             maps.push(("rectangle-mark-mode".to_string(), &self.rect_keymap));
+        }
+        // 重ねているモード（後から付けたものが先）
+        for m in self.ext.minor_modes(e) {
+            maps.extend(self.ext.mode_keymap(m).map(|k| (m.to_string(), k)));
         }
         if let Some(m) = self.ext.buffer_mode(e)
             && let Some(k) = self.ext.mode_keymap(m)

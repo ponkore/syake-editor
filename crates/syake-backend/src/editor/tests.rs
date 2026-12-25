@@ -6054,6 +6054,9 @@ fn 同梱のシェルの拡張で_履歴を選べる() {
     typing(&mut e, 1, "echo hi");
     keys(&mut e, "RET");
     comint_feed(&mut e, b, "echo hi\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07$ ");
+    // shell-mode は重ねて付けるので、主なモードは空いたまま。M-x shell-mode で付け外しできる（autoload）
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "#false");
+    assert_eq!(eval(&mut e, "(car (minor-modes (current-buffer)))"), "shell-mode");
     // C-c C-l（shell-mode）: 履歴を選んで入力にする
     keys(&mut e, "C-c C-l");
     assert!(screen_trim(&mut e).iter().any(|r| r.contains("履歴:")), "{:?}", screen_trim(&mut e));
@@ -6080,6 +6083,19 @@ fn 同梱のシェルの拡張で_履歴を選べる() {
     mx(&mut e, "shell-cd-here");
     assert_eq!(e.views[&1].buf, b, "{}", echo(&e));
     assert_eq!(comint_sent(&e, b), format!("cd '{}'\r", d.display()));
+}
+
+/// `;;;###autoload` を付けた define-minor-mode は、読む前から M-x で付け外しできる
+#[test]
+fn 重ねて付けるモードも_m_x_で初めて呼んだときに読む() {
+    let (mut e, _t) = ext_ed("", "");
+    let doc = "モードを付け外しする: シェルのバッファ（M-x shell）で、入力の履歴を選ぶキーを足す。";
+    assert_eq!(eval(&mut e, r#"(command-doc "shell-mode")"#), doc);
+    mx(&mut e, "shell-mode");
+    assert_eq!(echo(&e), "shell-mode を付けた");
+    assert_eq!(eval(&mut e, r#"(command-doc "shell-mode")"#), doc);
+    keys(&mut e, "C-c C-l");
+    assert_eq!(echo(&e), "入力の履歴は無い");
 }
 
 #[test]
@@ -6643,13 +6659,146 @@ fn define_mode_の書き間違いは_モードと項目の名前を添えて知�
     assert_eq!(echo(&e), "");
 }
 
+const MINOR_MODES: &str = r##"
+(define-command! "major-x" "" (lambda () (message "major")))
+(define-mode base-mode "Base" (files "*.txt") (keys ("C-c x" major-x) ("C-c y" major-x)))
+(define-minor-mode a-mode "A"
+  (doc "A の説明。
+2 行目。")
+  (cmd a-x "C-c x" "A の x" (message "a"))
+  (hook (lambda (b) (set! log-text (string-append log-text "+a"))))
+  (off-hook (lambda (b) (set! log-text (string-append log-text "-a")))))
+(define-minor-mode b-mode "B" (cmd b-x "C-c x" "B の x" (message "b")))
+(define-minor-mode rs-mode "Rs" (language rust) (files "*.md"))
+(define-minor-mode g-mode "" (global #f) (cmd g-z "C-c z" "" (message "g")))
+(define log-text "")
+"##;
+
+#[test]
+fn define_minor_mode_でモードを重ねて付け外しする() {
+    let (mut e, t) = ext_ed("", MINOR_MODES);
+    std::fs::write(t.path("a.txt"), "").unwrap();
+    e.find_file(1, &t.path("a.txt"), false);
+    let press = |e: &mut Editor, k: &str| {
+        keys(e, k);
+        echo(e)
+    };
+    assert_eq!(press(&mut e, "C-c x"), "major");
+    // 後から付けたもののキーが先。無いキーは、主なモードのもの
+    mx(&mut e, "a-mode");
+    assert_eq!(echo(&e), "a-mode を付けた");
+    assert_eq!(press(&mut e, "C-c x"), "a");
+    mx(&mut e, "b-mode");
+    assert_eq!(press(&mut e, "C-c x"), "b");
+    assert_eq!(press(&mut e, "C-c y"), "major");
+    assert!(mode_line(&mut e).contains("(Base B A)"), "{}", mode_line(&mut e));
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "base-mode");
+    assert_eq!(eval(&mut e, r#"(equal? (minor-modes (current-buffer)) '("b-mode" "a-mode"))"#), "#true");
+    // もう一度で外す。C-u なら付いていても付けたまま（後から付けたことになる）
+    mx(&mut e, "b-mode");
+    assert_eq!(echo(&e), "b-mode を外した");
+    assert_eq!(press(&mut e, "C-c x"), "a");
+    keys(&mut e, "C-u");
+    mx(&mut e, "a-mode");
+    assert_eq!(echo(&e), "a-mode を付けた");
+    // ほかのバッファには効かない
+    e.switch_to(1, 1);
+    assert_eq!(press(&mut e, "C-c x"), "C-c x は未定義");
+    e.find_file(1, &t.path("a.txt"), false);
+    // フックは、付いたときと外れたときに 1 度ずつ
+    mx(&mut e, "a-mode");
+    e.ext_flush();
+    assert_eq!(eval(&mut e, "log-text"), "+a-a");
+    // 読み直しても、付けたものは付いたまま
+    mx(&mut e, "b-mode");
+    e.ext_reload();
+    ext_wait(&mut e);
+    e.ext_flush();
+    assert_eq!(press(&mut e, "C-c x"), "b");
+}
+
+#[test]
+fn define_minor_mode_は言語とファイルの名前とすべてのバッファに付けられる() {
+    let (mut e, t) = ext_ed("", MINOR_MODES);
+    for f in ["a.rs", "a.md", "a.log"] {
+        std::fs::write(t.path(f), "").unwrap();
+    }
+    let minors = |e: &mut Editor, f: &str| {
+        e.find_file(1, &t.path(f), false);
+        eval(e, r#"(let ([m (minor-modes (current-buffer))]) (if (null? m) "" (apply string-append m)))"#)
+    };
+    assert_eq!(minors(&mut e, "a.rs"), "rs-mode");
+    assert_eq!(minors(&mut e, "a.md"), "rs-mode");
+    assert_eq!(minors(&mut e, "a.log"), "");
+    // 主なモードとしては付かない（言語の名前はそのまま）
+    e.find_file(1, &t.path("a.rs"), false);
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "#false");
+    assert!(mode_line(&mut e).contains("(Rust Rs"), "{}", mode_line(&mut e));
+    // 自動で付いたものも、そのバッファだけ外せる
+    mx(&mut e, "rs-mode");
+    assert_eq!(echo(&e), "rs-mode を外した");
+    assert_eq!(minors(&mut e, "a.rs"), "");
+    assert_eq!(minors(&mut e, "a.md"), "rs-mode");
+    // global: M-x で、すべてのバッファにまとめて付け外しする。表示名が空なら、モードラインに出さない
+    mx(&mut e, "g-mode");
+    assert_eq!(echo(&e), "g-mode をすべてのバッファに付けた");
+    assert_eq!(minors(&mut e, "a.log"), "g-mode");
+    assert!(!mode_line(&mut e).contains('('), "{}", mode_line(&mut e));
+    keys(&mut e, "C-c z");
+    assert_eq!(echo(&e), "g");
+    eval(&mut e, "(set-minor-mode! (current-buffer) 'g-mode #f)");
+    assert_eq!(minors(&mut e, "a.log"), "");
+    assert_eq!(minors(&mut e, "a.rs"), "g-mode");
+    eval(&mut e, "(set-global-minor-mode! 'g-mode #f)");
+    assert_eq!(minors(&mut e, "a.rs"), "");
+    // 取り違えは知らせる
+    for (src, want) in [
+        ("(set-buffer-mode! (current-buffer) 'a-mode)", "a-mode は重ねて付けるモードなので、set-minor-mode! で付ける"),
+        ("(set-minor-mode! (current-buffer) 'base-mode #t)", "base-mode という重ねて付けるモードは無い"),
+        ("(set-global-minor-mode! 'a-mode #t)", "a-mode は、(global …) を書いたモードではない"),
+        (r#"(define-minor-mode q-mode "Q" (grammar rust))"#, "q-mode: grammar は define-mode だけの項目"),
+        (r#"(define-mode q-mode "Q" (global #t))"#, "q-mode: global は define-minor-mode だけの項目"),
+        (r#"(define-minor-mode q-mode "Q" (colour 1))"#, "（doc、files、language、keys、cmd、hook、global、off-hook）"),
+        (r#"(define-minor-mode next-line "Q")"#, "next-line: 組み込みのコマンドの名前"),
+    ] {
+        let got = eval(&mut e, src);
+        assert!(got.contains(want), "{src}: {got}");
+    }
+}
+
+#[test]
+fn describe_mode_に重ねているモードも出す() {
+    let (mut e, t) = ext_ed("", MINOR_MODES);
+    e.resize(1, 100, 40);
+    std::fs::write(t.path("a.txt"), "").unwrap();
+    e.find_file(1, &t.path("a.txt"), false);
+    mx(&mut e, "a-mode");
+    keys(&mut e, "C-h m");
+    let want = "Base（base-mode）
+対象のファイル: *.txt
+
+キー（base-mode）
+  C-c y  major-x  \n
+重ねているモード: A（a-mode）
+A の説明。
+2 行目。
+
+キー（a-mode）
+  C-c x  a-x  A の x
+";
+    assert!(text(&e).starts_with(want), "{}", text(&e));
+}
+
 /// Steel のモジュールの中では、組み込みの関数の名前が書き換わる。項目の名前がそれと重ならないこと
 #[test]
 fn define_mode_はモジュールの中でも使える() {
     let (mut e, t) = ext_ed("", "");
     std::fs::write(
         t.path("m.scm"),
-        format!("(provide zz)\n(define zz 1)\n{TODO_MODE}(define-mode r-mode \"R\" (language rust))"),
+        format!(
+            "(provide zz)\n(define zz 1)\n{TODO_MODE}(define-mode r-mode \"R\" (language rust))
+(define-minor-mode m-mode \"M\" (global #t) (hook (lambda (b) b)) (off-hook (lambda (b) b)))"
+        ),
     )
     .unwrap();
     let path = t.path("m.scm").display().to_string().replace('\\', "/");
@@ -6661,6 +6810,7 @@ fn define_mode_はモジュールの中でも使える() {
     keys(&mut e, "C-c t");
     assert_eq!(echo(&e), "toggle");
     assert_eq!(eval(&mut e, "(car (mode-info 'r-mode 'languages))"), "rust");
+    assert_eq!(eval(&mut e, "(car (minor-modes (current-buffer)))"), "m-mode");
 }
 
 #[test]
@@ -6674,7 +6824,6 @@ fn describe_mode_でモードの説明とキーを見せる() {
     let s = text(&e);
     let want = "Todo（todo-mode）
 やることの一覧を扱う。
-
 対象のファイル: *.todo、TODO、tasks/*.txt
 このバッファの言語: markdown
 
