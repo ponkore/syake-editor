@@ -53,6 +53,8 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 - 1 つのファイルが 1 つの Steel のモジュール。名前は `scheme/` からのパスで、拡張子を除く。同梱のものは `syake/` の下に置く
 - バックエンドのビルド（`crates/syake-backend/build.rs`）が、ここの `.scm` をすべて実行ファイルに埋め込む。配布物に入れるのは、直すときの元にするため。足したら、ビルドし直せば入る
 - `;;;###autoload` を付けた `define-command!`（名前と説明は 1 行に書く）は、起動のときに名前だけを並べ、初めて呼ばれたときにモジュールを読む。`define-minor-mode` にも付けられる（名前と表示名のすぐ後に `(doc "…")` を書く）。ほかのコマンド、モード、フックは、読んだときに登録する
+- キーや設定を少し変えるだけなら、ファイルを直さずに、init.scm に `(use-mode calendar-mode (keys ("t" calendar-goto-today)))` のように書く（`docs/extend/functions.adoc` の「あるモードを調整する」）。拡張を読む前に書いてよい
+- 一覧や結果を見せるモードは、`(parent special-mode)` で `q` などのキーと読み取り専用を引き継ぐ。設定は、モードなら `option`、モードの無い拡張なら `define-options` で作る
 - `syake/filer` だけは、コマンドではなく `C-x d` の出し方を決めるので、**起動のたびに読む**（init.scm より先。init.scm の `(set-filer-launcher! …)` で上書きできる）
 - モジュールの中では、provide したものだけが外から見える。init.scm から `(require "syake/calendar")` すると使える
 - 組み込みの `steel/time` などは、モジュールの中では `(require-builtin steel/time)` が要る。ホスト API と、その上の prelude（`with-current-buffer`、`save-excursion`）は使える。init.scm で定義したものも見えるが、読む順によるので頼らない

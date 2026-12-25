@@ -24,29 +24,23 @@
 (require-builtin steel/json)
 (require-builtin steel/time)
 
-(define plamo-options
-  (hash
-   ;; llama-server の場所（#f なら search-dirs の下の llama.cpp* → PATH の順に探す）
-   'command #f
-   'search-dirs '("~/.local/opt" "~/opt")
-   ;; モデルの置き場と、使い分け（質 ファイルの名前に含む文字列 ポート 見せる名前）
-   'model-dir "~/.local/share/plamo-models"
-   'profiles '((fast "0.8b" 18080 "PLaMo 3 0.8b")
-               (best "-2b" 18081 "PLaMo 3 2b"))
-   'server-args '("-ngl" "99" "-c" "4096" "--parallel" "1" "-b" "512" "-ub" "256" "--no-webui")
-   ;; サーバーに足す環境変数。Windows の Intel の GPU（Vulkan）は、協調行列を切らないとサーバーごと落ちる
-   'server-env (if (equal? (system-type) "windows") '(("GGML_VK_DISABLE_COOPMAT" . "1")) '())
-   ;; 起動を待つ秒数、1 つの文章を待つ秒数、使わなければ止めるまでの秒数（#f なら止めない）
-   'start-timeout 90
-   'timeout 180
-   'idle-stop 1800))
+(define-options plamo
+  (command #f "llama-server の場所（#f なら search-dirs の下の llama.cpp* → PATH の順に探す）")
+  (search-dirs '("~/.local/opt" "~/opt") "llama.cpp* のフォルダを探す所")
+  (model-dir "~/.local/share/plamo-models" "モデルの置き場")
+  (profiles '((fast "0.8b" 18080 "PLaMo 3 0.8b")
+              (best "-2b" 18081 "PLaMo 3 2b"))
+            "モデルの使い分け（質 ファイルの名前に含む文字列 ポート 見せる名前）")
+  (server-args '("-ngl" "99" "-c" "4096" "--parallel" "1" "-b" "512" "-ub" "256" "--no-webui") "サーバーの引数")
+  ;; Windows の Intel の GPU（Vulkan）は、協調行列を切らないとサーバーごと落ちる
+  (server-env (if (equal? (system-type) "windows") '(("GGML_VK_DISABLE_COOPMAT" . "1")) '())
+              "サーバーに足す環境変数")
+  (start-timeout 90 "起動を待つ秒数")
+  (timeout 180 "1 つの文章を待つ秒数")
+  (idle-stop 1800 "使わなければ止めるまでの秒数（#f なら止めない）"))
 
-(define (plamo-get key)
-  (if (hash-contains? plamo-options key) (hash-ref plamo-options key) (error "plamo: そういう設定は無い" key)))
-
-(define (plamo-set! key value)
-  (plamo-get key)
-  (set! plamo-options (hash-insert plamo-options key value)))
+(define (plamo-get key) (option-ref 'plamo key))
+(define (plamo-set! key value) (option-set! 'plamo key value))
 
 ;; ---------------------------------------------------------------------------
 ;; 使い分け（profile）

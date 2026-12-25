@@ -225,7 +225,7 @@
     (set! kh-sort #f)
     (set! kh-sort-reverse #f)
     (buffer-disable-undo! b)
-    (set-buffer-mode! b "keyhelp-mode")
+    (set-buffer-mode! b 'keyhelp-mode)
     (kh-collect!)
     (pop-to-buffer! b)
     ;; 列の幅は、出したウィンドウの幅で決める
@@ -257,46 +257,6 @@
     (unless r (message "キーの行ではない"))
     r))
 
-(define-command! "keyhelp-describe" "この行のコマンドの説明を出す"
-  (lambda ()
-    (let ([r (kh-row)])
-      (when r
-        (message (string-append (car r) " は " (cadr r) ": " (or (command-doc (cadr r)) "（説明が無い）")
-                                (if (kh-active? r) "" "（ほかの表に隠されていて効かない）")))))))
-
-(define-command! "keyhelp-copy-key" "この行のキーを kill ring に入れる"
-  (lambda ()
-    (let ([r (kh-row)])
-      (when r
-        (kill-new (car r))
-        (message (car r))))))
-
-(define-command! "keyhelp-toggle-shadowed" "隠されて効かないキーを出すかを切り替える"
-  (lambda ()
-    (kh-check!)
-    (set! kh-shadowed (not kh-shadowed))
-    (kh-draw! (kh-current-line))
-    (message (if kh-shadowed "隠されたキー: 出す" "隠されたキー: 出さない"))))
-
-(define-command! "keyhelp-toggle-local-only" "全体のキー（global）を除くかを切り替える"
-  (lambda ()
-    (kh-check!)
-    (set! kh-local-only (not kh-local-only))
-    (kh-collect!)
-    (kh-measure!)
-    (kh-draw! 2)
-    (message (if kh-local-only "全体のキー: 除く" "全体のキー: 含む"))))
-
-(define-command! "keyhelp-revert" "元のバッファから作り直す"
-  (lambda ()
-    (kh-check!)
-    (if (and kh-source (buffer-live? kh-source))
-        (begin
-          (kh-collect!)
-          (kh-measure!)
-          (kh-draw! (kh-current-line)))
-        (message "元のバッファが無い"))))
-
 ;; ポイントのある列（列の後ろの空白は、その列）
 (define (kh-field-at-point)
   (let* ([c (current-column)]
@@ -305,48 +265,9 @@
          [x (+ m (list-ref kh-widths 2) 2)])
     (cond [(< c k) 'key] [(< c m) 'command] [(< c x) 'context] [else 'state])))
 
-(define-command! "keyhelp-sort" "ポイントのある列で並べ替える（もう一度で逆順、さらにもう一度で元の順）"
-  (lambda ()
-    (kh-check!)
-    (let ([f (kh-field-at-point)] [col (current-column)])
-      (cond [(not (equal? kh-sort f)) (set! kh-sort f) (set! kh-sort-reverse #f)]
-            [(not kh-sort-reverse) (set! kh-sort-reverse #t)]
-            [else (set! kh-sort #f) (set! kh-sort-reverse #f)])
-      (kh-draw! 2)
-      ;; 続けて押せるように、同じ列に置く
-      (goto-char! (pos-at-column (kh-current-line) col)))))
-
 ;; ---------------------------------------------------------------------------
 ;; 絞り込み
 ;; ---------------------------------------------------------------------------
-
-(define-command! "keyhelp-filter" "表を絞り込む（1 文字打つたびに減る。TAB で対象の列、C-g で元に戻す）"
-  (lambda ()
-    (kh-check!)
-    (set! kh-saved (list kh-query kh-field))
-    (read-string (string-append "Filter [" (kh-label kh-field) "] (TAB:列): ")
-                 ;; 打つたびに当てはめてあるので、決めたときにすることは無い
-                 (lambda (s) #t)
-                 (cons 'initial kh-query) '(history . "keyhelp") '(category . "keyhelp"))))
-
-(define-command! "keyhelp-filter-cycle-field" "絞り込みの対象の列を変える（絞り込みの途中）"
-  (lambda ()
-    (set! kh-field (kh-next-field kh-field))
-    (kh-draw! 2)
-    (message (kh-label kh-field))))
-
-(define-command! "keyhelp-cycle-field" "絞り込みの対象の列を変える"
-  (lambda ()
-    (kh-check!)
-    (set! kh-field (kh-next-field kh-field))
-    (kh-draw! (kh-current-line))
-    (message (string-append "絞り込みの対象: " (kh-label kh-field)))))
-
-(define-command! "keyhelp-clear-filter" "絞り込みをやめる"
-  (lambda ()
-    (kh-check!)
-    (set! kh-query "")
-    (kh-draw! 2)))
 
 (define (kh-ours? category) (and (equal? category "keyhelp") (get-buffer kh-buffer-name) #t))
 
@@ -366,14 +287,70 @@
         (kh-draw! 2))
       (set! kh-saved #f))))
 
-(define-mode! "keyhelp-filter-mode" "" '(("TAB" "keyhelp-filter-cycle-field")))
+(define-mode keyhelp-filter-mode ""
+  (doc "キーバインドの一覧の絞り込みを入れる間のキー。")
+  (cmd keyhelp-filter-cycle-field "TAB" "絞り込みの対象の列を変える（絞り込みの途中）"
+    (set! kh-field (kh-next-field kh-field))
+    (kh-draw! 2)
+    (message (kh-label kh-field))))
 (set-minibuffer-keymap! 'keyhelp "keyhelp-filter-mode")
 
-(define-mode! "keyhelp-mode" "KeyHelp"
-  '(("/" "keyhelp-filter") ("C-s" "keyhelp-filter")
-    ("TAB" "keyhelp-cycle-field") ("DEL" "keyhelp-clear-filter")
-    ("RET" "keyhelp-describe") ("w" "keyhelp-copy-key")
-    ("t" "keyhelp-toggle-shadowed") ("L" "keyhelp-toggle-local-only")
-    ("S" "keyhelp-sort") ("g" "keyhelp-revert")
-    ("n" "next-line") ("p" "previous-line") ("SPC" "scroll-up-command")
-    ("q" "quit-window")))
+(define-mode keyhelp-mode "KeyHelp"
+  (parent special-mode)
+  (doc "キーバインドの一覧（C-h b）。Context はキーを決めている表の名前で、State が shadowed なら、先に引く表に
+隠されていて効かない。")
+  (cmd keyhelp-filter ("/" "C-s") "表を絞り込む（1 文字打つたびに減る。TAB で対象の列、C-g で元に戻す）"
+    (kh-check!)
+    (set! kh-saved (list kh-query kh-field))
+    (read-string (string-append "Filter [" (kh-label kh-field) "] (TAB:列): ")
+                 ;; 打つたびに当てはめてあるので、決めたときにすることは無い
+                 (lambda (s) #t)
+                 (cons 'initial kh-query) '(history . "keyhelp") '(category . "keyhelp")))
+  (cmd keyhelp-cycle-field "TAB" "絞り込みの対象の列を変える"
+    (kh-check!)
+    (set! kh-field (kh-next-field kh-field))
+    (kh-draw! (kh-current-line))
+    (message (string-append "絞り込みの対象: " (kh-label kh-field))))
+  (cmd keyhelp-clear-filter "DEL" "絞り込みをやめる"
+    (kh-check!)
+    (set! kh-query "")
+    (kh-draw! 2))
+  (cmd keyhelp-describe "RET" "この行のコマンドの説明を出す"
+    (let ([r (kh-row)])
+      (when r
+        (message (string-append (car r) " は " (cadr r) ": " (or (command-doc (cadr r)) "（説明が無い）")
+                                (if (kh-active? r) "" "（ほかの表に隠されていて効かない）"))))))
+  (cmd keyhelp-copy-key "w" "この行のキーを kill ring に入れる"
+    (let ([r (kh-row)])
+      (when r
+        (kill-new (car r))
+        (message (car r)))))
+  (cmd keyhelp-toggle-shadowed "t" "隠されて効かないキーを出すかを切り替える"
+    (kh-check!)
+    (set! kh-shadowed (not kh-shadowed))
+    (kh-draw! (kh-current-line))
+    (message (if kh-shadowed "隠されたキー: 出す" "隠されたキー: 出さない")))
+  (cmd keyhelp-toggle-local-only "L" "全体のキー（global）を除くかを切り替える"
+    (kh-check!)
+    (set! kh-local-only (not kh-local-only))
+    (kh-collect!)
+    (kh-measure!)
+    (kh-draw! 2)
+    (message (if kh-local-only "全体のキー: 除く" "全体のキー: 含む")))
+  (cmd keyhelp-sort "S" "ポイントのある列で並べ替える（もう一度で逆順、さらにもう一度で元の順）"
+    (kh-check!)
+    (let ([f (kh-field-at-point)] [col (current-column)])
+      (cond [(not (equal? kh-sort f)) (set! kh-sort f) (set! kh-sort-reverse #f)]
+            [(not kh-sort-reverse) (set! kh-sort-reverse #t)]
+            [else (set! kh-sort #f) (set! kh-sort-reverse #f)])
+      (kh-draw! 2)
+      ;; 続けて押せるように、同じ列に置く
+      (goto-char! (pos-at-column (kh-current-line) col))))
+  (cmd keyhelp-revert "g" "元のバッファから作り直す"
+    (kh-check!)
+    (if (and kh-source (buffer-live? kh-source))
+        (begin
+          (kh-collect!)
+          (kh-measure!)
+          (kh-draw! (kh-current-line)))
+        (message "元のバッファが無い"))))

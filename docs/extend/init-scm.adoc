@@ -144,7 +144,19 @@ syake は、設定のフォルダの `init.scm` に書いた Scheme で拡張で
 
 == 同梱の拡張を使う
 
-カレンダー、翻訳、バッファの一覧などは、Scheme で書いた同梱の拡張です。`init.scm` から読んで、設定を変えられます。
+カレンダー、翻訳、バッファの一覧などは、Scheme で書いた同梱の拡張です。キーや設定は、`use-mode` で調整できます。変えたいことだけを書きます。
+
+[source,scheme]
+----
+(use-mode calendar-mode
+  (keys ("t" calendar-goto-today)))      ; t で今日へ
+(use-mode translate-mode
+  (option provider "deepl"))             ; 翻訳に DeepL を使う
+----
+
+どの項目を変えられるかは、そのモードのバッファで `C-h m` を押すと見られます。詳しくは、link:functions.adoc#use-mode[関数一覧の「あるモードを調整する」]をご覧ください。
+
+`require` で読むと、拡張が用意した関数も使えます。
 
 [source,scheme]
 ----

@@ -3,7 +3,7 @@
 ;;; C-h m（M-x describe-mode）で *Help* に、いまのバッファのモードと、重ねているモード（define-minor-mode）の
 ;;; 説明、対象のファイルと言語、キーとコマンドを出す。中身は、define-mode に書いたもの（doc、files、language、
 ;;; grammar、keys、cmd）から作る。define-mode を使っていないモード（組み込みの差分や CSV など）では、キーと
-;;; コマンドだけを出す。
+;;; コマンドだけを出す。設定（option）があれば、いまの値も出す。
 
 (provide help-describe-mode)
 
@@ -71,6 +71,24 @@
       (help-insert-list! "対象のファイル" (or fs '()))
       (help-insert-list! "対象の言語" (or ls '())))))
 
+;; 設定と、いまの値
+(define (help-insert-options! mode)
+  (let ([os (or (and mode (mode-info mode 'options)) '())])
+    (unless (null? os)
+      (insert! "\n")
+      (help-insert-heading! "設定")
+      (let* ([value (lambda (o) (let ([v (cadr o)]) (if (string? v) (string-append "\"" v "\"") (to-string v))))]
+             [nw (apply max (map (lambda (o) (string-width (car o))) os))]
+             [vw (min 24 (apply max (map (lambda (o) (string-width (value o))) os)))])
+        (for-each (lambda (o)
+                    (insert! "  ")
+                    (let ([s (point)])
+                      (insert! (car o))
+                      (put-face! s (point) 'attribute))
+                    (insert! (string-append (help-pad "" (- nw (string-width (car o)))) "  "
+                                            (help-pad (value o) vw) "  " (list-ref o 2) "\n")))
+                  os)))))
+
 ;; 表 context のキー（bindings は、効いているもの）と、キーの無いコマンド
 (define (help-insert-context! context bindings)
   (let* ([rows (filter (lambda (r) (equal? (list-ref r 2) context)) bindings)]
@@ -109,6 +127,9 @@
         (help-insert-heading! (help-title label mode))
         (help-insert-about! mode)
         (when lang (insert! (string-append "このバッファの言語: " lang "\n")))
+        (when (and mode (mode-info mode 'parent))
+          (insert! (string-append "引き継いだモード: " (mode-info mode 'parent) "\n")))
+        (help-insert-options! mode)
         (if (null? contexts)
             (insert! "このモードだけのキーは無い。\n")
             (for-each (lambda (c) (help-insert-context! c bindings)) contexts))
@@ -117,6 +138,7 @@
                     (insert! "\n")
                     (help-insert-heading! (string-append "重ねているモード: " (help-title (mode-info m 'label) m)))
                     (help-insert-about! m)
+                    (help-insert-options! m)
                     (help-insert-context! m bindings))
                   minors)
         (insert! "\n全体のキーを含む一覧は C-h b で見られる。\n")
@@ -131,7 +153,5 @@
   (lambda () (help-describe-mode (current-buffer))))
 
 (define-mode help-mode "Help"
-  (doc "説明を読むバッファ。")
-  (keys ("q" "quit-window")
-        ("n" "next-line") ("p" "previous-line")
-        ("SPC" "scroll-up-command") ("DEL" "scroll-down-command")))
+  (parent special-mode)
+  (doc "説明を読むバッファ。"))

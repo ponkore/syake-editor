@@ -5,8 +5,9 @@
 ;;;
 ;;;   (require "syake/deepl")
 ;;;   (deepl-set! 'key '(command "gpg" "-dq" "~/.secrets/deepl.gpg"))
-;;;   (require "syake/translate")
-;;;   (translate-set! 'provider "deepl")       ; いつも使うなら。その場で選ぶには M-x translate-select-provider
+;;;   (use-mode translate-mode (option provider "deepl"))   ; いつも使うなら
+;;;
+;;; その場で選ぶには M-x translate-select-provider。
 ;;;
 ;;; 無料のキー（:fx で終わる）は api-free.deepl.com、それ以外は api.deepl.com につなぐ。
 
@@ -16,18 +17,13 @@
 (require "syake/ai")
 (require-builtin steel/json)
 
-(define deepl-options
-  (hash 'key '(env "DEEPL_API_KEY")
-        ;; つなぐ先（"https://…"。#f ならキーから決める）
-        'endpoint #f
-        'timeout 60))
+(define-options deepl
+  (key '(env "DEEPL_API_KEY") "API キーの取り出し方（syake/ai の ai-secret）")
+  (endpoint #f "つなぐ先（\"https://…\"。#f ならキーから決める）")
+  (timeout 60 "1 つの要求を待つ秒数"))
 
-(define (deepl-get key)
-  (if (hash-contains? deepl-options key) (hash-ref deepl-options key) (error "deepl: そういう設定は無い" key)))
-
-(define (deepl-set! key value)
-  (deepl-get key)
-  (set! deepl-options (hash-insert deepl-options key value)))
+(define (deepl-get key) (option-ref 'deepl key))
+(define (deepl-set! key value) (option-set! 'deepl key value))
 
 ;; つなぐ先（用意をしたときに決める）
 (define deepl-url #f)

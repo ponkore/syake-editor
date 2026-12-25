@@ -243,13 +243,76 @@ struct ModeDecl {
     global: Option<bool>,
     /// 外れたときに動かす関数（`off-hook`）
     off_hooks: Vec<SteelVal>,
+    /// キー、フック、読む文法、読み取り専用を引き継ぐモード（`parent`）
+    parent: Option<String>,
+    /// このモードになったバッファを読み取り専用にする（`special-mode`）
+    read_only: bool,
 }
 
-/// `define-minor-mode` だけの項目と、`define-mode` だけの項目
-const MINOR_CLAUSES: &[&str] = &["global", "off-hook"];
-const MAJOR_CLAUSES: &[&str] = &["grammar"];
+/// 項目を書いた所
+#[derive(Clone, Copy, PartialEq)]
+enum ModeForm {
+    Major,
+    Minor,
+    Use,
+}
 
-/// `define-mode` と `define-minor-mode` の項目の書き方（名前、書き方）。書き方が違うときに見せる
+impl ModeForm {
+    fn name(self) -> &'static str {
+        match self {
+            ModeForm::Major => "define-mode",
+            ModeForm::Minor => "define-minor-mode",
+            ModeForm::Use => "use-mode",
+        }
+    }
+
+    /// 使えない項目
+    fn banned(self) -> &'static [&'static str] {
+        match self {
+            ModeForm::Major => &["global", "off-hook"],
+            ModeForm::Minor => &["grammar", "parent"],
+            ModeForm::Use => &["doc", "parent"],
+        }
+    }
+}
+
+/// 読んだ項目
+struct ModeItems {
+    decl: ModeDecl,
+    /// キーとコマンド（`use-mode` の `#f` なら None で、割り当てを外す）
+    keys: Vec<(String, Option<String>)>,
+    cmds: Vec<(String, ExtCmd)>,
+    options: Vec<ModeOption>,
+}
+
+/// 拡張の設定（`define-mode` の `option` と、`define-options`）
+struct ModeOption {
+    name: String,
+    value: SteelVal,
+    doc: String,
+}
+
+/// `use-mode`（モードを読む前に書いたものは、作ったときに当てはめる）
+#[derive(Default)]
+struct ModeUse {
+    items: Vec<Arc<ModeItems>>,
+    /// 無いモードだと知らせた
+    reported: bool,
+}
+
+/// 一覧や結果を見せるバッファの、共通のモード（emacs の special-mode）
+const SPECIAL_MODE: &str = "special-mode";
+const SPECIAL_KEYS: &[(&str, Cmd)] = &[
+    ("q", Cmd::QuitWindow),
+    ("n", Cmd::NextLine),
+    ("p", Cmd::PreviousLine),
+    ("SPC", Cmd::ScrollUp),
+    ("DEL", Cmd::ScrollDown),
+    ("<", Cmd::BeginningOfBuffer),
+    (">", Cmd::EndOfBuffer),
+];
+
+/// モードの項目の書き方（名前、書き方）。書き方が違うときに見せる
 const MODE_CLAUSES: &[(&str, &str)] = &[
     ("doc", "(doc \"説明\")"),
     ("files", "(files \"*.拡張子\" \"名前\" …)"),
@@ -260,6 +323,8 @@ const MODE_CLAUSES: &[(&str, &str)] = &[
     ("hook", "(hook 関数 …)"),
     ("global", "(global #t)。初めは付けないなら (global #f)"),
     ("off-hook", "(off-hook 関数 …)"),
+    ("parent", "(parent モード)"),
+    ("option", "(option 名前 値 \"説明\")。use-mode では (option 名前 値)"),
 ];
 
 /// `files` の書き方（`*.ts`、`Makefile`、`.github/workflows/*.yml`）を正規表現にする。`*` と `?` はフォルダの
@@ -343,6 +408,12 @@ fn autoloads(src: &str) -> Vec<(String, String)> {
             .expect("正しい正規表現");
     let cmds = cmd.captures_iter(src).map(|c| (c[1].to_string(), c[2].to_string()));
     cmds.chain(minor.captures_iter(src).map(|c| (c[1].to_string(), toggle_doc(&c[2])))).collect()
+}
+
+/// 拡張のファイルが作るモードの名前（行の頭にあるもの）
+fn mode_names(src: &str) -> Vec<String> {
+    let re = Regex::new(r#"(?m)^\(define-(?:minor-)?mode!?[ \t]+"?([^\s"]+)"#).expect("正しい正規表現");
+    re.captures_iter(src).map(|c| c[1].to_string()).collect()
 }
 
 /// 決まった名前、define-face! で決めた名前、(face 文字の色 背景 飾り…) のどれか →
@@ -448,6 +519,15 @@ pub struct Ext {
     /// モード（名前 → モード。いまの Engine のもの）
     modes: HashMap<String, Mode>,
     next_mode: u64,
+    /// 設定（モードか、まとまりの名前 → 書いた順。いまの Engine のもの）
+    options: HashMap<String, Vec<ModeOption>>,
+    /// `use-mode`（モードの名前 → 書いた順。いまの Engine のもの）
+    uses: HashMap<String, ModeUse>,
+    /// 同梱の拡張が作るモード（名前 → モジュール）と、`use-mode` で要ることになった、まだ読んでいないモジュール
+    bundled_modes: HashMap<String, &'static str>,
+    want_modules: BTreeSet<&'static str>,
+    /// モードを作ったときに見つかった、後で知らせる誤り
+    mode_errors: Vec<String>,
     /// ミニバッファの差し込み口（いまの Engine のもの）
     mini: MiniExt,
     /// ミニバッファのコマンドが頼んだこと（Steel から戻ってから行う）
@@ -554,9 +634,22 @@ impl Ext {
         (!ls.is_empty()).then(|| ls.join(" "))
     }
 
-    /// モードが決めた、バッファを読む言語（`grammar`）
+    /// モードと、その `parent` をたどったもの（自分が先）
+    pub(super) fn mode_chain<'a>(&'a self, mode: &'a str) -> Vec<&'a str> {
+        let mut chain = vec![mode];
+        while let Some(p) = chain.last().and_then(|m| self.modes.get(*m)).and_then(|m| m.decl.parent.as_deref()) {
+            // 作り直して輪になっても止まる
+            if chain.contains(&p) {
+                break;
+            }
+            chain.push(p);
+        }
+        chain
+    }
+
+    /// モードが決めた、バッファを読む言語（`grammar`。無ければ `parent` のもの）
     pub(super) fn mode_grammar(&self, e: &BufEntry) -> Option<&'static Lang> {
-        self.modes.get(self.named_mode(e)?)?.decl.grammar
+        self.mode_chain(self.named_mode(e)?).into_iter().find_map(|m| self.modes.get(m)?.decl.grammar)
     }
 
     /// モードラインとバッファの一覧に出す、バッファのモードの名前。`define-mode` で作ったモードは、言語の名前より
@@ -720,6 +813,9 @@ impl Editor {
                 }
                 None => text.to_string(),
             };
+            for m in mode_names(&src) {
+                self.ext.bundled_modes.insert(m, name);
+            }
             for (cmd, doc) in autoloads(&src) {
                 self.ext.cmds.insert(cmd, ExtCmd { doc, func: None, module: Some(name) });
             }
@@ -758,6 +854,12 @@ impl Editor {
         let old_cmds = std::mem::take(&mut self.ext.cmds);
         let old_hooks = std::mem::take(&mut self.ext.hooks);
         let old_modes = std::mem::take(&mut self.ext.modes);
+        let old_options = std::mem::take(&mut self.ext.options);
+        let old_uses = std::mem::take(&mut self.ext.uses);
+        self.ext.bundled_modes.clear();
+        self.ext.want_modules.clear();
+        self.ext.mode_errors.clear();
+        self.ext.add_special_mode();
         let old_mini = std::mem::take(&mut self.ext.mini);
         let old_lang_modes = std::mem::take(&mut self.ext.lang_modes);
         let old_mode_hooks = std::mem::take(&mut self.ext.mode_hooks);
@@ -804,6 +906,8 @@ impl Editor {
             self.ext_drop_era(old_era);
             drop(old_hooks);
             drop(old_modes);
+            drop(old_options);
+            drop(old_uses);
             drop(old_mini);
             drop(old_lang_modes);
             drop(old_mode_hooks);
@@ -837,6 +941,8 @@ impl Editor {
             self.ext.cmds = old_cmds;
             self.ext.hooks = old_hooks;
             self.ext.modes = old_modes;
+            self.ext.options = old_options;
+            self.ext.uses = old_uses;
             self.ext.mini = old_mini;
             self.ext.lang_modes = old_lang_modes;
             self.ext.mode_hooks = old_mode_hooks;
@@ -1350,10 +1456,22 @@ const PRELUDE: &str = r#"
     [(_ name label clause ...)
      (define-mode* 'name label (list (mode-clause* clause) ...) (lambda () (toggle-minor-mode* 'name)))]))
 
+;; あるモードを init.scm で調整する（キー、設定、フック、対象のファイルなどを足す）。同梱の拡張のモードは、読む前に
+;; 書いてよい（読んだときに当てはめる）
+(define-syntax use-mode
+  (syntax-rules ()
+    [(_ name clause ...) (use-mode* 'name (list (mode-clause* clause) ...))]))
+
+;; モードの無い拡張の設定: (define-options plamo (timeout 180 "1 つの文章を待つ秒数") ...)。読み書きは
+;; (option-ref 'plamo 'timeout)、(option-set! 'plamo 'timeout 60)。モードの option も、モードの名前で同じに読める
+(define-syntax define-options
+  (syntax-rules ()
+    [(_ group (name value doc) ...) (define-options* 'group (list (list 'name value doc) ...))]))
+
 ;; 項目の名前が変数や関数の名前と重なっていると（モジュールの中では、Steel の組み込みの関数とも）、項目として
 ;; 読めない。そのため command と syntax（Steel にある）は使わず、cmd と grammar にした
 (define-syntax mode-clause*
-  (syntax-rules (doc files language grammar keys cmd hook global off-hook)
+  (syntax-rules (doc files language grammar keys cmd hook global off-hook parent option)
     [(_ (doc s)) (list 'doc s)]
     [(_ (files f ...)) (list 'files f ...)]
     [(_ (language l ...)) '(language l ...)]
@@ -1363,6 +1481,9 @@ const PRELUDE: &str = r#"
     [(_ (hook f ...)) (list 'hook f ...)]
     [(_ (off-hook f ...)) (list 'off-hook f ...)]
     [(_ (global x)) (list 'global x)]
+    [(_ (parent m)) '(parent m)]
+    [(_ (option n v)) (list 'option 'n v)]
+    [(_ (option n v d)) (list 'option 'n v d)]
     [(_ (other x ...)) '(bad other x ...)]
     [(_ other) '(bad other)]))
 
@@ -1797,15 +1918,15 @@ impl Editor {
     pub(super) fn ext_mode_changed(&mut self, b: u32) {
         let lang = self.bufs[&b].lang.map_or(SteelVal::BoolV(false), |l| SteelVal::StringV(l.name.into()));
         self.ext_hook(None, b, "after-mode-change", vec![buf_val(b), lang]);
-        self.ext_mode_hooks(b, false);
+        self.ext_mode_hooks(b);
     }
 
-    /// バッファのモードのフックを積む。`again` でなければ、そのモードで一度動かしたバッファには動かさない
+    /// バッファのモードのフックを積む。そのモードで一度動かしたバッファには動かさない
     /// （読み直したときや、起動の後で拡張を読んだときに、言語につないだモードのフックを動かすため）
-    pub(super) fn ext_mode_hooks(&mut self, b: u32, again: bool) {
+    pub(super) fn ext_mode_hooks(&mut self, b: u32) {
         let Some(e) = self.bufs.get(&b) else { return };
         let mode = self.ext.buffer_mode(e).map(str::to_string);
-        if mode.is_none() || (!again && e.mode_ran == mode) {
+        if mode.is_none() || e.mode_ran == mode {
             if mode.is_none() {
                 self.bufs.get_mut(&b).expect("ある").mode_ran = None;
             }
@@ -1814,8 +1935,20 @@ impl Editor {
         let mode = mode.expect("確かめた");
         self.bufs.get_mut(&b).expect("ある").mode_ran = Some(mode.clone());
         let era = self.ext.era;
-        let own = self.ext.modes.get(&mode).map(|m| m.decl.hooks.clone()).unwrap_or_default();
-        for f in own.into_iter().chain(self.ext.mode_hooks.get(&mode).cloned().unwrap_or_default()) {
+        // 引き継いだモードのものを先に
+        let mut fs: Vec<SteelVal> = Vec::new();
+        let mut read_only = false;
+        for m in self.ext.mode_chain(&mode).into_iter().rev() {
+            if let Some(m) = self.ext.modes.get(m) {
+                fs.extend(m.decl.hooks.iter().cloned());
+                read_only |= m.decl.read_only;
+            }
+            fs.extend(self.ext.mode_hooks.get(m).into_iter().flatten().cloned());
+        }
+        if read_only {
+            self.bufs.get_mut(&b).expect("ある").read_only = true;
+        }
+        for f in fs {
             let h =
                 Hook { era, view: None, buf: b, name: "モードのフック", args: vec![buf_val(b)], func: Some(f) };
             self.ext.hook_queue.push(h);
@@ -1874,10 +2007,17 @@ impl Editor {
         }
     }
 
-    /// モードのキーに割り当てた拡張のコマンドが無ければ知らせる（名前の打ち間違いなど。モードごとに 1 度だけ）
+    /// モードのキーに割り当てた拡張のコマンドや、`use-mode` のモードが無ければ知らせる（名前の打ち間違いなど。
+    /// モードごとに 1 度だけ）
     fn ext_check_modes(&mut self) {
-        let mut missing = Vec::new();
-        let cmds = &self.ext.cmds;
+        let mut missing = std::mem::take(&mut self.ext.mode_errors);
+        let (cmds, modes, bundled) = (&self.ext.cmds, &self.ext.modes, &self.ext.bundled_modes);
+        for (name, u) in self.ext.uses.iter_mut().filter(|(_, u)| !u.reported) {
+            if !modes.contains_key(name) && !bundled.contains_key(name) {
+                u.reported = true;
+                missing.push(format!("use-mode の {name} というモードは無い"));
+            }
+        }
         for (name, m) in self.ext.modes.iter_mut().filter(|(_, m)| !m.checked) {
             m.checked = true;
             let bad = m.keymap.ext_bindings().into_iter().filter(|(_, c)| !cmds.contains_key(&**c));
@@ -1924,11 +2064,19 @@ impl Editor {
 
     /// 待たせたフックを動かす（コマンドの後と、編集スレッドのループで）
     pub(super) fn ext_flush(&mut self) {
+        if self.ext.engine.is_some() {
+            for m in std::mem::take(&mut self.ext.want_modules) {
+                if let Err(e) = self.ext_require(None, m) {
+                    self.log_message(&e.full);
+                    self.ext_notify(e.short);
+                }
+            }
+        }
         if self.ext.engine.is_some() && std::mem::take(&mut self.ext.mode_dirty) {
             let bs: Vec<u32> = self.bufs.keys().copied().collect();
             for b in bs {
                 self.ext_sync_grammar(b);
-                self.ext_mode_hooks(b, false);
+                self.ext_mode_hooks(b);
             }
             self.ext_check_modes();
         }
@@ -2148,7 +2296,9 @@ fn buf_val(b: u32) -> SteelVal {
 fn name_of(v: &SteelVal) -> Option<String> {
     match v {
         SteelVal::StringV(s) => Some(s.to_string()),
-        SteelVal::SymbolV(s) => Some(s.to_string()),
+        // モジュールの中のマクロで引用した名前は、そのモジュールの関数や組み込みの関数と同じだと、Steel が前に
+        // 印（##mm123__%#__）を付ける
+        SteelVal::SymbolV(s) => Some(s.rsplit("__%#__").next().unwrap_or(s).to_string()),
         _ => None,
     }
 }
@@ -2613,6 +2763,69 @@ impl Ext {
         // 開いているバッファにも当てはめる
         self.mode_dirty = true;
     }
+
+    fn add_special_mode(&mut self) {
+        let decl = ModeDecl {
+            declared: true,
+            read_only: true,
+            doc: Some("一覧や結果を見せるバッファの、共通のモード。読み取り専用にする。".into()),
+            keys: SPECIAL_KEYS.iter().map(|(k, c)| (k.to_string(), c.name().to_string())).collect(),
+            ..Default::default()
+        };
+        self.add_mode(SPECIAL_MODE.into(), "Special".into(), Keymap::from_table(SPECIAL_KEYS), decl);
+    }
+
+    fn option(&mut self, group: &str, name: &str) -> Result<&mut ModeOption, String> {
+        let os = self.options.get_mut(group);
+        let os = os.ok_or_else(|| format!("{group} の設定は無い（同梱の拡張なら、先に require する）"))?;
+        let names = os.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join("、");
+        os.iter_mut().find(|o| o.name == name).ok_or_else(|| format!("{group} に {name} という設定は無い（{names}）"))
+    }
+
+    /// `use-mode` を、あるモードに当てはめる。誤りがあれば何も変えない
+    fn apply_use(&mut self, name: &str, u: &ModeItems) -> Result<(), String> {
+        for o in &u.options {
+            self.option(name, &o.name)?;
+        }
+        let m = self.modes.get_mut(name).ok_or("モードが無い")?;
+        let form = if m.decl.minor { ModeForm::Minor } else { ModeForm::Major };
+        let d = &u.decl;
+        let given =
+            [("grammar", d.grammar.is_some()), ("global", d.global.is_some()), ("off-hook", !d.off_hooks.is_empty())];
+        if let Some((k, _)) = given.iter().find(|(k, on)| *on && form.banned().contains(k)) {
+            return Err(format!("{k} は {} で作ったモードには使えない", form.name()));
+        }
+        let mut keymap = m.keymap.clone();
+        bind_keys(&mut keymap, &u.keys)?;
+        m.keymap = keymap;
+        m.checked = false;
+        m.decl.keys.retain(|(k, _)| !u.keys.iter().any(|(k2, _)| k == k2));
+        m.decl.keys.extend(u.keys.iter().filter_map(|(k, c)| Some((k.clone(), c.clone()?))));
+        m.decl.commands.extend(d.commands.iter().cloned());
+        m.decl.files.extend(d.files.iter().cloned());
+        m.decl.languages.extend(&d.languages);
+        m.decl.hooks.extend(d.hooks.iter().cloned());
+        m.decl.off_hooks.extend(d.off_hooks.iter().cloned());
+        m.decl.grammar = d.grammar.or(m.decl.grammar);
+        m.decl.global = d.global.or(m.decl.global);
+        if form == ModeForm::Major {
+            self.lang_modes.extend(d.languages.iter().map(|l| (l.to_string(), name.to_string())));
+        }
+        for o in &u.options {
+            self.option(name, &o.name)?.value = o.value.clone();
+        }
+        self.mode_dirty = true;
+        Ok(())
+    }
+}
+
+/// キーを割り当てる（コマンドが None なら外す）
+fn bind_keys(keymap: &mut Keymap, keys: &[(String, Option<String>)]) -> Result<(), String> {
+    for (spec, cmd) in keys {
+        let ks = keymap::parse_keys(spec)?;
+        keymap.set(&ks, cmd.as_deref().map(Bound::from_name)).map_err(|e| format!("キー {spec}: {e}"))?;
+    }
+    Ok(())
 }
 
 impl Editor {
@@ -2635,8 +2848,8 @@ impl Editor {
 }
 
 impl Editor {
-    /// `define-mode` と `define-minor-mode`（`toggle` は付け外しのコマンドの関数）: 項目（`(項目の名前 値 …)`。書き方が違えば `(bad 項目の名前)`）を確かめて、モードと
-    /// コマンドを登録する
+    /// `define-mode` と `define-minor-mode`（`toggle` は付け外しのコマンドの関数）: 項目を確かめて、モードと
+    /// コマンドと設定を登録する
     fn ext_define_mode(
         &mut self,
         name: &str,
@@ -2644,113 +2857,156 @@ impl Editor {
         clauses: &[SteelVal],
         toggle: Option<SteelVal>,
     ) -> Result<(), String> {
-        let minor = toggle.is_some();
-        let mut d = ModeDecl { declared: true, minor, ..Default::default() };
+        let form = if toggle.is_some() { ModeForm::Minor } else { ModeForm::Major };
+        let ModeItems { mut decl, keys, mut cmds, options } = mode_items(form, clauses)?;
+        if let Some(p) = &decl.parent
+            && (p == name || self.ext.modes.get(p).is_none_or(|m| m.decl.minor))
+        {
+            return Err(format!("parent の {p} というモードは無い（define-mode で、先に作る）"));
+        }
         let mut keymap = Keymap::from_table(&[]);
-        let mut cmds = Vec::new();
-        let other = if minor { MAJOR_CLAUSES } else { MINOR_CLAUSES };
-        for c in clauses {
-            let c = list_of(c).ok_or("項目は (doc …) のようなリスト")?;
-            let (Some(head), rest) = (c.first().and_then(name_of), &c[1.min(c.len())..]) else {
-                return Err("項目は (doc …) のようなリスト".into());
-            };
-            let usage = |k: &str| {
-                let u = MODE_CLAUSES.iter().find(|(n, _)| *n == k).map_or("", |(_, u)| u);
-                format!("{k} の書き方が違う。{u} と書く")
-            };
-            let wrong = || usage(&head);
-            if other.contains(&head.as_str()) {
-                let whose = if minor { "define-mode" } else { "define-minor-mode" };
-                return Err(format!("{head} は {whose} だけの項目"));
-            }
-            let names = || rest.iter().map(|v| name_of(v).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>();
-            match (head.as_str(), rest) {
-                ("doc", [SteelVal::StringV(s)]) => d.doc = Some(s.to_string()),
-                ("files", [_, ..]) => {
-                    for g in names()? {
-                        let re = file_glob(&g)?;
-                        d.files.push((g, re));
-                    }
-                }
-                ("language", [_, ..]) => {
-                    for l in names()? {
-                        d.languages.push(lang_named(&l)?.name);
-                    }
-                }
-                ("grammar", [l]) => d.grammar = Some(lang_named(&name_of(l).ok_or_else(wrong)?)?),
-                ("hook", [_, ..]) if rest.iter().all(is_function) => d.hooks.extend(rest.iter().cloned()),
-                ("off-hook", [_, ..]) if rest.iter().all(is_function) => d.off_hooks.extend(rest.iter().cloned()),
-                ("global", [SteelVal::BoolV(on)]) => d.global = Some(*on),
-                ("keys", _) => {
-                    for k in rest {
-                        let k = list_of(k).ok_or_else(wrong)?;
-                        let [SteelVal::StringV(spec), cmd] = k.as_slice() else { return Err(wrong()) };
-                        d.keys.push((spec.to_string(), name_of(cmd).ok_or_else(wrong)?));
-                    }
-                }
-                ("cmd", [cmd, keys, SteelVal::StringV(doc), f]) => {
-                    let cmd = name_of(cmd).ok_or_else(wrong)?;
-                    if Cmd::by_name(&cmd).is_some() {
-                        return Err(format!("{cmd} は組み込みのコマンドの名前"));
-                    }
-                    let specs = match keys {
-                        SteelVal::StringV(s) => vec![s.to_string()],
-                        SteelVal::BoolV(false) => Vec::new(),
-                        v => list_of(v)
-                            .and_then(|l| {
-                                let s = |v: &SteelVal| matches!(v, SteelVal::StringV(_)).then(|| name_of(v)).flatten();
-                                l.iter().map(s).collect::<Option<Vec<_>>>()
-                            })
-                            .ok_or_else(wrong)?,
-                    };
-                    d.keys.extend(specs.into_iter().map(|s| (s, cmd.clone())));
-                    d.commands.push(cmd.clone());
-                    cmds.push((cmd, ExtCmd { doc: doc.to_string(), func: Some(f.clone()), module: None }));
-                }
-                ("bad", [v, args @ ..]) => {
-                    let k = name_of(v).unwrap_or_else(|| v.to_string());
-                    // モジュールの中で名前が重なると、Steel が前に印（##mm123__%#__）を付ける
-                    let k = k.rsplit("__%#__").next().unwrap_or(&k);
-                    let shape = match k {
-                        "doc" | "grammar" | "global" => args.len() == 1,
-                        "cmd" => args.len() >= 4,
-                        _ => true,
-                    };
-                    return Err(match MODE_CLAUSES.iter().any(|(n, _)| *n == k) {
-                        // 書き方は合っているのに項目として読めなかった
-                        true if shape => {
-                            format!("{k} という変数か関数があるので、項目として読めない。その名前を変える")
-                        }
-                        true => usage(k),
-                        false => {
-                            let all: Vec<&str> =
-                                MODE_CLAUSES.iter().map(|(n, _)| *n).filter(|n| !other.contains(n)).collect();
-                            format!("{k} という項目は無い（{}）", all.join("、"))
-                        }
-                    });
-                }
-                _ => return Err(wrong()),
-            }
-        }
-        for (spec, cmd) in &mut d.keys {
-            let ks = keymap::parse_keys(spec)?;
-            keymap.set(&ks, Some(Bound::from_name(cmd))).map_err(|e| format!("キー {spec}: {e}"))?;
-            // key-bindings と同じ書き方にそろえる
-            *spec = keymap::keys_name(&ks);
-        }
+        bind_keys(&mut keymap, &keys)?;
+        decl.keys = keys.into_iter().filter_map(|(k, c)| Some((k, c?))).collect();
+        (decl.declared, decl.minor) = (true, form == ModeForm::Minor);
         if let Some(f) = toggle {
             if Cmd::by_name(name).is_some() {
                 return Err("組み込みのコマンドの名前".into());
             }
             // 説明の 1 行目を、M-x で見せる説明にする
-            let what = d.doc.as_deref().and_then(|s| s.lines().next()).unwrap_or_default();
-            let doc = toggle_doc(what);
-            cmds.push((name.to_string(), ExtCmd { doc, func: Some(f), module: None }));
+            let what = decl.doc.as_deref().and_then(|s| s.lines().next()).unwrap_or_default();
+            cmds.push((name.to_string(), ExtCmd { doc: toggle_doc(what), func: Some(f), module: None }));
         }
         self.ext.cmds.extend(cmds);
-        self.ext.add_mode(name.to_string(), label, keymap, d);
+        self.ext.options.insert(name.to_string(), options);
+        self.ext.add_mode(name.to_string(), label, keymap, decl);
+        for u in self.ext.uses.get(name).map(|u| u.items.clone()).unwrap_or_default() {
+            if let Err(e) = self.ext.apply_use(name, &u) {
+                self.ext.mode_errors.push(format!("use-mode {name}: {e}"));
+            }
+        }
         Ok(())
     }
+
+    /// `use-mode`: あるモードなら当てはめ、まだ無ければ作ったときに当てはめる。まだ読んでいない同梱の拡張のモードを
+    /// 自動で付けるなら（`files`、`language`、`(global #t)`）、その拡張を読む
+    fn ext_use_mode(&mut self, name: &str, clauses: &[SteelVal]) -> Result<(), String> {
+        let mut u = mode_items(ModeForm::Use, clauses)?;
+        if self.ext.modes.contains_key(name) {
+            self.ext.apply_use(name, &u)?;
+        } else if let Some(m) = self.ext.bundled_modes.get(name)
+            && (!u.decl.files.is_empty() || !u.decl.languages.is_empty() || u.decl.global == Some(true))
+        {
+            self.ext.want_modules.insert(m);
+        }
+        self.ext.cmds.extend(std::mem::take(&mut u.cmds));
+        self.ext.uses.entry(name.to_string()).or_default().items.push(Arc::new(u));
+        self.ext.mode_dirty = true;
+        Ok(())
+    }
+}
+
+/// モードの項目（`(項目の名前 値 …)`。書き方が違えば `(bad 項目の名前 値 …)`）を読む
+fn mode_items(form: ModeForm, clauses: &[SteelVal]) -> Result<ModeItems, String> {
+    let mut d = ModeDecl::default();
+    let (mut keys, mut cmds, mut options) = (Vec::new(), Vec::new(), Vec::new());
+    let banned = form.banned();
+    for c in clauses {
+        let c = list_of(c).ok_or("項目は (doc …) のようなリスト")?;
+        let (Some(head), rest) = (c.first().and_then(name_of), &c[1.min(c.len())..]) else {
+            return Err("項目は (doc …) のようなリスト".into());
+        };
+        let usage = |k: &str| {
+            let u = MODE_CLAUSES.iter().find(|(n, _)| *n == k).map_or("", |(_, u)| u);
+            format!("{k} の書き方が違う。{u} と書く")
+        };
+        let wrong = || usage(&head);
+        if banned.contains(&head.as_str()) {
+            return Err(format!("{head} は {} では使えない", form.name()));
+        }
+        let names = || rest.iter().map(|v| name_of(v).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>();
+        match (head.as_str(), rest) {
+            ("doc", [SteelVal::StringV(s)]) => d.doc = Some(s.to_string()),
+            ("parent", [m]) => d.parent = Some(name_of(m).ok_or_else(wrong)?),
+            ("files", [_, ..]) => {
+                for g in names()? {
+                    let re = file_glob(&g)?;
+                    d.files.push((g, re));
+                }
+            }
+            ("language", [_, ..]) => {
+                for l in names()? {
+                    d.languages.push(lang_named(&l)?.name);
+                }
+            }
+            ("grammar", [l]) => d.grammar = Some(lang_named(&name_of(l).ok_or_else(wrong)?)?),
+            ("hook", [_, ..]) if rest.iter().all(is_function) => d.hooks.extend(rest.iter().cloned()),
+            ("off-hook", [_, ..]) if rest.iter().all(is_function) => d.off_hooks.extend(rest.iter().cloned()),
+            ("global", [SteelVal::BoolV(on)]) => d.global = Some(*on),
+            ("option", [name, value]) => {
+                let name = name_of(name).ok_or_else(wrong)?;
+                options.push(ModeOption { name, value: value.clone(), doc: String::new() });
+            }
+            ("option", [name, value, SteelVal::StringV(doc)]) if form != ModeForm::Use => {
+                let name = name_of(name).ok_or_else(wrong)?;
+                options.push(ModeOption { name, value: value.clone(), doc: doc.to_string() });
+            }
+            ("keys", _) => {
+                for k in rest {
+                    let k = list_of(k).ok_or_else(wrong)?;
+                    let [SteelVal::StringV(spec), cmd] = k.as_slice() else { return Err(wrong()) };
+                    let cmd = match cmd {
+                        // 割り当てを外す
+                        SteelVal::BoolV(false) if form == ModeForm::Use => None,
+                        c => Some(name_of(c).ok_or_else(wrong)?),
+                    };
+                    keys.push((spec.to_string(), cmd));
+                }
+            }
+            ("cmd", [cmd, specs, SteelVal::StringV(doc), f]) => {
+                let cmd = name_of(cmd).ok_or_else(wrong)?;
+                if Cmd::by_name(&cmd).is_some() {
+                    return Err(format!("{cmd} は組み込みのコマンドの名前"));
+                }
+                let specs = match specs {
+                    SteelVal::StringV(s) => vec![s.to_string()],
+                    SteelVal::BoolV(false) => Vec::new(),
+                    v => {
+                        let string =
+                            |v: &SteelVal| if let SteelVal::StringV(s) = v { Some(s.to_string()) } else { None };
+                        list_of(v).and_then(|l| l.iter().map(string).collect()).ok_or_else(wrong)?
+                    }
+                };
+                keys.extend(specs.into_iter().map(|s| (s, Some(cmd.clone()))));
+                d.commands.push(cmd.clone());
+                cmds.push((cmd, ExtCmd { doc: doc.to_string(), func: Some(f.clone()), module: None }));
+            }
+            ("bad", [v, args @ ..]) => {
+                let k = name_of(v).unwrap_or_else(|| v.to_string());
+                let shape = match k.as_str() {
+                    "doc" | "grammar" | "global" | "parent" => args.len() == 1,
+                    "option" => (2..=3).contains(&args.len()),
+                    "cmd" => args.len() >= 4,
+                    _ => true,
+                };
+                return Err(match MODE_CLAUSES.iter().any(|(n, _)| *n == k) {
+                    // 書き方は合っているのに項目として読めなかった
+                    true if shape => format!("{k} という変数か関数があるので、項目として読めない。その名前を変える"),
+                    true => usage(&k),
+                    false => {
+                        let all: Vec<&str> =
+                            MODE_CLAUSES.iter().map(|(n, _)| *n).filter(|n| !banned.contains(n)).collect();
+                        format!("{k} という項目は無い（{}）", all.join("、"))
+                    }
+                });
+            }
+            _ => return Err(wrong()),
+        }
+    }
+    // key-bindings と同じ書き方にそろえる
+    for (spec, _) in &mut keys {
+        *spec = keymap::keys_name(&keymap::parse_keys(spec)?);
+    }
+    Ok(ModeItems { decl: d, keys, cmds, options })
 }
 
 /// 重ねて付けるモードの、付け外しのコマンドの説明
@@ -2944,6 +3200,45 @@ fn install_modes(e: &mut Engine) {
             r.map_err(|e| format!("{name}: {e}"))
         })
     });
+    // use-mode（PRELUDE）の中身
+    e.register_fn("use-mode*", |name: SteelVal, clauses: Vec<SteelVal>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let name = name_of(&name).ok_or("use-mode のモードの名前は、記号か文字列")?;
+            ed.ext_use_mode(&name, &clauses).map_err(|e| format!("use-mode {name}: {e}"))
+        })
+    });
+    // 設定のまとまり（define-options の中身。(名前 値 "説明") のリスト）と、読み書き。モードの option も同じ
+    e.register_fn("define-options*", |group: SteelVal, items: Vec<SteelVal>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let group = name_of(&group).ok_or("設定のまとまりの名前は、記号か文字列")?;
+            let read = |v: &SteelVal| match list_of(v)?.as_slice() {
+                [n, value, SteelVal::StringV(doc)] => {
+                    Some(ModeOption { name: name_of(n)?, value: value.clone(), doc: doc.to_string() })
+                }
+                _ => None,
+            };
+            let os: Option<Vec<ModeOption>> = items.iter().map(read).collect();
+            let os = os.ok_or_else(|| format!("{group}: 設定は (名前 値 \"説明\") と書く"))?;
+            ed.ext.options.insert(group, os);
+            Ok(())
+        })
+    });
+    e.register_fn("option-ref", |group: SteelVal, name: SteelVal| {
+        with_ed(|ed, _| {
+            let (g, n) = name_of(&group).zip(name_of(&name)).ok_or("設定の名前は、記号か文字列")?;
+            Ok(ed.ext.option(&g, &n)?.value.clone())
+        })
+    });
+    e.register_fn("option-set!", |group: SteelVal, name: SteelVal, value: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (g, n) = name_of(&group).zip(name_of(&name)).ok_or("設定の名前は、記号か文字列")?;
+            ed.ext.option(&g, &n)?.value = value;
+            Ok(())
+        })
+    });
     // 重ねて付けるモード
     e.register_fn("set-minor-mode!", |b: BufRef, mode: SteelVal, on: bool| {
         with_ed(|ed, ctx| {
@@ -3016,11 +3311,17 @@ fn install_modes(e: &mut Engine) {
                 "grammar" => m.decl.grammar.map_or(none, |l| s(l.name)),
                 "keys" => list(m.decl.keys.iter().map(|(k, c)| list(vec![s(k), s(c)])).collect()),
                 "commands" => list(m.decl.commands.iter().map(|c| s(c)).collect()),
+                "parent" => m.decl.parent.as_deref().map_or(none, s),
+                // (名前 値 説明) のリスト
+                "options" => {
+                    let os = ed.ext.options.get(&name).map(Vec::as_slice).unwrap_or_default();
+                    list(os.iter().map(|o| list(vec![s(&o.name), o.value.clone(), s(&o.doc)])).collect())
+                }
                 "minor?" => SteelVal::BoolV(m.decl.minor),
                 "global" => SteelVal::BoolV(m.decl.global == Some(true)),
                 _ => {
                     return Err(format!(
-                        "{what} という項目は無い（label、doc、files、languages、grammar、keys、commands、minor?、global）"
+                        "{what} という項目は無い（label、doc、files、languages、grammar、keys、commands、parent、options、minor?、global）"
                     ));
                 }
             })
@@ -3032,9 +3333,10 @@ fn install_modes(e: &mut Engine) {
             let b = ed.ext_buffer(b)?;
             let m = mode_arg(ed, &mode)?;
             let e = ed.bufs.get_mut(&b).expect("確かめた");
-            (e.ext_mode, e.ext_label) = (m, None);
+            // 同じモードを付け直したときも、フックを動かす
+            (e.ext_mode, e.ext_label, e.mode_ran) = (m, None, None);
             ed.ext_sync_grammar(b);
-            ed.ext_mode_hooks(b, true);
+            ed.ext_mode_hooks(b);
             Ok(())
         })
     });

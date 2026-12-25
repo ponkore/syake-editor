@@ -23,9 +23,9 @@
 ;;;
 ;;; 自分で足すなら:
 ;;;
-;;;   (define-command! "my-mb-today" "今日の日付を入れる"
-;;;     (lambda () (set-minibuffer-contents! (string-append (minibuffer-contents) "2026-12-21"))))
-;;;   (define-mode! "my-minibuffer-mode" "" '(("M-t" "my-mb-today")))
+;;;   (define-mode my-minibuffer-mode ""
+;;;     (cmd my-mb-today "M-t" "今日の日付を入れる"
+;;;       (set-minibuffer-contents! (string-append (minibuffer-contents) "2026-12-21"))))
 ;;;   (set-minibuffer-keymap! #f "my-minibuffer-mode")
 
 (provide minibuffer-setup-keys!
@@ -57,17 +57,13 @@
 (define (minibuffer-insert-buffer-name!)
   (mb-append! (buffer-name (current-buffer))))
 
-(define-command! "minibuffer-insert-word" "ポイントの所の単語を、ミニバッファに入れる"
-  (lambda () (minibuffer-insert-word!)))
-(define-command! "minibuffer-insert-file-name" "いまのバッファのファイルの名前を、ミニバッファに入れる"
-  (lambda () (minibuffer-insert-file-name!)))
-(define-command! "minibuffer-insert-buffer-name" "いまのバッファの名前を、ミニバッファに入れる"
-  (lambda () (minibuffer-insert-buffer-name!)))
-
-(define-mode! "minibuffer-mode" ""
-  '(("M-i" "minibuffer-insert-word")
-    ("C-c C-f" "minibuffer-insert-file-name")
-    ("C-c C-w" "minibuffer-insert-buffer-name")))
+(define-mode minibuffer-mode ""
+  (doc "ミニバッファに、いまのバッファのものを入れるキー（M-x minibuffer-setup-keys で付ける）。")
+  (cmd minibuffer-insert-word "M-i" "ポイントの所の単語を、ミニバッファに入れる" (minibuffer-insert-word!))
+  (cmd minibuffer-insert-file-name "C-c C-f" "いまのバッファのファイルの名前を、ミニバッファに入れる"
+    (minibuffer-insert-file-name!))
+  (cmd minibuffer-insert-buffer-name "C-c C-w" "いまのバッファの名前を、ミニバッファに入れる"
+    (minibuffer-insert-buffer-name!)))
 
 ;; どのミニバッファでも、上のキーを使えるようにする
 (define (minibuffer-setup-keys!)

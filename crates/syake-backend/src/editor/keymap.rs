@@ -642,6 +642,7 @@ pub enum Lookup {
     None,
 }
 
+#[derive(Clone)]
 pub struct Keymap {
     bindings: HashMap<Vec<KeyEv>, Bound>,
     prefixes: HashMap<Vec<KeyEv>, ()>,

@@ -31,7 +31,7 @@ impl Editor {
             self.ext_mode_changed(b);
         } else {
             // 言語が同じでも、ファイルの名前で決まるモード（define-mode の files）は変わったかもしれない
-            self.ext_mode_hooks(b, false);
+            self.ext_mode_hooks(b);
         }
     }
 

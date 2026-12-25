@@ -176,7 +176,7 @@
     (set! bl-marks (hash))
     (switch-to-buffer! b)
     (buffer-disable-undo! b)
-    (set-buffer-mode! b "buffer-menu-mode")
+    (set-buffer-mode! b 'buffer-menu-mode)
     (bl-draw! bl-return bl-return 2)))
 
 ;;;###autoload
@@ -187,22 +187,6 @@
 ;; コマンド
 ;; ---------------------------------------------------------------------------
 
-(define-command! "Buffer-menu-this-window" "この行のバッファを、このウィンドウに出す"
-  (lambda () (let ([b (bl-target)]) (when b (switch-to-buffer! b)))))
-
-(define-command! "Buffer-menu-other-window" "この行のバッファを、ほかのウィンドウに出して選ぶ"
-  (lambda () (let ([b (bl-target)]) (when b (pop-to-buffer! b)))))
-
-(define-command! "Buffer-menu-switch-other-window" "この行のバッファを、ほかのウィンドウに出す（選ばない）"
-  (lambda () (let ([b (bl-target)]) (when b (display-buffer b)))))
-
-(define-command! "Buffer-menu-1-window" "このウィンドウだけにして、この行のバッファを出す"
-  (lambda ()
-    (let ([b (bl-target)])
-      (when b
-        (delete-other-windows! (selected-window))
-        (switch-to-buffer! b)))))
-
 ;; 印を付けて（外して）、n 行動く
 (define (bl-mark! mark step)
   (let ([b (bl-target)] [line (bl-current-line)])
@@ -210,27 +194,37 @@
       (set! bl-marks (if mark (hash-insert bl-marks (buffer-name b) mark) (hash-remove bl-marks (buffer-name b))))
       (bl-redraw! (+ line step)))))
 
-(define-command! "Buffer-menu-delete" "消す印を付けて次の行へ" (lambda () (bl-mark! 'delete 1)))
-(define-command! "Buffer-menu-delete-backwards" "消す印を付けて前の行へ" (lambda () (bl-mark! 'delete -1)))
-(define-command! "Buffer-menu-save" "保存する印を付けて次の行へ" (lambda () (bl-mark! 'save 1)))
-(define-command! "Buffer-menu-unmark" "印を外して次の行へ" (lambda () (bl-mark! #f 1)))
-
-(define-command! "Buffer-menu-backup-unmark" "前の行の印を外す"
-  (lambda ()
+(define-mode buffer-menu-mode "Buffer Menu"
+  (parent special-mode)
+  (doc "バッファの一覧（C-x C-b）。列は、C（. は一覧を開く前のバッファ、D は消す印）、R（% は読み取り専用）、
+M（* は未保存、S は保存する印）、名前、バイト数、モード、ファイル。")
+  (keys ("SPC" next-line))
+  (cmd Buffer-menu-this-window ("RET" "f") "この行のバッファを、このウィンドウに出す"
+    (let ([b (bl-target)]) (when b (switch-to-buffer! b))))
+  (cmd Buffer-menu-other-window "o" "この行のバッファを、ほかのウィンドウに出して選ぶ"
+    (let ([b (bl-target)]) (when b (pop-to-buffer! b))))
+  (cmd Buffer-menu-switch-other-window "C-o" "この行のバッファを、ほかのウィンドウに出す（選ばない）"
+    (let ([b (bl-target)]) (when b (display-buffer b))))
+  (cmd Buffer-menu-1-window "1" "このウィンドウだけにして、この行のバッファを出す"
+    (let ([b (bl-target)])
+      (when b
+        (delete-other-windows! (selected-window))
+        (switch-to-buffer! b))))
+  (cmd Buffer-menu-delete ("d" "k") "消す印を付けて次の行へ" (bl-mark! 'delete 1))
+  (cmd Buffer-menu-delete-backwards "C-d" "消す印を付けて前の行へ" (bl-mark! 'delete -1))
+  (cmd Buffer-menu-save "s" "保存する印を付けて次の行へ" (bl-mark! 'save 1))
+  (cmd Buffer-menu-unmark "u" "印を外して次の行へ" (bl-mark! #f 1))
+  (cmd Buffer-menu-backup-unmark "DEL" "前の行の印を外す"
     (bl-check!)
     (let ([line (- (bl-current-line) 1)])
       (when (>= line 2)
         (goto-char! (line-start line))
-        (bl-mark! #f 0)))))
-
-(define-command! "Buffer-menu-unmark-all" "すべての印を外す"
-  (lambda ()
+        (bl-mark! #f 0))))
+  (cmd Buffer-menu-unmark-all "U" "すべての印を外す"
     (bl-check!)
     (set! bl-marks (hash))
-    (bl-redraw! (bl-current-line))))
-
-(define-command! "Buffer-menu-execute" "印のとおりに保存し、消す"
-  (lambda ()
+    (bl-redraw! (bl-current-line)))
+  (cmd Buffer-menu-execute "x" "印のとおりに保存し、消す"
     (bl-check!)
     (let ([line (bl-current-line)] [errors '()] [killed 0] [saved 0])
       (for-each
@@ -254,50 +248,26 @@
       (bl-redraw! line)
       (message (if (null? errors)
                    (string-append "保存 " (number->string saved) "、消した " (number->string killed))
-                   (car errors))))))
-
-(define-command! "Buffer-menu-not-modified" "未保存の印を外す（保存はしない）"
-  (lambda ()
+                   (car errors)))))
+  (cmd Buffer-menu-not-modified "~" "未保存の印を外す（保存はしない）"
     (let ([b (bl-target)])
       (when b
         (set-buffer-modified! b #f)
-        (bl-redraw! (bl-current-line))))))
-
-(define-command! "Buffer-menu-toggle-read-only" "読み取り専用を切り替える"
-  (lambda ()
+        (bl-redraw! (bl-current-line)))))
+  (cmd Buffer-menu-toggle-read-only "%" "読み取り専用を切り替える"
     (let ([b (bl-target)])
       (when b
         (set-buffer-read-only! b (not (buffer-read-only? b)))
-        (bl-redraw! (bl-current-line))))))
-
-(define-command! "Buffer-menu-toggle-files-only" "ファイルのバッファだけを見せるかを切り替える"
-  (lambda ()
+        (bl-redraw! (bl-current-line)))))
+  (cmd Buffer-menu-toggle-files-only "T" "ファイルのバッファだけを見せるかを切り替える"
     (bl-check!)
     (set! bl-files-only (not bl-files-only))
     (bl-redraw! 2)
-    (message (if bl-files-only "ファイルのバッファだけを見せる" "すべてのバッファを見せる"))))
-
-(define-command! "revert-buffer-list" "一覧を作り直す"
-  (lambda ()
+    (message (if bl-files-only "ファイルのバッファだけを見せる" "すべてのバッファを見せる")))
+  (cmd revert-buffer-list "g" "一覧を作り直す"
     (bl-check!)
-    (bl-redraw! (bl-current-line))))
-
-(define-command! "Buffer-menu-quit" "一覧を開く前のバッファに戻る"
-  (lambda ()
+    (bl-redraw! (bl-current-line)))
+  (cmd Buffer-menu-quit "q" "一覧を開く前のバッファに戻る"
     (bl-check!)
     (let ([back (and bl-return (buffer-live? bl-return) bl-return)])
       (switch-to-buffer! (or back (other-buffer))))))
-
-(define-mode! "buffer-menu-mode" "Buffer Menu"
-  '(("RET" "Buffer-menu-this-window") ("f" "Buffer-menu-this-window")
-    ("o" "Buffer-menu-other-window") ("C-o" "Buffer-menu-switch-other-window")
-    ("1" "Buffer-menu-1-window")
-    ("n" "next-line") ("SPC" "next-line") ("p" "previous-line")
-    ("d" "Buffer-menu-delete") ("k" "Buffer-menu-delete") ("C-d" "Buffer-menu-delete-backwards")
-    ("s" "Buffer-menu-save") ("u" "Buffer-menu-unmark") ("DEL" "Buffer-menu-backup-unmark")
-    ("U" "Buffer-menu-unmark-all")
-    ("x" "Buffer-menu-execute")
-    ("~" "Buffer-menu-not-modified") ("%" "Buffer-menu-toggle-read-only")
-    ("T" "Buffer-menu-toggle-files-only")
-    ("g" "revert-buffer-list")
-    ("q" "Buffer-menu-quit")))

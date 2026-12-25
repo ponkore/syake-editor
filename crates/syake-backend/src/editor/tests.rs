@@ -6625,7 +6625,10 @@ fn define_mode_の書き間違いは_モードと項目の名前を添えて知�
     let (mut e, _t) = ext_ed("", "");
     let mut err = |clause: &str| eval(&mut e, &format!(r#"(define-mode x-mode "X" {clause})"#));
     let cases = [
-        (r#"(colour "red")"#, "x-mode: colour という項目は無い（doc、files、language、grammar、keys、cmd、hook）"),
+        (
+            r#"(colour "red")"#,
+            "x-mode: colour という項目は無い（doc、files、language、grammar、keys、cmd、hook、parent、option）",
+        ),
         ("oops", "x-mode: oops という項目は無い"),
         (r#"(cmd x-run "C-c x" "説明")"#, "x-mode: cmd の書き方が違う。(cmd 名前"),
         (r#"(cmd x-run "説明" (message "a") (message "b"))"#, "x-mode: cmd の書き方が違う"),
@@ -6756,9 +6759,12 @@ fn define_minor_mode_は言語とファイルの名前とすべてのバッフ�
         ("(set-buffer-mode! (current-buffer) 'a-mode)", "a-mode は重ねて付けるモードなので、set-minor-mode! で付ける"),
         ("(set-minor-mode! (current-buffer) 'base-mode #t)", "base-mode という重ねて付けるモードは無い"),
         ("(set-global-minor-mode! 'a-mode #t)", "a-mode は、(global …) を書いたモードではない"),
-        (r#"(define-minor-mode q-mode "Q" (grammar rust))"#, "q-mode: grammar は define-mode だけの項目"),
-        (r#"(define-mode q-mode "Q" (global #t))"#, "q-mode: global は define-minor-mode だけの項目"),
-        (r#"(define-minor-mode q-mode "Q" (colour 1))"#, "（doc、files、language、keys、cmd、hook、global、off-hook）"),
+        (r#"(define-minor-mode q-mode "Q" (grammar rust))"#, "q-mode: grammar は define-minor-mode では使えない"),
+        (r#"(define-mode q-mode "Q" (global #t))"#, "q-mode: global は define-mode では使えない"),
+        (
+            r#"(define-minor-mode q-mode "Q" (colour 1))"#,
+            "（doc、files、language、keys、cmd、hook、global、off-hook、option）",
+        ),
         (r#"(define-minor-mode next-line "Q")"#, "next-line: 組み込みのコマンドの名前"),
     ] {
         let got = eval(&mut e, src);
@@ -6789,6 +6795,148 @@ A の説明。
     assert!(text(&e).starts_with(want), "{}", text(&e));
 }
 
+#[test]
+fn モードは_parent_のキーとフックと読み取り専用を引き継ぐ() {
+    let scm = r##"
+(define log-text "")
+(define (note s) (lambda (b) (set! log-text (string-append log-text s))))
+(define-mode base-mode "Base"
+  (parent special-mode)
+  (grammar markdown)
+  (cmd base-x "x" "" (message "base x"))
+  (cmd base-y "y" "" (message "base y"))
+  (hook (note "base ")))
+(define-mode child-mode "Child"
+  (parent base-mode)
+  (cmd child-x "x" "" (message "child x"))
+  (hook (note "child ")))
+"##;
+    let (mut e, _t) = ext_ed("a\nb\nc\n", scm);
+    e.resize(1, 100, 40);
+    eval(&mut e, "(set-buffer-mode! (current-buffer) 'child-mode)");
+    assert!(e.cur(1).read_only, "special-mode まで引き継ぐ");
+    assert_eq!(e.cur(1).lang.map(|l| l.name), Some("markdown"));
+    assert!(mode_line(&mut e).contains("(Child)"), "{}", mode_line(&mut e));
+    keys(&mut e, "x");
+    assert_eq!(echo(&e), "child x");
+    keys(&mut e, "y");
+    assert_eq!(echo(&e), "base y");
+    keys(&mut e, "M-< n");
+    assert_eq!(lc(&e), (1, 0));
+    e.ext_flush();
+    assert_eq!(eval(&mut e, "log-text"), "base child ", "引き継いだもののフックが先");
+    keys(&mut e, "C-h m");
+    let s = text(&e);
+    assert!(s.contains("引き継いだモード: base-mode\n"), "{s}");
+    assert!(s.contains("キー（base-mode）\n  y  base-y"), "隠れた x は出さない: {s}");
+    assert!(s.contains("キー（special-mode）\n  q    quit-window"), "{s}");
+    for (src, want) in [
+        (r#"(define-mode z-mode "Z" (parent no-mode))"#, "z-mode: parent の no-mode というモードは無い"),
+        (r#"(define-mode z-mode "Z" (parent z-mode))"#, "z-mode: parent の z-mode というモードは無い"),
+        // 作り直して輪にしても、止まる
+        (r#"(define-mode base-mode "Base" (parent child-mode))"#, ""),
+    ] {
+        let got = eval(&mut e, src);
+        assert!(got.contains(want), "{src}: {got}");
+    }
+    keys(&mut e, "q x");
+    assert_eq!(echo(&e), "child x");
+}
+
+#[test]
+fn use_mode_で_あるモードを調整する() {
+    let scm = r##"
+(define-mode a-mode "A"
+  (files "*.aa")
+  (option mark "x" "印")
+  (option width 10 "幅")
+  (cmd a-x "x" "" (message (option-ref 'a-mode 'mark)))
+  (cmd a-y "y" "" (message "y")))
+;; 作った後でも、前でもよい
+(use-mode a-mode (option mark "o") (keys ("z" a-x) ("y" #f)) (files "*.bb"))
+(use-mode late-mode (option v 2) (cmd late-new "C-c n" "" (message "new")) (hook (lambda (b) (message "late"))))
+(define-minor-mode late-mode "Late" (option v 1 "") (cmd late-v "C-c v" "" (message (number->string (option-ref 'late-mode 'v)))))
+(use-mode late-mode (global #t))
+"##;
+    let (mut e, t) = ext_ed("", scm);
+    e.ext_flush();
+    for f in ["a.aa", "a.bb"] {
+        std::fs::write(t.path(f), "").unwrap();
+        e.find_file(1, &t.path(f), false);
+        assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "a-mode");
+        for k in ["x", "z"] {
+            keys(&mut e, k);
+            assert_eq!(echo(&e), "o");
+        }
+    }
+    // #f は割り当てを外す（組み込みの、文字を入れる動きに戻る）
+    keys(&mut e, "y");
+    assert_eq!(text(&e), "y");
+    keys(&mut e, "C-c v");
+    assert_eq!(echo(&e), "2");
+    keys(&mut e, "C-c n");
+    assert_eq!(echo(&e), "new");
+    eval(&mut e, "(option-set! 'a-mode 'mark \"q\")");
+    keys(&mut e, "x");
+    assert_eq!(echo(&e), "q");
+    // 設定の値は describe-mode に出る
+    e.resize(1, 100, 40);
+    keys(&mut e, "C-h m");
+    let s = text(&e);
+    assert!(s.contains("\n設定\n  mark   \"q\"  印\n  width  10   幅\n"), "{s}");
+    keys(&mut e, "q");
+    for (src, want) in [
+        ("(use-mode a-mode (option markk 1))", "use-mode a-mode: a-mode に markk という設定は無い（mark、width）"),
+        ("(use-mode a-mode (doc \"x\"))", "use-mode a-mode: doc は use-mode では使えない"),
+        ("(use-mode a-mode (global #t))", "use-mode a-mode: global は define-mode で作ったモードには使えない"),
+        ("(use-mode late-mode (grammar rust))", "grammar は define-minor-mode で作ったモードには使えない"),
+        ("(use-mode a-mode (option mark 1 \"説明\"))", "use-mode a-mode: option の書き方が違う"),
+        ("(option-ref 'nothing 'x)", "nothing の設定は無い"),
+    ] {
+        let got = eval(&mut e, src);
+        assert!(got.contains(want), "{src}: {got}");
+    }
+    // 無いモードは、読み終えてから知らせる
+    eval(&mut e, "(use-mode a-modee (option mark 1))");
+    e.ext_flush();
+    assert_eq!(echo(&e), "use-mode の a-modee というモードは無い");
+}
+
+#[test]
+fn use_mode_は同梱の拡張のモードを_読む前に調整できる() {
+    let scm = r##"
+(use-mode calendar-mode (keys ("t" calendar-goto-today)) (cmd cal-hi "z" "" (message "hi")))
+(use-mode translate-mode (option provider "deepl") (option no-such 1))
+(use-mode special-mode (keys ("j" next-line)))
+(use-mode shell-mode (language rust))
+"##;
+    let (mut e, t) = ext_ed("", scm);
+    e.resize(1, 80, 20);
+    e.ext_flush();
+    assert_eq!(echo(&e), "", "同梱のモードは、まだ読んでいなくても無いとは言わない");
+    // 自動で付ける項目があれば読む。無ければ、呼ばれるまで読まない
+    assert_eq!(eval(&mut e, "(mode-info 'shell-mode 'minor?)"), "#true");
+    assert_eq!(eval(&mut e, "(mode-info 'calendar-mode 'label)"), "#false");
+    std::fs::write(t.path("a.rs"), "").unwrap();
+    e.find_file(1, &t.path("a.rs"), false);
+    assert_eq!(eval(&mut e, "(car (minor-modes (current-buffer)))"), "shell-mode");
+    mx(&mut e, "calendar");
+    keys(&mut e, "C-f t");
+    let today = echo(&e);
+    keys(&mut e, "C-f .");
+    assert_eq!(echo(&e), today);
+    keys(&mut e, "z");
+    assert_eq!(echo(&e), "hi");
+    keys(&mut e, "q C-x C-b j");
+    assert_eq!(lc(&e).0, 2, "special-mode のキーは、引き継いだモードにも効く");
+    // 読んだときに誤りがあれば知らせる（モードはそのまま使える）
+    mx(&mut e, "translate-status");
+    e.ext_flush();
+    let want = "use-mode translate-mode: translate-mode に no-such という設定は無い";
+    let b = e.buffer_by_name("*Messages*").unwrap();
+    assert!(e.bufs[&b].buf.text().contains(want), "{}", e.bufs[&b].buf.text());
+}
+
 /// Steel のモジュールの中では、組み込みの関数の名前が書き換わる。項目の名前がそれと重ならないこと
 #[test]
 fn define_mode_はモジュールの中でも使える() {
@@ -6797,7 +6945,12 @@ fn define_mode_はモジュールの中でも使える() {
         t.path("m.scm"),
         format!(
             "(provide zz)\n(define zz 1)\n{TODO_MODE}(define-mode r-mode \"R\" (language rust))
-(define-minor-mode m-mode \"M\" (global #t) (hook (lambda (b) b)) (off-hook (lambda (b) b)))"
+(define-minor-mode m-mode \"M\" (global #t) (hook (lambda (b) b)) (off-hook (lambda (b) b)))
+(define-mode o-mode \"O\" (parent todo-mode) (option o 1 \"\"))
+(define (own-name) 1)
+(define-options zz-group (a 1 \"\") (command 2 \"\") (own-name 3 \"\"))
+(define-mode n-mode \"N\" (cmd own-name \"C-c o\" \"\" (message \"own\")))
+(use-mode o-mode (option o 2))"
         ),
     )
     .unwrap();
@@ -6811,6 +6964,11 @@ fn define_mode_はモジュールの中でも使える() {
     assert_eq!(echo(&e), "toggle");
     assert_eq!(eval(&mut e, "(car (mode-info 'r-mode 'languages))"), "rust");
     assert_eq!(eval(&mut e, "(car (minor-modes (current-buffer)))"), "m-mode");
+    assert_eq!(eval(&mut e, "(+ (option-ref 'o-mode 'o) (option-ref 'zz-group 'a))"), "3");
+    // モジュールの関数や組み込みの関数と同じ名前でも、書いたとおりの名前になる
+    assert_eq!(eval(&mut e, "(+ (option-ref 'zz-group 'command) (option-ref 'zz-group 'own-name))"), "5");
+    mx(&mut e, "own-name");
+    assert_eq!(echo(&e), "own");
 }
 
 #[test]
@@ -8813,7 +8971,10 @@ fn 訳す前の判定と確かめ() {
     eval(&mut e, "(translate-set! 'target \"en\")");
     assert_eq!(eval(&mut e, r#"(translate-worth? "日本語の文です" 10)"#), "#true");
     assert_eq!(eval(&mut e, r#"(translate-worth? "plain english text" 10)"#), "#false");
-    assert!(eval(&mut e, "(translate-set! 'no-such 1)").contains("そういう設定は無い"));
+    assert!(
+        eval(&mut e, "(translate-set! 'no-such 1)")
+            .contains("translate-mode に no-such という設定は無い（provider、target、")
+    );
 }
 
 #[test]

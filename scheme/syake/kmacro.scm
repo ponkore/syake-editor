@@ -299,23 +299,19 @@
       (let ([body (point)])
         (insert! (km-layout (km-words keys)))
         (goto-char! body))
-      (set-buffer-mode! b "kmacro-edit-mode")
+      (set-buffer-mode! b 'kmacro-edit-mode)
       (set-buffer-modified! b #f)
       (message "C-c C-c で決め、C-c C-k でやめる"))))
 
-(define-command! "kmacro-edit-finish" "*Edit Macro* の内容を、最後のキーボードマクロにする"
-  (lambda ()
+(define-mode kmacro-edit-mode "Edit Macro"
+  (doc "キーボードマクロを直すバッファ。キーを空白か改行で区切って書く。")
+  (cmd kmacro-edit-finish "C-c C-c" "*Edit Macro* の内容を、最後のキーボードマクロにする"
     (let ([spec (km-parse (buffer-string))])
       (when (equal? spec "")
         (error "キーが無い（やめるなら C-c C-k）"))
       (set-last-kbd-macro! spec)
       (km-edit-close)
-      (message (string-append "マクロを直した: " spec)))))
-
-(define-command! "kmacro-edit-abort" "*Edit Macro* をやめる（マクロは変えない）"
-  (lambda ()
+      (message (string-append "マクロを直した: " spec))))
+  (cmd kmacro-edit-abort "C-c C-k" "*Edit Macro* をやめる（マクロは変えない）"
     (km-edit-close)
     (message "マクロを直すのをやめた")))
-
-(define-mode! "kmacro-edit-mode" "Edit Macro"
-  '(("C-c C-c" "kmacro-edit-finish") ("C-c C-k" "kmacro-edit-abort")))

@@ -1485,10 +1485,9 @@ impl Editor {
         for m in self.ext.minor_modes(e) {
             maps.extend(self.ext.mode_keymap(m).map(|k| (m.to_string(), k)));
         }
-        if let Some(m) = self.ext.buffer_mode(e)
-            && let Some(k) = self.ext.mode_keymap(m)
-        {
-            maps.push((m.to_string(), k));
+        // 引き継いだモード（parent）のキーは、その後に
+        for m in self.ext.buffer_mode(e).map(|m| self.ext.mode_chain(m)).unwrap_or_default() {
+            maps.extend(self.ext.mode_keymap(m).map(|k| (m.to_string(), k)));
         }
         if e.diff.is_some() {
             maps.push(("diff-mode".into(), &self.diff_keymap));

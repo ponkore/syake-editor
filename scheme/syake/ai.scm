@@ -42,19 +42,12 @@
 ;; 設定
 ;; ---------------------------------------------------------------------------
 
-(define ai-options
-  (hash
-   ;; 外に送る前に、送る内容を見せて確かめるか
-   'confirm-remote #t
-   ;; 続けてこの回数だけ失敗したら、残りをやめる（認証の誤りなどで、すべてを試し続けないように）
-   'max-failures 3))
+(define-options ai
+  (confirm-remote #t "外に送る前に、送る内容を見せて確かめるか")
+  (max-failures 3 "続けてこの回数だけ失敗したら、残りをやめる（認証の誤りなどで、すべてを試し続けないように）"))
 
-(define (ai-get key)
-  (if (hash-contains? ai-options key) (hash-ref ai-options key) (error "ai: そういう設定は無い" key)))
-
-(define (ai-set! key value)
-  (ai-get key)
-  (set! ai-options (hash-insert ai-options key value)))
+(define (ai-get key) (option-ref 'ai key))
+(define (ai-set! key value) (option-set! 'ai key value))
 
 ;; ---------------------------------------------------------------------------
 ;; プロバイダ

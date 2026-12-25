@@ -21,7 +21,9 @@
 ;;;     （C-c T t、C-c T c）、原文のまま残す（C-c T m）
 ;;;   - 訳す先が日本語なら、もう日本語で書いてあるものは訳さない
 ;;;
-;;; 設定は init.scm で (require "syake/translate") してから (translate-set! 'form "polite") のように変える（下の表）。
+;;; 設定は init.scm で変える（項目はこのファイルの終わりの option。翻訳のバッファで C-h m を押すと一覧が出る）:
+;;;
+;;;   (use-mode translate-mode (option form "polite"))
 
 (provide translate-set!
          translate-get
@@ -35,35 +37,9 @@
 (require "syake/plamo")
 (require "syake/deepl")
 
-(define translate-options
-  (hash
-   ;; 使うプロバイダの名前
-   'provider "plamo"
-   ;; 訳す先、元の言語（#f なら任せる）、日本語の文体（"plain" は常体、"polite" は敬体、#f なら任せる）
-   'target "ja"
-   'source #f
-   'form "plain"
-   ;; 前置引数の無いときと、あるときの質
-   'quality 'fast
-   'alt-quality 'best
-   ;; コメントの訳の頭に付ける印と色
-   'comment-prefix "▸ "
-   'comment-face 'dim
-   ;; 英字がこれより少ないコメントは訳さない（TODO や ok のような断片）
-   'comment-min-letters 10
-   ;; これより多いコメントを訳すときは、確かめる
-   'ask-threshold 40
-   ;; 見出しの訳に、原文を括弧で添えるか（目次のリンクは、原文の見出しから作った名前を指すので、消すと切れる）
-   'keep-heading #t))
-
-(define (translate-get key)
-  (if (hash-contains? translate-options key)
-      (hash-ref translate-options key)
-      (error "translate: そういう設定は無い" key)))
-
-(define (translate-set! key value)
-  (translate-get key)
-  (set! translate-options (hash-insert translate-options key value)))
+;; 設定は translate-mode の option（このファイルの終わり）
+(define (translate-get key) (option-ref 'translate-mode key))
+(define (translate-set! key value) (option-set! 'translate-mode key value))
 
 (define tr-buffer-name "*translation*")
 
@@ -223,7 +199,7 @@
       (lambda ()
         (delete-region! (point-min) (point-max))
         (clear-faces!)))
-    (set-buffer-mode! b "translate-mode")
+    (set-buffer-mode! b 'translate-mode)
     (buffer-disable-undo! b)
     b))
 
@@ -621,5 +597,19 @@
                    (string-append "翻訳サーバーを " (number->string n) " つ止めた")
                    "この syake が起動した翻訳サーバーは動いていない")))))
 
-(define-mode! "translate-mode" "Translate"
-  '(("q" "quit-window") ("n" "next-line") ("p" "previous-line") ("SPC" "scroll-up-command")))
+(define-mode translate-mode "Translate"
+  (parent special-mode)
+  (doc "翻訳の結果を見せるバッファ（C-c T t、C-c T m）。設定は、すべての翻訳のコマンドに効く。")
+  (option provider "plamo" "使うプロバイダの名前")
+  (option target "ja" "訳す先")
+  (option source #f "元の言語（#f なら任せる）")
+  (option form "plain" "日本語の文体（plain は常体、polite は敬体、#f なら任せる）")
+  (option quality 'fast "前置引数の無いときの質")
+  (option alt-quality 'best "前置引数のあるときの質")
+  (option comment-prefix "▸ " "コメントの訳の頭に付ける印")
+  (option comment-face 'dim "コメントの訳の色")
+  ;; TODO や ok のような断片を訳さないため
+  (option comment-min-letters 10 "英字がこれより少ないコメントは訳さない")
+  (option ask-threshold 40 "これより多いコメントを訳すときは、確かめる")
+  ;; 目次のリンクは、原文の見出しから作った名前を指すので、消すと切れる
+  (option keep-heading #t "見出しの訳に、原文を括弧で添えるか"))
