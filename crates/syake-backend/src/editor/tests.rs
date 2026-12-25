@@ -8830,7 +8830,8 @@ fn vterm_でシェルを選んで動かす() {
     let b = e.views[&1].buf;
     assert_eq!(e.vterm_command_line(b).unwrap(), "/bin/sh");
     typing(&mut e, 1, "echo $((40+2))\n");
-    vterm_wait(&mut e, "出力", |e| text(e).contains("\n42\n"));
+    // シェルの起動より先に打った文字が届くと、エコーの後にプロンプトが出て「$ 42」になる
+    vterm_wait(&mut e, "出力", |e| text(e).lines().any(|l| l == "42" || l.ends_with(" 42")));
     // もう一度なら、同じものを表示する
     keys(&mut e, "C-x b RET");
     assert_ne!(e.views[&1].buf, b);
