@@ -17,6 +17,7 @@
 //! - ほかのクライアントや外部の変更でバッファが変わったら、覚えている位置を編集ログで動かす
 
 use std::ops::Range;
+use syake_i18n::tr;
 
 use std::collections::HashMap;
 
@@ -92,7 +93,7 @@ impl Isearch {
 
     /// 書きかけの正規表現の知らせ（検索の文字列の後ろに出す）
     pub fn note(&self) -> Option<String> {
-        self.cur().invalid.as_ref().map(|e| format!("正規表現が書きかけ: {e}"))
+        self.cur().invalid.as_ref().map(|e| tr!("Incomplete regular expression: {error}", error = e))
     }
 
     /// エコー領域に出すプロンプトと、見つからない部分
@@ -266,25 +267,28 @@ impl Editor {
                 let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
                 is.migemo = !is.migemo;
                 let msg = match (is.migemo, is.regex) {
-                    (true, true) => "migemo にした（正規表現で探している間は使わない。M-r で文字列に）",
-                    (true, false) => "migemo で探す（ローマ字で日本語も）",
-                    (false, _) => "migemo をやめた",
+                    (true, true) => tr!(
+                        "Turned on migemo (not used while searching by regular expression; M-r switches to plain text)"
+                    ),
+                    (true, false) => tr!("Searching with migemo (romaji also finds Japanese)"),
+                    (false, _) => tr!("Turned off migemo"),
                 };
                 self.isearch_add(id, "");
                 let v = self.views.get_mut(&id).expect("ある");
                 if v.echo.is_empty() {
-                    v.echo = msg.into();
+                    v.echo = msg;
                 }
             }
             // M-r: 文字列と正規表現を切り替える（emacs の isearch-toggle-regexp）
             KeyEv { key: Key::Char('r'), ctrl: false, alt: true } => {
                 let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
                 is.regex = !is.regex;
-                let msg = if is.regex { "正規表現で探す" } else { "文字列で探す" };
+                let msg =
+                    if is.regex { tr!("Searching by regular expression") } else { tr!("Searching for plain text") };
                 self.isearch_add(id, "");
                 let v = self.views.get_mut(&id).expect("ある");
                 if v.echo.is_empty() {
-                    v.echo = msg.into();
+                    v.echo = msg;
                 }
             }
             KeyEv { key: Key::Char('c'), ctrl: false, alt: true } => {
@@ -292,12 +296,8 @@ impl Editor {
                 let sensitive = !is.fold(&is.cur().pat);
                 is.case_sensitive = Some(!sensitive);
                 self.isearch_add(id, "");
-                let msg = if sensitive {
-                    "大文字と小文字を区別しない"
-                } else {
-                    "大文字と小文字を区別する"
-                };
-                self.views.get_mut(&id).expect("ある").echo = msg.into();
+                let msg = if sensitive { tr!("Case-insensitive") } else { tr!("Case-sensitive") };
+                self.views.get_mut(&id).expect("ある").echo = msg;
             }
             _ => {
                 self.isearch_exit(id);
@@ -322,7 +322,7 @@ impl Editor {
             }
             Err(e) => {
                 is.migemo = false;
-                let msg = format!("migemo をやめた（文字列で探す）: {e}");
+                let msg = tr!("Turned off migemo (searching for plain text): {error}", error = e);
                 self.log_message(&msg);
                 self.views.get_mut(&id).expect("ある").echo = msg;
             }
@@ -401,7 +401,7 @@ impl Editor {
             // 前回の文字列で探す
             match ring_last {
                 Some(s) => self.isearch_add(id, &s),
-                None => self.views.get_mut(&id).expect("ある").echo = "前回の検索の文字列が無い".into(),
+                None => self.views.get_mut(&id).expect("ある").echo = tr!("No previous search string"),
             }
             return;
         }
@@ -491,7 +491,7 @@ impl Editor {
         }
         if self.point(id) != is.start {
             self.set_mark(id, is.start, false);
-            self.views.get_mut(&id).expect("ある").echo = "検索を始めた位置にマークを置いた".into();
+            self.views.get_mut(&id).expect("ある").echo = tr!("Mark set where the search started");
         }
     }
 

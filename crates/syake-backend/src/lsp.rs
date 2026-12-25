@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use syake_i18n::tr;
 
 use serde_json::{Value, json};
 
@@ -63,7 +64,7 @@ pub fn read_message(r: &mut impl BufRead) -> io::Result<Option<Value>> {
             len = v.trim().parse().ok();
         }
     }
-    let n = len.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Content-Length が無い"))?;
+    let n = len.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, tr!("No Content-Length")))?;
     let mut buf = vec![0; n];
     r.read_exact(&mut buf)?;
     serde_json::from_slice(&buf).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
@@ -78,11 +79,11 @@ pub fn write_message(w: &mut impl Write, v: &Value) -> io::Result<()> {
 
 /// 届いた JSON を分ける
 /// 取り消された頼みの返事の、理由の頭に付ける印（ContentModified と ServerCancelled。問い合わせ直してよいもの）
-pub const CANCELLED: &str = "[取り消された] ";
+pub const CANCELLED: &str = "[cancelled] ";
 
 /// 返事の error を、理由の文字列にする（問い合わせ直してよい取り消しなら、頭に [`CANCELLED`] を付ける）
 fn error_text(e: &Value) -> String {
-    let msg = e.get("message").and_then(Value::as_str).unwrap_or("（理由は無い）");
+    let msg = e.get("message").and_then(Value::as_str).map_or_else(|| tr!("(no reason given)"), str::to_string);
     let code = e.get("code").and_then(Value::as_i64);
     // ServerCancelled の data.retriggerRequest が false なら、問い合わせ直さない
     let retrigger = e.get("data").and_then(|d| d.get("retriggerRequest")).and_then(Value::as_bool) != Some(false);

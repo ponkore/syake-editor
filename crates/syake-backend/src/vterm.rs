@@ -17,6 +17,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use syake_i18n::tr;
 
 use syake_protocol::image::PLACEHOLDER;
 use syake_protocol::msg::{Attr, CursorLook, KeyEv, Rgb, attr};
@@ -579,7 +580,7 @@ pub struct Session {
 }
 
 fn vt_error(e: syake_vt::Error) -> std::io::Error {
-    std::io::Error::other(format!("端末を作れない: {e:?}"))
+    std::io::Error::other(tr!("Cannot create a terminal: {error}", error = format!("{e:?}")))
 }
 
 impl Session {

@@ -12,6 +12,7 @@
 //! `/` の後に `/` か `~` を打つと、その前を捨てる（emacs の file-name-shadow と同じ）。Windows では `/C:/` でも
 
 use std::path::PathBuf;
+use syake_i18n::tr;
 
 use syake_protocol::msg::{Key, KeyEv};
 
@@ -402,7 +403,10 @@ impl Editor {
                 set_pending(self, Vec::new());
                 self.echo(
                     id,
-                    format!("{} は、ミニバッファのキーマップでは使えない（拡張のコマンドを割り当てる）", c.name()),
+                    tr!(
+                        "{command} cannot be used in the minibuffer keymap (bind a command of an extension)",
+                        command = c.name()
+                    ),
                 );
                 true
             }
@@ -418,7 +422,10 @@ impl Editor {
                     return false;
                 }
                 if many {
-                    self.echo(id, format!("{} はミニバッファでは使えない", super::keymap::keys_name(&keys)));
+                    self.echo(
+                        id,
+                        tr!("{keys} is not available in the minibuffer", keys = super::keymap::keys_name(&keys)),
+                    );
                 }
                 many
             }
@@ -438,12 +445,14 @@ impl Editor {
     /// 拡張が候補を選ぶ（`minibuffer-select!`。`None` なら入力そのもの）
     pub(super) fn mini_select(&mut self, id: u32, n: Option<usize>) -> Result<(), String> {
         let Some(c) = self.views.get_mut(&id).and_then(|v| v.mini.as_mut()).and_then(|m| m.comp.as_mut()) else {
-            return Err("候補を出していないミニバッファ".into());
+            return Err(tr!("This minibuffer shows no candidates"));
         };
         match n {
-            Some(i) if i >= c.shown.len() => return Err(format!("候補は {} 個しか無い", c.shown.len())),
+            Some(i) if i >= c.shown.len() => {
+                return Err(tr!("There are only {count} candidates", count = c.shown.len()));
+            }
             Some(i) => c.sel = Some(i),
-            None if c.require_match => return Err("候補から選ばなければならないミニバッファ".into()),
+            None if c.require_match => return Err(tr!("This minibuffer requires choosing a candidate")),
             None => c.sel = None,
         }
         Ok(())
@@ -552,7 +561,7 @@ impl Editor {
                     return;
                 }
                 _ => {
-                    v.echo = "y か n で答えてください".into();
+                    v.echo = tr!("Please answer y or n");
                     return;
                 }
             };
@@ -624,7 +633,7 @@ impl Editor {
                         }
                         m.cursor = m.text.len();
                     }
-                    None => v.echo = "候補を選んでいない".into(),
+                    None => v.echo = tr!("No candidate is selected"),
                 }
                 self.mini_refresh(id);
                 return;
@@ -654,7 +663,7 @@ impl Editor {
                     Err(e) => v.echo = e,
                 }
             }
-            Key::Tab if !ev.ctrl && !ev.alt => v.echo = "補う候補は無い".into(),
+            Key::Tab if !ev.ctrl && !ev.alt => v.echo = tr!("Nothing to complete"),
             Key::Backspace if files && !ev.alt && m.cursor == m.text.len() && ends_with_sep(&m.text) => {
                 // ディレクトリを 1 つ上へ（vertico-directory-delete-char）
                 let parent = complete::split_dir(&m.text[..m.text.len() - 1]).0.len();
@@ -681,7 +690,7 @@ impl Editor {
             Key::End => m.cursor = m.text.len(),
             Key::Up => self.mini_history(id, 1),
             Key::Down => self.mini_history(id, -1),
-            Key::Tab => v.echo = "補う候補は無い".into(),
+            Key::Tab => v.echo = tr!("Nothing to complete"),
             _ if ctrl('f') => m.cursor = m.next_char(),
             _ if ctrl('b') => m.cursor = m.prev_char(),
             _ if ctrl('a') => m.cursor = 0,
@@ -701,7 +710,7 @@ impl Editor {
             }
             _ if alt('p') => self.mini_history(id, 1),
             _ if alt('n') => self.mini_history(id, -1),
-            _ => v.echo = format!("{} はミニバッファでは使えない", super::keymap::key_name(&ev)),
+            _ => v.echo = tr!("{key} is not available in the minibuffer", key = super::keymap::key_name(&ev)),
         }
         self.mini_refresh(id);
     }
@@ -718,7 +727,11 @@ impl Editor {
             (Some(0), -1) => None,
             (Some(i), -1) => Some(i - 1),
             (cur, _) => {
-                v.echo = if dir > 0 { "履歴の先頭".into() } else { "履歴の末尾".into() };
+                v.echo = if dir > 0 {
+                    tr!("Beginning of history; no previous item")
+                } else {
+                    tr!("End of history; no next item")
+                };
                 cur
             }
         };
@@ -752,7 +765,7 @@ impl Editor {
             && !c.is_candidate(&text)
             && !text.is_empty()
         {
-            v.echo = "一致する候補が無い".into();
+            v.echo = tr!("No matching candidates");
             return;
         }
         let m = v.mini.take().expect("ある");
@@ -804,11 +817,11 @@ impl Editor {
             }
             Read::KillBuffer => match self.buffer_by_name(&text) {
                 Some(b) => self.kill_buffer(id, b),
-                None => self.echo(id, format!("{text} というバッファは無い")),
+                None => self.echo(id, tr!("No buffer named {name}", name = text)),
             },
             Read::GotoLine => match text.trim().parse::<usize>() {
                 Ok(n) => self.goto_line(id, n),
-                Err(_) => self.echo(id, format!("行の番号ではない: {text}")),
+                Err(_) => self.echo(id, tr!("Not a line number: {text}", text)),
             },
             Read::Command => match Cmd::by_name(text.trim()).filter(|c| *c != Cmd::ExtCommand) {
                 None if self.ext_has_command(text.trim()) || !self.ext_ready() => {
@@ -820,7 +833,7 @@ impl Editor {
                     if let Some(keys) = keys
                         && self.views.get(&id).is_some_and(|v| v.echo.is_empty() && v.mini.is_none())
                     {
-                        self.echo(id, format!("このコマンドは {keys} でも実行できる"));
+                        self.echo(id, tr!("You can run this command with {keys}", keys));
                     }
                 }
                 Some(cmd) => {
@@ -829,10 +842,10 @@ impl Editor {
                     if let Some(keys) = self.keymap.keys_for(cmd)
                         && self.views.get(&id).is_some_and(|v| v.echo.is_empty() && v.mini.is_none())
                     {
-                        self.echo(id, format!("このコマンドは {keys} でも実行できる"));
+                        self.echo(id, tr!("You can run this command with {keys}", keys));
                     }
                 }
-                None => self.echo(id, format!("{text} というコマンドは無い")),
+                None => self.echo(id, tr!("No command named {name}", name = text)),
             },
             Read::SendTarget => self.send_target_chosen(id, &text),
             Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
@@ -855,7 +868,7 @@ impl Editor {
             }
             Read::Coding(b) => match file::parse_coding(&text) {
                 Some(c) => self.revert(id, b, Some(c), false),
-                None => self.echo(id, format!("{text} という文字コードは無い")),
+                None => self.echo(id, tr!("No coding system named {name}", name = text)),
             },
         }
     }
@@ -864,18 +877,21 @@ impl Editor {
     fn answer(&mut self, id: u32, what: YesNo, yes: bool) {
         match what {
             YesNo::Open(p) if yes => self.find_file(id, &p, true),
-            YesNo::Open(p) => self.echo(id, format!("{} を開くのをやめた", self.show_path(&p))),
+            YesNo::Open(p) => self.echo(id, tr!("{path} was not opened", path = self.show_path(&p))),
             YesNo::Overwrite(b) if yes && self.bufs.contains_key(&b) => self.save_buffer(id, b, true),
             YesNo::WriteOver(b, p) if yes && self.views[&id].buf == b => self.write_file(id, p, true),
-            YesNo::Overwrite(_) | YesNo::WriteOver(..) => self.echo(id, "保存をやめた"),
+            YesNo::Overwrite(_) | YesNo::WriteOver(..) => self.echo(id, tr!("Not saved")),
             YesNo::KillModified(b) if yes && self.bufs.contains_key(&b) => self.kill_buffer_now(b),
-            YesNo::KillModified(_) => self.echo(id, "閉じるのをやめた"),
+            YesNo::KillModified(_) => self.echo(id, tr!("Not killed")),
             YesNo::KillProcess(b) if yes && self.bufs.contains_key(&b) => self.kill_buffer_now(b),
-            YesNo::KillProcess(_) => self.echo(id, "閉じるのをやめた"),
+            YesNo::KillProcess(_) => self.echo(id, tr!("Not killed")),
             YesNo::Recover(b) if yes => self.recover(id, b),
-            YesNo::Recover(_) => self.echo(id, "復元しなかった（自動保存は、このバッファを変更して書き出すまで残る）"),
+            YesNo::Recover(_) => self.echo(
+                id,
+                tr!("Not recovered (the auto-save file is kept until this buffer is changed and auto-saved again)"),
+            ),
             YesNo::Revert(b, c) if yes => self.revert(id, b, c, true),
-            YesNo::Revert(..) => self.echo(id, "読み直すのをやめた"),
+            YesNo::Revert(..) => self.echo(id, tr!("Not reread")),
             YesNo::Trust(path, content) => self.trust_answer(id, path, content, yes),
             YesNo::AbortWait => self.abort_wait_answer(id, yes),
             YesNo::McpSave(a) => self.mcp_answer(id, a, yes),
@@ -906,13 +922,13 @@ impl Editor {
     pub(super) fn kill_buffer(&mut self, id: u32, b: u32) {
         let e = &self.bufs[&b];
         if e.file.is_some() && e.buf.is_modified() {
-            let q = format!("{} に未保存の変更がある。それでも閉じる？ (y / n) ", e.name);
+            let q = tr!("{name} has unsaved changes. Kill it anyway? (y / n) ", name = e.name);
             self.ask(id, q, YesNo::KillModified(b));
         } else if self.comint_running(b) {
-            let q = format!("{} のシェルは動いている。止めて閉じる？ (y / n) ", e.name);
+            let q = tr!("The shell of {name} is running. Stop it and kill the buffer? (y / n) ", name = e.name);
             self.ask(id, q, YesNo::KillProcess(b));
         } else if self.vterm_running(b) {
-            let q = format!("{} の端末は動いている。止めて閉じる？ (y / n) ", e.name);
+            let q = tr!("The terminal of {name} is running. Stop it and kill the buffer? (y / n) ", name = e.name);
             self.ask(id, q, YesNo::KillProcess(b));
         } else {
             self.kill_buffer_now(b);

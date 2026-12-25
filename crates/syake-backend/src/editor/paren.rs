@@ -11,6 +11,7 @@
 //! （カーソルの下）が括弧のときだけで、括弧の上でなければ `%` の文字を入れる。
 
 use super::Editor;
+use syake_i18n::tr;
 
 /// 文字を数えて探す範囲（バイト）
 const SCAN_LIMIT: usize = 64 * 1024;
@@ -115,7 +116,7 @@ impl Editor {
     /// 対になる括弧へ飛ぶ（vim の `%`。飛ぶ前にマークを置く）
     pub(super) fn goto_matching_paren(&mut self, id: u32) -> Result<(), String> {
         let p = self.point(id);
-        let q = self.matching_paren(id, p).ok_or("対になる括弧が無い")?;
+        let q = self.matching_paren(id, p).ok_or_else(|| tr!("No matching parenthesis"))?;
         self.set_mark(id, p, false);
         self.set_point(id, q);
         Ok(())

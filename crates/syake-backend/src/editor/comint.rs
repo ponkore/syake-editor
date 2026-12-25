@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use syake_i18n::tr;
 
 use std::ops::Range;
 
@@ -203,13 +204,18 @@ impl Editor {
         let cwd =
             self.bufs[&b].comint.as_ref().and_then(|c| c.dir.clone()).unwrap_or_else(|| self.default_directory(id));
         let (cols, rows) = self.comint_size(id);
-        let (argv, mut env) = comint::launch(&program, &self.comint_files)
-            .map_err(|e| format!("シェル統合のファイルを {} に書けない: {e}", self.comint_files.display()))?;
+        let (argv, mut env) = comint::launch(&program, &self.comint_files).map_err(|e| {
+            tr!(
+                "Cannot write the shell integration files to {dir}: {error}",
+                dir = self.comint_files.display(),
+                error = e
+            )
+        })?;
         env.extend(self.comint_env.iter().cloned());
         let req = SpawnReq { argv, env, cwd: cwd.clone(), cols, rows };
-        let session =
-            Session::spawn(req, self.comint_wake_fn()).map_err(|e| format!("{program} を起動できない: {e}"))?;
-        self.log_message(&format!("シェル {program} を起動した（{}）", cwd.display()));
+        let session = Session::spawn(req, self.comint_wake_fn())
+            .map_err(|e| tr!("Cannot start {program}: {error}", program, error = e))?;
+        self.log_message(&tr!("Started the shell {program} ({dir})", program, dir = cwd.display()));
         self.comint_attach(b, session, program, cwd);
         Ok(())
     }
@@ -222,7 +228,10 @@ impl Editor {
             _ if pat.is_empty() => None,
             Ok(re) => Some(re),
             Err(err) => {
-                self.log_message(&format!("shell.prompt_regexp が正規表現として読めない（使わない）: {err}"));
+                self.log_message(&tr!(
+                    "shell.prompt_regexp is not a valid regular expression (ignored): {error}",
+                    error = err
+                ));
                 None
             }
         };
@@ -461,12 +470,7 @@ impl Editor {
             let _ = s.close();
         }
         c.status = Status::Exit(code);
-        let how = match code {
-            Some(0) => "終了した".to_string(),
-            Some(n) => format!("終了した（終了コード {n}）"),
-            None => "終了した（終了コードは不明）".to_string(),
-        };
-        let msg = format!("プロセス {} は{how}", c.program);
+        let msg = super::shell::exited(&c.program, code);
         let end = e.buf.len_bytes();
         let sep = if end == 0 || e.buf.slice(e.buf.prev_char(end)..end) == "\n" { "" } else { "\n" };
         let text = format!("{sep}{msg}\n");
@@ -567,13 +571,13 @@ impl Editor {
     /// comint のバッファの (Anchor の組, 画面の出力の始まり, 入力の始まり)
     fn comint_marks(&self, id: u32) -> Result<(AnchorSetId, usize, usize), String> {
         let e = self.cur(id);
-        let c = e.comint.as_ref().ok_or("シェルのバッファではない")?;
+        let c = e.comint.as_ref().ok_or_else(|| tr!("Not a shell buffer"))?;
         Ok((c.set, e.buf.anchor(c.set, c.live_start), e.buf.anchor(c.set, c.pmark)))
     }
 
     fn comint_session_of(&self, id: u32) -> Result<&Session, String> {
-        let c = self.cur(id).comint.as_ref().ok_or("シェルのバッファではない")?;
-        c.session.as_ref().ok_or_else(|| "シェルは動いていない（M-x shell で起動し直す）".into())
+        let c = self.cur(id).comint.as_ref().ok_or_else(|| tr!("Not a shell buffer"))?;
+        c.session.as_ref().ok_or_else(|| tr!("The shell is not running (M-x shell starts it again)"))
     }
 
     /// プロンプトの終わり（入力の始まり）の位置。前から順に
@@ -683,7 +687,7 @@ impl Editor {
     /// 拡張が、シェルにそのまま書く（フックやタイマーの中からも使える）
     pub(super) fn comint_ext_send(&mut self, b: u32, bytes: &[u8]) -> R {
         let Some(s) = self.bufs.get(&b).and_then(|e| e.comint.as_ref()).and_then(|c| c.session.as_ref()) else {
-            return Err("シェルは動いていない".into());
+            return Err(tr!("The shell is not running"));
         };
         s.write(bytes);
         Ok(())
@@ -715,9 +719,9 @@ impl Editor {
         self.comint_marks(id)?;
         let b = self.views[&id].buf;
         if self.bufs[&b].comint.as_ref().is_some_and(|c| c.history.is_empty()) {
-            return Err("入力の履歴は無い".into());
+            return Err(tr!("The input history is empty"));
         }
-        self.read(id, "入力の履歴: ", "", None, super::minibuf::Read::ShellHistory(b));
+        self.read(id, tr!("Input history: "), "", None, super::minibuf::Read::ShellHistory(b));
         Ok(())
     }
 
@@ -731,12 +735,13 @@ impl Editor {
     /// M-r で選んだ履歴を入力にする
     pub(super) fn comint_history_chosen(&mut self, id: u32, b: u32, shown: &str) -> R {
         if self.views[&id].buf != b {
-            return Err("シェルのバッファではない".into());
+            return Err(tr!("Not a shell buffer"));
         }
         let (_, _, pm) = self.comint_marks(id)?;
         let e = self.cur_mut(id);
         let c = e.comint.as_mut().expect("上で確かめた");
-        let pos = c.history.iter().rposition(|h| h.replace('\n', " ⏎ ") == shown).ok_or("履歴に無い")?;
+        let pos =
+            c.history.iter().rposition(|h| h.replace('\n', " ⏎ ") == shown).ok_or_else(|| tr!("Not in the history"))?;
         let text = c.history[pos].clone();
         c.hist_pos = Some(pos);
         let end = e.buf.len_bytes();
@@ -758,7 +763,7 @@ impl Editor {
     /// いまのプロンプト（何行かにわたるなら、その最初の行）の行
     fn comint_current_prompt_line(&self, id: u32) -> Result<usize, String> {
         let e = self.cur(id);
-        let c = e.comint.as_ref().ok_or("シェルのバッファではない")?;
+        let c = e.comint.as_ref().ok_or_else(|| tr!("Not a shell buffer"))?;
         let pm = e.buf.anchor(c.set, c.pmark);
         let pm_line = e.buf.line_of(pm);
         let ls = e.buf.anchor(c.set, c.live_start);
@@ -778,7 +783,8 @@ impl Editor {
         let cur = self.comint_current_prompt_line(id)?;
         let qs = self.comint_prompts(id);
         let b = &self.cur(id).buf;
-        let prev = qs.iter().map(|q| b.line_of(*q)).filter(|l| *l < cur).max().ok_or("前の入力が無い")?;
+        let prev =
+            qs.iter().map(|q| b.line_of(*q)).filter(|l| *l < cur).max().ok_or_else(|| tr!("No previous input"))?;
         let (start, end) = (b.line_start(prev + 1), b.line_start(cur));
         Ok(start..end.max(start))
     }
@@ -787,13 +793,13 @@ impl Editor {
     pub(super) fn comint_delete_output(&mut self, id: u32, save: bool) -> R {
         let r = self.comint_last_output(id)?;
         if r.is_empty() {
-            return Err("消す出力が無い".into());
+            return Err(tr!("No output to delete"));
         }
         let text = self.cur(id).buf.slice(r.clone());
         if save {
             self.push_kill(id, text, false);
         }
-        self.comint_replace_output(id, r, "*** 出力を消した ***\n");
+        self.comint_replace_output(id, r, &tr!("*** output flushed ***\n"));
         Ok(())
     }
 
@@ -803,7 +809,7 @@ impl Editor {
         let cur = self.comint_current_prompt_line(id)?;
         let end = self.cur(id).buf.line_start(cur);
         if end == 0 {
-            return Err("消すものが無い".into());
+            return Err(tr!("Nothing to delete"));
         }
         self.comint_replace_output(id, 0..end, "");
         Ok(())
@@ -875,15 +881,15 @@ impl Editor {
         let e = self.cur_mut(id);
         let c = e.comint.as_mut().expect("上で確かめた");
         if c.history.is_empty() {
-            return Err("入力の履歴は無い".into());
+            return Err(tr!("The input history is empty"));
         }
         let len = c.history.len() as i64;
         let pos = c.hist_pos.map_or(len, |p| p as i64) + n;
         let text = if pos < 0 {
-            return Err("履歴の始まり".into());
+            return Err(tr!("Beginning of the history"));
         } else if pos >= len {
             if c.hist_pos.is_none() {
-                return Err("履歴の終わり".into());
+                return Err(tr!("End of the history"));
             }
             c.hist_pos = None;
             String::new()
@@ -931,8 +937,7 @@ impl Editor {
         } else {
             qs.into_iter().filter(|q| b.line_of(*q) > line).nth(n as usize - 1)
         };
-        let q =
-            target.ok_or(if n < 0 { "前のプロンプトは無い" } else { "後のプロンプトは無い" })?;
+        let q = target.ok_or(if n < 0 { tr!("No previous prompt") } else { tr!("No next prompt") })?;
         self.set_point(id, q);
         Ok(())
     }

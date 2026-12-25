@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
+use syake_i18n::tr;
 
 use serde_json::{Value, json};
 use syake_buffer::Version;
@@ -35,14 +36,14 @@ pub(super) struct RenameReq {
 pub(super) fn workspace_edits(v: &Value) -> Result<BTreeMap<PathBuf, Vec<Value>>, String> {
     let mut out: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
     let mut add = |uri: &str, edits: &Value| -> Result<(), String> {
-        let path = proto::uri_to_path(uri).ok_or_else(|| format!("{uri} はファイルではない"))?;
+        let path = proto::uri_to_path(uri).ok_or_else(|| tr!("{uri} is not a file", uri))?;
         out.entry(path).or_default().extend(edits.as_array().into_iter().flatten().cloned());
         Ok(())
     };
     if let Some(dc) = v.get("documentChanges").and_then(Value::as_array) {
         for c in dc {
             if let Some(kind) = c.get("kind").and_then(Value::as_str) {
-                return Err(format!("ファイルの操作（{kind}）が入っているので当てない"));
+                return Err(tr!("The change includes file operations ({kind}), so it was not applied", kind));
             }
             let uri = c.get("textDocument").and_then(|t| t.get("uri")).and_then(Value::as_str).unwrap_or("");
             add(uri, c.get("edits").unwrap_or(&Value::Null))?;
@@ -69,14 +70,14 @@ impl Editor {
     pub(super) fn lsp_rename(&mut self, id: u32) -> Result<(), String> {
         let b = self.views[&id].buf;
         let e = &self.bufs[&b];
-        let doc = e.lsp.as_ref().ok_or_else(|| format!("{} では LSP を使っていない", e.name))?;
+        let doc = e.lsp.as_ref().ok_or_else(|| tr!("{name} has no language server", name = e.name))?;
         let s = &self.servers[&doc.key];
         if !s.has("renameProvider") {
-            return Err(format!("{} は名前の変更に対応していない（まだ準備ができていないかもしれない）", s.name));
+            return Err(tr!("{name} does not support renaming (it may not be ready yet)", name = s.name));
         }
-        let r = self.symbol_at_point(id).ok_or("ポイントに記号が無い")?;
+        let r = self.symbol_at_point(id).ok_or_else(|| tr!("No symbol at point"))?;
         let from = self.buf(id).slice(r);
-        self.read(id, format!("{from} の新しい名前: "), &from.clone(), None, Read::Rename(from));
+        self.read(id, tr!("New name for {from}: ", from), &from.clone(), None, Read::Rename(from));
         Ok(())
     }
 
@@ -84,7 +85,7 @@ impl Editor {
     pub(super) fn lsp_rename_to(&mut self, id: u32, from: String, to: String) {
         let to = to.trim().to_string();
         if to.is_empty() || to == from {
-            self.echo(id, "名前を変えなかった");
+            self.echo(id, tr!("Not renamed"));
             return;
         }
         match self.lsp_point_request(id, "textDocument/rename", "renameProvider", json!({ "newName": to })) {
@@ -93,7 +94,7 @@ impl Editor {
                 let version = self.bufs[&b].buf.version();
                 self.views.get_mut(&id).expect("ある").rename_req =
                     Some(RenameReq { id: rid, key, buf: b, version, utf8, from, to });
-                self.echo(id, "名前の変更を頼んだ…");
+                self.echo(id, tr!("Asked the language server to rename…"));
             }
             Err(e) => self.echo(id, e),
         }
@@ -111,23 +112,29 @@ impl Editor {
         };
         let req = self.views.get_mut(&id).expect("上で見つけた").rename_req.take().expect("上で確かめた");
         if self.bufs.get(&req.buf).is_none_or(|e| e.buf.version() != req.version) {
-            self.echo(id, "頼んだ後にバッファが変わったので、名前を変えなかった");
+            self.echo(id, tr!("The buffer changed after the request, so nothing was renamed"));
             return true;
         }
         let edit = match result {
             Ok(v) if !v.is_null() => v,
             Ok(_) => {
-                self.echo(id, "名前を変えられる所が無い");
+                self.echo(id, tr!("Nothing to rename"));
                 return true;
             }
             Err(e) => {
-                self.echo(id, format!("名前を変えられない: {e}"));
+                self.echo(id, tr!("Cannot rename: {error}", error = e));
                 return true;
             }
         };
         match self.apply_workspace_edit(edit, req.utf8) {
             Ok((files, n)) => {
-                let msg = format!("{} を {} に変えた（{files} ファイル、{n} か所。保存していない）", req.from, req.to);
+                let msg = tr!(
+                    "Renamed {from} to {to} ({n} places in {files} files; not saved)",
+                    from = req.from,
+                    to = req.to,
+                    files,
+                    n
+                );
                 self.echo(id, msg);
             }
             Err(e) => self.echo(id, e),
@@ -144,7 +151,7 @@ impl Editor {
             let b = self.open_quietly(&path)?;
             let e = self.bufs.get_mut(&b).expect("開いた");
             if e.read_only {
-                return Err(format!("{} は読み取り専用なので、名前を変えなかった", e.name));
+                return Err(tr!("{name} is read-only, so nothing was renamed", name = e.name));
             }
             let snap = e.buf.snapshot();
             let mut ranges = super::capf::parse_edits(Some(&Value::Array(edits)), &snap, utf8);

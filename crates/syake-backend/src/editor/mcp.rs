@@ -10,6 +10,7 @@
 //! - 行と桁は 1 から数える。桁は文字の数
 
 use std::path::{Component, Path, PathBuf};
+use syake_i18n::tr;
 
 use serde_json::{Value, json};
 use syake_buffer::Buffer;
@@ -36,7 +37,7 @@ pub(super) struct Approval {
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
-    args.get(key).and_then(Value::as_str).ok_or_else(|| format!("{key}（文字列）を指定する"))
+    args.get(key).and_then(Value::as_str).ok_or_else(|| tr!("{key} (a string) is required", key))
 }
 
 fn line_arg(args: &Value, key: &str) -> Option<usize> {
@@ -91,11 +92,11 @@ impl Editor {
         } else {
             match serde_json::from_str(args) {
                 Ok(v) => v,
-                Err(e) => return reply(Err(format!("引数が JSON として読めない: {e}"))),
+                Err(e) => return reply(Err(tr!("The arguments are not valid JSON: {error}", error = e))),
             }
         };
         if self.project.is_none() {
-            return reply(Err("このバックエンドにはプロジェクトが無いので、MCP では使えない".into()));
+            return reply(Err(tr!("This backend has no project, so MCP is not available")));
         }
         let r = match tool {
             "get_editor_state" => Ok(self.mcp_state()),
@@ -104,7 +105,7 @@ impl Editor {
             "edit_buffer" => self.mcp_edit(&args),
             "open_file" => self.mcp_open(&args),
             "save_buffer" => return self.mcp_save(&args, reply),
-            _ => Err(format!("{tool} という道具は無い")),
+            _ => Err(tr!("There is no tool named {tool}", tool)),
         };
         reply(r.map(|v| serde_json::to_string_pretty(&v).expect("JSON にできる")));
     }
@@ -137,14 +138,14 @@ impl Editor {
         let path = normalize(&if p.is_absolute() { p.to_path_buf() } else { self.root().join(p) });
         match self.mcp_rel(&path) {
             Some(rel) => Ok((path, rel)),
-            None => Err(format!("{file} はプロジェクトの外か、見せないファイル（mcp.exclude）")),
+            None => Err(tr!("{file} is outside the project or hidden (mcp.exclude)", file)),
         }
     }
 
     /// 開いているバッファ
     fn mcp_buffer(&self, args: &Value) -> Result<(u32, String), String> {
         let (path, rel) = self.mcp_path(args)?;
-        let b = self.buffer_of_path(&path).ok_or_else(|| format!("{rel} はエディタで開いていない"))?;
+        let b = self.buffer_of_path(&path).ok_or_else(|| tr!("{file} is not open in the editor", file = rel))?;
         Ok((b, rel))
     }
 
@@ -167,7 +168,7 @@ impl Editor {
         match e.file.as_ref().and_then(|f| self.mcp_rel(&f.path)) {
             Some(rel) => (json!({ "file": rel, "buffer": e.name, "modified": e.buf.is_modified() }), true),
             None if e.file.is_some() => {
-                (json!({ "file": null, "buffer": null, "note": "プロジェクトの外か、見せないファイル" }), false)
+                (json!({ "file": null, "buffer": null, "note": tr!("Outside the project, or a hidden file") }), false)
             }
             None => (json!({ "file": null, "buffer": e.name }), true),
         }
@@ -279,33 +280,35 @@ impl Editor {
                 self.update_watch();
                 b
             }
-            None => return Err(format!("{rel} が無い（新しく作るなら old_string を空にする）")),
+            None => return Err(tr!("{file} does not exist (to create it, use an empty old_string)", file = rel)),
         };
         let e = &self.bufs[&b];
         if e.read_only {
-            return Err(format!("{rel} は読み取り専用"));
+            return Err(tr!("{file} is read-only", file = rel));
         }
         let text = e.buf.text();
         let hits: Vec<usize> = if old.is_empty() {
             if !text.is_empty() {
-                return Err("old_string が空なのは、空のファイルに書くときだけ".into());
+                return Err(tr!("An empty old_string is allowed only when writing to an empty file"));
             }
             vec![0]
         } else {
             text.match_indices(old).map(|(i, _)| i).collect()
         };
         match hits.len() {
-            0 => return Err(format!("old_string が {rel} に見つからない（保存していない変更も含めて探した）")),
+            0 => return Err(tr!("old_string was not found in {file} (unsaved changes were searched too)", file = rel)),
             n if n > 1 && !all => {
-                return Err(format!(
-                    "old_string が {rel} に {n} か所ある。前後の行を含めて 1 か所に決まるようにするか、replace_all を true にする"
+                return Err(tr!(
+                    "old_string occurs {n} times in {file}. Include the surrounding lines to make it unique, or set replace_all to true",
+                    file = rel,
+                    n
                 ));
             }
             _ => {}
         }
         // 読み取り専用の範囲（後ろから置き換えるので、前の所の位置は変わらない）
         if hits.iter().any(|&i| e.buf.blocks(&(i..i + old.len()), new)) {
-            return Err(format!("old_string の所に、{rel} の読み取り専用の所がある"));
+            return Err(tr!("The place of old_string in {file} includes read-only text", file = rel));
         }
         let e = self.bufs.get_mut(&b).expect("ある");
         e.buf.undo_boundary();
@@ -315,7 +318,7 @@ impl Editor {
         }
         e.buf.undo_boundary();
         self.typing = None;
-        let msg = format!("エージェント（MCP）が {rel} を変えた（{} か所。保存はしていない）", hits.len());
+        let msg = tr!("The agent (MCP) changed {file} ({n} places; not saved)", file = rel, n = hits.len());
         self.log_message(&msg);
         let ids: Vec<u32> = self.views.iter().filter(|(_, v)| v.shows(b)).map(|(id, _)| *id).collect();
         for id in ids {
@@ -324,17 +327,17 @@ impl Editor {
         let first = self.mcp_pos(b, hits[0]);
         Ok(json!({
             "file": rel, "replacements": hits.len(), "line": first["line"],
-            "note": "エディタのバッファを変えた。ディスクに書くには save_buffer で利用者に保存を求める",
+            "note": tr!("The buffer in the editor was changed. To write it to disk, ask the user to save it with save_buffer"),
         }))
     }
 
     fn mcp_open(&mut self, args: &Value) -> Result<Value, String> {
         let (path, rel) = self.mcp_path(args)?;
-        let id = self.active_view().ok_or("エディタのクライアントが無い（syake でファイルを開いてから使う）")?;
+        let id = self.active_view().ok_or_else(|| tr!("The editor has no client (open a file with syake first)"))?;
         self.find_file(id, &path, false);
         let b = self.views[&id].buf;
         if !self.bufs[&b].file.as_ref().is_some_and(|f| super::files::same_file(&f.path, &path)) {
-            return Err(format!("{rel} を開けなかった（{}）", self.views[&id].echo));
+            return Err(tr!("Could not open {file} ({reason})", file = rel, reason = self.views[&id].echo));
         }
         if let Some(line) = line_arg(args, "line") {
             let buf = &self.bufs[&b].buf;
@@ -346,7 +349,7 @@ impl Editor {
             self.set_point(id, off);
             self.recenter_if_needed(id, off);
         }
-        self.echo(id, format!("エージェント（MCP）が {rel} を開いた"));
+        self.echo(id, tr!("The agent (MCP) opened {file}", file = rel));
         let p = self.point(id);
         Ok(json!({ "file": rel, "cursor": self.mcp_pos(b, p) }))
     }
@@ -358,15 +361,18 @@ impl Editor {
             let e = &self.bufs[&b];
             let f = e.file.as_ref().expect("ファイルのバッファ");
             if !e.buf.is_modified() && f.disk_hash.is_some() {
-                return Err(format!("{rel} に保存する変更は無い"));
+                return Err(tr!("{file} has no changes to save", file = rel));
             }
             let disk = std::fs::read(&f.path).ok().map(|bytes| crate::file::hash(&bytes));
             if disk.is_some() && disk != f.disk_hash {
-                return Err(format!(
-                    "{rel} はディスクで変わっている（エディタで読み直すか上書きするかを、利用者が決める）"
+                return Err(tr!(
+                    "{file} has changed on disk (the user decides in the editor whether to reread or overwrite it)",
+                    file = rel
                 ));
             }
-            let view = self.active_view().ok_or("エディタのクライアントが無いので、保存の承認を求められない")?;
+            let view = self
+                .active_view()
+                .ok_or_else(|| tr!("The editor has no client, so the user cannot be asked to approve saving"))?;
             Ok((b, view))
         })();
         match r {
@@ -391,16 +397,16 @@ impl Editor {
             }
             if !self.bufs.contains_key(&a.buf) {
                 let mut a = self.approvals.remove(i);
-                a.reply.take().expect("一度だけ")(Err("バッファが閉じられた".into()));
+                a.reply.take().expect("一度だけ")(Err(tr!("The buffer was killed")));
                 continue;
             }
             // 尋ねる前にクライアントが離れていれば、いま使っているクライアントで尋ねる
             let view = if self.views.contains_key(&a.view) { Some(a.view) } else { self.active_view() };
             let Some(view) = view else {
                 let mut a = self.approvals.remove(i);
-                a.reply.take().expect("一度だけ")(Err(
-                    "エディタのクライアントが無いので、保存の承認を求められない".into()
-                ));
+                a.reply.take().expect("一度だけ")(Err(tr!(
+                    "The editor has no client, so the user cannot be asked to approve saving"
+                )));
                 continue;
             };
             let busy = self.views[&view].mini.is_some() || self.approvals.iter().any(|x| x.asked && x.view == view);
@@ -430,7 +436,7 @@ impl Editor {
         let e = &self.bufs[&b];
         let rel = e.file.as_ref().and_then(|f| self.mcp_rel(&f.path)).unwrap_or_else(|| e.name.clone());
         // 差分はほかのウィンドウに出している
-        let q = format!("エージェントが {rel} の保存を求めている。保存する？ (y / n) ");
+        let q = tr!("The agent asks to save {file}. Save it? (y / n) ", file = rel);
         self.ask(view, q, YesNo::McpSave(approval));
     }
 
@@ -440,19 +446,19 @@ impl Editor {
         let mut a = self.approvals.remove(i);
         let reply = a.reply.take().expect("一度だけ");
         let Some(e) = self.bufs.get(&a.buf) else {
-            reply(Err("バッファが閉じられた".into()));
+            reply(Err(tr!("The buffer was killed")));
             return;
         };
         let name = e.name.clone();
         if !yes {
-            self.echo(view, format!("{name} を保存しなかった（エージェントには断ったと返した）"));
-            reply(Err("利用者が保存を断った（バッファの変更は残っている）".into()));
+            self.echo(view, tr!("{name} was not saved (the agent was told so)", name));
+            reply(Err(tr!("The user refused to save the file (the changes stay in the buffer)")));
             return;
         }
         self.save_buffer(view, a.buf, false);
         let e = &self.bufs[&a.buf];
         if e.buf.is_modified() {
-            reply(Err(format!("保存できなかった: {}", self.views[&view].echo)));
+            reply(Err(tr!("Could not save the file: {reason}", reason = self.views[&view].echo)));
         } else {
             reply(Ok(json!({ "saved": true, "message": self.views[&view].echo }).to_string()));
         }

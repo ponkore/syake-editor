@@ -14,6 +14,7 @@
 use super::keymap::Cmd;
 use super::pair::{closer_of, is_closer, is_word, quotes};
 use super::{Editor, indent::line_comment};
+use syake_i18n::tr;
 
 /// 走査する範囲（ポイントの前後それぞれのバイト）
 const SCAN_LIMIT: usize = 64 * 1024;
@@ -183,9 +184,9 @@ impl Scan {
             if c.is_whitespace() {
                 i += c.len_utf8();
             } else if closer_of(c).is_some() {
-                return self.close_forward(i).ok_or_else(|| "括弧が閉じていない".to_string());
+                return self.close_forward(i).ok_or_else(|| tr!("Unbalanced parentheses"));
             } else if is_closer(c) {
-                return Err("ここで式が終わっている".into());
+                return Err(tr!("The expression ends here"));
             } else if self.is_symbol(c) {
                 let mut j = i;
                 while j < self.text.len() && self.toks[j] == Tok::Code {
@@ -200,7 +201,7 @@ impl Scan {
                 i += c.len_utf8();
             }
         }
-        Err("これ以上 S 式が無い".into())
+        Err(tr!("No more s-expressions"))
     }
 
     /// 前の S 式の先頭
@@ -218,9 +219,9 @@ impl Scan {
             if c.is_whitespace() {
                 i = j;
             } else if is_closer(c) {
-                return self.open_backward(j).ok_or_else(|| "括弧が閉じていない".to_string());
+                return self.open_backward(j).ok_or_else(|| tr!("Unbalanced parentheses"));
             } else if closer_of(c).is_some() {
-                return Err("ここで式が始まっている".into());
+                return Err(tr!("The expression starts here"));
             } else if self.is_symbol(c) {
                 let mut k = j;
                 while let Some((m, d)) = self.prev(k) {
@@ -234,7 +235,7 @@ impl Scan {
                 i = j;
             }
         }
-        Err("これ以上 S 式が無い".into())
+        Err(tr!("No more s-expressions"))
     }
 
     /// 次の括弧の組の後ろ
@@ -247,14 +248,14 @@ impl Scan {
             }
             let Some(c) = self.ch(i) else { break };
             if closer_of(c).is_some() {
-                return self.close_forward(i).ok_or_else(|| "括弧が閉じていない".to_string());
+                return self.close_forward(i).ok_or_else(|| tr!("Unbalanced parentheses"));
             }
             if is_closer(c) {
-                return Err("ここで式が終わっている".into());
+                return Err(tr!("The expression ends here"));
             }
             i += c.len_utf8();
         }
-        Err("次の括弧が無い".into())
+        Err(tr!("No next parenthesis"))
     }
 
     /// 前の括弧の組の先頭
@@ -266,13 +267,13 @@ impl Scan {
                 continue;
             }
             if is_closer(c) {
-                return self.open_backward(j).ok_or_else(|| "括弧が閉じていない".to_string());
+                return self.open_backward(j).ok_or_else(|| tr!("Unbalanced parentheses"));
             }
             if closer_of(c).is_some() {
-                return Err("ここで式が始まっている".into());
+                return Err(tr!("The expression starts here"));
             }
         }
-        Err("前の括弧が無い".into())
+        Err(tr!("No previous parenthesis"))
     }
 
     /// 次の括弧の中（開き括弧の後ろ）
@@ -288,11 +289,11 @@ impl Scan {
                 return Ok(i + c.len_utf8());
             }
             if is_closer(c) {
-                return Err("ここで式が終わっている".into());
+                return Err(tr!("The expression ends here"));
             }
             i += c.len_utf8();
         }
-        Err("次の括弧が無い".into())
+        Err(tr!("No next parenthesis"))
     }
 
     /// 前の括弧の中（閉じ括弧の前）
@@ -307,10 +308,10 @@ impl Scan {
                 return Ok(j);
             }
             if closer_of(c).is_some() {
-                return Err("ここで式が始まっている".into());
+                return Err(tr!("The expression starts here"));
             }
         }
-        Err("前の括弧が無い".into())
+        Err(tr!("No previous parenthesis"))
     }
 
     /// いまの括弧の外（開き括弧の前）
@@ -331,7 +332,7 @@ impl Scan {
                 depth -= 1;
             }
         }
-        Err("外側の括弧が無い".into())
+        Err(tr!("No enclosing parentheses"))
     }
 
     /// いまの括弧の外（閉じ括弧の後ろ）
@@ -354,7 +355,7 @@ impl Scan {
             }
             i += c.len_utf8();
         }
-        Err("外側の括弧が無い".into())
+        Err(tr!("No enclosing parentheses"))
     }
 }
 
@@ -480,7 +481,7 @@ impl Editor {
         let s1 = s.backward_sexp(s2)?;
         let e1 = s.forward_sexp(s1)?;
         if !(s1 < e1 && e1 <= s2 && s2 < e2) {
-            return Err("入れ替える S 式が無い".into());
+            return Err(tr!("No s-expressions to transpose"));
         }
         let (s1, e1, s2, e2) = (s1 + s.lo, e1 + s.lo, s2 + s.lo, e2 + s.lo);
         let b = self.buf(id);

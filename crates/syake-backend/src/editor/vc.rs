@@ -12,6 +12,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
+use syake_i18n::tr;
 
 use syake_buffer::Buffer;
 use syake_protocol::msg::face;
@@ -102,7 +103,7 @@ fn pad(s: &str, w: usize) -> String {
 pub(super) fn blame_cell(c: Option<Option<&git::Commit>>) -> (String, u8) {
     match c {
         Some(Some(c)) => (format!("{} {} {} ", c.short(), c.date(), pad(&c.author, AUTHOR_WIDTH)), face::COMMENT),
-        Some(None) => (pad("未コミット", BLAME_WIDTH), face::DIFF_ADDED),
+        Some(None) => (pad(&tr!("uncommitted"), BLAME_WIDTH), face::DIFF_ADDED),
         None => (pad("", BLAME_WIDTH), face::NONE),
     }
 }
@@ -161,24 +162,24 @@ impl Editor {
         let e = &self.bufs[&b];
         let Some(g) = &e.git else {
             return Err(if e.file.is_some() {
-                format!("{} は git のリポジトリの中に無い", e.name)
+                tr!("{name} is not in a git repository", name = e.name)
             } else {
-                format!("{} にはファイルが無い", e.name)
+                tr!("{name} is not visiting a file", name = e.name)
             });
         };
         if g.loc.is_none() {
-            return Err("git の情報を読んでいる".into());
+            return Err(tr!("Reading the git information"));
         }
         if g.head.is_none() {
-            return Err("まだコミットが無い".into());
+            return Err(tr!("No commits yet"));
         }
-        g.marks.base.clone().ok_or_else(|| format!("{} は HEAD に無い（まだ git に入っていない）", e.name))
+        g.marks.base.clone().ok_or_else(|| tr!("{name} is not in HEAD (not added to git yet)", name = e.name))
     }
 
     /// HEAD のコミットの短い id
     pub(super) fn head_label(&self, b: u32) -> String {
         let head = self.bufs[&b].git.as_ref().and_then(|g| g.head);
-        head.map_or("（無い）".into(), |h| h.to_hex_with_len(7).to_string())
+        head.map_or(tr!("(none)"), |h| h.to_hex_with_len(7).to_string())
     }
 
     // -----------------------------------------------------------------------
@@ -214,11 +215,11 @@ impl Editor {
             }
             Done::Log { view, buf, result } => match result {
                 Ok(log) => self.show_log(view, buf, log),
-                Err(e) => self.echo(view, format!("履歴を読めない: {e}")),
+                Err(e) => self.echo(view, tr!("Cannot read the history: {error}", error = e)),
             },
             Done::Show { view, buf, result } => match result {
                 Ok(s) => self.show_commit(view, buf, s),
-                Err(e) => self.echo(view, format!("コミットの変更を読めない: {e}")),
+                Err(e) => self.echo(view, tr!("Cannot read the changes of the commit: {error}", error = e)),
             },
             Done::Blame { buf, head, result } => {
                 let Some(g) = self.bufs.get_mut(&buf).and_then(|e| e.git.as_mut()) else { return };
@@ -230,7 +231,7 @@ impl Editor {
                     Err(e) => {
                         g.blame_on = false;
                         let name = self.bufs[&buf].name.clone();
-                        self.echo_all(format!("{name} の blame を作れない: {e}"));
+                        self.echo_all(tr!("Cannot make the blame of {name}: {error}", name, error = e));
                     }
                 }
             }
@@ -283,7 +284,7 @@ impl Editor {
             }
             Err(err) => {
                 // 読めない。印は出さずに、列は残す（次のきっかけで読み直す）
-                let msg = format!("{} の git の情報を読めない: {err}", e.name);
+                let msg = tr!("Cannot read the git information of {name}: {error}", name = e.name, error = err);
                 log!("{msg}");
                 self.log_message(&msg);
             }
@@ -370,7 +371,7 @@ impl Editor {
         let lines = match (&e.overlay, &e.git) {
             (Some(o), _) => o.marks.lines(&e.buf),
             (None, Some(g)) => g.marks.lines(&e.buf),
-            (None, None) => return Err(format!("{} は git のリポジトリの中に無い", e.name)),
+            (None, None) => return Err(tr!("{name} is not in a git repository", name = e.name)),
         };
         let starts = marks::change_starts(&lines);
         let cur = self.cur(id).buf.line_of(self.point(id));
@@ -384,11 +385,7 @@ impl Editor {
             match next {
                 Some(s) => line = s,
                 None if line == cur => {
-                    return Err(if n >= 0 {
-                        "これより後に変更は無い".into()
-                    } else {
-                        "これより前に変更は無い".into()
-                    });
+                    return Err(if n >= 0 { tr!("No more changes below") } else { tr!("No more changes above") });
                 }
                 None => break,
             }
@@ -411,14 +408,14 @@ impl Editor {
         g.blame_on = !g.blame_on;
         let name = e.name.clone();
         if !g.blame_on {
-            self.echo(id, format!("{name} の blame を消した"));
+            self.echo(id, tr!("Hid the blame of {name}", name));
             return Ok(());
         }
         if g.blame.is_none() {
             self.request_blame(b);
-            self.echo(id, format!("{name} の blame を作っている…（C-x v g で消す）"));
+            self.echo(id, tr!("Making the blame of {name}… (C-x v g hides it)", name));
         } else {
-            self.echo(id, format!("{name} の blame を出した（C-x v g で消す）"));
+            self.echo(id, tr!("Showing the blame of {name} (C-x v g hides it)", name));
         }
         Ok(())
     }
@@ -471,13 +468,13 @@ impl Editor {
     pub(super) fn vc_print_log(&mut self, id: u32) -> Result<(), String> {
         let b = self.log_source(id);
         let e = &self.bufs[&b];
-        let g = e.git.as_ref().ok_or_else(|| format!("{} は git のリポジトリの中に無い", e.name))?;
-        let loc = g.loc.as_ref().ok_or("git の情報を読んでいる")?;
-        g.head.ok_or("まだコミットが無い")?;
+        let g = e.git.as_ref().ok_or_else(|| tr!("{name} is not in a git repository", name = e.name))?;
+        let loc = g.loc.as_ref().ok_or_else(|| tr!("Reading the git information"))?;
+        g.head.ok_or_else(|| tr!("No commits yet"))?;
         let job = Job::Log { view: id, buf: b, workdir: loc.workdir.clone(), rel: loc.rel.clone() };
         self.git.submit(job)?;
         let name = self.bufs[&b].name.clone();
-        self.echo(id, format!("{name} の履歴を読んでいる…"));
+        self.echo(id, tr!("Reading the history of {name}…", name));
         Ok(())
     }
 
@@ -501,10 +498,15 @@ impl Editor {
             .flatten();
         let e = &self.bufs[&source];
         let rel = e.git.as_ref().and_then(|g| g.loc.as_ref()).map_or(e.name.clone(), |l| l.rel.clone());
-        let more = if log.truncated { "。多いので途中で打ち切った" } else { "" };
+        let count = log.entries.len();
+        let title = if log.truncated {
+            tr!("History of {file} (newest first; the first {count} commits)", file = rel, count)
+        } else {
+            tr!("History of {file} (newest first; {count} commits)", file = rel, count)
+        };
         let header = [
-            (format!("{rel} の履歴（新しい順。{} 件{more}）", log.entries.len()), face::DIFF_HEADER),
-            ("RET: そのコミットの変更  n / p: 次 / 前  g: 読み直す  q: 戻る".into(), face::COMMENT),
+            (title, face::DIFF_HEADER),
+            (tr!("RET: changes of the commit  n / p: next / previous  g: refresh  q: quit"), face::COMMENT),
             (String::new(), face::NONE),
         ];
         let mut text: String = header.iter().map(|(t, _)| format!("{t}\n")).collect();
@@ -513,7 +515,7 @@ impl Editor {
         for en in &log.entries {
             let c = &en.commit;
             let renamed = match &en.parent {
-                Some((_, p)) if *p != en.path => format!("（{p} から改名）"),
+                Some((_, p)) if *p != en.path => tr!(" (renamed from {path})", path = p),
                 _ => String::new(),
             };
             text.push_str(&format!(
@@ -526,7 +528,7 @@ impl Editor {
             faces.push(face::NONE);
         }
         if log.entries.is_empty() {
-            text.push_str("（コミットが無い）\n");
+            text.push_str(&tr!("(no commits)\n"));
             faces.push(face::COMMENT);
         }
         let at = want.and_then(|w| log.entries.iter().position(|en| en.commit.id == w)).unwrap_or(0);
@@ -559,13 +561,16 @@ impl Editor {
     /// 履歴の、ポイントの行のコミットの変更を見せる（履歴のバッファの RET）
     pub(super) fn vc_log_show(&mut self, id: u32) -> Result<(), String> {
         let e = self.cur(id);
-        let l = e.log.as_ref().ok_or("履歴のバッファではない")?;
+        let l = e.log.as_ref().ok_or_else(|| tr!("Not a history buffer"))?;
         let line = e.buf.line_of(self.point(id));
-        let entry = line.checked_sub(l.first).and_then(|i| l.entries.get(i)).ok_or("コミットの行の上で押す")?;
+        let entry = line
+            .checked_sub(l.first)
+            .and_then(|i| l.entries.get(i))
+            .ok_or_else(|| tr!("Not on the line of a commit"))?;
         let source = l.source;
-        let src = self.bufs.get(&source).ok_or("元のバッファは閉じられた")?;
+        let src = self.bufs.get(&source).ok_or_else(|| tr!("The original buffer was killed"))?;
         let (Some(f), Some(loc)) = (&src.file, src.git.as_ref().and_then(|g| g.loc.as_ref())) else {
-            return Err("元のバッファの git の情報が無い".into());
+            return Err(tr!("The original buffer has no git information"));
         };
         let coding = crate::file::Coding { charset: f.format.charset, bom: f.format.bom, eol: Some(f.format.eol) };
         let job = Job::Show { view: id, buf: source, workdir: loc.workdir.clone(), entry: entry.clone(), coding };
@@ -591,13 +596,13 @@ impl Editor {
             header.push((format!("    {l}"), face::NONE));
         }
         header.push((String::new(), face::NONE));
-        header.push(("n / p: 次 / 前の変更  q: 戻る".into(), face::COMMENT));
+        header.push((tr!("n / p: next / previous change  q: quit"), face::COMMENT));
         let old_label = match &s.entry.parent {
-            Some((p, path)) => format!("--- {path}（{}）", p.to_hex_with_len(7)),
-            None => "--- （無い。最初のコミット）".into(),
+            Some((p, path)) => tr!("--- {path} ({commit})", path, commit = p.to_hex_with_len(7)),
+            None => tr!("--- (none; the first commit)"),
         };
         header.push((old_label, face::DIFF_HEADER));
-        header.push((format!("+++ {}（{}）", s.entry.path, c.short()), face::DIFF_HEADER));
+        header.push((tr!("+++ {path} ({commit})", path = s.entry.path, commit = c.short()), face::DIFF_HEADER));
         self.put_diff(id, source, DiffKind::Commit, header, (&s.old, &s.new), true);
     }
 

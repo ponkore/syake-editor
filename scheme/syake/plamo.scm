@@ -226,7 +226,7 @@
          [(and (hash? o) (string? (hash-try-get o 'content))) (k (trim (hash-ref o 'content)) #f)]
          [status (k #f (string-append "HTTP " (number->string status)))]
          ;; サーバーが止まっていた（しばらく使わなかった、落ちた、起動した側が終わった）。一度だけ起動し直す
-         [(and retry (not (string-contains? body "時間切れ")))
+         [(and retry (not (string-contains? body (tr "Timed out (no response)"))))
           (set! plamo-up (hash-insert plamo-up (plamo-port p) #f))
           (plamo-ensure p (lambda (err) (if err (k #f err) (plamo-post p text opts #f k))))]
          [else (k #f body)])))))

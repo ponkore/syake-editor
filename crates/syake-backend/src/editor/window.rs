@@ -14,6 +14,7 @@
 //!   左右に、でなければ上下に。emacs の split-width-threshold と同じ）
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use syake_i18n::tr;
 
 use syake_buffer::{AnchorId, Bias, Buffer};
 
@@ -356,7 +357,7 @@ impl Editor {
         let r = self.views[&id].win_rect();
         let small = if side { r.w.saturating_sub(1) / 2 < MIN_COLS } else { r.h / 2 < MIN_ROWS + 1 };
         if small {
-            return Err("ウィンドウが小さすぎて分けられない".into());
+            return Err(tr!("The window is too small to split"));
         }
         let p = self.point(id);
         let v = &self.views[&id];
@@ -454,7 +455,7 @@ impl Editor {
         let v = &self.views[&id];
         let ws = v.wins.layout.leaves();
         if ws.len() == 1 {
-            return Err("ほかのウィンドウが無い".into());
+            return Err(tr!("No other window"));
         }
         let i = ws.iter().position(|w| *w == v.wins.sel).expect("ある") as i64;
         let len = ws.len() as i64;
@@ -467,7 +468,7 @@ impl Editor {
     pub(super) fn delete_window(&mut self, id: u32) -> Result<(), String> {
         let v = &self.views[&id];
         if v.wins.others.is_empty() {
-            return Err("ウィンドウが 1 つだけなので消せない".into());
+            return Err(tr!("Cannot delete the only window"));
         }
         let sel = v.wins.sel;
         let mut layout = v.wins.layout.clone();
@@ -486,7 +487,7 @@ impl Editor {
     pub(super) fn delete_other_windows(&mut self, id: u32) -> Result<(), String> {
         let v = self.views.get_mut(&id).expect("ある");
         if v.wins.others.is_empty() {
-            return Err("ほかのウィンドウが無い".into());
+            return Err(tr!("No other window"));
         }
         v.wins.layout = Layout::Leaf(v.wins.sel);
         v.wins.popped.clear();
@@ -571,12 +572,12 @@ impl Editor {
         let before = v.wins.layout.rects(area);
         let n = n.clamp(-10_000, 10_000) as i32;
         if !v.wins.layout.grow(v.wins.sel, side, n) {
-            return Err(if side { "左右に分けていない" } else { "上下に分けていない" }.into());
+            return Err(if side { tr!("No window side by side") } else { tr!("No window above or below") });
         }
         v.wins.layout.settle(area);
         v.last = None;
         if v.wins.layout.rects(area) == before {
-            return Err("これ以上は変えられない".into());
+            return Err(tr!("Cannot resize any further"));
         }
         Ok(())
     }

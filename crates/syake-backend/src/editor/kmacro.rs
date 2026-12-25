@@ -12,6 +12,7 @@
 //!   （`C-x C-k C-n` / `C-p` など）。Steel から `(kbd-macro-ring)`、`(set-kbd-macro-ring! '("C-a" …))`
 //! - 記録を始めたら、拡張のフック `kmacro-start`（数引数か #f）を動かす（syake/kmacro がカウンタを戻す）
 
+use syake_i18n::tr;
 use syake_protocol::msg::{Key, KeyEv};
 
 use super::Editor;
@@ -76,7 +77,7 @@ impl Editor {
         // C-g（ミニバッファの外）は記録をやめる
         if at_start && ev == (KeyEv { key: Key::Char('g'), ctrl: true, alt: false }) {
             v.kmacro.keys = None;
-            v.echo = "キーボードマクロの記録をやめた".into();
+            v.echo = tr!("Stopped recording the keyboard macro");
             return false;
         }
         if at_start {
@@ -100,12 +101,12 @@ impl Editor {
         }
         let v = self.views.get_mut(&id).expect("ある");
         if v.kmacro.keys.is_some() {
-            return Err("もうキーボードマクロを記録している（C-x ) で終える）".into());
+            return Err(tr!("Already recording a keyboard macro (C-x ) ends it)"));
         }
         v.kmacro.keys = Some(Vec::new());
         v.kmacro.start = 0;
         let b = v.buf;
-        self.echo(id, "キーボードマクロを記録する（C-x ) で終える）");
+        self.echo(id, tr!("Recording a keyboard macro (C-x ) ends it)"));
         let arg = arg.map_or(steel::SteelVal::BoolV(false), |n| steel::SteelVal::IntV(n as isize));
         self.ext_hook(Some(id), b, "kmacro-start", vec![arg]);
         Ok(())
@@ -117,17 +118,17 @@ impl Editor {
             return Ok(());
         }
         let v = self.views.get_mut(&id).expect("ある");
-        let mut keys = v.kmacro.keys.take().ok_or("キーボードマクロを記録していない（C-x ( で始める）")?;
+        let mut keys = v.kmacro.keys.take().ok_or_else(|| tr!("Not recording a keyboard macro (C-x ( starts it)"))?;
         keys.truncate(v.kmacro.start);
         if keys.is_empty() {
-            return Err("キーを記録していないので、マクロは前のまま".into());
+            return Err(tr!("No keys were recorded, so the previous macro is kept"));
         }
         let n = keys.len();
         if let Some(old) = self.kmacro.last.replace(keys) {
             self.kmacro.ring.insert(0, old);
             self.kmacro.ring.truncate(RING_MAX);
         }
-        self.echo(id, format!("キーボードマクロを記録した（{n} キー。C-x e で動かす）"));
+        self.echo(id, tr!("Recorded a keyboard macro ({n} keys; C-x e runs it)", n));
         Ok(())
     }
 
@@ -140,13 +141,13 @@ impl Editor {
             self.kmacro_end(id)?;
         }
         if self.kmacro.last.is_none() {
-            return Err("キーボードマクロが無い（C-x ( で記録する）".into());
+            return Err(tr!("No keyboard macro (C-x ( records one)"));
         }
         self.kmacro_call(id, count);
         if let Some(v) = self.views.get_mut(&id) {
             v.kmacro.repeat = true;
             if v.echo.is_empty() {
-                v.echo = "e で、もう一度動かす".into();
+                v.echo = tr!("Press e to run it again");
             }
         }
         Ok(())

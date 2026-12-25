@@ -1,6 +1,7 @@
 //! ファイルを開く・保存する、外部変更（docs/concept-r4.md §5-14）。
 
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use syake_buffer::Buffer;
 
@@ -169,7 +170,7 @@ impl Editor {
             return;
         }
         if let Err(e) = self.try_find_file(id, path, force) {
-            self.echo(id, format!("{} を開けない: {e}", self.show_path(path)));
+            self.echo(id, tr!("Cannot open {path}: {error}", path = self.show_path(path), error = e));
         }
     }
 
@@ -182,17 +183,17 @@ impl Editor {
         }
         let ec = self.editorconfig(path);
         let (decoded, disk_hash) = match std::fs::metadata(path) {
-            Ok(m) if m.is_dir() => return Err(std::io::Error::other("ディレクトリは開けない")),
+            Ok(m) if m.is_dir() => return Err(std::io::Error::other(tr!("Cannot open a directory"))),
             Ok(m) => {
                 let name = file_name(path);
                 if !force && m.len() > self.global.large_file_mib << 20 {
-                    let q = format!("{name} は大きい（{} MiB）。開く？ (y / n) ", m.len() >> 20);
+                    let q = tr!("{name} is large ({size} MiB). Open it? (y / n) ", name, size = m.len() >> 20);
                     self.ask(id, q, YesNo::Open(path.to_path_buf()));
                     return Ok(());
                 }
                 let bytes = std::fs::read(path)?;
                 if !force && file::looks_binary(&bytes) {
-                    let q = format!("{name} はバイナリファイルらしい。開く？ (y / n) ");
+                    let q = tr!("{name} looks like a binary file. Open it? (y / n) ", name);
                     self.ask(id, q, YesNo::Open(path.to_path_buf()));
                     return Ok(());
                 }
@@ -212,9 +213,17 @@ impl Editor {
         self.ext_hook(Some(id), b, "after-open", vec![super::ext::buffer_value(b)]);
         let name = &self.bufs[&b].name;
         let msg = match (lossy, disk_hash) {
-            (true, _) => format!("{name} に読めないバイトがあった。壊さないように、このバッファは保存しない"),
-            (false, None) => format!("{name}（新しいファイル。{fmt}）"),
-            (false, Some(_)) => format!("{name} を開いた（{} 行、{fmt}）", self.bufs[&b].buf.line_count()),
+            (true, _) => tr!(
+                "{name} has bytes that cannot be decoded. This buffer will not be saved, to keep the file intact",
+                name
+            ),
+            (false, None) => tr!("{name} (new file, {format})", name, format = fmt),
+            (false, Some(_)) => tr!(
+                "Opened {name} ({lines} lines, {format})",
+                name,
+                lines = self.bufs[&b].buf.line_count(),
+                format = fmt
+            ),
         };
         self.echo(id, msg);
         self.offer_recover(id, b);
@@ -239,9 +248,13 @@ impl Editor {
         if let Some(b) = self.buffer_of_path(path) {
             return Ok(b);
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("{} を開けない: {e}", self.show_path(path)))?;
+        let bytes = std::fs::read(path)
+            .map_err(|e| tr!("Cannot open {path}: {error}", path = self.show_path(path), error = e))?;
         if bytes.len() as u64 > self.global.large_file_mib << 20 || file::looks_binary(&bytes) {
-            return Err(format!("{} は大きいかバイナリなので開かない（C-x C-f で開ける）", self.show_path(path)));
+            return Err(tr!(
+                "{path} is large or binary, so it was not opened (C-x C-f opens it)",
+                path = self.show_path(path)
+            ));
         }
         let ec = self.editorconfig(path);
         let decoded = file::decode(&bytes, &ec);
@@ -262,9 +275,16 @@ impl Editor {
             a.remove(&f.path);
             return;
         }
-        let changed =
-            if rec.disk_hash != f.disk_hash { "。その後にファイルが変わっている" } else { "" };
-        let q = format!("{} の自動保存が残っている（{}{changed}）。復元する？ (y / n) ", e.name, rec.ago());
+        let (name, ago) = (&e.name, rec.ago());
+        let q = if rec.disk_hash != f.disk_hash {
+            tr!(
+                "{name} has an auto-save file ({ago}; the file has changed since then). Recover it? (y / n) ",
+                name,
+                ago
+            )
+        } else {
+            tr!("{name} has an auto-save file ({ago}). Recover it? (y / n) ", name, ago)
+        };
         self.ask(id, q, YesNo::Recover(b));
     }
 
@@ -273,7 +293,7 @@ impl Editor {
         let Some(e) = self.bufs.get_mut(&b) else { return };
         let Some(f) = &e.file else { return };
         let Some(rec) = self.autosave.as_ref().and_then(|a| a.read(&f.path)) else {
-            self.echo(id, "自動保存が見つからない");
+            self.echo(id, tr!("The auto-save file was not found"));
             return;
         };
         let ours = e.buf.text();
@@ -285,7 +305,7 @@ impl Editor {
             "{} を自動保存から復元した",
             self.bufs[&b].file.as_ref().map(|f| f.path.display().to_string()).unwrap_or_default()
         );
-        self.echo(id, format!("{name} を自動保存から復元した（まだ保存していない。C-/ で戻せる）"));
+        self.echo(id, tr!("Recovered {name} from the auto-save file (not saved yet; C-/ undoes this)", name));
     }
 
     /// ファイルから読み直す（revert-buffer）。`coding` があれば、その文字コードで読む。
@@ -294,11 +314,11 @@ impl Editor {
         let Some(e) = self.bufs.get(&b) else { return };
         let name = e.name.clone();
         let Some(f) = &e.file else {
-            self.echo(id, format!("{name} にはファイルが無い"));
+            self.echo(id, tr!("{name} is not visiting a file", name));
             return;
         };
         if !force && e.buf.is_modified() {
-            let q = format!("{name} の未保存の変更を捨てて読み直す？ (y / n) ");
+            let q = tr!("Discard the unsaved changes to {name} and reread it? (y / n) ", name);
             self.ask(id, q, YesNo::Revert(b, coding));
             return;
         }
@@ -306,7 +326,7 @@ impl Editor {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                self.echo(id, format!("{} を読めない: {err}", self.show_path(&path)));
+                self.echo(id, tr!("Cannot read {path}: {error}", path = self.show_path(&path), error = err));
                 return;
             }
         };
@@ -328,9 +348,13 @@ impl Editor {
         let label = decoded.format.label();
         log!("{} を読み直した（{label}）", path.display());
         let msg = if decoded.lossy {
-            format!("{name} を {label} で読み直したが、読めないバイトがあった。このバッファは保存しない")
+            tr!(
+                "Reread {name} as {coding}, but some bytes cannot be decoded. This buffer will not be saved",
+                name,
+                coding = label
+            )
         } else {
-            format!("{name} を {label} で読み直した")
+            tr!("Reread {name} as {coding}", name, coding = label)
         };
         self.echo(id, msg);
     }
@@ -347,21 +371,20 @@ impl Editor {
             return;
         };
         if f.lossy {
-            self.echo(id, format!("{name} は読み込みのときに壊れた文字があったので、保存しない"));
+            self.echo(
+                id,
+                tr!("{name} is not saved, because some characters could not be decoded when it was read", name),
+            );
             return;
         }
         if !e.buf.is_modified() && f.disk_hash.is_some() && !f.missing {
-            self.echo(id, "（保存する変更は無い）");
+            self.echo(id, tr!("(No changes need to be saved)"));
             return;
         }
         if !force {
             let disk = std::fs::read(&f.path).ok().map(|bytes| file::hash(&bytes));
             if disk.is_some() && disk != f.disk_hash {
-                self.ask(
-                    id,
-                    format!("{name} はディスクで変わっている。上書きして保存する？ (y / n) "),
-                    YesNo::Overwrite(b),
-                );
+                self.ask(id, tr!("{name} has changed on disk. Overwrite it? (y / n) ", name), YesNo::Overwrite(b));
                 return;
             }
         }
@@ -382,7 +405,11 @@ impl Editor {
         let bytes = match file::encode(&e.buf.text(), &f.format) {
             Ok(bytes) => bytes,
             Err(u) => {
-                let msg = format!("{u} は {} に変換できないので、保存しなかった", f.format.charset.name());
+                let msg = tr!(
+                    "{char} cannot be encoded in {coding}, so the file was not saved",
+                    char = u,
+                    coding = f.format.charset.name()
+                );
                 self.echo(id, msg);
                 return;
             }
@@ -394,8 +421,13 @@ impl Editor {
                 e.buf.set_base();
                 let f = e.file.as_mut().expect("上で確かめた");
                 (f.disk_hash, f.conflict, f.missing) = (Some(file::hash(&bytes)), None, false);
-                let how = if method == file::Method::InPlace { "（その場で書き換えた）" } else { "" };
-                self.echo(id, format!("{} を保存した{how}", self.show_path(&path)));
+                let shown = self.show_path(&path);
+                let msg = if method == file::Method::InPlace {
+                    tr!("Saved {path} (rewritten in place)", path = shown)
+                } else {
+                    tr!("Saved {path}", path = shown)
+                };
+                self.echo(id, msg);
                 self.lsp_saved(b);
                 // 言語が決まっていなければ、#! を書いて保存したかもしれないので決め直す（emacs と同じ）
                 if self.bufs[&b].lang.is_none() {
@@ -420,7 +452,7 @@ impl Editor {
                     self.update_watch();
                 }
             }
-            Err(err) => self.echo(id, format!("{} を保存できない: {err}", self.show_path(&path))),
+            Err(err) => self.echo(id, tr!("Cannot save {path}: {error}", path = self.show_path(&path), error = err)),
         }
     }
 
@@ -428,14 +460,14 @@ impl Editor {
     pub(super) fn write_file(&mut self, id: u32, path: PathBuf, force: bool) {
         let b = self.views[&id].buf;
         if path.is_dir() {
-            self.echo(id, format!("{} はディレクトリ", self.show_path(&path)));
+            self.echo(id, tr!("{path} is a directory", path = self.show_path(&path)));
             return;
         }
         let same = self.bufs[&b].file.as_ref().is_some_and(|f| same_file(&f.path, &path));
         if !force && !same && path.exists() {
             self.ask(
                 id,
-                format!("{} はすでにある。上書きする？ (y / n) ", file_name(&path)),
+                tr!("{name} already exists. Overwrite it? (y / n) ", name = file_name(&path)),
                 YesNo::WriteOver(b, path),
             );
             return;
@@ -475,12 +507,12 @@ impl Editor {
     pub(super) fn ask_save_next(&mut self, id: u32, mut rest: Vec<u32>) {
         rest.retain(|b| self.bufs.contains_key(b));
         if rest.is_empty() {
-            self.echo(id, "（保存するバッファは無い）");
+            self.echo(id, tr!("(No files need saving)"));
             return;
         }
         let b = rest[0];
         let name = &self.bufs[&b].name;
-        self.ask(id, format!("{name} を保存する？ (y / n) "), YesNo::SaveSome(rest));
+        self.ask(id, tr!("Save {name}? (y / n) ", name), YesNo::SaveSome(rest));
     }
 
     // -----------------------------------------------------------------------
@@ -537,7 +569,10 @@ impl Editor {
                     f.missing_pending = false;
                     f.missing = true;
                     log!("{} はディスクから消えた", f.path.display());
-                    self.echo_all(format!("{name} はディスクから消えた（バッファは残す。保存すれば作り直す）"));
+                    self.echo_all(tr!(
+                        "{name} was deleted from the disk (the buffer is kept; saving it creates the file again)",
+                        name
+                    ));
                     Recheck::No
                 }
             }
@@ -569,7 +604,10 @@ impl Editor {
         if decoded.lossy {
             f.conflict = Some(h);
             log!("{path} が外部で変わったが、読めないバイトがある");
-            self.echo_all(format!("{name} が外部で変わったが、読めないバイトがあるので読み直さない"));
+            self.echo_all(tr!(
+                "{name} was changed outside syake, but it has bytes that cannot be decoded, so it was not reread",
+                name
+            ));
             return;
         }
         let ours = e.buf.text();
@@ -580,13 +618,14 @@ impl Editor {
                 Err(c) => {
                     f.conflict = Some(h);
                     log!("{path} の外部の変更が、未保存の変更と衝突した（{} か所）", c.count);
-                    let how = match self.keymap.keys_for(super::keymap::Cmd::ResolveExternalConflict) {
-                        Some(k) => format!("{k} で"),
-                        None => "M-x resolve-external-conflict で".into(),
-                    };
-                    self.echo_all(format!(
-                        "{name} の外部の変更が、未保存の変更と衝突している（{} か所、{} 行目から）。マージしなかった（{how}どうするかを選ぶ）",
-                        c.count, c.first_line
+                    let cmd = super::keymap::Cmd::ResolveExternalConflict;
+                    let command = self.keymap.keys_for(cmd).unwrap_or_else(|| format!("M-x {}", cmd.name()));
+                    self.echo_all(tr!(
+                        "Outside changes to {name} conflict with your unsaved changes ({count} places, from line {line}). Not merged ({command} chooses what to do)",
+                        name,
+                        count = c.count,
+                        line = c.first_line,
+                        command
                     ));
                     return;
                 }
@@ -602,14 +641,16 @@ impl Editor {
         e.unreviewed_external = true;
         let f = e.file.as_mut().expect("上で確かめた");
         (f.disk_hash, f.format, f.conflict, f.missing) = (Some(h), decoded.format, None, false);
-        let see = match self.keymap.keys_for(super::keymap::Cmd::DiffSinceReviewed) {
-            Some(k) => format!("{k} で変更を見る"),
-            None => "M-x diff-since-reviewed で変更を見る".into(),
-        };
+        let cmd = super::keymap::Cmd::DiffSinceReviewed;
+        let command = self.keymap.keys_for(cmd).unwrap_or_else(|| format!("M-x {}", cmd.name()));
         let msg = if modified {
-            format!("{name} の外部の変更をマージした（未保存の変更は残っている。{see}）")
+            tr!(
+                "Merged the outside changes to {name} (your unsaved changes are kept; {command} shows the changes)",
+                name,
+                command
+            )
         } else {
-            format!("{name} が外部で変わったので読み直した（{see}）")
+            tr!("{name} was changed outside syake and reread ({command} shows the changes)", name, command)
         };
         log!("{path}: {msg}");
         self.echo_all(msg);
@@ -619,10 +660,13 @@ impl Editor {
 /// 衝突をどうするかの候補（M-x resolve-external-conflict）
 pub(super) fn conflict_cands() -> Vec<Cand> {
     [
-        ("merge", "衝突した所に印（<<<<<<< バッファ、=======、>>>>>>> ディスク）を入れてマージし、バッファの中で直す"),
-        ("keep", "バッファのままにする（ディスクの変更は取り込まない。保存すれば上書きする）"),
-        ("disk", "ディスクの内容にする（未保存の変更を捨てる。C-/ で戻せる）"),
-        ("diff", "バッファとディスクの差分を見る（diff-buffer-with-file）"),
+        (
+            "merge",
+            tr!("Merge with conflict markers (<<<<<<< buffer, =======, >>>>>>> disk) and fix them in the buffer"),
+        ),
+        ("keep", tr!("Keep the buffer (ignore the changes on disk; saving overwrites them)")),
+        ("disk", tr!("Use the contents on disk (discard the unsaved changes; C-/ undoes this)")),
+        ("diff", tr!("Show the differences between the buffer and the disk (diff-buffer-with-file)")),
     ]
     .into_iter()
     .map(|(n, d)| Cand::new(n, d))
@@ -635,9 +679,9 @@ impl Editor {
         let b = self.views[&id].buf;
         let e = &self.bufs[&b];
         if !e.file.as_ref().is_some_and(|f| f.conflict.is_some()) {
-            return Err(format!("{} は外部の変更と衝突していない", e.name));
+            return Err(tr!("{name} has no conflict with outside changes", name = e.name));
         }
-        let prompt = format!("{} の外部の変更との衝突をどうする？: ", e.name);
+        let prompt = tr!("{name} conflicts with outside changes. What to do?: ", name = e.name);
         self.read(id, prompt, "", None, Read::Conflict(b));
         Ok(())
     }
@@ -647,7 +691,7 @@ impl Editor {
         let Some(e) = self.bufs.get(&b) else { return };
         let name = e.name.clone();
         let Some(f) = e.file.as_ref().filter(|f| f.conflict.is_some()) else {
-            self.echo(id, format!("{name} は外部の変更と衝突していない"));
+            self.echo(id, tr!("{name} has no conflict with outside changes", name));
             return;
         };
         let path = f.path.clone();
@@ -667,7 +711,7 @@ impl Editor {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                self.echo(id, format!("{} を読めない: {err}", self.show_path(&path)));
+                self.echo(id, tr!("Cannot read {path}: {error}", path = self.show_path(&path), error = err));
                 return;
             }
         };
@@ -676,7 +720,7 @@ impl Editor {
         if decoded.lossy {
             self.echo(
                 id,
-                format!("{name} のディスクの内容に読めないバイトがある（C-x RET r で文字コードを決めて読み直す）"),
+                tr!("The contents of {name} on disk have bytes that cannot be decoded (C-x RET r rereads it with another coding system)", name),
             );
             return;
         }
@@ -684,9 +728,11 @@ impl Editor {
         let ours = e.buf.text();
         let marked = match choice {
             "keep" => None,
-            "merge" => Some(merge::merge3_marked(&e.buf.base_text(), &ours, &decoded.text, ("バッファ", "ディスク"))),
+            "merge" => {
+                Some(merge::merge3_marked(&e.buf.base_text(), &ours, &decoded.text, (&tr!("Buffer"), &tr!("Disk"))))
+            }
             _ => {
-                self.echo(id, format!("{choice} という選び方は無い"));
+                self.echo(id, tr!("There is no choice named {choice}", choice));
                 return;
             }
         };
@@ -699,15 +745,18 @@ impl Editor {
         (f.disk_hash, f.conflict, f.missing) = (Some(h), None, false);
         self.typing = None;
         let msg = match marked {
-            None => format!("{name} はバッファのままにした（ディスクの変更は取り込んでいない。保存すれば上書きする）"),
-            Some((_, 0)) => format!("{name} の外部の変更をマージした（ディスクがまた変わって、衝突しなくなった）"),
+            None => tr!("Kept the buffer of {name} (the changes on disk were ignored; saving overwrites them)", name),
+            Some((_, 0)) => tr!(
+                "Merged the outside changes to {name} (the disk changed again, and there is no conflict any more)",
+                name
+            ),
             Some((m, n)) => {
                 // ポイントを最初の印へ
                 let first = if m.starts_with("<<<<<<< ") { Some(0) } else { m.find("\n<<<<<<< ").map(|i| i + 1) };
                 if let Some(off) = first.filter(|_| self.views[&id].buf == b) {
                     self.set_point(id, off);
                 }
-                format!("{name} の {n} か所の衝突に印を入れた（<<<<<<< から >>>>>>> までを直して保存する）")
+                tr!("Marked {n} conflicts in {name} (fix the text from <<<<<<< to >>>>>>>, then save)", name, n)
             }
         };
         log!("{}: {msg}", path.display());

@@ -1,4 +1,4 @@
-<!-- cargo xtask licenses で作った。Cargo.lock 7d25fea3565691e9a000a91ab9ae04b21df20cdc72b6fb7faadcb07ec67a7112 / third-party/manual.md b23565a95070470d7a217025ed34f2d2dfb8cb7b338161ff80a77848c96b4a76 -->
+<!-- cargo xtask licenses で作った。Cargo.lock e8a07b4713d1d640978bb3fd4d65d6aa1c3e6f1e43df80f6b24811662fb4b3ce / third-party/manual.md b23565a95070470d7a217025ed34f2d2dfb8cb7b338161ff80a77848c96b4a76 -->
 
 # 第三者のライセンス（Cargo の依存）
 

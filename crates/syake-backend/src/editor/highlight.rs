@@ -7,6 +7,7 @@
 
 use super::Editor;
 use crate::syntax::{self, Parsed};
+use syake_i18n::tr;
 
 impl Editor {
     /// バッファの言語をファイル名から決め、変わったら構文の解析を始め直す
@@ -107,7 +108,11 @@ impl Editor {
         if !self.highlighter.report_once(lang) {
             return;
         }
-        let msg = format!("{} の文法を読み込めないので、色を付けない: {err}", lang.label);
+        let msg = tr!(
+            "Cannot load the grammar of {language}, so it is not highlighted: {error}",
+            language = lang.label,
+            error = err
+        );
         self.log_message(&msg);
         for v in self.views.values_mut().filter(|v| v.shows(b)) {
             v.echo = msg.clone();

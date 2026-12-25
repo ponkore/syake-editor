@@ -14,6 +14,7 @@
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
+use syake_i18n::tr;
 
 use serde_json::{Value, json};
 use syake_buffer::{Bias, Snapshot};
@@ -268,10 +269,12 @@ impl Editor {
     pub(super) fn completion_at_point(&mut self, id: u32) -> Result<(), String> {
         let b = self.views[&id].buf;
         if self.bufs[&b].lsp.is_none() {
-            return Err(format!("{} では補完を使えない（LSP を使っていない）", self.bufs[&b].name));
+            return Err(tr!("Completion is not available in {name} (no language server)", name = self.bufs[&b].name));
         }
         if self.capf_server(b).is_none() {
-            return Err("LSP のサーバーが、まだ補完を受け付けていない（起動中か、補完に対応していない）".into());
+            return Err(tr!(
+                "The language server does not accept completion requests yet (it is starting, or does not support completion)"
+            ));
         }
         self.capf_close(id);
         self.capf_request(id, Trigger::Manual);
@@ -337,7 +340,7 @@ impl Editor {
             Err(e) => {
                 log!("補完の頼みが失敗した: {e}");
                 if manual {
-                    self.echo(id, format!("補完の頼みが失敗した: {e}"));
+                    self.echo(id, tr!("The completion request failed: {error}", error = e));
                 }
                 return true;
             }
@@ -360,7 +363,7 @@ impl Editor {
         });
         if !self.capf_refilter(id) {
             if manual {
-                self.echo(id, "補完の候補が無い");
+                self.echo(id, tr!("No completions"));
             }
             return true;
         }
@@ -423,7 +426,7 @@ impl Editor {
     /// 選んでいる候補を入れる（TAB / RET）
     pub(super) fn capf_accept(&mut self, id: u32) -> Result<(), String> {
         let Some(pop) = self.views.get_mut(&id).and_then(|v| v.popup.take()) else {
-            return Err("補完の候補を出していない".into());
+            return Err(tr!("No completions are shown"));
         };
         let item = pop.items[pop.shown[pop.sel].0].clone();
         let b = pop.buf;
@@ -435,7 +438,7 @@ impl Editor {
         let p = self.point(id);
         let buf = &self.bufs[&b].buf;
         let log = buf.log();
-        let lost = || "候補を出してから編集が多すぎた。もう一度出す".to_string();
+        let lost = || tr!("The text changed too much after the completions were shown. Ask for them again");
         let tr = |o: usize, bias: Bias| log.transform(o, bias, from);
         let (mut s, mut e) = match &item.edit {
             Some(r) => (tr(r.start, Bias::Left).ok_or_else(lost)?, tr(r.end, Bias::Right).ok_or_else(lost)?),
@@ -537,7 +540,7 @@ impl Editor {
             }
             KeyEv { key: Key::Char('g'), ctrl: true, alt: false } => {
                 self.capf_close(id);
-                self.echo(id, "Quit（補完）");
+                self.echo(id, tr!("Quit (completion)"));
                 return true;
             }
             _ => return false,

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
+use syake_i18n::tr;
 
 pub use gix::ObjectId;
 use syake_buffer::Snapshot;
@@ -239,10 +240,10 @@ impl GitJobs {
 
     pub fn submit(&self, job: Job) -> Result<(), String> {
         match &self.mode {
-            Mode::Off => Err("git を使えない".into()),
+            Mode::Off => Err(tr!("git is not available")),
             Mode::Thread { quick, slow } => {
                 let tx = if job.is_slow() { slow } else { quick };
-                tx.send(job).map_err(|_| "git のスレッドが止まっている".into())
+                tx.send(job).map_err(|_| tr!("The git thread has stopped"))
             }
             #[cfg(test)]
             Mode::Inline(repos, dtx) => {
@@ -294,7 +295,7 @@ impl Repos {
 
     /// 作業ツリーのルートから、リポジトリを開く
     fn for_workdir(&mut self, workdir: &Path) -> Result<&gix::Repository, String> {
-        self.for_dir(workdir)?.ok_or_else(|| format!("{} は git のリポジトリではない", workdir.display()))
+        self.for_dir(workdir)?.ok_or_else(|| tr!("{path} is not in a git repository", path = workdir.display()))
     }
 }
 
@@ -331,16 +332,16 @@ fn err(e: impl std::fmt::Display) -> String {
 /// ファイル `path` の場所と、HEAD での内容
 fn base(repos: &mut Repos, path: &Path, coding: Coding) -> Result<Option<Base>, String> {
     // シンボリックリンクをたどったフォルダで探す（/var と /private/var のような違いをそろえる）
-    let dir = path.parent().ok_or("フォルダの無いパス")?;
+    let dir = path.parent().ok_or_else(|| tr!("The path has no directory"))?;
     let dir = syake_protocol::project::canonical(dir);
     let Some(repo) = repos.for_dir(&dir)? else { return Ok(None) };
     let workdir = repo.workdir().expect("作業ツリーのあるものだけ").to_path_buf();
-    let name = path.file_name().ok_or("ファイル名の無いパス")?;
+    let name = path.file_name().ok_or_else(|| tr!("The path has no file name"))?;
     let full = dir.join(name);
     let rel = full
         .strip_prefix(&workdir)
         .or_else(|_| full.strip_prefix(syake_protocol::project::canonical(&workdir)))
-        .map_err(|_| format!("{} は作業ツリー {} の中に無い", full.display(), workdir.display()))?;
+        .map_err(|_| tr!("{path} is not in the work tree {tree}", path = full.display(), tree = workdir.display()))?;
     let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let rel = rel.join("/");
     // .git の中のファイル（COMMIT_EDITMSG など）は、作業ツリーのファイルではない
@@ -416,7 +417,7 @@ fn commit_info(c: &gix::Commit<'_>) -> Result<Commit, String> {
 fn log(repo: &gix::Repository, rel: &str) -> Result<Log, String> {
     use gix::revision::walk::Sorting;
     use gix::traverse::commit::simple::CommitTimeOrder;
-    let head = repo.head_id().map_err(|_| "まだコミットが無い".to_string())?;
+    let head = repo.head_id().map_err(|_| tr!("No commits yet"))?;
     let walk = repo.rev_walk([head]).sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst)).all().map_err(err)?;
     let mut path = rel.to_string();
     let mut entries = Vec::new();
@@ -491,7 +492,7 @@ fn renamed_from(
 fn show(repo: &gix::Repository, entry: LogEntry, coding: Coding) -> Result<Show, String> {
     let read = |c: ObjectId, p: &str| -> Result<String, String> {
         let bytes = blob_at(repo, c, p)?.unwrap_or_default();
-        Ok(decode(&bytes, coding).unwrap_or_else(|| "（バイナリファイル）\n".into()))
+        Ok(decode(&bytes, coding).unwrap_or_else(|| tr!("(binary file)\n")))
     };
     let new = read(entry.commit.id, &entry.path)?;
     let old = match &entry.parent {

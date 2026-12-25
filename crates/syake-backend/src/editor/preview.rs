@@ -26,6 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use syake_i18n::tr;
 
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use syake_buffer::{Buffer, Version};
@@ -739,8 +740,10 @@ fn draw_mermaid(src: &str, avail: usize, m: Metrics) -> Result<Vec<String>, Stri
     let format = if width_of("─", m) == 1 { mmdflux::OutputFormat::Text } else { mmdflux::OutputFormat::Ascii };
     // 知らない入力でパニックしても、プレビューごと落ちないように
     let drawn = std::panic::catch_unwind(|| mmdflux::render_diagram(src, format, &mmdflux::RenderConfig::default()))
-        .map_err(|_| "図を描けなかった（mmdflux が止まった）".to_string())?
-        .map_err(|e| format!("図を描けなかった（{}）", e.to_string().lines().next().unwrap_or("").trim()))?;
+        .map_err(|_| tr!("Cannot draw the diagram (mmdflux stopped)"))?
+        .map_err(|e| {
+            tr!("Cannot draw the diagram ({error})", error = e.to_string().lines().next().unwrap_or("").trim())
+        })?;
     let mut lines: Vec<String> = drawn.lines().map(|l| l.trim_end().to_string()).collect();
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
@@ -749,11 +752,15 @@ fn draw_mermaid(src: &str, avail: usize, m: Metrics) -> Result<Vec<String>, Stri
         lines.remove(0);
     }
     if lines.is_empty() {
-        return Err("図が空になった".into());
+        return Err(tr!("The diagram is empty"));
     }
     let wide = lines.iter().map(|l| width_of(l, m)).max().unwrap_or(0);
     if wide > avail {
-        return Err(format!("図の幅が {wide} 桁で、ウィンドウ（{avail} 桁）に収まらない"));
+        return Err(tr!(
+            "The diagram is {width} columns wide and does not fit in the window ({available} columns)",
+            width = wide,
+            available = avail
+        ));
     }
     Ok(lines)
 }
@@ -1081,7 +1088,7 @@ impl Writer<'_> {
                 if self.images.is_some() && self.table.is_none() && self.heading.is_none() {
                     self.image = Some(PendingImage { dest: dest_url.to_string(), at: self.pieces.len() });
                 }
-                self.pieces.push(Piece::Text("[画像: ".into(), face::MARKUP));
+                self.pieces.push(Piece::Text(tr!("[Image: "), face::MARKUP));
                 self.faces.push(face::COMMENT);
             }
             Tag::MetadataBlock(_) => self.skip = true,
@@ -1385,16 +1392,16 @@ impl Editor {
             Some(p) => p.source,
             None => cur,
         };
-        let src = self.bufs.get(&source).ok_or("元のバッファが無い")?;
+        let src = self.bufs.get(&source).ok_or_else(|| tr!("The original buffer does not exist"))?;
         let doc = src.lang.and_then(|l| Doc::of_lang(l.name));
         if src.preview.is_none() && (doc.is_none() || want.is_some_and(|w| Some(w) != doc)) {
             let what = match want {
-                Some(Doc::Markdown) => "Markdown",
-                Some(Doc::Asciidoc) => "AsciiDoc",
-                Some(Doc::Latex) => "LaTeX",
-                None => "Markdown、AsciiDoc、LaTeX のどれか",
+                Some(Doc::Markdown) => "Markdown".into(),
+                Some(Doc::Asciidoc) => "AsciiDoc".into(),
+                Some(Doc::Latex) => "LaTeX".into(),
+                None => tr!("Markdown, AsciiDoc or LaTeX"),
             };
-            return Err(format!("{} は {what} のバッファではない", src.name));
+            return Err(tr!("{name} is not a {what} buffer", name = src.name, what));
         }
         let p = match self.preview_of(source) {
             Some(p) => p,
@@ -1450,11 +1457,11 @@ impl Editor {
     pub(super) fn markdown_preview_toggle_follow(&mut self, id: u32) -> Result<(), String> {
         let cur = self.views[&id].buf;
         let p = if self.bufs[&cur].preview.is_some() { Some(cur) } else { self.preview_of(cur) };
-        let p = p.ok_or("このバッファのプレビューが無い（M-x preview で出す）")?;
+        let p = p.ok_or_else(|| tr!("This buffer has no preview (M-x preview shows it)"))?;
         let pv = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()).expect("プレビュー");
         pv.follow = !pv.follow;
         pv.followed.clear();
-        let msg = if pv.follow { "プレビューの追従: 入" } else { "プレビューの追従: 切" };
+        let msg = if pv.follow { tr!("Preview follow mode: on") } else { tr!("Preview follow mode: off") };
         self.echo(id, msg);
         self.preview_tick(Instant::now());
         Ok(())
@@ -1465,14 +1472,14 @@ impl Editor {
     pub(super) fn markdown_preview_toggle_split(&mut self, id: u32) -> Result<(), String> {
         let cur = self.views[&id].buf;
         let p = if self.bufs[&cur].preview.is_some() { Some(cur) } else { self.preview_of(cur) };
-        let p = p.ok_or("このバッファのプレビューが無い（M-x preview で出す）")?;
+        let p = p.ok_or_else(|| tr!("This buffer has no preview (M-x preview shows it)"))?;
         let v = &self.views[&id];
         let w = if v.buf == p { Some(v.wins.sel) } else { v.other_window_showing(p) };
-        let w = w.ok_or("プレビューを出していない（M-x preview で出す）")?;
+        let w = w.ok_or_else(|| tr!("No preview is shown (M-x preview shows it)"))?;
         let v = self.views.get_mut(&id).expect("ある");
-        let side = v.wins.layout.flip(w).ok_or("プレビューのウィンドウを分けていない")?;
+        let side = v.wins.layout.flip(w).ok_or_else(|| tr!("The preview window is not split"))?;
         v.last = None;
-        self.echo(id, if side { "プレビューを左右に分けた" } else { "プレビューを上下に分けた" });
+        self.echo(id, if side { tr!("Placed the preview side by side") } else { tr!("Placed the preview below") });
         // 幅が変わったので描き直す
         self.preview_tick(Instant::now());
         Ok(())
@@ -1482,11 +1489,11 @@ impl Editor {
     pub(super) fn markdown_preview_goto_source(&mut self, id: u32) -> Result<(), String> {
         let cur = self.views[&id].buf;
         let line = self.cur(id).buf.line_of(self.point(id));
-        let pv = self.bufs[&cur].preview.as_ref().ok_or("プレビューではない")?;
+        let pv = self.bufs[&cur].preview.as_ref().ok_or_else(|| tr!("Not a preview"))?;
         let source = pv.source;
         let at = pv.source_for(line).unwrap_or(0);
         if !self.bufs.contains_key(&source) {
-            return Err("元のバッファが無い".into());
+            return Err(tr!("The original buffer does not exist"));
         }
         // 元のバッファを出しているウィンドウがあれば、そこへ移る
         let w = self.views[&id].other_window_showing(source);
@@ -1642,7 +1649,7 @@ impl Editor {
         let cache = &mut pv.images;
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_with(&text, width, m, how, cache)))
             .unwrap_or_else(|_| Rendered {
-                text: "（プレビューを描けなかった。元の文書の書き方を確かめてください）\n".into(),
+                text: tr!("(The preview could not be drawn. Check the syntax of the document)\n"),
                 ..Rendered::default()
             });
         let ours = e.buf.text();
@@ -1766,6 +1773,7 @@ mod tests {
 
     #[test]
     fn コードブロックと表と横線と画像() {
+        crate::test_ja();
         let out = r("```rust\nfn main() {}\n```\n\n---\n\n![alt](x.png)\n");
         assert_eq!(
             out.text, "  fn main() {}\n\n────────────────────────────────────────\n\n[画像: alt]\n",
@@ -1865,6 +1873,7 @@ mod tests {
 
     #[test]
     fn 描けない_mermaid_と収まらない図はコードのまま出す() {
+        crate::test_ja();
         let out = r("```mermaid\nnot a diagram ((\n```\n");
         assert!(out.text.starts_with("[mermaid: 図を描けなかった"), "{}", out.text);
         assert!(out.text.contains("  not a diagram (("), "{}", out.text);
@@ -1878,6 +1887,7 @@ mod tests {
 
     #[test]
     fn 手元の画像のファイルを画像にし_作れなければ文字のまま() {
+        crate::test_ja();
         let dir = std::env::temp_dir().join(format!("syake-preview-image-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("img")).unwrap();
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64"><rect width="160" height="64" fill="blue"/></svg>"#;
@@ -1940,6 +1950,7 @@ mod tests {
 
     #[test]
     fn asciidoc_のコードと表と引用と画像() {
+        crate::test_ja();
         let out = adoc(
             ".例\n[source,rust]\n----\nfn main() {}\n----\n\n[cols=\"1,>1\",options=\"header\"]\n|===\n|名前 |値\n|a |1\n|===\n\n[quote, 漱石]\n____\n智に働けば。\n____\n\nimage::img/logo.png[ロゴ]\n\ninclude::b.adoc[]\n\n[stem]\n++++\n\\alpha^2\n++++\n",
         );

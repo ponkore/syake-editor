@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, mpsc};
+use syake_i18n::tr;
 
 use syake_buffer::{Buffer, PointEdit, Snapshot};
 use syake_grammar::{AbiFn, HighlightsFn, InjectionsFn, LanguageFn};
@@ -225,7 +226,8 @@ unsafe fn query_text(f: HighlightsFn, what: &str) -> Result<&'static str, String
     let mut len = 0usize;
     // SAFETY: 書き込める len を渡す。返る文字列はライブラリの中にあり、ライブラリは閉じない
     let src = unsafe { std::slice::from_raw_parts(f(&mut len), len) };
-    std::str::from_utf8(src).map_err(|e| format!("{what}の問い合わせが UTF-8 ではない: {e}"))
+    std::str::from_utf8(src)
+        .map_err(|e| tr!("The {what} query is not UTF-8: {error}", what = syake_i18n::text(what), error = e))
 }
 
 impl Grammar {
@@ -242,24 +244,28 @@ impl Grammar {
         // SAFETY: 取り決めのとおりの関数（引数は無い）
         let v = unsafe { abi() };
         if v != syake_grammar::ABI {
-            return Err(format!("取り決めの版が違う（ライブラリは {v}、syake は {}）", syake_grammar::ABI));
+            return Err(tr!(
+                "The version of the interface does not match (library: {library}, syake: {syake})",
+                library = v,
+                syake = syake_grammar::ABI
+            ));
         }
         // SAFETY: tree-sitter の CLI が作った言語の関数
         let language = Language::new(unsafe { tree_sitter_language::LanguageFn::from_raw(lang) });
         let abi_range = tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION..=tree_sitter::LANGUAGE_VERSION;
         if !abi_range.contains(&language.abi_version()) {
-            return Err(format!(
-                "tree-sitter の版と合わない（文法は ABI {}、読めるのは {}〜{}）",
-                language.abi_version(),
-                abi_range.start(),
-                abi_range.end()
+            return Err(tr!(
+                "It does not match this version of tree-sitter (ABI of the grammar: {abi}, supported: {min} to {max})",
+                abi = language.abi_version(),
+                min = abi_range.start(),
+                max = abi_range.end()
             ));
         }
         // SAFETY: 取り決めのとおりの関数
-        let src = unsafe { query_text(highlights, "ハイライト") }?;
+        let src = unsafe { query_text(highlights, "highlight") }?;
         let inj = match injections {
             // SAFETY: 取り決めのとおりの関数
-            Some(f) => Some(unsafe { query_text(f, "埋め込み") }?),
+            Some(f) => Some(unsafe { query_text(f, "injection") }?),
             None => None,
         };
         Self::from_parts(language, src, inj)
@@ -267,7 +273,8 @@ impl Grammar {
 
     /// 言語と問い合わせの文字列から作る
     pub fn from_parts(language: Language, highlights: &str, injections: Option<&str>) -> Result<Self, String> {
-        let query = Query::new(&language, highlights).map_err(|e| format!("ハイライトの問い合わせのエラー: {e}"))?;
+        let query =
+            Query::new(&language, highlights).map_err(|e| tr!("Error in the highlight query: {error}", error = e))?;
         let faces = query.capture_names().iter().map(|n| face_of(n)).collect();
         let injections = injections.map(|src| Injections::new(&language, src)).transpose()?;
         Ok(Self { language, query, faces, injections })
@@ -278,7 +285,11 @@ impl Grammar {
         let file = libloading::library_filename(format!("syake_grammar_{name}"));
         let Some(path) = dirs.iter().map(|d| d.join(&file)).find(|p| p.is_file()) else {
             let dirs: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
-            return Err(format!("{} が無い（探した場所: {}）", file.to_string_lossy(), dirs.join("、")));
+            return Err(tr!(
+                "{file} was not found (looked in: {dirs})",
+                file = file.to_string_lossy(),
+                dirs = dirs.join(&tr!(", "))
+            ));
         };
         let err = |e: libloading::Error| format!("{}: {e}", path.display());
         // SAFETY: 文法のライブラリは実行ファイルと一緒に置いたもの（読み込むと、その初期化のコードが動く）。
@@ -301,7 +312,7 @@ impl Grammar {
     /// 全体を解析する
     fn parse(&self, parser: &mut Parser, snap: &Snapshot) -> Result<Tree, String> {
         parser.set_language(&self.language).map_err(|e| e.to_string())?;
-        parser.parse_with_options(&mut |b, _| snap.chunk_at(b), None, None).ok_or_else(|| "解析できない".into())
+        parser.parse_with_options(&mut |b, _| snap.chunk_at(b), None, None).ok_or_else(|| tr!("Cannot parse"))
     }
 
     /// 範囲 `range` の、バイトごとの色の番号（埋め込みは含まない）
@@ -387,7 +398,7 @@ struct Site {
 
 impl Injections {
     fn new(language: &Language, src: &str) -> Result<Self, String> {
-        let query = Query::new(language, src).map_err(|e| format!("埋め込みの問い合わせのエラー: {e}"))?;
+        let query = Query::new(language, src).map_err(|e| tr!("Error in the injection query: {error}", error = e))?;
         let patterns = (0..query.pattern_count())
             .map(|i| {
                 let mut s = InjSettings::default();

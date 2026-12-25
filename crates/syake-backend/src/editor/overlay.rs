@@ -13,6 +13,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
+use syake_i18n::tr;
 
 use syake_buffer::Version;
 
@@ -79,7 +80,7 @@ impl Editor {
         let b = self.views[&id].buf;
         let e = &self.bufs[&b];
         if e.file.is_none() && e.name != super::SCRATCH {
-            return Err(format!("{} には差分を重ねない（ファイルと *scratch* だけ）", e.name));
+            return Err(tr!("Changes are not shown in {name} (only in files and *scratch*)", name = e.name));
         }
         if head {
             self.head_text(b)?;
@@ -90,7 +91,7 @@ impl Editor {
             Some(o) if o.head == head => {
                 o.marks.release(&mut e.buf);
                 e.overlay = None;
-                self.echo(id, format!("{name} に差分を重ねるのをやめた"));
+                self.echo(id, tr!("Stopped showing the changes in {name}", name));
                 return Ok(());
             }
             Some(o) => {
@@ -103,13 +104,19 @@ impl Editor {
             None => e.overlay = Some(Overlay::new(head, e.buf.version(), Instant::now())),
         }
         let msg = if head {
-            format!("{name} に HEAD（{}）からの差分を重ねた（C-u C-c C-d で消す）", self.head_label(b))
+            tr!(
+                "Showing the changes from HEAD ({head}) in {name} (C-u C-c C-d hides them)",
+                name,
+                head = self.head_label(b)
+            )
         } else {
             let e = &self.bufs[&b];
-            let none = if e.buf.differs_from_reviewed() { "" } else { "。いまは変更が無い" };
-            format!(
-                "{name} に前回見た時点（{}）からの差分を重ねた（C-c C-d で消す。C-u C-c C-d で HEAD から）{none}",
-                super::diff::reviewed_label(e)
+            let none = if e.buf.differs_from_reviewed() { String::new() } else { tr!(". No changes now") };
+            tr!(
+                "Showing the changes since {name} was last viewed ({when}) (C-c C-d hides them, C-u C-c C-d compares with HEAD){none}",
+                name,
+                when = super::diff::reviewed_label(e),
+                none
             )
         };
         self.echo(id, msg);
@@ -179,8 +186,8 @@ impl Editor {
     }
 
     /// モードラインに出す、重ねている差分の相手
-    pub(super) fn overlay_label(&self, b: u32) -> Option<&'static str> {
+    pub(super) fn overlay_label(&self, b: u32) -> Option<String> {
         let o = self.bufs[&b].overlay.as_ref()?;
-        Some(if o.head { "  [差分: HEAD]" } else { "  [差分: 前回見た時点]" })
+        Some(if o.head { tr!(" [Diff: HEAD]") } else { tr!(" [Diff: last viewed]") })
     }
 }

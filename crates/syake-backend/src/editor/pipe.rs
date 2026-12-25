@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
+use syake_i18n::tr;
 
 pub struct Pipe {
     child: Child,
@@ -20,8 +21,9 @@ pub struct Pipe {
 
 impl Pipe {
     pub fn open(argv: &[String], cwd: &Path, era: u64) -> Result<Self, String> {
-        let (prog, args) = argv.split_first().ok_or("プログラムが無い")?;
-        let path = crate::lsp::which(prog).ok_or_else(|| format!("{prog} が見つからない（PATH に無い）"))?;
+        let (prog, args) = argv.split_first().ok_or_else(|| tr!("No program"))?;
+        let path =
+            crate::lsp::which(prog).ok_or_else(|| tr!("{program} was not found (not in PATH)", program = prog))?;
         let mut cmd = Command::new(path);
         cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
@@ -30,7 +32,7 @@ impl Pipe {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = cmd.spawn().map_err(|e| format!("{prog} を起動できない: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| tr!("Cannot start {program}: {error}", program = prog, error = e))?;
         let stdout = child.stdout.take().expect("piped");
         let stdin = child.stdin.take();
         let (tx, lines) = channel();
@@ -62,14 +64,17 @@ impl Pipe {
     pub fn query(&mut self, line: &str, timeout: Duration) -> Result<Option<String>, String> {
         // 前の問い合わせで待ちきれなかった答えは捨てる
         while self.lines.try_recv().is_ok() {}
-        let stdin = self.stdin.as_mut().ok_or("入力を閉じた")?;
+        let stdin = self.stdin.as_mut().ok_or_else(|| tr!("The input is closed"))?;
         let mut data = line.replace(['\n', '\r'], " ");
         data.push('\n');
-        stdin.write_all(data.as_bytes()).and_then(|()| stdin.flush()).map_err(|e| format!("書けない: {e}"))?;
+        stdin
+            .write_all(data.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|e| tr!("Cannot write: {error}", error = e))?;
         match self.lines.recv_timeout(timeout) {
             Ok(s) => Ok(Some(s)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err("プロセスが終わった".into()),
+            Err(RecvTimeoutError::Disconnected) => Err(tr!("The process ended")),
         }
     }
 }

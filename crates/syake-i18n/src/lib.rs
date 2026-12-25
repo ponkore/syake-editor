@@ -230,10 +230,14 @@ pub fn placeholders(s: &str) -> BTreeSet<&str> {
 #[macro_export]
 macro_rules! tr {
     ($src:literal $(, $name:ident $(= $value:expr)?)* $(,)?) => {{
-        $(let $name = &$crate::tr!(@value $name $(= $value)?);)*
-        // 名前が合うかを確かめるだけ（評価しない）
-        let _ = ::core::format_args!($src $(, $name = $name)*);
-        $crate::format($src, &[$((::core::stringify!($name), $name as &dyn ::core::fmt::Display)),*])
+        // 値は、どれもこの行の外の名前で評価する（先の引数の名前が、後の式を隠さないように）
+        match ($(&$crate::tr!(@value $name $(= $value)?),)*) {
+            ($($name,)*) => {
+                // 名前が合うかを確かめるだけ（評価しない）
+                let _ = ::core::format_args!($src $(, $name = $name)*);
+                $crate::format($src, &[$((::core::stringify!($name), $name as &dyn ::core::fmt::Display)),*])
+            }
+        }
     }};
     (@value $name:ident) => { $name };
     (@value $name:ident = $value:expr) => { $value };

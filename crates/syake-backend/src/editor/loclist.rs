@@ -9,6 +9,7 @@
 //! - 一覧の位置は、作ったときの行と桁（後から編集すると、ずれることがある。診断は g で作り直す）
 
 use std::collections::BTreeMap;
+use syake_i18n::tr;
 
 use super::Editor;
 use super::lsp::ServerKey;
@@ -109,7 +110,7 @@ impl Editor {
 
     /// RET（`select` なら移ったウィンドウを選ぶ）/ C-o（見せるだけ）
     pub(super) fn loc_goto(&mut self, id: u32, select: bool) -> Result<(), String> {
-        let (loc, key, utf8) = self.loc_at_point(id).ok_or("この行には場所が無い")?;
+        let (loc, key, utf8) = self.loc_at_point(id).ok_or_else(|| tr!("No location on this line"))?;
         if select {
             self.pop_to_other_window(id);
             let p = self.point(id);
@@ -119,7 +120,7 @@ impl Editor {
         } else {
             let mut r = Ok(());
             if self.views[&id].wins.others.is_empty() && self.split_window(id, false).is_err() {
-                return Err("ウィンドウが小さすぎて見せられない".into());
+                return Err(tr!("The window is too small to show it"));
             }
             self.with_other_window(id, |ed, id| r = ed.goto_loc(id, key.as_ref(), utf8, &loc));
             r
@@ -129,7 +130,7 @@ impl Editor {
     /// n / p: 次（前）の項目へ移り、その場所をほかのウィンドウに見せる
     pub(super) fn loc_next(&mut self, id: u32, n: i64) -> Result<(), String> {
         let e = self.cur(id);
-        let Some(l) = &e.locs else { return Err("場所の一覧ではない".into()) };
+        let Some(l) = &e.locs else { return Err(tr!("Not a list of locations")) };
         let mut line = e.buf.line_of(self.point(id));
         for _ in 0..n.unsigned_abs() {
             let next = if n >= 0 {
@@ -139,7 +140,7 @@ impl Editor {
             };
             match next {
                 Some(r) => line = r,
-                None => return Err(if n >= 0 { "最後の項目" } else { "最初の項目" }.into()),
+                None => return Err(if n >= 0 { tr!("Last item") } else { tr!("First item") }),
             }
         }
         let p = self.buf(id).line_start(line);
@@ -159,8 +160,8 @@ impl Editor {
                 self.set_point(id, p);
                 Ok(())
             }
-            Some(Source::Xref) => Err("参照の一覧は作り直せない（もう一度 M-? で探す）".into()),
-            None => Err("場所の一覧ではない".into()),
+            Some(Source::Xref) => Err(tr!("A list of references cannot be refreshed (search again with M-?)")),
+            None => Err(tr!("Not a list of locations")),
         }
     }
 
@@ -169,7 +170,7 @@ impl Editor {
         let bufs: Vec<u32> = match b {
             Some(b) => {
                 if self.bufs.get(&b).is_none_or(|e| e.lsp.is_none()) {
-                    return Err("このバッファでは LSP を使っていない".into());
+                    return Err(tr!("This buffer has no language server"));
                 }
                 vec![b]
             }
@@ -192,7 +193,7 @@ impl Editor {
                 let chars = e.buf.slice(e.buf.line_start(line)..d.range.start).chars().count();
                 let (glyph, _) = super::lsp::severity_glyph(d.severity);
                 let msg = d.message.lines().next().unwrap_or("").to_string();
-                let src = d.source.as_ref().map(|s| format!("（{s}）")).unwrap_or_default();
+                let src = d.source.as_ref().map(|s| tr!(" ({source})", source = s)).unwrap_or_default();
                 entries.push(Entry {
                     loc: Loc { path: path.clone(), line: line as u32, character: col as u32 },
                     file: file.clone(),
@@ -203,12 +204,18 @@ impl Editor {
         let (name, title) = match b {
             Some(b) => {
                 let n = &self.bufs[&b].name;
-                (format!("*Flymake diagnostics for `{n}`*"), format!("{n} の診断（{} 件）", entries.len()))
+                (
+                    format!("*Flymake diagnostics for `{n}`*"),
+                    tr!("Diagnostics of {name} ({count})", name = n, count = entries.len()),
+                )
             }
-            None => ("*Flymake diagnostics for project*".into(), format!("プロジェクトの診断（{} 件）", entries.len())),
+            None => (
+                "*Flymake diagnostics for project*".into(),
+                tr!("Diagnostics of the project ({count})", count = entries.len()),
+            ),
         };
         if entries.is_empty() && self.cur(id).locs.is_none() {
-            return Err("診断は無い".into());
+            return Err(tr!("No diagnostics"));
         }
         self.show_loclist(id, &name, &title, entries, None, true, Source::Diagnostics(b));
         Ok(())

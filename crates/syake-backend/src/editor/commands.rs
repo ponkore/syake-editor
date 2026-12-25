@@ -4,6 +4,7 @@
 //! （emacs の日本語の単語の区切りと同じく、文字の種類が変わるところで区切る）。
 
 use std::ops::Range;
+use syake_i18n::tr;
 
 use syake_buffer::Buffer;
 
@@ -103,7 +104,7 @@ impl Editor {
 
     /// リージョン（マークとポイントの間）
     pub(super) fn region(&self, id: u32) -> Result<Range<usize>, String> {
-        let m = self.mark(id).ok_or("マークが無い")?;
+        let m = self.mark(id).ok_or_else(|| tr!("The mark is not set"))?;
         let p = self.point(id);
         Ok(m.min(p)..m.max(p))
     }
@@ -180,7 +181,7 @@ impl Editor {
             let edge = if delta > 0 { b.len_bytes() } else { 0 };
             self.set_point(id, edge);
             self.views.get_mut(&id).expect("ある").goal = Some(goal);
-            return Err(if delta > 0 { "バッファの末尾".into() } else { "バッファの先頭".into() });
+            return Err(if delta > 0 { tr!("End of buffer") } else { tr!("Beginning of buffer") });
         } else {
             b.line_start(target) + byte_at_col(&self.line_cells(bid, target, m), goal, b.line(target).len())
         };
@@ -272,7 +273,7 @@ impl Editor {
     }
 
     fn yank_text(&mut self, id: u32, idx: usize) -> R {
-        let t = self.kill_ring.get(idx).cloned().ok_or("kill ring は空")?;
+        let t = self.kill_ring.get(idx).cloned().ok_or_else(|| tr!("The kill ring is empty"))?;
         let p = self.point(id);
         self.insert(id, &t);
         self.set_mark(id, p, false);
@@ -289,7 +290,7 @@ impl Editor {
         let n = arg.map_or(1, |a| a.count());
         let raw = arg.is_some();
         if modifies(cmd) && self.cur(id).read_only {
-            return Err(format!("{} は読み取り専用", self.cur(id).name));
+            return Err(tr!("{name} is read-only", name = self.cur(id).name));
         }
         let p = self.point(id);
         let times = n.unsigned_abs() as usize;
@@ -302,7 +303,7 @@ impl Editor {
                     let r = if fwd { self.buf(id).next_char(q) } else { self.buf(id).prev_char(q) };
                     if r == q {
                         self.set_point(id, q);
-                        return Err(if fwd { "バッファの末尾".into() } else { "バッファの先頭".into() });
+                        return Err(if fwd { tr!("End of buffer") } else { tr!("Beginning of buffer") });
                     }
                     q = r;
                 }
@@ -351,7 +352,7 @@ impl Editor {
                 };
                 let off = self.buf(id).line_start(self.buf(id).line_of(off)).max(if off == len { len } else { 0 });
                 self.set_point(id, off);
-                self.echo(id, "マークを置いた");
+                self.echo(id, tr!("Mark set"));
             }
             MouseSetPoint => self.mouse_set_point(id)?,
             MouseDragRegion => self.mouse_drag_region(id)?,
@@ -414,13 +415,13 @@ impl Editor {
                 Some(k) => self.goto_line(id, k.max(1) as usize),
                 None => {
                     let (line, _) = self.line_col(id, p);
-                    self.read(id, format!("Goto line（{}）: ", line + 1), "", None, Read::GotoLine);
+                    self.read(id, tr!("Goto line ({line}): ", line = line + 1), "", None, Read::GotoLine);
                 }
             },
 
             // --- 編集 ---
             SelfInsert => {
-                let c = ch.ok_or("入れる文字が無い")?;
+                let c = ch.ok_or_else(|| tr!("No character to insert"))?;
                 // 括弧と引用符の自動補完（数引数を付けたときは、そのまま入れる）
                 if times == 1 && self.sp_insert(id, c) {
                     return Ok(());
@@ -456,7 +457,7 @@ impl Editor {
                     q = if fwd { self.buf(id).next_char(q) } else { self.buf(id).prev_char(q) };
                 }
                 if q == p {
-                    return Err(if fwd { "バッファの末尾".into() } else { "バッファの先頭".into() });
+                    return Err(if fwd { tr!("End of buffer") } else { tr!("Beginning of buffer") });
                 }
                 let range = p.min(q)..p.max(q);
                 // 数引数を付けたときは kill ring に入れる（emacs と同じ）
@@ -500,7 +501,7 @@ impl Editor {
                 let a = b.prev_char(mid);
                 let c = b.next_char(mid);
                 if a == mid || c == mid {
-                    return Err("入れ替える文字が無い".into());
+                    return Err(tr!("No characters to transpose"));
                 }
                 let swapped = b.slice(mid..c) + &b.slice(a..mid);
                 self.edit(id, a..c, &swapped);
@@ -540,7 +541,7 @@ impl Editor {
                     if b.slice(p..le).trim().is_empty() { b.next_char(le) } else { le }
                 };
                 if end == p {
-                    return Err("バッファの末尾".into());
+                    return Err(tr!("End of buffer"));
                 }
                 self.kill(id, p.min(end)..p.max(end), end < p);
             }
@@ -561,7 +562,7 @@ impl Editor {
                 let text = self.buf(id).slice(r);
                 self.push_kill(id, text, false);
                 self.cur_mut(id).mark_active = false;
-                self.echo(id, "kill ring に入れた");
+                self.echo(id, tr!("Saved to the kill ring"));
             }
             Yank => {
                 self.clipboard_in();
@@ -569,7 +570,7 @@ impl Editor {
             }
             YankPop => {
                 if !matches!(self.views[&id].last_cmd, Some(Yank | YankPop)) {
-                    return Err("直前のコマンドが yank ではない".into());
+                    return Err(tr!("The previous command was not a yank"));
                 }
                 let len = self.kill_ring.len();
                 let r = self.region(id)?;
@@ -583,18 +584,18 @@ impl Editor {
             SetMark => {
                 if raw {
                     // C-u C-SPC: マークへ戻る
-                    let m = self.mark(id).ok_or("マークが無い")?;
+                    let m = self.mark(id).ok_or_else(|| tr!("The mark is not set"))?;
                     self.set_point(id, m);
                 } else if self.views[&id].last_cmd == Some(SetMark) && self.cur(id).mark_active {
                     self.cur_mut(id).mark_active = false;
-                    self.echo(id, "リージョンを解いた");
+                    self.echo(id, tr!("Mark deactivated"));
                 } else {
                     self.set_mark(id, p, true);
-                    self.echo(id, "マークを置いた");
+                    self.echo(id, tr!("Mark set"));
                 }
             }
             ExchangePointAndMark => {
-                let m = self.mark(id).ok_or("マークが無い")?;
+                let m = self.mark(id).ok_or_else(|| tr!("The mark is not set"))?;
                 self.set_mark(id, p, true);
                 self.set_point(id, m);
             }
@@ -612,9 +613,9 @@ impl Editor {
                         Some(q) => self.set_point(id, q),
                         None => {
                             return Err(if cmd == Undo {
-                                "これ以上 undo できない".into()
+                                tr!("No further undo information")
                             } else {
-                                "これ以上 redo できない".into()
+                                tr!("No further redo information")
                             });
                         }
                     }
@@ -639,19 +640,19 @@ impl Editor {
                 let cur = self.views[&id].buf;
                 let def = self.other_buffer(id, cur).map(|b| self.bufs[&b].name.clone());
                 let (what, how) = match cmd {
-                    SwitchToBuffer => ("Switch to buffer", Switch::Here),
-                    SwitchToBufferOtherWindow => ("Switch to buffer in other window", Switch::OtherWindow),
-                    _ => ("Display buffer", Switch::Display),
+                    SwitchToBuffer => (tr!("Switch to buffer"), Switch::Here),
+                    SwitchToBufferOtherWindow => (tr!("Switch to buffer in other window"), Switch::OtherWindow),
+                    _ => (tr!("Display buffer"), Switch::Display),
                 };
                 let prompt = match &def {
-                    Some(d) => format!("{what}（{d}）: "),
+                    Some(d) => tr!("{what} ({default}): ", what, default = d),
                     None => format!("{what}: "),
                 };
                 self.read(id, prompt, "", def, Read::SwitchBuffer(how));
             }
             KillBuffer => {
                 let name = self.cur(id).name.clone();
-                self.read(id, format!("Kill buffer（{name}）: "), "", Some(name), Read::KillBuffer);
+                self.read(id, tr!("Kill buffer ({name}): ", name), "", Some(name), Read::KillBuffer);
             }
             // 差分のバッファでは、差分を作り直す（diff-mode の g と同じ）
             RevertBuffer if self.cur(id).diff.is_some() => self.refresh_diff(id)?,
@@ -660,7 +661,7 @@ impl Editor {
             ScrollOtherWindow | ScrollOtherWindowDown => {
                 let ws = self.window_ids(id);
                 if ws.len() < 2 {
-                    return Err("ほかのウィンドウが無い".into());
+                    return Err(tr!("No other window"));
                 }
                 let sel = self.views[&id].wins.sel;
                 let i = ws.iter().position(|w| *w == sel).expect("ある");
@@ -673,13 +674,13 @@ impl Editor {
                 let e = self.cur_mut(id);
                 if e.mark_active && e.rect_mark {
                     e.rect_mark = false;
-                    self.echo(id, "矩形の選択をやめた（ふつうのリージョンに戻した）");
+                    self.echo(id, tr!("Rectangle mark mode off (back to the normal region)"));
                 } else {
                     if !e.mark_active {
                         self.set_mark(id, p, true);
                     }
                     self.cur_mut(id).rect_mark = true;
-                    self.echo(id, "矩形を選ぶ（C-w で kill、M-w で覚える、C-x r t で置き換え。C-g でやめる）");
+                    self.echo(id, tr!("Rectangle mark mode (C-w kills, M-w copies, C-x r t replaces, C-g quits)"));
                 }
             }
             KmacroStartMacro => self.kmacro_start(id, arg.map(|a| a.count()))?,
@@ -758,21 +759,29 @@ impl Editor {
             DisplayLineNumbersMode => {
                 let e = self.cur(id);
                 if e.file.is_none() && e.name != super::SCRATCH {
-                    return Err(format!("{} には行番号を出さない（ファイルと *scratch* だけ）", e.name));
+                    return Err(tr!(
+                        "Line numbers are not shown in {name} (only in files and *scratch*)",
+                        name = e.name
+                    ));
                 }
                 let on = self.gutter(id).numbers.is_none();
                 let e = self.cur_mut(id);
                 e.line_numbers = Some(on);
                 let name = e.name.clone();
-                self.echo(id, format!("{name} の行番号を{}", if on { "出した" } else { "消した" }));
+                let msg = if on {
+                    tr!("Showing line numbers in {name}", name)
+                } else {
+                    tr!("Hid the line numbers of {name}", name)
+                };
+                self.echo(id, msg);
             }
             RevertBufferWithCodingSystem => {
                 let b = self.views[&id].buf;
                 if self.bufs[&b].file.is_none() {
-                    return Err(format!("{} にはファイルが無い", self.bufs[&b].name));
+                    return Err(tr!("{name} is not visiting a file", name = self.bufs[&b].name));
                 }
                 let name = self.bufs[&b].name.clone();
-                self.read(id, format!("{name} を読み直す文字コード: "), "", None, Read::Coding(b));
+                self.read(id, tr!("Coding system to reread {name} with: ", name), "", None, Read::Coding(b));
             }
 
             // --- 設定 ---
@@ -781,16 +790,16 @@ impl Editor {
                 let i = if cmd == FindConfigFile { 0 } else { 1 };
                 let Some(p) = self.config_paths.get(i).cloned() else {
                     return Err(if i == 0 {
-                        "設定のファイルを使っていない".into()
+                        tr!("No configuration file is in use")
                     } else {
-                        "プロジェクトが無いので、プロジェクトの設定は無い".into()
+                        tr!("Not in a project, so there is no project configuration")
                     });
                 };
                 self.find_config_file(id, &p);
             }
             ReloadConfig => {
                 if self.config_paths.is_empty() {
-                    return Err("設定のファイルを使っていない".into());
+                    return Err(tr!("No configuration file is in use"));
                 }
                 self.reload_config(Some(id));
                 self.ext_reload();

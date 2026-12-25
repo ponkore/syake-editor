@@ -11,6 +11,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use syake_i18n::tr;
 
 /// 読み書きする先
 enum Io {
@@ -146,7 +147,10 @@ impl Clipboard {
         if std::mem::replace(&mut self.reported, true) {
             return None;
         }
-        Some(format!("OS のクリップボードを使えない（{}）。kill ring だけを使う", os::NEEDS))
+        Some(tr!(
+            "The OS clipboard is not available ({reason}). Only the kill ring is used",
+            reason = syake_i18n::text(os::NEEDS)
+        ))
     }
 }
 
@@ -155,7 +159,7 @@ mod os {
     use std::io::{self, Read, Write};
     use std::process::{Command, Stdio};
 
-    pub const NEEDS: &str = "pbcopy と pbpaste が要る";
+    pub const NEEDS: &str = "pbcopy and pbpaste are needed";
 
     pub fn available() -> bool {
         true
@@ -188,7 +192,7 @@ mod os {
 mod os {
     use std::io;
 
-    pub const NEEDS: &str = "Win32 のクリップボード";
+    pub const NEEDS: &str = "the Win32 clipboard";
 
     pub fn available() -> bool {
         true
@@ -223,7 +227,7 @@ mod os {
     use std::io::{self, Read, Write};
     use std::process::{Command, Stdio};
 
-    pub const NEEDS: &str = "Wayland なら wl-copy と wl-paste、X11 なら xclip が要る";
+    pub const NEEDS: &str = "wl-copy and wl-paste are needed on Wayland, xclip on X11";
 
     /// 使うコマンド（書く、読む）
     fn tools() -> Option<(Vec<&'static str>, Vec<&'static str>)> {
@@ -244,7 +248,7 @@ mod os {
     }
 
     pub fn write(text: &str) -> io::Result<()> {
-        let (w, _) = tools().ok_or_else(|| io::Error::other(NEEDS))?;
+        let (w, _) = tools().ok_or_else(|| io::Error::other(syake_i18n::text(NEEDS)))?;
         let mut child = Command::new(w[0])
             .args(&w[1..])
             .stdin(Stdio::piped())
@@ -257,7 +261,7 @@ mod os {
     }
 
     pub fn read() -> io::Result<Option<String>> {
-        let (_, r) = tools().ok_or_else(|| io::Error::other(NEEDS))?;
+        let (_, r) = tools().ok_or_else(|| io::Error::other(syake_i18n::text(NEEDS)))?;
         let mut child = Command::new(r[0]).args(&r[1..]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let mut out = Vec::new();
         child.stdout.take().expect("piped にした").read_to_end(&mut out)?;

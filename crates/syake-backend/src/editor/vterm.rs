@@ -13,6 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use syake_i18n::tr;
 
 use steel::SteelVal;
 use syake_buffer::{AnchorId, Buffer};
@@ -296,17 +297,26 @@ impl Editor {
         dir: Option<PathBuf>,
         kill: Option<bool>,
     ) -> Result<u32, String> {
-        let program = argv.first().ok_or("動かすコマンドが空")?.clone();
+        let program = argv.first().ok_or_else(|| tr!("The command to run is empty"))?.clone();
         let cwd = dir.unwrap_or_else(|| self.default_directory(id));
-        let (argv_os, mut env) = comint::launch_terminal(argv, &self.comint_files)
-            .map_err(|e| format!("シェル統合のファイルを {} に書けない: {e}", self.comint_files.display()))?;
+        let (argv_os, mut env) = comint::launch_terminal(argv, &self.comint_files).map_err(|e| {
+            tr!(
+                "Cannot write the shell integration files to {dir}: {error}",
+                dir = self.comint_files.display(),
+                error = e
+            )
+        })?;
         env.extend(self.comint_env.iter().cloned());
         let (cols, rows) = self.vterm_size(id);
         let req = SpawnReq { argv: argv_os, env, cwd: cwd.clone(), cols, rows };
         let images = self.vterm_images(id);
         let session = Session::spawn(req, self.global.terminal_scrollback, images, self.comint_wake_fn())
-            .map_err(|e| format!("{program} を起動できない: {e}"))?;
-        self.log_message(&format!("端末で {} を起動した（{}）", argv.join(" "), cwd.display()));
+            .map_err(|e| tr!("Cannot start {program}: {error}", program, error = e))?;
+        self.log_message(&tr!(
+            "Started {command} in a terminal ({dir})",
+            command = argv.join(" "),
+            dir = cwd.display()
+        ));
         Ok(self.vterm_attach(id, name, session, argv.join(" "), cwd, kill))
     }
 
@@ -364,12 +374,7 @@ impl Editor {
         let kill = t.kill.unwrap_or(default_kill) && !copying && !failed;
         t.exit = Some(code);
         t.mode = Mode::Emacs;
-        let how = match code {
-            Some(0) => "終了した".to_string(),
-            Some(n) => format!("終了した（終了コード {n}）"),
-            None => "終了した（終了コードは不明）".to_string(),
-        };
-        let msg = format!("プロセス {} は{how}", t.command);
+        let msg = super::shell::exited(&t.command, code);
         let name = e.name.clone();
         self.log_message(&format!("{name}: {msg}"));
         let c = code.map_or(SteelVal::BoolV(false), |n| SteelVal::IntV(n as isize));
@@ -844,7 +849,7 @@ impl Editor {
                 }
                 let v = self.views.get_mut(&id).expect("ある");
                 if std::mem::take(&mut v.describing) {
-                    self.echo(id, format!("{} は端末に送る", keymap::key_name(&ev)));
+                    self.echo(id, tr!("{key} is sent to the terminal", key = keymap::key_name(&ev)));
                     return true;
                 }
                 self.vterm_send(id, raw, shift);
@@ -978,8 +983,8 @@ impl Editor {
     // -----------------------------------------------------------------------
 
     fn vterm_mut(&mut self, id: u32) -> Result<&mut TermBuf, String> {
-        let t = self.cur_mut(id).vterm.as_mut().ok_or("端末（M-x vterm）のバッファではない")?;
-        if t.session.is_none() { Err("端末のコマンドは終わっている".into()) } else { Ok(t) }
+        let t = self.cur_mut(id).vterm.as_mut().ok_or_else(|| tr!("Not a terminal (M-x vterm) buffer"))?;
+        if t.session.is_none() { Err(tr!("The command of the terminal has ended")) } else { Ok(t) }
     }
 
     /// モードを変える
@@ -1050,7 +1055,7 @@ impl Editor {
             return Ok(());
         }
         if delta >= 0 {
-            return Err("端末の末尾".into());
+            return Err(tr!("End of the terminal"));
         }
         self.vterm_set_mode(id, Mode::Copy { auto: true });
         Ok(())
@@ -1075,26 +1080,28 @@ impl Editor {
     /// 端末のコマンド
     pub(super) fn vterm_command(&mut self, id: u32, cmd: Cmd, n: i64) -> R {
         self.vterm_mut(id)?;
-        let mode = |ed: &mut Editor, m, msg: &str| {
+        let mode = |ed: &mut Editor, m, msg: String| {
             ed.vterm_set_mode(id, m);
             ed.echo(id, msg);
         };
         match cmd {
-            Cmd::VtermSemiChar => mode(self, Mode::Semi, "端末にキーを送る"),
-            Cmd::VtermChar => mode(self, Mode::Char, "すべてのキーを端末に送る（M-RET で戻る）"),
-            Cmd::VtermEmacs => mode(self, Mode::Emacs, "ふつうのバッファとして読む（C-c C-j で端末に戻る）"),
+            Cmd::VtermSemiChar => mode(self, Mode::Semi, tr!("Keys are sent to the terminal")),
+            Cmd::VtermChar => mode(self, Mode::Char, tr!("All keys are sent to the terminal (M-RET returns)")),
+            Cmd::VtermEmacs => {
+                mode(self, Mode::Emacs, tr!("Reading as a normal buffer (C-c C-j returns to the terminal)"))
+            }
             Cmd::VtermCopy => {
                 if matches!(self.vterm_mut(id)?.mode, Mode::Copy { .. }) {
-                    mode(self, Mode::Semi, "端末にキーを送る");
+                    mode(self, Mode::Semi, tr!("Keys are sent to the terminal"));
                 } else {
-                    mode(self, Mode::Copy { auto: false }, "コピーモード（M-w で写して戻る、q で戻る）");
+                    mode(self, Mode::Copy { auto: false }, tr!("Copy mode (M-w copies and returns, q returns)"));
                 }
             }
             Cmd::VtermCopyDone => {
                 let r = self.region(id)?;
                 let text = self.cur(id).buf.slice(r);
                 self.push_kill(id, text, false);
-                mode(self, Mode::Semi, "kill ring に入れた");
+                mode(self, Mode::Semi, tr!("Saved to the kill ring"));
             }
             Cmd::VtermSendKey => {
                 let (ev, shift) = self.vterm_last;
@@ -1102,17 +1109,17 @@ impl Editor {
             }
             Cmd::VtermSendNextKey => {
                 self.views.get_mut(&id).expect("ある").quoted = true;
-                self.echo(id, "次のキーを、そのまま端末に送る");
+                self.echo(id, tr!("The next key is sent to the terminal as is"));
             }
             Cmd::VtermYank => {
                 self.clipboard_in();
-                let text = self.kill_ring.first().cloned().ok_or("kill ring は空")?;
+                let text = self.kill_ring.first().cloned().ok_or_else(|| tr!("The kill ring is empty"))?;
                 self.vterm_paste(id, &text)?;
             }
             Cmd::VtermClear => {
                 let t = self.vterm_mut(id)?;
                 if t.snap.alternate {
-                    return Err("全画面のアプリが動いている".into());
+                    return Err(tr!("A full-screen application is running"));
                 }
                 t.session.as_ref().expect("動いている").clear();
                 self.vterm_set_mode(id, Mode::Semi);
@@ -1125,12 +1132,12 @@ impl Editor {
                 let text = self.vterm_last_output(id)?;
                 let lines = text.lines().count();
                 self.push_kill(id, text, false);
-                self.echo(id, format!("直前のコマンドの出力（{lines} 行）を kill ring に入れた"));
+                self.echo(id, tr!("Saved the output of the last command ({lines} lines) to the kill ring", lines));
             }
             Cmd::VtermCopyAll => {
                 let text = self.cur(id).buf.text();
                 self.push_kill(id, text, false);
-                self.echo(id, "スクロールバックと画面のすべてを kill ring に入れた");
+                self.echo(id, tr!("Saved the scrollback and the screen to the kill ring"));
             }
             _ => unreachable!("端末のコマンドではない"),
         }
@@ -1153,7 +1160,7 @@ impl Editor {
             .filter_map(|(l, m)| Some(e.buf.line_start(l) + m.prompt?))
             .collect();
         if prompts.is_empty() {
-            return Err("プロンプトの印が無い（シェル統合のあるシェルで使える）".into());
+            return Err(tr!("No prompt marks (they need a shell with shell integration)"));
         }
         let p = self.point(id);
         let to = if n < 0 {
@@ -1164,7 +1171,7 @@ impl Editor {
         } else {
             prompts.get(prompts.partition_point(|x| *x <= p) + n as usize - 1).copied()
         };
-        let to = to.ok_or(if n < 0 { "最初のプロンプト" } else { "最後のプロンプト" })?;
+        let to = to.ok_or(if n < 0 { tr!("First prompt") } else { tr!("Last prompt") })?;
         self.set_point(id, to);
         Ok(())
     }
@@ -1182,17 +1189,13 @@ impl Editor {
         let (from, to) = match (starts.as_slice(), t.snap.at_prompt) {
             ([.., a, z], true) => (*a, *z),
             ([.., a], false) => (*a, metas.len()),
-            _ => return Err("コマンドの出力が見つからない（シェル統合のあるシェルで使える）".into()),
+            _ => return Err(tr!("The output of the command was not found (it needs a shell with shell integration)")),
         };
         // 出力は、プロンプトの終わりのある行（入力した行）の次から
         let first = (from..to).rfind(|l| metas[*l].prompt.is_some()).map_or(from, |l| l + 1);
         let end = if to < metas.len() { e.buf.line_start(to) } else { e.buf.len_bytes() };
         let text = e.buf.slice(e.buf.line_start(first.min(metas.len() - 1)).min(end)..end);
-        if first >= to || text.trim().is_empty() {
-            Err("直前のコマンドの出力は空".into())
-        } else {
-            Ok(text)
-        }
+        if first >= to || text.trim().is_empty() { Err(tr!("The last command had no output")) } else { Ok(text) }
     }
 
     // -----------------------------------------------------------------------
@@ -1200,11 +1203,11 @@ impl Editor {
     // -----------------------------------------------------------------------
 
     fn vterm_of(&self, b: u32) -> Result<&TermBuf, String> {
-        self.bufs.get(&b).and_then(|e| e.vterm.as_ref()).ok_or_else(|| "端末のバッファではない".into())
+        self.bufs.get(&b).and_then(|e| e.vterm.as_ref()).ok_or_else(|| tr!("Not a terminal buffer"))
     }
 
     fn vterm_ext_session(&self, b: u32) -> Result<&Session, String> {
-        self.vterm_of(b)?.session.as_ref().ok_or_else(|| "端末のコマンドは終わっている".into())
+        self.vterm_of(b)?.session.as_ref().ok_or_else(|| tr!("The command of the terminal has ended"))
     }
 
     pub(super) fn vterm_command_line(&self, b: u32) -> Result<String, String> {
@@ -1230,7 +1233,7 @@ impl Editor {
 
     pub(super) fn vterm_ext_mode(&mut self, id: u32, name: &str) -> R {
         self.vterm_mut(id)?;
-        let m = Mode::by_name(name).ok_or("モードは semi-char、char、emacs、copy のどれか")?;
+        let m = Mode::by_name(name).ok_or_else(|| tr!("The mode must be semi-char, char, emacs or copy"))?;
         self.vterm_set_mode(id, m);
         Ok(())
     }

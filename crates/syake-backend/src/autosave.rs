@@ -16,6 +16,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use syake_i18n::tr;
 
 use syake_buffer::Snapshot;
 
@@ -51,10 +52,10 @@ impl Record {
 pub fn ago(time_ms: u64) -> String {
     let s = now_ms().saturating_sub(time_ms) / 1000;
     match s {
-        0..60 => format!("{s} 秒前"),
-        60..3600 => format!("{} 分前", s / 60),
-        3600..86_400 => format!("{} 時間前", s / 3600),
-        _ => format!("{} 日前", s / 86_400),
+        0..60 => tr!("{n} seconds ago", n = s),
+        60..3600 => tr!("{n} minutes ago", n = s / 60),
+        3600..86_400 => tr!("{n} hours ago", n = s / 3600),
+        _ => tr!("{n} days ago", n = s / 86_400),
     }
 }
 

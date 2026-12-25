@@ -8,6 +8,7 @@
 //!   リンク、逃がしの `\`）を外して見せる
 
 use std::time::{Duration, Instant};
+use syake_i18n::tr;
 
 use serde_json::{Value, json};
 use syake_buffer::Version;
@@ -302,7 +303,7 @@ impl Editor {
             Err(e) => {
                 log!("hover の頼みが失敗した: {e}");
                 if req.popup {
-                    self.echo(id, format!("説明を頼めなかった: {e}"));
+                    self.echo(id, tr!("Could not ask for the documentation: {error}", error = e));
                 }
                 return true;
             }
@@ -310,7 +311,7 @@ impl Editor {
         if req.popup {
             let lines = md_lines(&md);
             if lines.is_empty() {
-                self.echo(id, "説明が無い");
+                self.echo(id, tr!("No documentation"));
                 return true;
             }
             self.views.get_mut(&id).expect("ある").hover_popup =
@@ -403,7 +404,7 @@ impl Editor {
         if wrapped.len() > rows {
             let rest = wrapped.len() - (rows - 1);
             wrapped.truncate(rows - 1);
-            wrapped.push((format!("… ほかに {rest} 行（C-h . で全文）"), style::POPUP_ANNOT));
+            wrapped.push((tr!("… {rest} more lines (C-h . shows all)", rest), style::POPUP_ANNOT));
         }
         let width = wrapped.iter().map(|(t, _)| width_of(t, mt)).max().unwrap_or(0) + 2;
         let rows = wrapped

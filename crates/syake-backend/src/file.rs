@@ -11,6 +11,7 @@ use std::hash::Hasher;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use syake_i18n::tr;
 
 use encoding_rs::Encoding;
 
@@ -202,21 +203,21 @@ pub struct Coding {
 }
 
 /// 指定できる文字コード（名前は emacs に合わせる）と説明。`-unix`（LF）と `-dos`（CRLF）を付けると改行コードも決める
-const CODINGS: &[(&str, &str)] = &[
-    ("utf-8", "UTF-8（BOM なし）"),
-    ("utf-8-with-signature", "UTF-8（BOM あり）"),
-    ("utf-16le", "UTF-16LE（BOM なし）"),
-    ("utf-16le-with-signature", "UTF-16LE（BOM あり）"),
-    ("utf-16be", "UTF-16BE（BOM なし）"),
-    ("utf-16be-with-signature", "UTF-16BE（BOM あり）"),
-    ("shift_jis", "Shift_JIS（Windows の CP932 の文字を含む）"),
-    ("cp932", "shift_jis と同じ"),
+pub(crate) const CODINGS: &[(&str, &str)] = &[
+    ("utf-8", "UTF-8 (without BOM)"),
+    ("utf-8-with-signature", "UTF-8 (with BOM)"),
+    ("utf-16le", "UTF-16LE (without BOM)"),
+    ("utf-16le-with-signature", "UTF-16LE (with BOM)"),
+    ("utf-16be", "UTF-16BE (without BOM)"),
+    ("utf-16be-with-signature", "UTF-16BE (with BOM)"),
+    ("shift_jis", "Shift_JIS (including the characters of Windows CP932)"),
+    ("cp932", "same as shift_jis"),
     ("euc-jp", "EUC-JP"),
-    ("iso-2022-jp", "ISO-2022-JP（JIS）"),
-    ("windows-1252", "西欧（Latin-1 を含む）"),
-    ("gb18030", "中国語（簡体字。GBK を含む）"),
-    ("big5", "中国語（繁体字）"),
-    ("euc-kr", "韓国語"),
+    ("iso-2022-jp", "ISO-2022-JP (JIS)"),
+    ("windows-1252", "Western European (including Latin-1)"),
+    ("gb18030", "Chinese (simplified, including GBK)"),
+    ("big5", "Chinese (traditional)"),
+    ("euc-kr", "Korean"),
 ];
 
 /// 名前の別名（emacs の名前など）
@@ -237,9 +238,10 @@ fn coding_alias(name: &str) -> &str {
 pub fn coding_names() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (name, desc) in CODINGS {
+        let desc = syake_i18n::text(desc);
         out.push((name.to_string(), desc.to_string()));
-        out.push((format!("{name}-unix"), format!("{desc}、改行は LF")));
-        out.push((format!("{name}-dos"), format!("{desc}、改行は CRLF")));
+        out.push((format!("{name}-unix"), tr!("{coding}, LF line endings", coding = desc)));
+        out.push((format!("{name}-dos"), tr!("{coding}, CRLF line endings", coding = desc)));
     }
     out
 }
@@ -340,7 +342,8 @@ pub struct Unmappable {
 
 impl std::fmt::Display for Unmappable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "「{}」（U+{:04X}、{} 行目）", self.ch, self.ch as u32, self.line)
+        let code = format!("U+{:04X}", self.ch as u32);
+        f.write_str(&tr!("'{char}' ({code}, line {line})", char = self.ch, code, line = self.line))
     }
 }
 
@@ -423,7 +426,7 @@ pub fn resolve_links(path: &Path) -> io::Result<PathBuf> {
             _ => return Ok(p),
         }
     }
-    Err(io::Error::other("シンボリックリンクが深すぎる（ループしている？）"))
+    Err(io::Error::other(tr!("Too many levels of symbolic links (a loop?)")))
 }
 
 /// `path` に `bytes` を書く
@@ -436,10 +439,10 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<Method> {
     };
     if let Some(m) = &meta {
         if m.is_dir() {
-            return Err(io::Error::other("ディレクトリには書けない"));
+            return Err(io::Error::other(tr!("Cannot write to a directory")));
         }
         if m.permissions().readonly() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "書き込みが禁止されている"));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr!("Writing is not permitted")));
         }
         if imp::must_write_in_place(&path, m)? {
             write_in_place(&path, bytes)?;
@@ -451,7 +454,10 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<Method> {
         // 置き換えに失敗したら（Windows で他のプロセスが開いている、フォルダに書けないなど）、その場で書き換える
         Err(e) if meta.is_some() => match write_in_place(&path, bytes) {
             Ok(()) => Ok(Method::InPlace),
-            Err(e2) => Err(io::Error::new(e2.kind(), format!("{e2}（置き換えも失敗: {e}）"))),
+            Err(e2) => Err(io::Error::new(
+                e2.kind(),
+                tr!("{error} (replacing the file also failed: {reason})", error = e2, reason = e),
+            )),
         },
         Err(e) => Err(e),
     }
@@ -466,7 +472,7 @@ fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
 fn write_replace(path: &Path, bytes: &[u8], meta: Option<&fs::Metadata>) -> io::Result<()> {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().ok_or_else(|| io::Error::other("ファイル名が無い"))?;
+    let name = path.file_name().ok_or_else(|| io::Error::other(tr!("No file name")))?;
     let tmp = dir.join(format!(
         ".{}.syake-{}-{}.tmp",
         name.to_string_lossy(),
@@ -622,6 +628,7 @@ mod tests {
 
     #[test]
     fn 変換できない文字は保存しない() {
+        crate::test_ja();
         let f = Format { charset: Charset::Other(encoding_rs::SHIFT_JIS), ..Format::default() };
         let e = encode("あい\nう😀え\n", &f).unwrap_err();
         assert_eq!(e, Unmappable { ch: '😀', line: 2 });

@@ -5,6 +5,7 @@ use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use syake_i18n::tr;
 
 use syake_protocol::msg::TERM_ENV_VARS;
 
@@ -20,8 +21,13 @@ pub struct CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.code {
-            Some(c) => write!(f, "{} が失敗した（終了コード {}）: {}", self.op, c, self.message.trim()),
-            None => write!(f, "{} が失敗した: {}", self.op, self.message.trim()),
+            Some(code) => f.write_str(&tr!(
+                "{command} failed (exit code {code}): {message}",
+                command = self.op,
+                code,
+                message = self.message.trim()
+            )),
+            None => f.write_str(&tr!("{command} failed: {message}", command = self.op, message = self.message.trim())),
         }
     }
 }
@@ -64,8 +70,9 @@ impl Cli {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child =
-            cmd.spawn().map_err(|e| error(op, format!("{} を起動できない: {e}", self.program.display())))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            error(op, tr!("Cannot start {program}: {error}", program = self.program.display(), error = e))
+        })?;
         let writer = stdin.map(|data| {
             let mut pipe = child.stdin.take().expect("stdin は piped");
             let data = data.to_vec();
@@ -103,5 +110,5 @@ pub fn sh_quote(s: &str) -> String {
 }
 
 pub(crate) fn json(op: &str, out: &str) -> Result<serde_json::Value> {
-    serde_json::from_str(out).map_err(|e| error(op, format!("JSON を解釈できない: {e}")))
+    serde_json::from_str(out).map_err(|e| error(op, tr!("Cannot parse the JSON: {error}", error = e)))
 }

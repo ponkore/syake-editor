@@ -3,7 +3,7 @@
 # クレートの依存の向き（クレート同士の依存も、使うときに加える）:
 #   syake（実行ファイル） → syake-client → syake-protocol
 #                         → syake-backend → syake-protocol、syake-buffer、syake-grammar、syake-term、syake-vt、syake-pty
-#   syake-term（ターミナルアダプタ） → syake-protocol
+#   syake-term（ターミナルアダプタ） → syake-protocol、syake-i18n
 #   syake-i18n（画面のメッセージの訳）は、どのクレートからも使える（docs/internals/messages.adoc）
 #   syake-vt（libghostty-vt の FFI）、syake-pty（PTY）は comint（M-x shell）で使う（§5-6。EmbTerm から取り込んだ）
 #   xtask は開発用のタスク（cargo xtask ghostty-vt で libghostty-vt をビルドする）

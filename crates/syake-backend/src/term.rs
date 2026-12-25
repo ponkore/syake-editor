@@ -8,6 +8,7 @@
 //! バックエンドは端末を持たず、クライアントごとに入っている端末が違うため。
 
 use std::sync::{Arc, mpsc};
+use syake_i18n::tr;
 
 use syake_term::send::{self, Op};
 use syake_term::{Env, Kind, PaneInfo, TermAdapter, detect};
@@ -37,10 +38,10 @@ impl Target {
     }
 
     /// 利用者に見せる名前
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Target::Agent => "エージェント",
-            Target::Shell => "シェル",
+            Target::Agent => tr!("the agent"),
+            Target::Shell => tr!("the shell"),
         }
     }
 }
@@ -61,8 +62,8 @@ impl Pane {
     pub fn describe(&self) -> String {
         let id = short_id(self.kind, &self.id);
         match self.title.as_deref().filter(|t| !t.trim().is_empty()) {
-            Some(t) => format!("{} のペイン {id}「{}」", self.kind.label(), t.trim()),
-            None => format!("{} のペイン {id}", self.kind.label()),
+            Some(t) => tr!("pane {id} of {terminal} \"{title}\"", terminal = self.kind.label(), id, title = t.trim()),
+            None => tr!("pane {id} of {terminal}", terminal = self.kind.label(), id),
         }
     }
 }
@@ -169,8 +170,8 @@ impl TermJobs {
 
     pub fn submit(&self, job: Job) -> Result<(), String> {
         match &self.mode {
-            Mode::Off => Err("ターミナルアダプタを使えない".into()),
-            Mode::Thread(tx) => tx.send(job).map_err(|_| "ターミナルアダプタのスレッドが止まっている".into()),
+            Mode::Off => Err(tr!("The terminal adapter is not available")),
+            Mode::Thread(tx) => tx.send(job).map_err(|_| tr!("The thread of the terminal adapter has stopped")),
             #[cfg(test)]
             Mode::Inline(f, dtx) => {
                 let _ = dtx.send(run(f, job));
@@ -186,7 +187,7 @@ impl TermJobs {
 
 /// 端末の中にいなければ、そう知らせる
 pub fn not_in_terminal() -> String {
-    "ターミナルアダプタの使える端末（WezTerm、tmux、Rex）の中ではない".into()
+    tr!("Not inside a terminal that the adapter supports (WezTerm, tmux, Rex)")
 }
 
 fn run(factory: &Factory, job: Job) -> Done {
@@ -202,9 +203,9 @@ fn run(factory: &Factory, job: Job) -> Done {
                     Ok(panes) if !panes.iter().any(|p| p.id == to.id) => Err(SendError::Gone),
                     _ => Err(SendError::Other(e.to_string())),
                 },
-                Ok(()) if pending.focus => {
-                    a.focus(&to.id).map_err(|e| SendError::Other(format!("送ったが、ペインに移れなかった: {e}")))
-                }
+                Ok(()) if pending.focus => a
+                    .focus(&to.id)
+                    .map_err(|e| SendError::Other(tr!("Sent, but could not move to the pane: {error}", error = e))),
                 Ok(()) => Ok(()),
             };
             Done::Sent { view, target, to, result, pending }

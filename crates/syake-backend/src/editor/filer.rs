@@ -11,6 +11,7 @@
 //!     バックエンドは端末を持たないので、編集スレッドは頼みを [`Editor::filer_requests`] に積む
 
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use syake_term::detect;
 
@@ -50,10 +51,10 @@ impl Editor {
     pub(super) fn filer_at(&mut self, id: u32, start: PathBuf) -> Result<(), String> {
         let program = self.global.filer_program.trim().to_string();
         if program.is_empty() {
-            return Err("ファイラーが設定されていない（設定の filer.program）".into());
+            return Err(tr!("No file manager is configured (filer.program in the settings)"));
         }
         if self.views[&id].filer_pending.is_some() {
-            return Err("ファイラーはもう動いている".into());
+            return Err(tr!("The file manager is already running"));
         }
         self.request_filer(id, program, start);
         Ok(())
@@ -84,7 +85,10 @@ impl Editor {
         match crate::filer::yazi_overlay(crate::filer::yazi_user_config().as_deref(), &dest) {
             Ok(()) => vec![("YAZI_CONFIG_HOME".into(), dest.display().to_string())],
             Err(e) => {
-                self.log_message(&format!("yazi に C-g を足した設定を作れない（そのまま動かす）: {e}"));
+                self.log_message(&tr!(
+                    "Cannot write the yazi settings that add C-g (starting it without them): {error}",
+                    error = e
+                ));
                 Vec::new()
             }
         }
@@ -95,7 +99,7 @@ impl Editor {
         if self.views.get(&id).is_none_or(|v| v.filer_pending.is_none()) || !self.filer_jobs.cancel(id) {
             return false;
         }
-        self.echo(id, "ファイラーを閉じる");
+        self.echo(id, tr!("Closing the file manager"));
         true
     }
 
@@ -109,7 +113,7 @@ impl Editor {
         let chooser = match crate::filer::chooser_file() {
             Ok(p) => p,
             Err(e) => {
-                self.log_message(&format!("ファイラーの一時ファイルを作れない: {e}"));
+                self.log_message(&tr!("Cannot create the temporary files for the file manager: {error}", error = e));
                 return false;
             }
         };
@@ -162,8 +166,9 @@ impl Editor {
         let Some(v) = self.views.get_mut(&id) else { return };
         let start = v.filer_pending.take();
         if let Some(e) = error {
-            let msg = format!(
-                "ファイラーを起動できない: {e}（設定の filer.program と、出し方の set-filer-launcher! で変えられる）"
+            let msg = tr!(
+                "Cannot start the file manager: {error} (change filer.program in the settings, or how it is shown with set-filer-launcher!)",
+                error = e
             );
             self.log_message(&msg);
             self.echo(id, msg);
@@ -174,7 +179,7 @@ impl Editor {
         let base = start.unwrap_or_default();
         let paths: Vec<PathBuf> = paths.iter().map(|p| absolute(p, &base)).filter(|p| p.is_absolute()).collect();
         if paths.is_empty() {
-            self.echo(id, "ファイルを選ばなかった");
+            self.echo(id, tr!("No file was chosen"));
             return;
         }
         // フォルダを 1 つだけ選んだ（フォルダの上で Enter を押した）。そのフォルダで開き直す
@@ -193,9 +198,9 @@ impl Editor {
             opened += usize::from(self.buffer_of_path(p).is_some());
         }
         let skipped =
-            if dirs.is_empty() { String::new() } else { format!("。フォルダ {} 個は開かない", dirs.len()) };
+            if dirs.is_empty() { String::new() } else { tr!(". Folders are not opened ({n})", n = dirs.len()) };
         if paths.len() > 1 {
-            self.echo(id, format!("{opened} 個のファイルを開いた（C-x b で切り替える）{skipped}"));
+            self.echo(id, tr!("Opened {n} files (C-x b switches between them){skipped}", n = opened, skipped));
         }
     }
 }

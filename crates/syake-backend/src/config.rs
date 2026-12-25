@@ -11,6 +11,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use syake_protocol::msg::KeyEv;
 use toml_edit::{Item, Table, Value};
@@ -67,7 +68,7 @@ pub trait SettingValue: Sized {
 
 impl SettingValue for bool {
     fn from_value(v: &Value, _check: Check) -> Result<Self, String> {
-        v.as_bool().ok_or_else(|| format!("true か false を書く（{} が書いてある）", v.type_name()))
+        v.as_bool().ok_or_else(|| tr!("Write true or false (found: {found})", found = v.type_name()))
     }
     fn to_toml(&self) -> String {
         self.to_string()
@@ -75,11 +76,11 @@ impl SettingValue for bool {
 }
 
 fn int_from(v: &Value, check: Check) -> Result<i64, String> {
-    let n = v.as_integer().ok_or_else(|| format!("整数を書く（{} が書いてある）", v.type_name()))?;
+    let n = v.as_integer().ok_or_else(|| tr!("Write an integer (found: {found})", found = v.type_name()))?;
     if let Check::Range(lo, hi) = check
         && !(lo..=hi).contains(&n)
     {
-        return Err(format!("{lo} から {hi} までの整数を書く（{n} が書いてある）"));
+        return Err(tr!("Write an integer from {lo} to {hi} (found: {found})", lo, hi, found = n));
     }
     Ok(n)
 }
@@ -104,21 +105,26 @@ impl SettingValue for u64 {
 
 impl SettingValue for String {
     fn from_value(v: &Value, check: Check) -> Result<Self, String> {
-        let s = v.as_str().ok_or_else(|| format!("文字列を書く（{} が書いてある）", v.type_name()))?;
+        let s = v.as_str().ok_or_else(|| tr!("Write a string (found: {found})", found = v.type_name()))?;
         match check {
-            Check::OneOf(xs) if !xs.contains(&s) => Err(format!(
-                "{} のどれかを書く（\"{s}\" が書いてある）",
-                xs.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join("、")
+            Check::OneOf(xs) if !xs.contains(&s) => Err(tr!(
+                "Write one of {choices} (found: \"{found}\")",
+                choices = xs.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(&tr!(", ")),
+                found = s
             )),
             Check::Coding { allow_empty } if !(allow_empty && s.is_empty()) && file::parse_coding(s).is_none() => {
-                Err(format!("\"{s}\" という文字コードは無い（\"utf-8\"、\"shift_jis\"、\"euc-jp\" など）"))
+                Err(tr!(
+                    "There is no coding system named \"{name}\" (such as \"utf-8\", \"shift_jis\" or \"euc-jp\")",
+                    name = s
+                ))
             }
             Check::Theme if !crate::theme::valid_name(s) => {
-                Err(format!("テーマの名前には、英数字と - と _ だけを使う（\"{s}\" が書いてある）"))
+                Err(tr!("A theme name can use only letters, digits, - and _ (found: \"{found}\")", found = s))
             }
-            Check::Color if !s.is_empty() && syake_protocol::msg::Rgb::parse(s).is_none() => {
-                Err(format!("\"#rrggbb\" か、256 色の番号 \"0\"〜\"255\" を書く（\"{s}\" が書いてある）"))
-            }
+            Check::Color if !s.is_empty() && syake_protocol::msg::Rgb::parse(s).is_none() => Err(tr!(
+                "Write \"#rrggbb\", or a 256-color number from \"0\" to \"255\" (found: \"{found}\")",
+                found = s
+            )),
             _ => Ok(s.to_string()),
         }
     }
@@ -129,12 +135,12 @@ impl SettingValue for String {
 
 impl SettingValue for Vec<String> {
     fn from_value(v: &Value, _check: Check) -> Result<Self, String> {
-        let a = v.as_array().ok_or_else(|| format!("文字列の配列を書く（{} が書いてある）", v.type_name()))?;
+        let a = v.as_array().ok_or_else(|| tr!("Write an array of strings (found: {found})", found = v.type_name()))?;
         a.iter()
             .map(|x| {
                 x.as_str()
                     .map(str::to_string)
-                    .ok_or_else(|| format!("配列には文字列だけを書く（{} がある）", x.type_name()))
+                    .ok_or_else(|| tr!("The array must have only strings (found: {found})", found = x.type_name()))
             })
             .collect()
     }
@@ -176,7 +182,7 @@ macro_rules! settings {
             fn set(&mut self, key: &str, v: &Value) -> Result<(), String> {
                 match key {
                     $($key => self.$field = <$ty as SettingValue>::from_value(v, $check)?,)*
-                    _ => return Err(format!("{key} という設定は無い")),
+                    _ => return Err(tr!("There is no setting named {key}", key)),
                 }
                 Ok(())
             }
@@ -531,16 +537,18 @@ impl Reader<'_> {
                         } else if term_profile && s.scope == Scope::Global {
                             self.error(
                                 key_span,
-                                format!("{path} は全体で 1 つの設定なので、term の条件のあるプロファイルには書けない"),
+                                tr!("{key} applies to the whole editor, so it cannot be in a profile that has a term condition", key = path),
                             );
                         } else {
                             let at = self.at(item.span());
                             layer.entries.push(Entry::Set { key: s.key, value: v.clone(), at });
                         }
                     }
-                    None => self.error(key_span, format!("{path} という設定は無い")),
+                    None => self.error(key_span, tr!("There is no setting named {key}", key = path)),
                 },
-                Item::ArrayOfTables(_) => self.error(key_span, format!("{path}: 表の配列（[[...]]）は使えない")),
+                Item::ArrayOfTables(_) => {
+                    self.error(key_span, tr!("{key}: an array of tables ([[...]]) is not allowed", key = path))
+                }
                 Item::None => {}
             }
         }
@@ -549,7 +557,7 @@ impl Reader<'_> {
     /// `[keys]` の表（"C-x C-f" = "find-file"。"" なら割り当てを外す）
     fn keys(&mut self, t: &Table, layer: &mut Layer, term_profile: bool) {
         if term_profile {
-            self.error(t.span(), "キーバインドは、term の条件のあるプロファイルには書けない");
+            self.error(t.span(), tr!("Key bindings cannot be in a profile that has a term condition"));
             return;
         }
         for (k, item) in t.iter() {
@@ -562,7 +570,7 @@ impl Reader<'_> {
                 }
             };
             let Some(name) = item.as_str() else {
-                self.error(item.span(), format!("\"{k}\" にはコマンドの名前（文字列）を書く"));
+                self.error(item.span(), tr!("\"{key}\" must be a command name (a string)", key = k));
                 continue;
             };
             // 組み込みに無い名前は、拡張（init.scm）のコマンドとみなす。拡張を読んだ後で、無ければ知らせる
@@ -574,7 +582,7 @@ impl Reader<'_> {
     fn when(&mut self, item: &Item) -> When {
         let mut w = When::default();
         let Some(t) = item.as_table_like() else {
-            self.error(item.span(), "when には { os = \"...\", term = \"...\" } の形の表を書く");
+            self.error(item.span(), tr!("when must be a table like {{ os = \"...\", term = \"...\" }}"));
             return w;
         };
         for (k, v) in t.iter() {
@@ -584,13 +592,13 @@ impl Reader<'_> {
                 _ => None,
             };
             let Some(list) = list else {
-                self.error(item.span(), format!("when の {k} には文字列か、文字列の配列を書く"));
+                self.error(item.span(), tr!("{key} in when must be a string or an array of strings", key = k));
                 continue;
             };
             match k {
                 "os" => w.os = Some(list),
                 "term" => w.term = Some(list),
-                _ => self.error(item.span(), format!("when に {k} という条件は無い（os、term）")),
+                _ => self.error(item.span(), tr!("There is no condition named {key} in when (os, term)", key = k)),
             }
         }
         w
@@ -606,7 +614,7 @@ impl Reader<'_> {
                 ("profile", Item::Table(t)) => {
                     for (name, p) in t.iter() {
                         let Some(pt) = p.as_table() else {
-                            self.error(p.span(), format!("profile.{name} は表（[profile.{name}]）にする"));
+                            self.error(p.span(), tr!("profile.{name} must be a table ([profile.{name}])", name));
                             continue;
                         };
                         let when = pt.get("when").map(|w| self.when(w)).unwrap_or_default();
@@ -661,7 +669,12 @@ impl Config {
                 Ok(s) => s,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
-                    errors.push(ConfigError { path: path.clone(), line: 1, col: 1, msg: format!("読めない: {e}") });
+                    errors.push(ConfigError {
+                        path: path.clone(),
+                        line: 1,
+                        col: 1,
+                        msg: tr!("Cannot read it: {error}", error = e),
+                    });
                     continue;
                 }
             };
@@ -674,7 +687,7 @@ impl Config {
                         path: path.clone(),
                         line,
                         col,
-                        msg: format!("TOML として読めない: {msg}"),
+                        msg: tr!("Not valid TOML: {error}", error = msg),
                     });
                     continue;
                 }
@@ -802,6 +815,7 @@ mod tests {
     }
 
     fn errors(paths: &[PathBuf]) -> Vec<String> {
+        crate::test_ja();
         Config::load(paths).unwrap_err().iter().map(|e| format!("{}:{}: {}", e.line, e.col, e.msg)).collect()
     }
 

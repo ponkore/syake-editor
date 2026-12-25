@@ -14,6 +14,7 @@
 //! - 1 回の undo で戻せる。中身が変わらなければバッファを変えない。ポイントは、同じ文字の前に保つ
 
 use std::ops::Range;
+use syake_i18n::tr;
 
 use super::Editor;
 use super::render::{Metrics, width_of};
@@ -311,7 +312,7 @@ impl Editor {
             }
         }
         if filled == 0 {
-            return Err(reason.unwrap_or_else(|| "詰め直す段落が無い".into()));
+            return Err(reason.unwrap_or_else(|| tr!("No paragraph to fill")));
         }
         if region.is_some() {
             self.cur_mut(id).mark_active = false;
@@ -333,10 +334,10 @@ impl Editor {
         };
         let (body, marker) = get(line);
         if is_separator(&body, lang) {
-            return Err("ここは段落の中ではない".into());
+            return Err(tr!("Not in a paragraph"));
         }
         if is_prog(lang) && marker.is_empty() {
-            return Err("プログラムの中では、コメントだけを詰め直す".into());
+            return Err(tr!("In programs, only comments are filled"));
         }
         let same = |l: usize| {
             let (bd, mk) = get(l);

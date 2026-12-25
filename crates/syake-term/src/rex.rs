@@ -5,6 +5,7 @@
 //! 問い合わせ、有効ならアダプタ自身がマーカーで囲む。
 
 use std::path::PathBuf;
+use syake_i18n::tr;
 
 use crate::Env;
 use crate::adapter::*;
@@ -99,7 +100,7 @@ impl TermAdapter for Rex {
             .and_then(|b| b.get(0))
             .and_then(|b| b.as_str())
             .map(|s| s.to_string())
-            .ok_or_else(|| error("split", format!("block_ids が無い: {out}")))
+            .ok_or_else(|| error("split", tr!("There is no block_ids: {output}", output = out)))
     }
 
     fn send(&self, pane: &str, text: &str, how: Delivery) -> Result<()> {

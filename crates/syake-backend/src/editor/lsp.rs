@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use serde_json::{Value, json};
 use syake_buffer::{AnchorId, AnchorSetId, Bias, Snapshot};
@@ -187,7 +188,7 @@ impl DiagView {
     /// エコー領域に出す形（1 行目だけ）
     pub fn echo(&self) -> String {
         let first = self.message.lines().next().unwrap_or("");
-        let src = self.source.as_ref().map(|s| format!("（{s}）")).unwrap_or_default();
+        let src = self.source.as_ref().map(|s| tr!(" ({source})", source = s)).unwrap_or_default();
         format!("{}: {first}{src}", severity_glyph(self.severity).0)
     }
 }
@@ -375,7 +376,7 @@ impl Editor {
         let Some(root) = self.project.clone() else { return };
         for name in self.global.lsp_prestart.clone() {
             let Some(lang) = crate::syntax::LANGS.iter().find(|l| l.server == name) else {
-                self.log_message(&format!("lsp.prestart: {name} という言語のサーバーは無い"));
+                self.log_message(&tr!("lsp.prestart: no language server for {name}", name));
                 continue;
             };
             let key = ServerKey { root: root.clone(), lang: lang.server };
@@ -392,9 +393,11 @@ impl Editor {
     fn lsp_start(&mut self, key: &ServerKey, cmd: &[String], label: &str) -> bool {
         let Some(exe) = self.lsp_which(&cmd[0]) else {
             if self.lsp_missing.insert(cmd[0].clone()) {
-                let msg = format!(
-                    "{} が見つからないので、{label} の LSP は使わない（設定の lsp.{}.command で変えられる）",
-                    cmd[0], key.lang
+                let msg = tr!(
+                    "{command} was not found, so there is no language server for {language} (set lsp.{key}.command to change it)",
+                    command = cmd[0],
+                    language = label,
+                    key = key.lang
                 );
                 log!("{msg}");
                 self.log_message(&msg);
@@ -428,7 +431,7 @@ impl Editor {
                 true
             }
             Err(e) => {
-                let msg = format!("{name} を起動できない: {e}");
+                let msg = tr!("Cannot start {name}: {error}", name, error = e);
                 log!("{msg}");
                 self.log_message(&msg);
                 false
@@ -524,7 +527,7 @@ impl Editor {
                 self.lsp_attach(b);
                 return match &self.bufs[&b].lsp {
                     Some(_) => Ok(()),
-                    None => Err(format!("{} では LSP を使えない（*Messages* を見る）", self.bufs[&b].name)),
+                    None => Err(tr!("LSP is not available in {name} (see *Messages*)", name = self.bufs[&b].name)),
                 };
             }
         };
@@ -536,7 +539,7 @@ impl Editor {
             self.lsp_attach(b);
         }
         let name = self.servers.get(&key).map_or("LSP".into(), |s| s.name.clone());
-        self.echo(id, format!("{name} を起動し直した"));
+        self.echo(id, tr!("Restarted {name}", name));
         Ok(())
     }
 
@@ -720,7 +723,7 @@ impl Editor {
                         self.log_message(&format!("[{name}] {msg}"));
                         Ok(Value::Null)
                     }
-                    _ => Err((-32601, format!("{method} には対応していない"))),
+                    _ => Err((-32601, tr!("{method} is not supported", method))),
                 };
                 if let Some(c) = &self.servers[&key].conn {
                     c.respond(id, answer);
@@ -747,7 +750,7 @@ impl Editor {
             },
             Incoming::Exited { stderr } => {
                 let s = self.servers.get_mut(&key).expect("上で見つけた");
-                let why = stderr.last().cloned().unwrap_or_else(|| "（理由は分からない）".into());
+                let why = stderr.last().cloned().unwrap_or_else(|| tr!("(unknown reason)"));
                 s.state = State::Exited(why.clone());
                 s.conn = None;
                 s.progress.clear();
@@ -755,7 +758,7 @@ impl Editor {
                 for line in &stderr {
                     self.log_message(&format!("[{name}] {line}"));
                 }
-                self.echo_all(format!("{name} が止まった: {why}（M-x lsp-restart で起動し直す）"));
+                self.echo_all(tr!("{name} stopped: {why} (M-x lsp-restart starts it again)", name, why));
                 // 診断は古くなるので消す
                 for e in self.bufs.values_mut() {
                     if let Some(doc) = e.lsp.as_mut().filter(|d| d.key == key) {
@@ -789,8 +792,8 @@ impl Editor {
         let caps = match result {
             Ok(r) => r.get("capabilities").cloned().unwrap_or(Value::Null),
             Err(e) => {
-                s.state = State::Exited(format!("初期化に失敗した: {e}"));
-                let msg = format!("{} の初期化に失敗した: {e}", s.name);
+                s.state = State::Exited(tr!("Initialization failed: {error}", error = e));
+                let msg = tr!("Failed to initialize {name}: {error}", name = s.name, error = e);
                 self.log_message(&msg);
                 self.echo_all(msg);
                 return;
@@ -947,19 +950,20 @@ impl Editor {
     ) -> Result<(i64, ServerKey, bool), String> {
         let b = self.views[&id].buf;
         let e = &self.bufs[&b];
-        let Some(doc) = &e.lsp else { return Err(format!("{} では LSP を使っていない", e.name)) };
+        let Some(doc) = &e.lsp else { return Err(tr!("{name} has no language server", name = e.name)) };
         let key = doc.key.clone();
         let s = &self.servers[&key];
         if !s.has(cap) {
             return Err(match s.state {
-                State::Ready => format!("{} は {method} に対応していない", s.name),
-                _ => format!("{} はまだ準備ができていない", s.name),
+                State::Ready => tr!("{name} does not support {method}", name = s.name, method),
+                _ => tr!("{name} is not ready yet", name = s.name),
             });
         }
         self.lsp_tick();
         let p = self.point(id);
         let doc = self.bufs[&b].lsp.as_ref().expect("上で確かめた");
-        let snap = doc.sent.as_ref().ok_or("LSP のサーバーに、まだ文書を開いていない")?;
+        let snap =
+            doc.sent.as_ref().ok_or_else(|| tr!("The document has not been opened in the language server yet"))?;
         let s = self.servers.get_mut(&key).expect("上で確かめた");
         let mut params = json!({ "textDocument": { "uri": doc.uri }, "position": position(snap, p, s.utf8) });
         if let (Value::Object(m), Value::Object(x)) = (&mut params, extra) {
@@ -1002,8 +1006,8 @@ impl Editor {
         let s = self.servers.get(&doc.key)?;
         let name = &s.name;
         Some(match &s.state {
-            State::Starting => format!("  [{name} 起動中]"),
-            State::Exited(_) => format!("  [{name} 止まった]"),
+            State::Starting => tr!(" [{name} starting]", name),
+            State::Exited(_) => tr!(" [{name} stopped]", name),
             State::Ready => {
                 if let Some(p) = s.progress.values().next() {
                     let pct = p.percentage.map(|n| format!(" {n}%")).unwrap_or_default();
@@ -1059,7 +1063,7 @@ impl Editor {
     pub(super) fn diagnostic_move(&mut self, id: u32, n: i64) -> Result<(), String> {
         let b = self.views[&id].buf;
         if self.bufs[&b].lsp.is_none() {
-            return Err(format!("{} では LSP を使っていない", self.bufs[&b].name));
+            return Err(tr!("{name} has no language server", name = self.bufs[&b].name));
         }
         let ds = self.diagnostics(b);
         let mut starts: Vec<usize> = ds.iter().map(|d| d.range.start).collect();
@@ -1076,9 +1080,9 @@ impl Editor {
                 Some(s) => p = s,
                 None if p == cur => {
                     return Err(if n >= 0 {
-                        "これより後に診断は無い".into()
+                        tr!("No more diagnostics below")
                     } else {
-                        "これより前に診断は無い".into()
+                        tr!("No more diagnostics above")
                     });
                 }
                 None => break,

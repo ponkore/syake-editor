@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use syake_i18n::tr;
 
 use std::ops::Range;
 
@@ -561,7 +562,7 @@ pub fn launch_terminal(argv: &[String], dir: &Path) -> std::io::Result<(Vec<OsSt
     let mut env = syake_pty::terminal_env();
     let raw = || argv.iter().map(OsString::from).collect::<Vec<_>>();
     let Some((program, args)) = argv.split_first() else {
-        return Err(std::io::Error::other("動かすコマンドが無い"));
+        return Err(std::io::Error::other(tr!("No command to run")));
     };
     let ty = shell_type(program);
     let only = |xs: &[&str]| args.iter().all(|a| xs.iter().any(|x| x.eq_ignore_ascii_case(a)));

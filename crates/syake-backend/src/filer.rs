@@ -30,6 +30,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use syake_i18n::tr;
 
 use syake_protocol::msg::TERM_ENV_VARS;
 use syake_term::{Env, Kind};
@@ -130,7 +131,7 @@ impl FilerJobs {
             self.done
                 .lock()
                 .expect("毒されない")
-                .push(Done { view, result: Err(format!("スレッドを起動できない: {e}")) });
+                .push(Done { view, result: Err(tr!("Cannot start a thread: {error}", error = e)) });
         }
     }
 
@@ -193,7 +194,8 @@ fn run(req: &FilerReq, stopped: &AtomicBool, cancel: &AtomicBool) -> Result<(), 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("{program} を起動できない（PATH に無い？）: {e}"))?;
+    let mut child =
+        cmd.spawn().map_err(|e| tr!("Cannot start {program} (not in PATH?): {error}", program, error = e))?;
     // 出力は別のスレッドで読み続ける（終わる前に、ペインの ID を読めるように。Rex の `run --wait --json` は、
     // 作ったブロックを先に出してから待つ）
     let reader = |r: Option<Box<dyn Read + Send>>| {
@@ -219,7 +221,7 @@ fn run(req: &FilerReq, stopped: &AtomicBool, cancel: &AtomicBool) -> Result<(), 
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {}
-            Err(e) => return Err(format!("{program} を待てない: {e}")),
+            Err(e) => return Err(tr!("Cannot wait for {program}: {error}", program, error = e)),
         }
         if cancel.load(Ordering::SeqCst) {
             close_filer(req, pane_id(&text(&stdout)).as_deref());
@@ -235,12 +237,12 @@ fn run(req: &FilerReq, stopped: &AtomicBool, cancel: &AtomicBool) -> Result<(), 
     let (out, err) = (text(&stdout), text(&stderr));
     if !status.success() {
         let msg = if err.trim().is_empty() { &out } else { &err };
-        return Err(format!("{program} が失敗した（{status}）: {}", msg.trim()));
+        return Err(tr!("{program} failed ({status}): {message}", program, status, message = msg.trim()));
     }
     if req.wait == Wait::Pane {
-        let kind = req.kind.ok_or("ペインを待つには端末の種類が要る（この端末の中にいない）")?;
+        let kind = req.kind.ok_or_else(|| tr!("Waiting for a pane needs the kind of the terminal (not inside one)"))?;
         let Some(pane) = pane_id(&out) else {
-            return Err(format!("{program} がペインの ID を出さなかった"));
+            return Err(tr!("{program} did not print a pane ID", program));
         };
         if wait_pane(kind, &req.env, &pane, stopped, cancel) {
             close_filer(req, Some(&pane));
@@ -426,7 +428,7 @@ pub fn keymap_with_ctrl_g(src: &str) -> String {
         let mut b = InlineTable::new();
         b.insert("on", "<C-g>".into());
         b.insert("run", run.into());
-        b.insert("desc", "C-g で閉じる（syake が足した）".into());
+        b.insert("desc", tr!("Close with C-g (added by syake)").into());
         match t.entry("prepend_keymap").or_insert(Item::Value(Value::Array(Array::new()))) {
             Item::Value(Value::Array(a)) => a.push(b),
             Item::ArrayOfTables(a) => a.push(b.into_table()),
@@ -449,7 +451,7 @@ pub fn chooser_file() -> std::io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other("名前が空いていない"))
+    Err(std::io::Error::other(tr!("No unused name was found")))
 }
 
 #[cfg(test)]
@@ -485,6 +487,7 @@ mod tests {
 
     #[test]
     fn 起動できなければ知らせる() {
+        crate::test_ja();
         let chooser = chooser_file().unwrap();
         let mut jobs = FilerJobs::default();
         jobs.start(1, req(&["syake-no-such-filer-command"], chooser.clone()));
@@ -495,6 +498,7 @@ mod tests {
 
     #[test]
     fn 失敗した終了コードを知らせる() {
+        crate::test_ja();
         let cmd: &[&str] = if cfg!(windows) { &["cmd", "/c", "exit", "3"] } else { &["false"] };
         let chooser = chooser_file().unwrap();
         let mut jobs = FilerJobs::default();

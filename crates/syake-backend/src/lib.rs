@@ -48,6 +48,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
+use syake_i18n::tr;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -495,7 +496,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                         ed.ack(id, seq);
                         match name.as_str() {
                             "debug-busy" => run_busy(&mut ed, &shared, &txs, arg, &mut replied_interrupt),
-                            _ => ed.echo(id, format!("{name} というコマンドは無い")),
+                            _ => ed.echo(id, tr!("No command named {name}", name)),
                         }
                     }
                     C2S::Interrupt { seq } => {
@@ -631,13 +632,23 @@ fn run_busy(
         let who = shared.interrupt_client.load(Ordering::SeqCst);
         let r = replied.entry(who).or_default();
         *r = (*r).max(seq);
-        ed.echo_all(format!("C-g でコマンドを中断した（{el} ms 実行）"));
+        ed.echo_all(tr!("The command was interrupted with C-g (after {ms} ms)", ms = el));
         if let Some(tx) = txs.get(&who) {
             let _ = tx.send(S2C::Interrupted { seq, busy: true, busy_ms: el });
         }
     } else {
-        ed.echo_all(format!("コマンドが終わった（{el} ms）"));
+        ed.echo_all(tr!("The command finished ({ms} ms)", ms = el));
     }
+}
+
+/// エディタを作らないテストで、メッセージを日本語にする（エディタは、作るときに自分で決める）
+#[cfg(test)]
+pub(crate) fn test_ja() {
+    // 裏のスレッドが作る文も日本語にする
+    static ALL: std::sync::Once = std::sync::Once::new();
+    let ja = || syake_i18n::Catalog::load(syake_i18n::Lang::Ja, None).0;
+    ALL.call_once(|| syake_i18n::set(ja()));
+    syake_i18n::set_in_thread(ja());
 }
 
 #[cfg(test)]

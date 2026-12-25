@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use syake_protocol::msg::Rgb;
 use toml_edit::Item;
@@ -48,12 +49,12 @@ impl Icons {
     /// 同梱の表に、`user` の表を重ねる。`user` が読めなければ、同梱のものだけにして、その理由も返す
     pub fn load(user: Option<&Path>) -> (Icons, Option<String>) {
         let mut base = Icons::default();
-        base.merge(BUNDLED, "同梱の icons.toml").expect("同梱の表は正しい（テストで確かめている）");
+        base.merge(BUNDLED, &tr!("the bundled icons.toml")).expect("同梱の表は正しい（テストで確かめている）");
         let Some(p) = user.filter(|p| p.is_file()) else { return (base, None) };
-        let label = format!("アイコンの表（{}）", p.display());
+        let label = tr!("the icon table ({path})", path = p.display());
         let mut icons = base.clone();
         let r = std::fs::read_to_string(p)
-            .map_err(|e| format!("{label} を読めない: {e}"))
+            .map_err(|e| tr!("Cannot read {file}: {error}", file = label, error = e))
             .and_then(|t| icons.merge(&t, &label));
         match r {
             Ok(()) => (icons, None),
@@ -63,19 +64,19 @@ impl Icons {
 
     /// 表を重ねる
     fn merge(&mut self, text: &str, label: &str) -> Result<(), String> {
-        let doc =
-            toml_edit::Document::parse(text.to_string()).map_err(|e| format!("{label}: TOML として読めない: {e}"))?;
+        let doc = toml_edit::Document::parse(text.to_string())
+            .map_err(|e| tr!("{file}: not valid TOML: {error}", file = label, error = e))?;
         let err = |span: Option<Range<usize>>, msg: String| {
             let line = span.map_or(String::new(), |s| {
-                format!("{} 行目: ", text[..s.start.min(text.len())].matches('\n').count() + 1)
+                tr!("line {line}: ", line = text[..s.start.min(text.len())].matches('\n').count() + 1)
             });
             format!("{label}: {line}{msg}")
         };
         if let Some(item) = doc.get("colors") {
-            let t = item.as_table_like().ok_or_else(|| err(item.span(), "[colors] は表にする".into()))?;
+            let t = item.as_table_like().ok_or_else(|| err(item.span(), tr!("[colors] must be a table")))?;
             for (k, v) in t.iter() {
                 let c = v.as_str().and_then(Rgb::parse).ok_or_else(|| {
-                    err(v.span(), format!("[colors] の {k} には色（\"#rrggbb\" か \"0\"〜\"255\"）を書く"))
+                    err(v.span(), tr!("{key} in [colors] must be a color (\"#rrggbb\" or \"0\" to \"255\")", key = k))
                 })?;
                 self.colors.insert(k.to_string(), c);
             }
@@ -92,13 +93,17 @@ impl Icons {
                 _ => {
                     return Err(err(
                         item.span(),
-                        format!("{name} という表は無い（colors、kinds、files、extensions、directories、modes）"),
+                        tr!(
+                            "There is no table named {name} (colors, kinds, files, extensions, directories, modes)",
+                            name
+                        ),
                     ));
                 }
             };
-            let t = item.as_table_like().ok_or_else(|| err(item.span(), format!("[{name}] は表にする")))?;
+            let t = item.as_table_like().ok_or_else(|| err(item.span(), tr!("[{name}] must be a table", name)))?;
             for (k, v) in t.iter() {
-                let icon = icon(v, &colors).map_err(|m| err(v.span(), format!("[{name}] の {k}: {m}")))?;
+                let icon = icon(v, &colors)
+                    .map_err(|m| err(v.span(), tr!("{key} in [{name}]: {message}", name, key = k, message = m)))?;
                 section.insert(k.trim_start_matches(if name == "extensions" { "." } else { "" }).to_lowercase(), icon);
             }
         }
@@ -150,29 +155,28 @@ fn base_name(path: &str) -> &str {
 
 /// 1 つの項目: `"文字"` か `["文字", "色"]`。文字が空なら、出さない
 fn icon(v: &Item, colors: &HashMap<String, Rgb>) -> Result<Option<Icon>, String> {
-    let how = "\"文字\" か [\"文字\", \"色\"] を書く";
+    let how = tr!("Write \"character\" or [\"character\", \"color\"]");
     let (glyph, color) = match (v.as_str(), v.as_array()) {
         (Some(s), _) => (s, None),
         (_, Some(a)) => match (a.len(), a.get(0).and_then(|x| x.as_str()), a.get(1).and_then(|x| x.as_str())) {
             (2, Some(g), Some(c)) => (g, Some(c)),
-            _ => return Err(how.into()),
+            _ => return Err(how),
         },
-        _ => return Err(how.into()),
+        _ => return Err(how),
     };
     let color = match color {
         None => None,
-        Some(c) => Some(
-            colors
-                .get(c)
-                .copied()
-                .or_else(|| Rgb::parse(c))
-                .ok_or_else(|| format!("色 {c:?} が分からない（[colors] の名前、\"#rrggbb\"、\"0\"〜\"255\"）"))?,
-        ),
+        Some(c) => Some(colors.get(c).copied().or_else(|| Rgb::parse(c)).ok_or_else(|| {
+            tr!(
+                "Unknown color {color} (a name in [colors], \"#rrggbb\", or \"0\" to \"255\")",
+                color = format!("{c:?}")
+            )
+        })?),
     };
     match glyph.chars().count() {
         0 => Ok(None),
         1 if !glyph.chars().any(char::is_control) => Ok(Some(Icon { glyph: glyph.into(), color })),
-        _ => Err("アイコンは 1 文字にする".into()),
+        _ => Err(tr!("An icon must be one character")),
     }
 }
 
@@ -218,6 +222,7 @@ mod tests {
 
     #[test]
     fn 設定のフォルダの表を重ねる() {
+        crate::test_ja();
         let dir = std::env::temp_dir().join(format!("syake-icons-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = user_file(&dir);

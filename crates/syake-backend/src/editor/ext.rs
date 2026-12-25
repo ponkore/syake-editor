@@ -37,7 +37,7 @@ use syake_i18n::tr;
 use syake_term::detect;
 
 use super::keymap::{self, Bound, Cmd, Keymap};
-use super::{Arg, BufEntry, Buffer, Editor, READ_ONLY_TEXT, SCRATCH};
+use super::{Arg, BufEntry, Buffer, Editor, SCRATCH, read_only_text};
 use crate::ext::Ctl;
 use crate::filer::Wait;
 use crate::syntax::Lang;
@@ -329,18 +329,18 @@ const SPECIAL_KEYS: &[(&str, Cmd)] = &[
 ];
 
 /// モードの項目の書き方（名前、書き方）。書き方が違うときに見せる
-const MODE_CLAUSES: &[(&str, &str)] = &[
-    ("doc", "(doc \"説明\")"),
-    ("files", "(files \"*.拡張子\" \"名前\" …)"),
-    ("language", "(language 言語 …)"),
-    ("grammar", "(grammar 言語)"),
-    ("keys", "(keys (\"キー\" \"コマンド\") …)"),
-    ("cmd", "(cmd 名前 \"キー\" \"説明\" 式 …)。キーは (\"C-f\" \"<right>\") のように並べられ、無ければ #f"),
-    ("hook", "(hook 関数 …)"),
-    ("global", "(global #t)。初めは付けないなら (global #f)"),
-    ("off-hook", "(off-hook 関数 …)"),
-    ("parent", "(parent モード)"),
-    ("option", "(option 名前 値 \"説明\")。use-mode では (option 名前 値)"),
+pub(super) const MODE_CLAUSES: &[(&str, &str)] = &[
+    ("doc", "(doc \"text\")"),
+    ("files", "(files \"*.extension\" \"name\" …)"),
+    ("language", "(language name …)"),
+    ("grammar", "(grammar name)"),
+    ("keys", "(keys (\"key\" \"command\") …)"),
+    ("cmd", "(cmd name \"key\" \"doc\" expression …). For several keys, write (\"C-f\" \"<right>\"); for none, #f"),
+    ("hook", "(hook function …)"),
+    ("global", "(global #t). (global #f) if it is off at first"),
+    ("off-hook", "(off-hook function …)"),
+    ("parent", "(parent mode)"),
+    ("option", "(option name value \"doc\"). In use-mode, (option name value)"),
 ];
 
 /// `files` の書き方（`*.ts`、`Makefile`、`.github/workflows/*.yml`）を正規表現にする。`*` と `?` はフォルダの
@@ -348,16 +348,16 @@ const MODE_CLAUSES: &[(&str, &str)] = &[
 /// （言語の拡張子と同じ）
 fn file_glob(glob: &str) -> Result<Regex, String> {
     if glob.is_empty() {
-        return Err("files の名前が空".into());
+        return Err(tr!("A name in files is empty"));
     }
     let pat = regex::escape(glob).replace("\\*", "[^/]*").replace("\\?", "[^/]");
-    Regex::new(&format!("(?i)(?:^|/){pat}$")).map_err(|e| format!("files の {glob}: {e}"))
+    Regex::new(&format!("(?i)(?:^|/){pat}$")).map_err(|e| tr!("{glob} in files: {error}", glob, error = e))
 }
 
 fn lang_named(name: &str) -> Result<&'static Lang, String> {
     crate::syntax::LANGS.iter().find(|l| l.name == name).ok_or_else(|| {
         let names: Vec<&str> = crate::syntax::LANGS.iter().map(|l| l.name).collect();
-        format!("{name} という言語は無い（{}）", names.join("、"))
+        tr!("There is no language named {name} ({names})", name, names = names.join(&tr!(", ")))
     })
 }
 
@@ -412,7 +412,7 @@ fn face_named(name: &str) -> Option<(u8, u8)> {
     })
 }
 
-pub(super) const FACE_NAMES: &str = "comment、string、keyword、function、type、constant、attribute、error、warning、info、added、removed、heading、bold、italic、link、strike、markup、underline、highlight、region、dim";
+pub(super) const FACE_NAMES: &str = "comment, string, keyword, function, type, constant, attribute, error, warning, info, added, removed, heading, bold, italic, link, strike, markup, underline, highlight, region, dim";
 
 /// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明、付け外しのコマンドか）。emacs の autoload の印と同じ書き方。
 /// `define-minor-mode` なら付け外しのコマンド（名前のすぐ後に、表示名と `(doc "…")` を書く）
@@ -440,12 +440,16 @@ fn look_of(ed: &Editor, name: &SteelVal) -> Result<super::annot::Look, String> {
             (Some((f, st)), _) => (f, st, None),
             (None, Some(a)) => (0, 0, Some(*a)),
             (None, None) => {
-                return Err(format!("{n} という色は無い（{FACE_NAMES}、define-face! で決めた名前）"));
+                return Err(tr!(
+                    "There is no color named {name} ({names}, or a name made with define-face!)",
+                    name = n,
+                    names = FACE_NAMES
+                ));
             }
         },
         None => match face_ref(name)? {
             FaceRef::Inline(a) => (0, 0, Some(a)),
-            FaceRef::Named(_) => return Err("色の名前は文字列か記号".into()),
+            FaceRef::Named(_) => return Err(tr!("The name of a color must be a string or a symbol")),
         },
     })
 }
@@ -459,7 +463,7 @@ fn cached_regex(re: &str) -> Result<regex::Regex, String> {
         if let Some(r) = c.get(re) {
             return Ok(r.clone());
         }
-        let r = regex::Regex::new(re).map_err(|e| format!("正規表現の誤り: {e}"))?;
+        let r = regex::Regex::new(re).map_err(|e| tr!("Invalid regular expression: {error}", error = e))?;
         if c.len() >= 200 {
             c.clear();
         }
@@ -707,11 +711,7 @@ struct Ctx {
 
 /// ものを変えるホスト関数の始めに確かめる
 fn writable(ctx: &Ctx) -> Result<(), String> {
-    if ctx.pure {
-        Err("モードラインの関数の中では、バッファやポイントを変えられない".into())
-    } else {
-        Ok(())
-    }
+    if ctx.pure { Err(tr!("Functions for the mode line cannot change buffers or point")) } else { Ok(()) }
 }
 
 thread_local! {
@@ -726,7 +726,7 @@ fn err(msg: impl Into<String>) -> SteelErr {
 fn with_ed<R>(f: impl FnOnce(&mut Editor, &mut Ctx) -> Result<R, String>) -> Result<R, SteelErr> {
     CTX.with(|c| {
         let mut g = c.borrow_mut();
-        let ctx = g.as_mut().ok_or_else(|| err("エディタの外では使えない"))?;
+        let ctx = g.as_mut().ok_or_else(|| err(tr!("Not available outside the editor")))?;
         // SAFETY: ctx.ed は ext_run が &mut self から作り、Steel を動かしている間だけ置く。その間 ext_run は
         // self に触れない。ホスト関数は Steel を呼び返さないので、ここが入れ子になることは無い
         let ed = unsafe { &mut *ctx.ed };
@@ -780,7 +780,7 @@ impl Editor {
         let r = match rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Engine を作るスレッドが落ちた".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(tr!("The thread that makes the Engine has died")),
         };
         self.ext.rx = None;
         self.ext_poll_r(r);
@@ -794,7 +794,7 @@ impl Editor {
             Ok(engine) => self.ext_load(engine),
             Err(e) => {
                 log!("拡張の Engine を作れない: {e}");
-                self.log_message(&format!("拡張の Engine を作れない: {e}"));
+                self.log_message(&tr!("Cannot make the Engine for extensions: {error}", error = e));
                 self.ext.ready = true;
             }
         }
@@ -912,7 +912,7 @@ impl Editor {
                 Err(e) => errors.push(e),
             }
         }
-        let names = loaded.iter().map(|p| label(p)).collect::<Vec<_>>().join("、");
+        let names = loaded.iter().map(|p| label(p)).collect::<Vec<_>>().join(&tr!(", "));
         // エラーがあれば前の Engine に戻す（初めて読むときは、エラーがあっても読めた所までを使う）
         let keep_old = !errors.is_empty() && old_engine.is_some();
         if !keep_old {
@@ -941,9 +941,9 @@ impl Editor {
             }
             if !startup && errors.is_empty() {
                 let msg = if loaded.is_empty() {
-                    "拡張を外した".to_string()
+                    tr!("Removed the extensions")
                 } else {
-                    format!("拡張を読み直した（{names}）")
+                    tr!("Reloaded the extensions ({files})", files = names)
                 };
                 self.echo_all(msg);
             }
@@ -968,23 +968,27 @@ impl Editor {
             self.ext.migemo = old_migemo;
         }
         if let Some(first) = errors.first() {
-            let keep = if keep_old { "（前の拡張のまま）" } else { "" };
             let short = first.short.clone();
             for e in &errors {
                 log!("拡張のエラー: {}", e.full);
-                self.log_message(&format!("拡張のエラー:\n{}", e.full));
+                self.log_message(&tr!("Error in an extension:\n{error}", error = e.full));
             }
-            let msg = format!("拡張のエラー{keep}: {short}（詳しくは *Messages*）");
+            let msg = if keep_old {
+                tr!("Error in an extension (the previous extensions are kept): {error} (see *Messages*)", error = short)
+            } else {
+                tr!("Error in an extension: {error} (see *Messages*)", error = short)
+            };
             self.ext_notify(msg);
         }
         if self.ext.untrusted.is_some() {
-            let notice =
-                "プロジェクトの .syake/init.scm は、信頼するまで読まない（M-x trust-project で内容を見て信頼する）";
+            let notice = tr!(
+                "The .syake/init.scm of the project is not loaded until you trust it (M-x trust-project shows the contents)"
+            );
             log!("{notice}");
             if startup {
-                self.ext_notify(notice.into());
+                self.ext_notify(notice);
             } else {
-                self.log_message(notice);
+                self.log_message(&notice);
             }
         }
         self.ext.ready = true;
@@ -1018,8 +1022,10 @@ impl Editor {
             .map(|(k, n)| format!("{k} = \"{n}\""))
             .collect();
         if !missing.is_empty() {
-            let msg =
-                format!("設定の [keys] の {} は、組み込みのコマンドにも拡張（init.scm）にも無い", missing.join("、"));
+            let msg = tr!(
+                "{names} in [keys] of the settings is not a built-in command or a command of an extension (init.scm)",
+                names = missing.join(&tr!(", "))
+            );
             log!("{msg}");
             self.log_message(&msg);
         }
@@ -1104,7 +1110,9 @@ impl Editor {
         f: impl FnOnce(&mut Engine) -> Result<R, SteelErr>,
     ) -> Result<R, ExtError> {
         let Some(mut engine) = self.ext.engine.take() else {
-            return Err(ExtError::plain("拡張のコマンドの中から、拡張のコマンドは呼べない（関数として呼ぶ）"));
+            return Err(ExtError::plain(tr!(
+                "A command of an extension cannot run another command of an extension (call it as a function)"
+            )));
         };
         let buf = match (self.ext.run_buf.take().filter(|b| self.bufs.contains_key(b)), view) {
             (Some(b), _) => b,
@@ -1134,7 +1142,7 @@ impl Editor {
         CTX.with(|c| c.borrow_mut().take());
         let ms = t.elapsed().as_millis() as u64;
         let r = r.map_err(|e| match interrupted {
-            Some(_) => ExtError::plain(format!("C-g で中断した（{ms} ms 実行）")),
+            Some(_) => ExtError::plain(tr!("Interrupted with C-g (after {ms} ms)", ms)),
             None => {
                 let full = engine.raise_error_to_string(e.clone()).unwrap_or_else(|| e.to_string());
                 ExtError { short: short_error(&e, &full), full: full.trim_end().to_string() }
@@ -1172,10 +1180,10 @@ impl Editor {
 
     /// 拡張のコマンドを実行する（Cmd::ExtCommand から）
     pub(super) fn ext_command(&mut self, id: u32, arg: Option<Arg>) -> Result<(), String> {
-        let name = self.ext.next.take().ok_or("拡張のコマンドの名前が無い")?;
+        let name = self.ext.next.take().ok_or_else(|| tr!("The command of the extension has no name"))?;
         if !self.ext.ready {
             self.ext.pending.push((id, name, arg));
-            self.echo(id, "拡張を読み込んでいる。できたら実行する");
+            self.echo(id, tr!("Loading the extensions. The command runs when they are ready"));
             return Ok(());
         }
         let func = match self.ext.cmds.get(&name).map(|c| (c.func.clone(), c.module)) {
@@ -1190,10 +1198,12 @@ impl Editor {
                 })?;
                 match self.ext.cmds.get(&name).and_then(|c| c.func.clone()) {
                     Some(f) => f,
-                    None => return Err(format!("{m} を読んだが、{name} というコマンドが無い")),
+                    None => {
+                        return Err(tr!("{module} was loaded, but it has no command named {name}", module = m, name));
+                    }
                 }
             }
-            _ => return Err(format!("{name} というコマンドは無い")),
+            _ => return Err(tr!("No command named {name}", name)),
         };
         self.ext.in_command = true;
         self.ext_run(Some(id), arg, move |e| e.call_function_with_args(func, Vec::new()).map(|_| ())).map_err(|e| {
@@ -1207,7 +1217,7 @@ impl Editor {
     /// M-:（eval-expression）。式を評価して、値をエコー領域に出す
     pub(super) fn ext_eval(&mut self, id: u32, src: String) {
         if !self.ext.ready || self.ext.engine.is_none() {
-            self.echo(id, "拡張を読み込んでいる（少し待ってから）");
+            self.echo(id, tr!("Loading the extensions (try again in a moment)"));
             return;
         }
         let before = self.bufs[&self.views[&id].buf].buf.version();
@@ -1279,13 +1289,13 @@ fn display(v: &SteelVal) -> String {
 
 /// バッファの位置（isize で受けて確かめる）
 fn pos(ed: &Editor, b: u32, n: isize) -> Result<usize, String> {
-    let buf = &ed.bufs.get(&b).ok_or("バッファは消された")?.buf;
+    let buf = &ed.bufs.get(&b).ok_or_else(|| tr!("The buffer no longer exists"))?.buf;
     let len = buf.len_bytes();
     if n < 0 || n as usize > len {
-        return Err(format!("位置 {n} はバッファの範囲の外（0〜{len}）"));
+        return Err(tr!("Position {pos} is outside the buffer (0 to {max})", pos = n, max = len));
     }
     if !buf.is_char_boundary(n as usize) {
-        return Err(format!("位置 {n} は文字の境界ではない"));
+        return Err(tr!("Position {pos} is not on a character boundary", pos = n));
     }
     Ok(n as usize)
 }
@@ -1325,12 +1335,12 @@ impl Editor {
     fn ext_edit(&mut self, ctx: &mut Ctx, range: std::ops::Range<usize>, text: &str) -> Result<(), String> {
         writable(ctx)?;
         let b = ctx.buf;
-        let e = self.bufs.get_mut(&b).ok_or("バッファは消された")?;
+        let e = self.bufs.get_mut(&b).ok_or_else(|| tr!("The buffer no longer exists"))?;
         if e.read_only {
-            return Err(format!("{} は読み取り専用", e.name));
+            return Err(tr!("{name} is read-only", name = e.name));
         }
         if !ctx.inhibit_read_only && e.buf.blocks(&range, text) {
-            return Err(READ_ONLY_TEXT.into());
+            return Err(read_only_text());
         }
         let first = !ctx.touched.contains(&b);
         if first {
@@ -1355,7 +1365,10 @@ impl Editor {
             return Ok(r.clone());
         }
         // ^ と $ は行の先頭と末尾に合う（emacs と同じ）
-        let r = regex::RegexBuilder::new(re).multi_line(true).build().map_err(|e| format!("正規表現が不正: {e}"))?;
+        let r = regex::RegexBuilder::new(re)
+            .multi_line(true)
+            .build()
+            .map_err(|e| tr!("Not a valid regular expression: {error}", error = e))?;
         if self.ext.regexes.len() > 64 {
             self.ext.regexes.clear();
         }
@@ -1390,17 +1403,17 @@ impl Editor {
     }
 
     fn ext_match(&self, n: isize) -> Result<Option<(u32, usize, usize)>, String> {
-        let Some((b, groups)) = &self.ext.last_match else { return Err("まだ何も探していない".into()) };
+        let Some((b, groups)) = &self.ext.last_match else { return Err(tr!("Nothing has been searched for yet")) };
         if n < 0 || n as usize >= groups.len() {
-            return Err(format!("グループ {n} は無い（0〜{}）", groups.len() - 1));
+            return Err(tr!("There is no group {n} (0 to {max})", n, max = groups.len() - 1));
         }
         Ok(groups[n as usize].map(|(s, e)| (*b, s, e)))
     }
 
     fn ext_anchor(&self, a: AnchorRef) -> Result<(u32, usize), String> {
-        let (b, id) = *self.ext.anchors.get(&a.0).ok_or("この Anchor は消された")?;
-        let set = self.ext.anchor_sets.get(&b).ok_or("バッファは消された")?;
-        let e = self.bufs.get(&b).ok_or("バッファは消された")?;
+        let (b, id) = *self.ext.anchors.get(&a.0).ok_or_else(|| tr!("This anchor was deleted"))?;
+        let set = self.ext.anchor_sets.get(&b).ok_or_else(|| tr!("The buffer no longer exists"))?;
+        let e = self.bufs.get(&b).ok_or_else(|| tr!("The buffer no longer exists"))?;
         Ok((b, e.buf.anchor(*set, id)))
     }
 
@@ -1415,7 +1428,7 @@ impl Editor {
     }
 
     fn ext_buffer(&self, b: BufRef) -> Result<u32, String> {
-        self.bufs.contains_key(&b.0).then_some(b.0).ok_or_else(|| "バッファは消された".into())
+        self.bufs.contains_key(&b.0).then_some(b.0).ok_or_else(|| tr!("The buffer no longer exists"))
     }
 }
 
@@ -1561,10 +1574,10 @@ fn install(e: &mut Engine) -> Result<(), String> {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             if !is_function(&func) {
-                return Err(format!("{name}: 3 つ目の引数は関数（lambda）"));
+                return Err(tr!("{name}: the third argument must be a function (lambda)", name));
             }
             if Cmd::by_name(&name).is_some() {
-                return Err(format!("{name} は組み込みのコマンドの名前"));
+                return Err(tr!("{name} is the name of a built-in command", name));
             }
             ed.ext.cmds.insert(name, ExtCmd { doc, toggle: false, func: Some(func), module: None });
             Ok(())
@@ -1573,12 +1586,12 @@ fn install(e: &mut Engine) -> Result<(), String> {
     e.register_fn("run-command", |name: String| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let cmd = Cmd::by_name(&name).ok_or_else(|| format!("{name} という組み込みのコマンドは無い"))?;
-            let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
+            let cmd = Cmd::by_name(&name).ok_or_else(|| tr!("There is no built-in command named {name}", name))?;
+            let id = ctx.view.ok_or_else(|| tr!("Available only in a command"))?;
             if ed.views.get(&id).map(|v| v.buf) != Some(ctx.buf) {
-                return Err(
-                    "run-command は、コマンドを実行したバッファでだけ使える（set-buffer! の後は使えない）".into()
-                );
+                return Err(tr!(
+                    "run-command works only in the buffer where the command was run (not after set-buffer!)"
+                ));
             }
             ed.exec(id, cmd, None, None)
         })
@@ -1595,7 +1608,8 @@ fn install(e: &mut Engine) -> Result<(), String> {
     e.register_fn("execute-kbd-macro*", |spec: String, count: isize| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let id = ctx.view.filter(|id| ed.views.contains_key(id)).ok_or("キーを送るクライアントが無い")?;
+            let id =
+                ctx.view.filter(|id| ed.views.contains_key(id)).ok_or_else(|| tr!("No client to send the keys to"))?;
             ed.kmacro_request(id, &spec, count as i64)
         })
     });
@@ -1644,7 +1658,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let b = ed.ext_buffer(b)?;
-            let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
+            let id = ctx.view.ok_or_else(|| tr!("Available only in a command"))?;
             ed.switch_to(id, b);
             ctx.buf = b;
             Ok(())
@@ -1684,16 +1698,15 @@ fn install(e: &mut Engine) -> Result<(), String> {
             let buf = &ed.bufs[&ctx.buf].buf;
             for i in 0..count.unsigned_abs() {
                 if i % 4096 == 4095 && ed.ext.ctl.cancelled() {
-                    return Err("C-g で中断した".into());
+                    return Err(tr!("Interrupted with C-g"));
                 }
                 let q = if count > 0 { buf.next_char(p) } else { buf.prev_char(p) };
                 if q == p {
                     return Err(if count > 0 {
-                        "バッファの末尾を越える"
+                        tr!("Past the end of the buffer")
                     } else {
-                        "バッファの先頭を越える"
-                    }
-                    .into());
+                        tr!("Past the beginning of the buffer")
+                    });
                 }
                 p = q;
             }
@@ -1709,7 +1722,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
     e.register_fn("deactivate-mark!", || {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let e = ed.bufs.get_mut(&ctx.buf).ok_or("バッファは消された")?;
+            let e = ed.bufs.get_mut(&ctx.buf).ok_or_else(|| tr!("The buffer no longer exists"))?;
             e.mark_active = false;
             e.rect_mark = false;
             Ok(())
@@ -1741,7 +1754,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
             with_ed(move |ed, ctx| {
                 let e = &ed.bufs[&ctx.buf];
                 if !e.mark_set {
-                    return Err("マークが無い".into());
+                    return Err(tr!("The mark is not set"));
                 }
                 let m = e.buf.anchor(syake_buffer::Buffer::MARKS, e.mark);
                 let p = ed.ext_point(ctx, ctx.buf);
@@ -1805,7 +1818,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
                 let buf = &ed.bufs[&ctx.buf].buf;
                 let n = buf.line_count();
                 if line < 1 || line as usize > n {
-                    return Err(format!("行 {line} は無い（1〜{n}）"));
+                    return Err(tr!("There is no line {line} (1 to {max})", line, max = n));
                 }
                 let l = line as usize - 1;
                 Ok(int(if end { buf.line_end(l) } else { buf.line_start(l) }))
@@ -1826,7 +1839,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
             let buf = &ed.bufs[&ctx.buf].buf;
             let n = buf.line_count();
             if line < 1 || line as usize > n {
-                return Err(format!("行 {line} は無い（1〜{n}）"));
+                return Err(tr!("There is no line {line} (1 to {max})", line, max = n));
             }
             let l = line as usize - 1;
             let (start, text) = (buf.line_start(l), buf.line(l));
@@ -1917,7 +1930,8 @@ fn install(e: &mut Engine) -> Result<(), String> {
     install_filer(e);
     install_more(e);
     install_search(e);
-    e.compile_and_run_raw_program(PRELUDE).map_err(|e| format!("拡張の準備（prelude）に失敗した: {e}"))?;
+    e.compile_and_run_raw_program(PRELUDE)
+        .map_err(|e| tr!("Cannot prepare the extensions (prelude): {error}", error = e))?;
     Ok(())
 }
 
@@ -1986,8 +2000,7 @@ impl Editor {
             self.bufs.get_mut(&b).expect("ある").read_only = true;
         }
         for f in fs {
-            let h =
-                Hook { era, view: None, buf: b, name: "モードのフック", args: vec![buf_val(b)], func: Some(f) };
+            let h = Hook { era, view: None, buf: b, name: "mode hook", args: vec![buf_val(b)], func: Some(f) };
             self.ext.hook_queue.push(h);
         }
     }
@@ -2017,7 +2030,7 @@ impl Editor {
                     era,
                     view: None,
                     buf: *b,
-                    name: "モードのフック",
+                    name: "mode hook",
                     args: vec![buf_val(*b)],
                     func: Some(f),
                 }));
@@ -2052,13 +2065,15 @@ impl Editor {
         for (name, u) in self.ext.uses.iter_mut().filter(|(_, u)| !u.reported) {
             if !modes.contains_key(name) && !bundled.contains_key(name) {
                 u.reported = true;
-                missing.push(format!("use-mode の {name} というモードは無い"));
+                missing.push(tr!("There is no mode named {name} (in use-mode)", name));
             }
         }
         for (name, m) in self.ext.modes.iter_mut().filter(|(_, m)| !m.checked) {
             m.checked = true;
             let bad = m.keymap.ext_bindings().into_iter().filter(|(_, c)| !cmds.contains_key(&**c));
-            missing.extend(bad.map(|(k, c)| format!("{name} の {k} に割り当てた {c} というコマンドは無い")));
+            missing.extend(bad.map(|(k, c)| {
+                tr!("There is no command named {command}, bound to {key} in {mode}", mode = name, key = k, command = c)
+            }));
         }
         missing.sort();
         for msg in &missing {
@@ -2092,7 +2107,7 @@ impl Editor {
             if let Some((era, _, view, f)) = self.ext.timers.remove(&k)
                 && era == self.ext.era
             {
-                self.ext_call(view, None, f, Vec::new(), "タイマー");
+                self.ext_call(view, None, f, Vec::new(), "timer");
             }
         }
         self.ext_flush();
@@ -2274,7 +2289,10 @@ impl Editor {
             if e.full != e.short {
                 self.log_message(&e.full);
             }
-            self.ext_report(view, format!("拡張の{what}のエラー: {}", e.short));
+            self.ext_report(
+                view,
+                tr!("Error in an extension ({what}): {error}", what = syake_i18n::text(what), error = e.short),
+            );
         }
         // フックやコールバックの中で頼まれた minibuffer-exit! など（Steel から戻ってから行う）
         if let Some(v) = view {
@@ -2314,8 +2332,8 @@ impl Editor {
     /// ミニバッファの答え（read-string、completing-read、y-or-n-p）
     pub(super) fn ext_answer(&mut self, id: u32, n: u64, v: SteelVal) {
         match self.ext.callbacks.remove(&n) {
-            Some((era, f)) if era == self.ext.era => self.ext_call(Some(id), None, f, vec![v], "コールバック"),
-            _ => self.echo(id, "拡張を読み直したので、取りやめた"),
+            Some((era, f)) if era == self.ext.era => self.ext_call(Some(id), None, f, vec![v], "callback"),
+            _ => self.echo(id, tr!("Canceled, because the extensions were reloaded")),
         }
     }
 }
@@ -2349,13 +2367,13 @@ fn install_async(e: &mut Engine) {
     e.register_fn("add-hook!", |name: SteelVal, f: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let n = name_of(&name).ok_or("フックの名前は文字列か記号")?;
+            let n = name_of(&name).ok_or_else(|| tr!("The name of a hook must be a string or a symbol"))?;
             let n = n.strip_suffix("-hook").unwrap_or(&n).to_string();
             if !HOOKS.contains(&n.as_str()) {
-                return Err(format!("{n} というフックは無い（{}）", HOOKS.join("、")));
+                return Err(tr!("There is no hook named {name} ({names})", name = n, names = HOOKS.join(&tr!(", "))));
             }
             if !is_function(&f) {
-                return Err("add-hook! の 2 つ目の引数は関数".into());
+                return Err(tr!("The second argument of add-hook! must be a function"));
             }
             ed.ext.hooks.entry(n).or_default().push(f);
             Ok(())
@@ -2408,7 +2426,7 @@ fn install_async(e: &mut Engine) {
     // 候補の注記（marginalia 相当）。描くときに、見えている候補のぶんだけ呼ぶ（バッファは変えられない）
     e.register_fn("set-annotation-function!", |category: SteelVal, f: SteelVal| {
         with_ed(|ed, _| {
-            let cat = name_of(&category).ok_or("カテゴリは、記号か文字列")?;
+            let cat = name_of(&category).ok_or_else(|| tr!("The category must be a symbol or a string"))?;
             match f {
                 SteelVal::BoolV(false) => {
                     ed.ext.mini.annotate.remove(&cat);
@@ -2416,7 +2434,7 @@ fn install_async(e: &mut Engine) {
                 f if is_function(&f) => {
                     ed.ext.mini.annotate.insert(cat, f);
                 }
-                _ => return Err("set-annotation-function! の 2 つ目の引数は、関数か #f".into()),
+                _ => return Err(tr!("The second argument of set-annotation-function! must be a function or #f")),
             }
             Ok(())
         })
@@ -2427,16 +2445,16 @@ fn install_async(e: &mut Engine) {
             let cat = if matches!(category, SteelVal::BoolV(false)) {
                 String::new()
             } else {
-                name_of(&category).ok_or("カテゴリは、記号か文字列")?
+                name_of(&category).ok_or_else(|| tr!("The category must be a symbol or a string"))?
             };
             match &mode {
                 SteelVal::BoolV(false) => {
                     ed.ext.mini.keymaps.remove(&cat);
                 }
                 _ => {
-                    let m = name_of(&mode).ok_or("モードの名前は、記号か文字列")?;
+                    let m = name_of(&mode).ok_or_else(|| tr!("The name of a mode must be a symbol or a string"))?;
                     if !ed.ext.modes.contains_key(&m) {
-                        return Err(format!("モード {m} が無い（先に define-mode! で作る）"));
+                        return Err(tr!("There is no mode named {name} (make it with define-mode! first)", name = m));
                     }
                     ed.ext.mini.keymaps.insert(cat, m);
                 }
@@ -2471,7 +2489,7 @@ fn install_async(e: &mut Engine) {
             let n = match n {
                 SteelVal::BoolV(false) => None,
                 SteelVal::IntV(i) if i >= 0 => Some(i as usize),
-                _ => return Err("minibuffer-select! の引数は、0 以上の整数か #f".into()),
+                _ => return Err(tr!("The argument of minibuffer-select! must be an integer of 0 or more, or #f")),
             };
             ed.mini_select(id, n)
         })
@@ -2515,9 +2533,9 @@ fn install_async(e: &mut Engine) {
     e.register_fn("y-or-n-p", |prompt: String, f: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
+            let id = ctx.view.ok_or_else(|| tr!("The minibuffer is available only in a command"))?;
             if !is_function(&f) {
-                return Err("y-or-n-p の 2 つ目の引数は関数".into());
+                return Err(tr!("The second argument of y-or-n-p must be a function"));
             }
             let n = ed.ext_keep_callback(f);
             ed.ask(id, format!("{prompt} (y / n) "), super::minibuf::YesNo::Ext(n));
@@ -2529,11 +2547,11 @@ fn install_async(e: &mut Engine) {
             writable(ctx)?;
             if argv.is_empty() {
                 return Err(
-                    "run-process の 1 つ目の引数は、プログラムと引数のリスト（例: '(\"git\" \"status\")）".into()
+                    tr!("The first argument of run-process must be a list of the program and its arguments (such as '(\"git\" \"status\"))")
                 );
             }
             if !is_function(&f) {
-                return Err("run-process の 2 つ目の引数は関数".into());
+                return Err(tr!("The second argument of run-process must be a function"));
             }
             ed.ext_spawn(ctx.view, argv, None, f, Vec::new())
         })
@@ -2543,12 +2561,12 @@ fn install_async(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             if argv.is_empty() {
-                return Err("start-process の 1 つ目の引数は、プログラムと引数のリスト".into());
+                return Err(tr!("The first argument of start-process must be a list of the program and its arguments"));
             }
             if !is_function(&filter) || !is_function(&sentinel) {
-                return Err("start-process の 2 つ目と 3 つ目の引数は関数（出力を受け取る、終わったら呼ぶ）".into());
+                return Err(tr!("The second and third arguments of start-process must be functions (one receives the output, the other is called at the end)"));
             }
-            let env = string_pairs(&env, "環境変数")?;
+            let env = string_pairs(&env, &tr!("The environment variables"))?;
             ed.ext_spawn(ctx.view, argv, Some(filter), sentinel, env)
         })
     });
@@ -2573,13 +2591,13 @@ fn install_async(e: &mut Engine) {
             let secs = match secs {
                 SteelVal::IntV(n) => n as f64,
                 SteelVal::NumV(x) => x,
-                _ => return Err("run-at-time の 1 つ目の引数は秒（数）".into()),
+                _ => return Err(tr!("The first argument of run-at-time must be seconds (a number)")),
             };
             if !is_function(&f) {
-                return Err("run-at-time の 2 つ目の引数は関数".into());
+                return Err(tr!("The second argument of run-at-time must be a function"));
             }
             if !(0.0..=86_400.0).contains(&secs) {
-                return Err(format!("秒は 0 から 86400 まで（{secs}）"));
+                return Err(tr!("The seconds must be from 0 to 86400 (found: {secs})", secs));
             }
             let n = ed.ext.next_cb;
             ed.ext.next_cb += 1;
@@ -2602,14 +2620,14 @@ fn install_async(e: &mut Engine) {
 
 /// コマンドを実行したビュー（フックやタイマーで、ビューが無ければエラー）
 fn view_of(ed: &Editor, ctx: &Ctx) -> Result<u32, String> {
-    ctx.view.filter(|v| ed.views.contains_key(v)).ok_or_else(|| "ウィンドウは、コマンドの中でだけ使える".into())
+    ctx.view.filter(|v| ed.views.contains_key(v)).ok_or_else(|| tr!("Windows are available only in a command"))
 }
 
 /// ウィンドウが生きていれば、そのビュー
 fn win_of(ed: &Editor, ctx: &Ctx, w: WinRef) -> Result<u32, String> {
     let v = view_of(ed, ctx)?;
     if w.view != v || !ed.window_ids(v).contains(&w.win) {
-        return Err(format!("#<window {}> はもう無い", w.win));
+        return Err(tr!("#<window {id}> no longer exists", id = w.win));
     }
     Ok(v)
 }
@@ -2673,7 +2691,7 @@ fn install_windows(e: &mut Engine) {
             let side = match name_of(&side).as_deref() {
                 Some("below") => false,
                 Some("right") => true,
-                _ => return Err("分ける向きは 'below か 'right".into()),
+                _ => return Err(tr!("The direction to split must be 'below or 'right")),
             };
             ed.in_window(v, w.win, |ed, v| ed.split_window(v, side))?;
             Ok(WinRef { view: v, win: ed.newest_window(v) })
@@ -2763,21 +2781,21 @@ fn mode_arg(ed: &Editor, mode: &SteelVal) -> Result<Option<String>, String> {
     if let SteelVal::BoolV(false) = mode {
         return Ok(None);
     }
-    let m = name_of(mode).ok_or("モードは名前（文字列か記号）か #f")?;
+    let m = name_of(mode).ok_or_else(|| tr!("The mode must be a name (a string or a symbol) or #f"))?;
     if !ed.ext.modes.contains_key(&m) {
-        return Err(format!("{m} というモードは無い（define-mode で作る）"));
+        return Err(tr!("There is no mode named {name} (make it with define-mode)", name = m));
     }
     if ed.ext.is_minor(&m) {
-        return Err(format!("{m} は重ねて付けるモードなので、set-minor-mode! で付ける"));
+        return Err(tr!("{name} is a minor mode, so turn it on with set-minor-mode!", name = m));
     }
     Ok(Some(m))
 }
 
 /// 重ねて付けるモードの引数
 fn minor_arg(ed: &Editor, mode: &SteelVal) -> Result<String, String> {
-    let m = name_of(mode).ok_or("モードの名前は、記号か文字列")?;
+    let m = name_of(mode).ok_or_else(|| tr!("The name of a mode must be a symbol or a string"))?;
     if !ed.ext.is_minor(&m) {
-        return Err(format!("{m} という重ねて付けるモードは無い（define-minor-mode で作る）"));
+        return Err(tr!("There is no minor mode named {name} (make it with define-minor-mode)", name = m));
     }
     Ok(m)
 }
@@ -2805,7 +2823,7 @@ impl Ext {
         let decl = ModeDecl {
             declared: true,
             read_only: true,
-            doc: Some("一覧や結果を見せるバッファの、共通のモード。読み取り専用にする。".into()),
+            doc: Some("The common mode of buffers that show lists and results. It makes the buffer read-only.".into()),
             keys: SPECIAL_KEYS.iter().map(|(k, c)| (k.to_string(), c.name().to_string())).collect(),
             ..Default::default()
         };
@@ -2814,9 +2832,11 @@ impl Ext {
 
     fn option(&mut self, group: &str, name: &str) -> Result<&mut ModeOption, String> {
         let os = self.options.get_mut(group);
-        let os = os.ok_or_else(|| format!("{group} の設定は無い（同梱の拡張なら、先に require する）"))?;
-        let names = os.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join("、");
-        os.iter_mut().find(|o| o.name == name).ok_or_else(|| format!("{group} に {name} という設定は無い（{names}）"))
+        let os = os.ok_or_else(|| tr!("{group} has no options (for a bundled extension, require it first)", group))?;
+        let names = os.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(&tr!(", "));
+        os.iter_mut()
+            .find(|o| o.name == name)
+            .ok_or_else(|| tr!("{group} has no option named {name} ({names})", group, name, names))
     }
 
     /// `use-mode` を、あるモードに当てはめる。誤りがあれば何も変えない
@@ -2824,13 +2844,13 @@ impl Ext {
         for o in &u.options {
             self.option(name, &o.name)?;
         }
-        let m = self.modes.get_mut(name).ok_or("モードが無い")?;
+        let m = self.modes.get_mut(name).ok_or_else(|| tr!("The mode does not exist"))?;
         let form = if m.decl.minor { ModeForm::Minor } else { ModeForm::Major };
         let d = &u.decl;
         let given =
             [("grammar", d.grammar.is_some()), ("global", d.global.is_some()), ("off-hook", !d.off_hooks.is_empty())];
         if let Some((k, _)) = given.iter().find(|(k, on)| *on && form.banned().contains(k)) {
-            return Err(format!("{k} は {} で作ったモードには使えない", form.name()));
+            return Err(tr!("{clause} is not available for a mode made with {form}", clause = k, form = form.name()));
         }
         let mut keymap = m.keymap.clone();
         bind_keys(&mut keymap, &u.keys)?;
@@ -2860,7 +2880,9 @@ impl Ext {
 fn bind_keys(keymap: &mut Keymap, keys: &[(String, Option<String>)]) -> Result<(), String> {
     for (spec, cmd) in keys {
         let ks = keymap::parse_keys(spec)?;
-        keymap.set(&ks, cmd.as_deref().map(Bound::from_name)).map_err(|e| format!("キー {spec}: {e}"))?;
+        keymap
+            .set(&ks, cmd.as_deref().map(Bound::from_name))
+            .map_err(|e| tr!("Key {key}: {error}", key = spec, error = e))?;
     }
     Ok(())
 }
@@ -2876,7 +2898,7 @@ impl Editor {
     /// `global` のモードを、すべてのバッファに付けるか外す（バッファごとの付け外しは忘れる）
     fn ext_set_global_minor(&mut self, mode: &str, on: bool) -> Result<(), String> {
         let m = self.ext.modes.get_mut(mode).filter(|m| m.decl.global.is_some());
-        m.ok_or_else(|| format!("{mode} は、(global …) を書いたモードではない"))?.decl.global = Some(on);
+        m.ok_or_else(|| tr!("{mode} is not a mode with (global …)", mode))?.decl.global = Some(on);
         for e in self.bufs.values_mut() {
             e.minor.retain(|(m, _)| m != mode);
         }
@@ -2899,7 +2921,7 @@ impl Editor {
         if let Some(p) = &decl.parent
             && (p == name || self.ext.modes.get(p).is_none_or(|m| m.decl.minor))
         {
-            return Err(format!("parent の {p} というモードは無い（define-mode で、先に作る）"));
+            return Err(tr!("There is no mode named {name} for parent (make it with define-mode first)", name = p));
         }
         let mut keymap = Keymap::from_table(&[]);
         bind_keys(&mut keymap, &keys)?;
@@ -2907,7 +2929,7 @@ impl Editor {
         (decl.declared, decl.minor) = (true, form == ModeForm::Minor);
         if let Some(f) = toggle {
             if Cmd::by_name(name).is_some() {
-                return Err("組み込みのコマンドの名前".into());
+                return Err(tr!("The name of a built-in command"));
             }
             // 説明の 1 行目を、M-x で見せる説明にする
             let what = decl.doc.as_deref().and_then(|s| s.lines().next()).unwrap_or_default();
@@ -2948,17 +2970,17 @@ fn mode_items(form: ModeForm, clauses: &[SteelVal]) -> Result<ModeItems, String>
     let (mut keys, mut cmds, mut options) = (Vec::new(), Vec::new(), Vec::new());
     let banned = form.banned();
     for c in clauses {
-        let c = list_of(c).ok_or("項目は (doc …) のようなリスト")?;
+        let c = list_of(c).ok_or_else(|| tr!("A clause must be a list like (doc …)"))?;
         let (Some(head), rest) = (c.first().and_then(name_of), &c[1.min(c.len())..]) else {
-            return Err("項目は (doc …) のようなリスト".into());
+            return Err(tr!("A clause must be a list like (doc …)"));
         };
         let usage = |k: &str| {
-            let u = MODE_CLAUSES.iter().find(|(n, _)| *n == k).map_or("", |(_, u)| u);
-            format!("{k} の書き方が違う。{u} と書く")
+            let u = MODE_CLAUSES.iter().find(|(n, _)| *n == k).map_or(String::new(), |(_, u)| syake_i18n::text(u));
+            tr!("{clause} is written in a wrong way. Write {usage}", clause = k, usage = u)
         };
         let wrong = || usage(&head);
         if banned.contains(&head.as_str()) {
-            return Err(format!("{head} は {} では使えない", form.name()));
+            return Err(tr!("{clause} is not available in {form}", clause = head, form = form.name()));
         }
         let names = || rest.iter().map(|v| name_of(v).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>();
         match (head.as_str(), rest) {
@@ -3002,7 +3024,7 @@ fn mode_items(form: ModeForm, clauses: &[SteelVal]) -> Result<ModeItems, String>
             ("cmd", [cmd, specs, SteelVal::StringV(doc), f]) => {
                 let cmd = name_of(cmd).ok_or_else(wrong)?;
                 if Cmd::by_name(&cmd).is_some() {
-                    return Err(format!("{cmd} は組み込みのコマンドの名前"));
+                    return Err(tr!("{name} is the name of a built-in command", name = cmd));
                 }
                 let specs = match specs {
                     SteelVal::StringV(s) => vec![s.to_string()],
@@ -3027,12 +3049,15 @@ fn mode_items(form: ModeForm, clauses: &[SteelVal]) -> Result<ModeItems, String>
                 };
                 return Err(match MODE_CLAUSES.iter().any(|(n, _)| *n == k) {
                     // 書き方は合っているのに項目として読めなかった
-                    true if shape => format!("{k} という変数か関数があるので、項目として読めない。その名前を変える"),
+                    true if shape => tr!(
+                        "{name} is also a variable or a function, so it cannot be read as a clause. Rename it",
+                        name = k
+                    ),
                     true => usage(&k),
                     false => {
                         let all: Vec<&str> =
                             MODE_CLAUSES.iter().map(|(n, _)| *n).filter(|n| !banned.contains(n)).collect();
-                        format!("{k} という項目は無い（{}）", all.join("、"))
+                        tr!("There is no clause named {name} ({names})", name = k, names = all.join(&tr!(", ")))
                     }
                 });
             }
@@ -3059,7 +3084,7 @@ fn install_modes(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             if name.is_empty() {
-                return Err("バッファの名前が空".into());
+                return Err(tr!("The buffer name is empty"));
             }
             Ok(BufRef(match ed.buffer_by_name(&name) {
                 Some(b) => b,
@@ -3073,13 +3098,16 @@ fn install_modes(e: &mut Engine) {
             let b = ed.ext_buffer(b)?;
             let e = &ed.bufs[&b];
             if e.file.is_some() && e.buf.is_modified() {
-                return Err(format!("{} は未保存なので閉じない", e.name));
+                return Err(tr!("{name} has unsaved changes, so it is not killed", name = e.name));
             }
             if e.comint.is_some() {
-                return Err(format!("{} はシェルのバッファなので閉じない（C-x k で閉じる）", e.name));
+                return Err(tr!("{name} is a shell buffer, so it is not killed (C-x k kills it)", name = e.name));
             }
             if ed.vterm_running(b) {
-                return Err(format!("{} の端末は動いているので閉じない（C-x k で閉じる）", e.name));
+                return Err(tr!(
+                    "The terminal of {name} is running, so it is not killed (C-x k kills it)",
+                    name = e.name
+                ));
             }
             ed.kill_buffer_now(b);
             // いまのバッファを閉じたら、ビューのバッファにする
@@ -3094,7 +3122,7 @@ fn install_modes(e: &mut Engine) {
     });
     e.register_fn("other-buffer", || {
         with_ed(|ed, ctx| {
-            let id = ctx.view.filter(|v| ed.views.contains_key(v)).ok_or("コマンドの中でだけ使える")?;
+            let id = ctx.view.filter(|v| ed.views.contains_key(v)).ok_or_else(|| tr!("Available only in a command"))?;
             Ok(ed.other_buffer(id, ctx.buf).map(BufRef))
         })
     });
@@ -3111,27 +3139,31 @@ fn install_modes(e: &mut Engine) {
     e.register_fn("theme-names", || with_ed(|ed, _| Ok(crate::theme::names(ed.theme_dir().as_deref()))));
     e.register_fn("current-theme", || {
         with_ed(|ed, ctx| {
-            let id = ctx.view.ok_or("ウィンドウが無い")?;
-            ed.theme_name(id).ok_or_else(|| "ウィンドウが無い".to_string())
+            let id = ctx.view.ok_or_else(|| tr!("There is no window"))?;
+            ed.theme_name(id).ok_or_else(|| tr!("There is no window"))
         })
     });
     e.register_fn("load-theme!", |name: String| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
+            let id = ctx.view.ok_or_else(|| tr!("Available only in a command"))?;
             ed.theme_palette(&name)?;
-            ed.views.get_mut(&id).ok_or("ウィンドウが無い")?.theme = Some(name);
+            ed.views.get_mut(&id).ok_or_else(|| tr!("There is no window"))?.theme = Some(name);
             Ok(())
         })
     });
     e.register_fn("theme-file", |name: String| {
         with_ed(|ed, _| {
             if !crate::theme::valid_name(&name) {
-                return Err(format!("テーマの名前 {name:?} には、英数字と - と _ だけを使う"));
+                return Err(tr!(
+                    "A theme name can use only letters, digits, - and _: {name}",
+                    name = format!("{name:?}")
+                ));
             }
             // 置き場が無ければ作る（そのまま保存できるように）
-            let dir = ed.theme_dir().ok_or("設定のフォルダが無い")?;
-            std::fs::create_dir_all(&dir).map_err(|e| format!("{} を作れない: {e}", dir.display()))?;
+            let dir = ed.theme_dir().ok_or_else(|| tr!("There is no configuration directory"))?;
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| tr!("Cannot create {dir}: {error}", dir = dir.display(), error = e))?;
             Ok(crate::theme::user_file(&dir, &name).display().to_string())
         })
     });
@@ -3142,7 +3174,7 @@ fn install_modes(e: &mut Engine) {
     e.register_fn("find-file!", |path: String| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let id = ctx.view.ok_or("コマンドの中でだけ使える")?;
+            let id = ctx.view.ok_or_else(|| tr!("Available only in a command"))?;
             let path = ed.ext_path(ctx, &path);
             ed.find_file(id, &path, false);
             ctx.buf = ed.views[&id].buf;
@@ -3205,7 +3237,7 @@ fn install_modes(e: &mut Engine) {
             let mut keymap = Keymap::from_table(&[]);
             for k in &keys {
                 let [spec, cmd] = k.as_slice() else {
-                    return Err(format!("{name}: キーは (\"キー\" \"コマンドの名前\") のリスト"));
+                    return Err(tr!("{name}: keys must be a list of (\"key\" \"command name\")", name));
                 };
                 let ks = keymap::parse_keys(spec)?;
                 keymap.set(&ks, Some(Bound::from_name(cmd)))?;
@@ -3220,10 +3252,11 @@ fn install_modes(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let toggle = is_function(&toggle).then_some(toggle);
-            let name = name_of(&name).ok_or("define-mode のモードの名前は、記号か文字列")?;
+            let name =
+                name_of(&name).ok_or_else(|| tr!("The mode name of define-mode must be a symbol or a string"))?;
             let r = match label {
                 SteelVal::StringV(l) => ed.ext_define_mode(&name, l.to_string(), &clauses, toggle),
-                _ => Err("2 つ目は、モードラインに出す名前（文字列）".into()),
+                _ => Err(tr!("The second argument must be the name for the mode line (a string)")),
             };
             r.map_err(|e| format!("{name}: {e}"))
         })
@@ -3232,7 +3265,7 @@ fn install_modes(e: &mut Engine) {
     e.register_fn("use-mode*", |name: SteelVal, clauses: Vec<SteelVal>| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let name = name_of(&name).ok_or("use-mode のモードの名前は、記号か文字列")?;
+            let name = name_of(&name).ok_or_else(|| tr!("The mode name of use-mode must be a symbol or a string"))?;
             ed.ext_use_mode(&name, &clauses).map_err(|e| format!("use-mode {name}: {e}"))
         })
     });
@@ -3240,7 +3273,8 @@ fn install_modes(e: &mut Engine) {
     e.register_fn("define-options*", |group: SteelVal, items: Vec<SteelVal>| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let group = name_of(&group).ok_or("設定のまとまりの名前は、記号か文字列")?;
+            let group =
+                name_of(&group).ok_or_else(|| tr!("The name of the option group must be a symbol or a string"))?;
             let read = |v: &SteelVal| match list_of(v)?.as_slice() {
                 [n, value, SteelVal::StringV(doc)] => {
                     Some(ModeOption { name: name_of(n)?, value: value.clone(), doc: doc.to_string() })
@@ -3248,21 +3282,25 @@ fn install_modes(e: &mut Engine) {
                 _ => None,
             };
             let os: Option<Vec<ModeOption>> = items.iter().map(read).collect();
-            let os = os.ok_or_else(|| format!("{group}: 設定は (名前 値 \"説明\") と書く"))?;
+            let os = os.ok_or_else(|| tr!("{group}: write an option as (name value \"doc\")", group))?;
             ed.ext.options.insert(group, os);
             Ok(())
         })
     });
     e.register_fn("option-ref", |group: SteelVal, name: SteelVal| {
         with_ed(|ed, _| {
-            let (g, n) = name_of(&group).zip(name_of(&name)).ok_or("設定の名前は、記号か文字列")?;
+            let (g, n) = name_of(&group)
+                .zip(name_of(&name))
+                .ok_or_else(|| tr!("The name of an option must be a symbol or a string"))?;
             Ok(ed.ext.option(&g, &n)?.value.clone())
         })
     });
     e.register_fn("option-set!", |group: SteelVal, name: SteelVal, value: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let (g, n) = name_of(&group).zip(name_of(&name)).ok_or("設定の名前は、記号か文字列")?;
+            let (g, n) = name_of(&group)
+                .zip(name_of(&name))
+                .ok_or_else(|| tr!("The name of an option must be a symbol or a string"))?;
             ed.ext.option(&g, &n)?.value = value;
             Ok(())
         })
@@ -3298,10 +3336,10 @@ fn install_modes(e: &mut Engine) {
             let now = global.unwrap_or_else(|| ed.ext.minor_modes(&ed.bufs[&ctx.buf]).contains(&m.as_str()));
             let on = ctx.arg.map_or(!now, |n| n > 0);
             let msg = match (global.is_some(), on) {
-                (true, true) => format!("{m} をすべてのバッファに付けた"),
-                (true, false) => format!("{m} をすべてのバッファから外した"),
-                (false, true) => format!("{m} を付けた"),
-                (false, false) => format!("{m} を外した"),
+                (true, true) => tr!("Turned on {mode} in all buffers", mode = m),
+                (true, false) => tr!("Turned off {mode} in all buffers", mode = m),
+                (false, true) => tr!("Turned on {mode}", mode = m),
+                (false, false) => tr!("Turned off {mode}", mode = m),
             };
             if global.is_some() {
                 ed.ext_set_global_minor(&m, on)?;
@@ -3317,8 +3355,8 @@ fn install_modes(e: &mut Engine) {
     // モードの項目: (mode-info "calendar-mode" 'doc)。モードか項目が無ければ #f
     e.register_fn("mode-info", |name: SteelVal, what: SteelVal| {
         with_ed(|ed, _| {
-            let name = name_of(&name).ok_or("モードの名前は、記号か文字列")?;
-            let what = name_of(&what).ok_or("項目の名前は、記号か文字列")?;
+            let name = name_of(&name).ok_or_else(|| tr!("The name of a mode must be a symbol or a string"))?;
+            let what = name_of(&what).ok_or_else(|| tr!("The name of an item must be a symbol or a string"))?;
             let s = |x: &str| SteelVal::StringV(x.to_string().into());
             let list = |v: Vec<SteelVal>| SteelVal::ListV(v.into());
             let none = SteelVal::BoolV(false);
@@ -3348,9 +3386,7 @@ fn install_modes(e: &mut Engine) {
                 "minor?" => SteelVal::BoolV(m.decl.minor),
                 "global" => SteelVal::BoolV(m.decl.global == Some(true)),
                 _ => {
-                    return Err(format!(
-                        "{what} という項目は無い（label、doc、files、languages、grammar、keys、commands、parent、options、minor?、global）"
-                    ));
+                    return Err(tr!("There is no item named {name} (label, doc, files, languages, grammar, keys, commands, parent, options, minor?, global)", name = what));
                 }
             })
         })
@@ -3376,7 +3412,7 @@ fn install_modes(e: &mut Engine) {
             ed.bufs.get_mut(&b).expect("確かめた").ext_label = match name {
                 SteelVal::StringV(s) => Some(s.to_string()),
                 SteelVal::BoolV(false) => None,
-                _ => return Err("モードラインの名前は文字列か #f".into()),
+                _ => return Err(tr!("The name for the mode line must be a string or #f")),
             };
             Ok(())
         })
@@ -3407,9 +3443,9 @@ fn install_modes(e: &mut Engine) {
     e.register_fn("add-mode-hook!", |mode: SteelVal, f: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let mode = name_of(&mode).ok_or("モードの名前は、記号か文字列")?;
+            let mode = name_of(&mode).ok_or_else(|| tr!("The name of a mode must be a symbol or a string"))?;
             if !is_function(&f) {
-                return Err("add-mode-hook! の 2 つ目の引数は関数（バッファを受け取る）".into());
+                return Err(tr!("The second argument of add-mode-hook! must be a function (it receives the buffer)"));
             }
             ed.ext.mode_hooks.entry(mode).or_default().push(f);
             Ok(())
@@ -3490,7 +3526,7 @@ pub(super) struct ModeLineInfo {
     pub default: String,
 }
 
-pub(super) const ML_ELEMENTS: &str = "state、modified?、read-only?、buffer-name、flags、position、line、column、coding、mode、minor-modes、lsp、lsp-name、errors、warnings、overlay、shell、git-branch、git-added、git-changed、git-removed、project、active?、width、default";
+pub(super) const ML_ELEMENTS: &str = "state, modified?, read-only?, buffer-name, flags, position, line, column, coding, mode, minor-modes, lsp, lsp-name, errors, warnings, overlay, shell, git-branch, git-added, git-changed, git-removed, project, active?, width, default";
 
 impl ModeLineInfo {
     fn get(&self, name: &str) -> Result<SteelVal, String> {
@@ -3522,7 +3558,7 @@ impl ModeLineInfo {
             "active?" | "active" => SteelVal::BoolV(self.active),
             "width" => SteelVal::IntV(self.width as isize),
             "default" => SteelVal::StringV(self.default.clone().into()),
-            _ => return Err(format!("モードラインに {name} という要素は無い（{ML_ELEMENTS}）")),
+            _ => return Err(tr!("The mode line has no element named {name} ({names})", name, names = ML_ELEMENTS)),
         })
     }
 }
@@ -3533,9 +3569,9 @@ fn color_of(v: &SteelVal) -> Result<Option<Rgb>, String> {
         SteelVal::BoolV(false) => Ok(None),
         SteelVal::IntV(n) if (0..=255).contains(n) => Ok(Some(Rgb::Index(*n as u8))),
         SteelVal::StringV(s) => {
-            Rgb::parse(s).map(Some).ok_or_else(|| format!("{s} は色ではない（\"#rrggbb\" か 0〜255）"))
+            Rgb::parse(s).map(Some).ok_or_else(|| tr!("{value} is not a color (\"#rrggbb\", or 0 to 255)", value = s))
         }
-        v => Err(format!("{v} は色ではない（\"#rrggbb\" か 0〜255、無ければ #f）")),
+        v => Err(tr!("{value} is not a color (\"#rrggbb\", 0 to 255, or #f for none)", value = v)),
     }
 }
 
@@ -3559,7 +3595,7 @@ fn attr_flag(v: &SteelVal) -> Result<u8, String> {
         Some("italic") => attr::ITALIC,
         Some("underline") => attr::UNDERLINE,
         Some("reverse") => attr::REVERSE,
-        _ => return Err(format!("{v} という飾りは無い（bold、italic、underline、reverse）")),
+        _ => return Err(tr!("There is no attribute named {name} (bold, italic, underline, reverse)", name = v)),
     })
 }
 
@@ -3581,10 +3617,10 @@ fn face_ref(v: &SteelVal) -> Result<FaceRef, String> {
                     }
                     Ok(FaceRef::Inline(a))
                 }
-                _ => Err(format!("{v} は色ではない（'名前 か (face 文字の色 背景 飾り…)）")),
+                _ => Err(tr!("{value} is not a color ('name, or (face foreground background attribute…))", value = v)),
             }
         }
-        v => Err(format!("{v} は色ではない（'名前 か (face 文字の色 背景 飾り…)）")),
+        v => Err(tr!("{value} is not a color ('name, or (face foreground background attribute…))", value = v)),
     }
 }
 
@@ -3597,7 +3633,7 @@ fn is_inline_face(v: &SteelVal) -> bool {
 /// 部品のリスト（入れ子にできる）
 fn segments(v: &SteelVal, out: &mut Vec<Seg>, depth: usize) -> Result<(), String> {
     if depth > 16 {
-        return Err("モードラインの部品の入れ子が深すぎる".into());
+        return Err(tr!("The parts of the mode line are nested too deeply"));
     }
     match v {
         SteelVal::StringV(s) => out.push(Seg::Text(s.to_string(), None)),
@@ -3620,7 +3656,12 @@ fn segments(v: &SteelVal, out: &mut Vec<Seg>, depth: usize) -> Result<(), String
                         match r {
                             SteelVal::StringV(c) if !c.is_empty() => ch = c.to_string(),
                             f if matches!(f, SteelVal::SymbolV(_)) || is_inline_face(f) => face = Some(face_ref(f)?),
-                            v => return Err(format!("fill の {v} が分からない（('fill \"─\" '色) のように書く）")),
+                            v => {
+                                return Err(tr!(
+                                    "Unknown {value} in fill (write it like ('fill \"─\" 'color))",
+                                    value = v
+                                ));
+                            }
                         }
                     }
                     out.push(Seg::Fill(ch, face));
@@ -3632,7 +3673,12 @@ fn segments(v: &SteelVal, out: &mut Vec<Seg>, depth: usize) -> Result<(), String
                 }
             }
         }
-        v => return Err(format!("モードラインの部品に {v} は使えない（文字列、(文字列 '色)、'fill、リスト）")),
+        v => {
+            return Err(tr!(
+                "{value} cannot be a part of the mode line (a string, (string 'color), 'fill, or a list)",
+                value = v
+            ));
+        }
     }
     Ok(())
 }
@@ -3688,7 +3734,11 @@ impl Editor {
                 if e.full != e.short {
                     self.log_message(&e.full);
                 }
-                let msg = format!("注記の関数のエラー（{cat} の注記を外した）: {}", e.short);
+                let msg = tr!(
+                    "Error in the annotation function (the annotations of {category} were removed): {error}",
+                    category = cat,
+                    error = e.short
+                );
                 log!("{msg}");
                 self.log_message(&msg);
                 self.echo_all(msg);
@@ -3731,7 +3781,7 @@ impl Editor {
             Ok(row) => Some(row),
             Err(msg) => {
                 self.ext.mode_line = None;
-                let msg = format!("モードラインの関数のエラー（組み込みのモードラインに戻した）: {msg}");
+                let msg = tr!("Error in the mode line function (back to the built-in mode line): {error}", error = msg);
                 log!("{msg}");
                 self.log_message(&msg);
                 self.echo_all(msg);
@@ -3757,7 +3807,7 @@ impl Editor {
                 Some(FaceRef::Inline(a)) => Ok(merge(base, Some(*a))),
                 Some(FaceRef::Named(n)) => match self.ext.ui_faces.get(n.as_str()) {
                     Some(a) => Ok(merge(base, Some(*a))),
-                    None => Err(format!("{n} という色は無い（define-face! で作る）")),
+                    None => Err(tr!("There is no color named {name} (make it with define-face!)", name = n)),
                 },
             }
         };
@@ -3804,7 +3854,7 @@ fn install_mode_line(e: &mut Engine) {
     e.register_fn("define-face!", |name: SteelVal, fg: SteelVal, bg: SteelVal, flags: Vec<SteelVal>| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let n = name_of(&name).ok_or("色の名前は記号か文字列")?;
+            let n = name_of(&name).ok_or_else(|| tr!("The name of a color must be a symbol or a string"))?;
             let mut a = Attr { fg: color_of(&fg)?, bg: color_of(&bg)?, flags: 0 };
             for f in &flags {
                 a.flags |= attr_flag(f)?;
@@ -3819,15 +3869,19 @@ fn install_mode_line(e: &mut Engine) {
             ed.ext.mode_line = match f {
                 SteelVal::BoolV(false) => None,
                 f if is_function(&f) => Some(f),
-                _ => return Err("set-mode-line! の引数は、引数の無い関数か #f（組み込みのモードラインに戻す）".into()),
+                _ => return Err(tr!("The argument of set-mode-line! must be a function without arguments, or #f (back to the built-in mode line)")),
             };
             Ok(())
         })
     });
     e.register_fn("mode-line-element", |name: SteelVal| {
         with_ed(|ed, _| {
-            let n = name_of(&name).ok_or("要素の名前は記号か文字列")?;
-            ed.ext.ml.as_ref().ok_or("mode-line-element は、モードラインの関数の中で使う")?.get(&n)
+            let n = name_of(&name).ok_or_else(|| tr!("The name of an element must be a symbol or a string"))?;
+            ed.ext
+                .ml
+                .as_ref()
+                .ok_or_else(|| tr!("mode-line-element is available only in the function for the mode line"))?
+                .get(&n)
         })
     });
 }
@@ -3842,7 +3896,7 @@ fn install_search(e: &mut Engine) {
                 f if is_function(&f) => Some(f),
                 _ => {
                     return Err(
-                        "set-isearch-migemo-function! の引数は、文字列を取って正規表現（か #f）を返す関数か #f".into(),
+                        tr!("The argument of set-isearch-migemo-function! must be a function that takes a string and returns a regular expression (or #f), or #f"),
                     );
                 }
             };
@@ -3859,7 +3913,7 @@ fn install_search(e: &mut Engine) {
     e.register_fn("pipe-process-open", |argv: Vec<String>| {
         with_ed(|ed, ctx| {
             if argv.is_empty() {
-                return Err("pipe-process-open の引数は、プログラムと引数のリスト".into());
+                return Err(tr!("The argument of pipe-process-open must be a list of the program and its arguments"));
             }
             let dir = match ctx.view {
                 Some(v) if ed.views.contains_key(&v) => ed.default_directory(v),
@@ -3874,7 +3928,11 @@ fn install_search(e: &mut Engine) {
     });
     e.register_fn("pipe-process-query*", |n: isize, line: String, ms: isize| {
         with_ed(|ed, _| {
-            let p = ed.ext.pipes.get_mut(&(n.max(0) as u64)).ok_or("そのプロセスは無い（閉じたか、終わった）")?;
+            let p = ed
+                .ext
+                .pipes
+                .get_mut(&(n.max(0) as u64))
+                .ok_or_else(|| tr!("The process does not exist (closed or finished)"))?;
             match p.query(&line, Duration::from_millis(ms.clamp(1, 60_000) as u64)) {
                 Ok(Some(s)) => Ok(SteelVal::StringV(s.into())),
                 Ok(None) => Ok(SteelVal::BoolV(false)),
@@ -3906,8 +3964,7 @@ fn install_filer(e: &mut Engine) {
                 f if is_function(&f) => Some(f),
                 _ => {
                     return Err(
-                        "set-filer-launcher! の引数は、(program start chooser dir) を取る関数か #f（端末を明け渡す）"
-                            .into(),
+                        tr!("The argument of set-filer-launcher! must be a function that takes (program start chooser dir), or #f (gives the terminal to the file manager)"),
                     );
                 }
             };
@@ -3927,7 +3984,8 @@ fn install_filer(e: &mut Engine) {
             if ed.filer_env.is_empty() {
                 return Ok(command);
             }
-            let exe = std::env::current_exe().map_err(|e| format!("syake の実行ファイルが分からない: {e}"))?;
+            let exe =
+                std::env::current_exe().map_err(|e| tr!("Cannot find the syake executable: {error}", error = e))?;
             let mut out = vec![exe.display().to_string(), "exec-env".into()];
             out.extend(ed.filer_env.iter().map(|(k, v)| format!("{k}={v}")));
             out.push("--".into());
@@ -3982,19 +4040,27 @@ fn filer_run(command: Vec<String>, wait: Wait, cancel: SteelVal) -> Result<(), S
             l.iter()
                 .map(|v| match v {
                     SteelVal::StringV(s) => Ok(s.to_string()),
-                    _ => Err(err("filer-run の 2 つ目の引数（閉じるコマンド）は、文字列のリストか #f")),
+                    _ => Err(err(tr!(
+                        "The second argument of filer-run (the command to close it) must be a list of strings, or #f"
+                    ))),
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         )
         .filter(|c| !c.is_empty()),
-        _ => return Err(err("filer-run の 2 つ目の引数（閉じるコマンド）は、文字列のリストか #f")),
+        _ => {
+            return Err(err(tr!(
+                "The second argument of filer-run (the command to close it) must be a list of strings, or #f"
+            )));
+        }
     };
     with_ed(|ed, _| {
         if !ed.ext.in_filer_launcher {
-            return Err("filer-run は、set-filer-launcher! に渡した関数の中でだけ使える".into());
+            return Err(tr!("filer-run is available only in the function given to set-filer-launcher!"));
         }
         if command.is_empty() {
-            return Err("filer-run に渡すのは、プログラムと引数のリスト（例: '(\"yazi\" \"--chooser-file\" f)）".into());
+            return Err(tr!(
+                "Give filer-run a list of the program and its arguments (such as '(\"yazi\" \"--chooser-file\" f))"
+            ));
         }
         ed.ext.filer_launch = Some(super::filer::FilerLaunch { command, wait, cancel });
         Ok(())
@@ -4016,7 +4082,11 @@ impl Editor {
                 e.short
             })?;
         }
-        let f = self.ext.migemo.clone().ok_or_else(|| format!("{MIGEMO_MODULE} が migemo の関数を登録しなかった"))?;
+        let f = self
+            .ext
+            .migemo
+            .clone()
+            .ok_or_else(|| tr!("{module} did not register a migemo function", module = MIGEMO_MODULE))?;
         let arg = SteelVal::StringV(pat.into());
         self.ext.pure = true;
         let r = self.ext_run_in(Some(id), None, move |e| e.call_function_with_args(f, vec![arg]));
@@ -4024,7 +4094,7 @@ impl Editor {
         match r {
             Ok(SteelVal::StringV(s)) => Ok(Some(s.to_string())),
             Ok(SteelVal::BoolV(false)) => Ok(None),
-            Ok(v) => Err(format!("migemo の関数が文字列か #f でないものを返した: {}", display(&v))),
+            Ok(v) => Err(tr!("The migemo function returned neither a string nor #f: {value}", value = display(&v))),
             Err(e) => {
                 if e.full != e.short {
                     self.log_message(&e.full);
@@ -4064,7 +4134,13 @@ impl Editor {
             if e.full != e.short {
                 self.log_message(&e.full);
             }
-            self.echo(id, format!("ファイラーの出し方の関数のエラー（端末を明け渡す）: {}", e.short));
+            self.echo(
+                id,
+                tr!(
+                    "Error in the function that shows the file manager (the terminal is given to it): {error}",
+                    error = e.short
+                ),
+            );
         }
         self.ext.filer_launch.take()
     }
@@ -4109,7 +4185,7 @@ fn xml_value(n: roxmltree::Node) -> SteelVal {
 
 /// ヘッダーの並び（`(("名前" . "値") ...)` か `(("名前" "値") ...)`）
 fn string_pairs(v: &SteelVal, what: &str) -> Result<Vec<(String, String)>, String> {
-    let bad = || format!("{what}は ((\"名前\" . \"値\") ...) の形");
+    let bad = || tr!("{what} must be written like ((\"name\" . \"value\") ...)", what);
     let SteelVal::ListV(l) = v else {
         return if matches!(v, SteelVal::BoolV(false)) { Ok(Vec::new()) } else { Err(bad()) };
     };
@@ -4131,19 +4207,19 @@ fn string_pairs(v: &SteelVal, what: &str) -> Result<Vec<(String, String)>, Strin
 
 /// シェルの入力をいじるホスト関数の、ビューの番号（いまのバッファが、そのビューのシェルのとき）
 fn comint_view(ed: &Editor, ctx: &Ctx) -> Result<u32, String> {
-    let id = ctx.view.ok_or("シェルの入力は、コマンドの中でだけいじれる")?;
+    let id = ctx.view.ok_or_else(|| tr!("The input of a shell can be changed only in a command"))?;
     if ed.views.get(&id).map(|v| v.buf) != Some(ctx.buf) {
-        return Err("いまのバッファは、そのウィンドウに出ていない（set-buffer! の後は使えない）".into());
+        return Err(tr!("The current buffer is not shown in that window (not available after set-buffer!)"));
     }
     if !ed.bufs.get(&ctx.buf).is_some_and(|e| e.comint.is_some()) {
-        return Err("シェルのバッファではない".into());
+        return Err(tr!("Not a shell buffer"));
     }
     Ok(id)
 }
 
 /// `completing-read` の候補（`"名前"`、`("名前" . "注記")`、`("名前" "注記")`）
 fn cands_of(v: &[SteelVal]) -> Result<Vec<(String, String)>, String> {
-    let bad = || "候補は、文字列か (\"名前\" . \"注記\") の並び".to_string();
+    let bad = || tr!("The candidates must be strings, or pairs like (\"name\" . \"note\")");
     let s = |v: &SteelVal| match v {
         SteelVal::StringV(s) => Ok(s.to_string()),
         _ => Err(bad()),
@@ -4182,9 +4258,9 @@ fn mini_category(name: &str) -> String {
 /// ミニバッファを開く前の確かめ（コマンドの中か、関数か）
 fn mini_start(ed: &mut Editor, ctx: &Ctx, who: &str, f: SteelVal) -> Result<(u32, u64), String> {
     writable(ctx)?;
-    let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
+    let id = ctx.view.ok_or_else(|| tr!("The minibuffer is available only in a command"))?;
     if !is_function(&f) {
-        return Err(format!("{who} に渡すのは関数"));
+        return Err(tr!("{name} needs a function", name = who));
     }
     Ok((id, ed.ext_keep_callback(f)))
 }
@@ -4204,9 +4280,9 @@ fn mini_read<'a>(ed: &'a Editor, ctx: &Ctx) -> Option<&'a super::minibuf::Read> 
 
 /// ミニバッファを変えるホスト関数の、ビューの番号
 fn mini_view(ed: &Editor, ctx: &Ctx) -> Result<u32, String> {
-    let id = ctx.view.ok_or("ミニバッファは、コマンドの中でだけ使える")?;
+    let id = ctx.view.ok_or_else(|| tr!("The minibuffer is available only in a command"))?;
     if mini_read(ed, ctx).is_none() {
-        return Err("ミニバッファが開いていない（minibuffer-active? で確かめる）".into());
+        return Err(tr!("The minibuffer is not open (check with minibuffer-active?)"));
     }
     Ok(id)
 }
@@ -4333,10 +4409,15 @@ fn install_more(e: &mut Engine) {
                     let mut cs = s.chars();
                     match (cs.next(), cs.next()) {
                         (Some(c), None) if !matches!(c, '"' | '\n' | '\r') => Some(c),
-                        _ => return Err(format!("区切りは 1 文字（引用符と改行は使えない）: {s:?}")),
+                        _ => {
+                            return Err(tr!(
+                                "The delimiter must be one character (not a quotation mark or a newline): {value}",
+                                value = format!("{s:?}")
+                            ));
+                        }
                     }
                 }
-                _ => return Err("区切りは 1 文字の文字列か #f".into()),
+                _ => return Err(tr!("The delimiter must be a string of one character, or #f")),
             };
             ed.set_csv_separator(b, sep);
             Ok(())
@@ -4347,7 +4428,7 @@ fn install_more(e: &mut Engine) {
         with_ed(|ed, ctx| {
             let n = ed.bufs[&ctx.buf].buf.line_count();
             if line < 1 || line as usize > n {
-                return Err(format!("行 {line} は無い（1〜{n}）"));
+                return Err(tr!("There is no line {line} (1 to {max})", line, max = n));
             }
             let fields = ed.csv_fields(ctx.buf, line as usize - 1);
             Ok(fields.into_iter().map(|r| vec![int(r.start), int(r.end)]).collect::<Vec<Vec<isize>>>())
@@ -4380,9 +4461,9 @@ fn install_more(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let b = ed.ext_buffer(b)?;
-            let id = ctx.view.filter(|v| ed.views.contains_key(v)).ok_or("コマンドの中でだけ使える")?;
+            let id = ctx.view.filter(|v| ed.views.contains_key(v)).ok_or_else(|| tr!("Available only in a command"))?;
             if ed.bufs[&b].file.is_none() {
-                return Err(format!("{} はファイルのバッファではない", ed.bufs[&b].name));
+                return Err(tr!("{name} is not visiting a file", name = ed.bufs[&b].name));
             }
             ed.save_buffer(id, b, false);
             Ok(())
@@ -4394,7 +4475,7 @@ fn install_more(e: &mut Engine) {
             writable(ctx)?;
             let b = ed.ext_buffer(b)?;
             if modified {
-                return Err("set-buffer-modified! は、変更の印を外す（#f）ときだけ使える".into());
+                return Err(tr!("set-buffer-modified! can only clear the mark of changes (#f)"));
             }
             ed.bufs.get_mut(&b).expect("確かめた").buf.set_base();
             Ok(())
@@ -4444,7 +4525,7 @@ fn install_more(e: &mut Engine) {
             let byte = match c.to_ascii_lowercase() {
                 c if c.is_ascii_lowercase() => c as u8 - b'a' + 1,
                 c @ ('@' | '[' | '\\' | ']' | '^' | '_') => c as u8 - b'@',
-                _ => return Err(format!("{c} は Ctrl と組み合わせられない（a〜z、@ [ \\ ] ^ _）")),
+                _ => return Err(tr!("{char} cannot be combined with Ctrl (a to z, @ [ \\ ] ^ _)", char = c)),
             };
             ed.comint_ext_send(ed.ext_buffer(b)?, &[byte])
         })
@@ -4455,7 +4536,7 @@ fn install_more(e: &mut Engine) {
     e.register_fn("start-shell!", |new: bool| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let id = ctx.view.ok_or("シェルは、コマンドの中でだけ開ける")?;
+            let id = ctx.view.ok_or_else(|| tr!("A shell can be opened only in a command"))?;
             ed.shell(id, new)?;
             // いまのバッファもシェルにする（続けて set-comint-input! などを使えるように。switch-to-buffer! と同じ）
             ctx.buf = ed.views[&id].buf;
@@ -4481,7 +4562,10 @@ fn install_more(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let id = ctx.view.filter(|v| ed.views.get(v).is_some_and(|v| v.buf == ctx.buf));
-            ed.vterm_ext_mode(id.ok_or("端末のバッファを出しているコマンドの中でだけ使える")?, &mode)
+            ed.vterm_ext_mode(
+                id.ok_or_else(|| tr!("Available only in a command, in a window that shows a terminal buffer"))?,
+                &mode,
+            )
         })
     });
     // そのまま書く、貼り付ける（ブラケットペースト）、キーを送る（"C-c"、"<up>"、"RET" など）
@@ -4499,17 +4583,17 @@ fn install_more(e: &mut Engine) {
     e.register_fn("start-terminal!", |name: String, command: SteelVal, dir: SteelVal, kill: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            let id = ctx.view.ok_or("端末は、コマンドの中でだけ開ける")?;
+            let id = ctx.view.ok_or_else(|| tr!("A terminal can be opened only in a command"))?;
             let argv = match &command {
                 SteelVal::StringV(s) => crate::vterm::split_command(s),
                 SteelVal::ListV(l) => l
                     .iter()
                     .map(|v| match v {
                         SteelVal::StringV(s) => Ok(s.to_string()),
-                        _ => Err("コマンドは、文字列か文字列のリスト".to_string()),
+                        _ => Err(tr!("The command must be a string or a list of strings")),
                     })
                     .collect::<Result<_, _>>()?,
-                _ => return Err("コマンドは、文字列か文字列のリスト".into()),
+                _ => return Err(tr!("The command must be a string or a list of strings")),
             };
             let dir = match &dir {
                 SteelVal::StringV(s) => Some(ed.ext_path(ctx, s)),
@@ -4568,8 +4652,9 @@ fn install_more(e: &mut Engine) {
     e.register_fn("read-file", |path: String| {
         with_ed(|ed, ctx| {
             let p = ed.ext_path(ctx, &path);
-            let bytes = std::fs::read(&p).map_err(|e| format!("{} を読めない: {e}", p.display()))?;
-            String::from_utf8(bytes).map_err(|_| format!("{} は UTF-8 ではない", p.display()))
+            let bytes =
+                std::fs::read(&p).map_err(|e| tr!("Cannot read {path}: {error}", path = p.display(), error = e))?;
+            String::from_utf8(bytes).map_err(|_| tr!("{path} is not UTF-8", path = p.display()))
         })
     });
     e.register_fn("base64-encode", |s: String| base64(s.as_bytes()));
@@ -4619,7 +4704,7 @@ fn install_more(e: &mut Engine) {
             writable(ctx)?;
             let b = ed.ext_buffer(b)?;
             if ed.bufs[&b].file.is_some() {
-                return Err(format!("{} の言語はファイルの名前で決まる", ed.bufs[&b].name));
+                return Err(tr!("The language of {name} is decided by the file name", name = ed.bufs[&b].name));
             }
             let lang = match &lang {
                 SteelVal::BoolV(false) => None,
@@ -4627,9 +4712,9 @@ fn install_more(e: &mut Engine) {
                     crate::syntax::LANGS
                         .iter()
                         .find(|l| l.name == s.as_str())
-                        .ok_or_else(|| format!("{s} という言語は無い"))?,
+                        .ok_or_else(|| tr!("There is no language named {name}", name = s))?,
                 ),
-                _ => return Err("言語は名前の文字列か #f".into()),
+                _ => return Err(tr!("The language must be a name (a string) or #f")),
             };
             ed.set_scratch_language(b, lang);
             Ok(())
@@ -4642,7 +4727,7 @@ fn install_more(e: &mut Engine) {
             writable(ctx)?;
             let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
             if a >= b {
-                return Err("put-annotation! の範囲が空".into());
+                return Err(tr!("The range of put-annotation! is empty"));
             }
             let look = look_of(ed, &name)?;
             let note = super::annot::Note { text: text.replace('\n', " "), indent: indent.max(0) as usize, look };
@@ -4681,22 +4766,22 @@ fn install_more(e: &mut Engine) {
             with_ed(|ed, ctx| {
                 writable(ctx)?;
                 if !url.starts_with("https://") && !url.starts_with("http://") {
-                    return Err(format!("{url} は http:// か https:// の URL ではない"));
+                    return Err(tr!("{url} is not a URL that starts with http:// or https://", url));
                 }
                 if !is_function(&f) {
-                    return Err("http-request の 6 つ目の引数は関数".into());
+                    return Err(tr!("The sixth argument of http-request must be a function"));
                 }
-                let headers = string_pairs(&headers, "ヘッダー")?;
+                let headers = string_pairs(&headers, &tr!("The headers"))?;
                 let body = match body {
                     SteelVal::StringV(s) => Some(s.as_bytes().to_vec()),
                     SteelVal::BoolV(false) => None,
-                    _ => return Err("本文は文字列か #f".into()),
+                    _ => return Err(tr!("The body must be a string or #f")),
                 };
                 let secs = match timeout {
                     SteelVal::IntV(n) if n > 0 => n as f64,
                     SteelVal::NumV(x) if x > 0.0 => x,
                     SteelVal::BoolV(false) => 30.0,
-                    _ => return Err("時間切れは秒（正の数）か #f（30 秒）".into()),
+                    _ => return Err(tr!("The timeout must be seconds (a positive number) or #f (30 seconds)")),
                 };
                 let req = crate::http::HttpReq {
                     method: method.to_ascii_uppercase(),

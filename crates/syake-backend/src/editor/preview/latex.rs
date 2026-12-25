@@ -12,6 +12,7 @@
 //! - 知らないコマンドは、`{…}` の引数があれば中身を出す。設定のコマンド（`\usepackage` など）は出さない
 
 use std::ops::Range;
+use syake_i18n::tr;
 
 use pulldown_cmark::{Alignment, CowStr, Event, Tag};
 
@@ -557,8 +558,8 @@ impl<'a> Tex<'a> {
                 }
                 self.close_para();
                 let label = match self.floats.last() {
-                    Some(&"table") => "表: ",
-                    _ => "図: ",
+                    Some(&"table") => tr!("Table: "),
+                    _ => tr!("Figure: "),
                 };
                 let at = start..self.pos;
                 self.out.start(Tag::Paragraph, at.clone());
@@ -613,6 +614,10 @@ impl<'a> Tex<'a> {
                 let e = self.rest().find('{').map_or(self.end, |e| self.pos + e);
                 self.pos = e;
                 self.arg();
+            }
+            "today" => {
+                self.put(&tr!("(today)"));
+                after_ws(self);
             }
             "and" => {
                 let t = self.buf.trim_end().len();
@@ -770,7 +775,7 @@ impl<'a> Tex<'a> {
                         self.close_para();
                         let r = start..self.pos;
                         self.out.start(heading(2), r.clone());
-                        self.out.text("参考文献", r.clone());
+                        self.out.text(tr!("References"), r.clone());
                         self.out.end(r);
                     }
                 }
@@ -1198,7 +1203,9 @@ fn plain(s: &str) -> String {
                         name.push(n);
                         it.next();
                     }
-                    if let Some(t) = symbol(&name).or_else(|| letter(&name)) {
+                    if name == "today" {
+                        out.push_str(&tr!("(today)"));
+                    } else if let Some(t) = symbol(&name).or_else(|| letter(&name)) {
                         out.push_str(t);
                     }
                 }
@@ -1245,7 +1252,6 @@ fn symbol(name: &str) -> Option<&'static str> {
         "LuaTeX" => "LuaTeX",
         "pLaTeX" => "pLaTeX",
         "ldots" | "dots" | "textellipsis" => "…",
-        "today" => "（今日）",
         "textbackslash" => "\\",
         "copyright" | "textcopyright" => "©",
         "textregistered" => "®",

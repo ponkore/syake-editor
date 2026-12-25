@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use syake_protocol::msg::{Look, Palette, Rgb, attr, face, style};
 use toml_edit::Item;
@@ -31,59 +32,75 @@ const MAX_DEPTH: usize = 8;
 
 /// 構文の色の項目（`[syntax]`）: 名前、番号、説明
 pub const SYNTAX: &[(&str, u8, &str)] = &[
-    ("comment", face::COMMENT, "コメント"),
-    ("string", face::STRING, "文字列、文字"),
-    ("keyword", face::KEYWORD, "キーワード、self など"),
-    ("function", face::FUNCTION, "関数、メソッド"),
-    ("type", face::TYPE, "型、モジュール、JSON のキー"),
-    ("constant", face::CONSTANT, "定数、数、真偽値、エスケープ"),
-    ("attribute", face::ATTRIBUTE, "属性、ラベル、マクロ"),
-    ("diff_added", face::DIFF_ADDED, "差分の加えた行、git の差分マーカー"),
-    ("diff_removed", face::DIFF_REMOVED, "差分の消した行"),
-    ("diff_hunk", face::DIFF_HUNK, "差分の塊の見出し（@@ … @@）"),
-    ("diff_header", face::DIFF_HEADER, "差分のファイルの見出し（--- / +++）"),
-    ("error", face::DIAG_ERROR, "診断のエラー（ガターの印。下線の色にもなる）"),
-    ("warning", face::DIAG_WARNING, "診断の警告"),
-    ("info", face::DIAG_INFO, "診断の情報とヒント"),
-    ("heading", face::HEADING, "文書の見出し"),
-    ("bold", face::STRONG, "文書の太字"),
-    ("italic", face::EMPHASIS, "文書の斜体"),
-    ("link", face::LINK, "文書のリンク"),
-    ("strike", face::STRIKE, "文書の打ち消し"),
-    ("markup", face::MARKUP, "文書の印（見出しの #、リストの - など）"),
+    ("comment", face::COMMENT, "Comments"),
+    ("string", face::STRING, "Strings and characters"),
+    ("keyword", face::KEYWORD, "Keywords, self and so on"),
+    ("function", face::FUNCTION, "Functions and methods"),
+    ("type", face::TYPE, "Types, modules and JSON keys"),
+    ("constant", face::CONSTANT, "Constants, numbers, booleans and escapes"),
+    ("attribute", face::ATTRIBUTE, "Attributes, labels and macros"),
+    ("diff_added", face::DIFF_ADDED, "Added lines in a diff, and the git markers"),
+    ("diff_removed", face::DIFF_REMOVED, "Removed lines in a diff"),
+    ("diff_hunk", face::DIFF_HUNK, "Hunk headers in a diff (@@ … @@)"),
+    ("diff_header", face::DIFF_HEADER, "File headers in a diff (--- / +++)"),
+    ("error", face::DIAG_ERROR, "Diagnostics: errors (the gutter mark; also the color of the underline)"),
+    ("warning", face::DIAG_WARNING, "Diagnostics: warnings"),
+    ("info", face::DIAG_INFO, "Diagnostics: information and hints"),
+    ("heading", face::HEADING, "Headings in documents"),
+    ("bold", face::STRONG, "Bold text in documents"),
+    ("italic", face::EMPHASIS, "Italic text in documents"),
+    ("link", face::LINK, "Links in documents"),
+    ("strike", face::STRIKE, "Struck-out text in documents"),
+    ("markup", face::MARKUP, "Markup in documents (# of headings, - of lists and so on)"),
 ];
 
 /// 画面のスタイルの項目（`[ui]`）: 名前、番号、説明
 pub const UI: &[(&str, u8, &str)] = &[
-    ("text", style::TEXT, "文字（すべての文字の下の色。背景を決めると、画面全体の背景になる）"),
-    ("mode_line", style::MODE_LINE, "選んでいるウィンドウのモードライン"),
-    ("mode_line_inactive", style::MODE_LINE_INACTIVE, "ほかのウィンドウのモードラインと、左右の区切りの線"),
-    ("echo", style::ECHO, "エコー領域の知らせ"),
-    ("prompt", style::PROMPT, "ミニバッファのプロンプト"),
-    ("dim", style::DIM, "目立たない文字（折り返しの印、制御文字、拡張の dim）"),
-    ("region", style::REGION, "リージョン"),
-    ("isearch", style::MATCH, "インクリメンタルサーチの、いまの一致"),
-    ("isearch_lazy", style::LAZY, "インクリメンタルサーチの、ほかの一致（拡張の highlight も）"),
-    ("isearch_fail", style::FAIL, "インクリメンタルサーチの、見つからない部分"),
-    ("completion_selected", style::SELECTED, "ミニバッファの候補の、選んでいる候補"),
-    ("completion_match", style::CAND_MATCH, "ミニバッファの候補の、入力と一致した文字"),
-    ("completion_selected_match", style::SELECTED_MATCH, "選んでいる候補の、入力と一致した文字"),
-    ("diff_added_line", style::ADDED_LINE, "差分を重ねる表示の、加えた行（背景）"),
-    ("diff_removed_line", style::REMOVED_LINE, "差分を重ねる表示の、消した行（背景）"),
-    ("underline_error", style::UNDERLINE_ERROR, "診断のエラーの範囲（下線。色を書かなければ [syntax] の error）"),
-    ("underline_warning", style::UNDERLINE_WARNING, "診断の警告の範囲"),
-    ("underline_info", style::UNDERLINE_INFO, "診断の情報とヒントの範囲"),
-    ("popup", style::POPUP, "補完の小窓"),
-    ("popup_selected", style::POPUP_SELECTED, "補完の小窓の、選んでいる候補"),
-    ("popup_annotation", style::POPUP_ANNOT, "補完の小窓の、候補の説明（背景を書かなければ popup の背景）"),
-    ("popup_match", style::POPUP_MATCH, "補完の小窓の、打った文字に合った所"),
-    ("popup_selected_match", style::POPUP_SELECTED_MATCH, "選んでいる候補の、打った文字に合った所"),
-    ("snippet_field", style::SNIPPET_FIELD, "スニペットの、いまの欄"),
-    ("gutter", style::GUTTER, "ガター（行の左の帯）"),
-    ("gutter_number", style::GUTTER_NUMBER, "ガターの行番号"),
-    ("gutter_current", style::GUTTER_CURRENT, "ガターの、ポイントのある行の番号"),
-    ("paren_match", style::PAREN_MATCH, "対応する括弧"),
-    ("paren_mismatch", style::PAREN_MISMATCH, "対応しない括弧"),
+    ("text", style::TEXT, "Text (under all other colors; a background here fills the whole screen)"),
+    ("mode_line", style::MODE_LINE, "The mode line of the selected window"),
+    (
+        "mode_line_inactive",
+        style::MODE_LINE_INACTIVE,
+        "The mode lines of other windows, and the lines between windows side by side",
+    ),
+    ("echo", style::ECHO, "Messages in the echo area"),
+    ("prompt", style::PROMPT, "The minibuffer prompt"),
+    ("dim", style::DIM, "Dimmed text (wrap marks, control characters, dim in extensions)"),
+    ("region", style::REGION, "The region"),
+    ("isearch", style::MATCH, "Incremental search: the current match"),
+    ("isearch_lazy", style::LAZY, "Incremental search: other matches (also highlight in extensions)"),
+    ("isearch_fail", style::FAIL, "Incremental search: the part that was not found"),
+    ("completion_selected", style::SELECTED, "Minibuffer candidates: the selected one"),
+    ("completion_match", style::CAND_MATCH, "Minibuffer candidates: the characters that match the input"),
+    ("completion_selected_match", style::SELECTED_MATCH, "The selected candidate: the characters that match the input"),
+    ("diff_added_line", style::ADDED_LINE, "Added lines when changes are shown in the buffer (background)"),
+    ("diff_removed_line", style::REMOVED_LINE, "Removed lines when changes are shown in the buffer (background)"),
+    (
+        "underline_error",
+        style::UNDERLINE_ERROR,
+        "The range of an error (underline; without a color, error in [syntax] is used)",
+    ),
+    ("underline_warning", style::UNDERLINE_WARNING, "The range of a warning"),
+    ("underline_info", style::UNDERLINE_INFO, "The range of information and hints"),
+    ("popup", style::POPUP, "The completion popup"),
+    ("popup_selected", style::POPUP_SELECTED, "The completion popup: the selected candidate"),
+    (
+        "popup_annotation",
+        style::POPUP_ANNOT,
+        "The completion popup: descriptions (without a background, that of popup is used)",
+    ),
+    ("popup_match", style::POPUP_MATCH, "The completion popup: what matches the typed text"),
+    (
+        "popup_selected_match",
+        style::POPUP_SELECTED_MATCH,
+        "The completion popup: what matches the typed text in the selected candidate",
+    ),
+    ("snippet_field", style::SNIPPET_FIELD, "Snippets: the current field"),
+    ("gutter", style::GUTTER, "The gutter (the strip at the left of lines)"),
+    ("gutter_number", style::GUTTER_NUMBER, "Line numbers in the gutter"),
+    ("gutter_current", style::GUTTER_CURRENT, "The line number of the line at point"),
+    ("paren_match", style::PAREN_MATCH, "Matching parentheses"),
+    ("paren_mismatch", style::PAREN_MISMATCH, "Unmatched parentheses"),
 ];
 
 /// 端末の 16 色の名前（番号の順）
@@ -169,24 +186,25 @@ pub fn load(name: &str, user_dir: Option<&Path>) -> Result<Palette, String> {
 /// 同梱の nord を受け継ぐ）
 fn load_depth(name: &str, user_dir: Option<&Path>, depth: usize, skip_user: bool) -> Result<Palette, String> {
     if depth > MAX_DEPTH {
-        return Err(format!("テーマ {name}: inherits が深すぎる（輪になっている？）"));
+        return Err(tr!("Theme {name}: inherits is nested too deeply (a loop?)", name));
     }
     if !valid_name(name) {
-        return Err(format!("テーマの名前 {name:?} には、英数字と - と _ だけを使う"));
+        return Err(tr!("A theme name can use only letters, digits, - and _: {name}", name = format!("{name:?}")));
     }
     let user = user_dir.filter(|_| !skip_user).map(|d| user_file(d, name)).filter(|p| p.is_file());
     let (text, label) = match &user {
         Some(p) => {
-            let t =
-                std::fs::read_to_string(p).map_err(|e| format!("テーマ {name}（{}）を読めない: {e}", p.display()))?;
-            (t, format!("テーマ {name}（{}）", p.display()))
+            let t = std::fs::read_to_string(p).map_err(|e| {
+                tr!("Cannot read the theme {name} ({path}): {error}", name, path = p.display(), error = e)
+            })?;
+            (t, tr!("Theme {name} ({path})", name, path = p.display()))
         }
         None => match bundled_source(name) {
-            Some(s) => (s.to_string(), format!("テーマ {name}（同梱）")),
+            Some(s) => (s.to_string(), tr!("Theme {name} (bundled)", name)),
             None if name == DEFAULT => return Ok(Palette::base()),
             None => {
-                let hint = names(user_dir).join("、");
-                return Err(format!("テーマ {name} は無い（あるのは {hint}）"));
+                let hint = names(user_dir).join(&tr!(", "));
+                return Err(tr!("There is no theme named {name} (available: {names})", name, names = hint));
             }
         },
     };
@@ -200,38 +218,44 @@ pub fn parse(
     inherit: impl FnOnce(&str) -> Result<Palette, String>,
 ) -> Result<Palette, String> {
     // 行を知らせるため、位置を残す Document で読む
-    let doc = toml_edit::Document::parse(text.to_string()).map_err(|e| format!("{label}: TOML として読めない: {e}"))?;
-    let at = |span: Option<Range<usize>>| span.map_or(String::new(), |s| format!("{} 行目: ", line_of(text, s.start)));
+    let doc = toml_edit::Document::parse(text.to_string())
+        .map_err(|e| tr!("{file}: not valid TOML: {error}", file = label, error = e))?;
+    let at = |span: Option<Range<usize>>| {
+        span.map_or(String::new(), |s| tr!("line {line}: ", line = line_of(text, s.start)))
+    };
     let err = |span: Option<Range<usize>>, msg: String| format!("{label}: {}{msg}", at(span));
     for (k, _) in doc.iter() {
         if !matches!(k, "inherits" | "description" | "background" | "palette" | "syntax" | "ui") {
             let span = doc.key(k).and_then(|k| k.span());
             return Err(err(
                 span,
-                format!("{k} というキーは無い（inherits、description、background、[palette]、[syntax]、[ui]）"),
+                tr!(
+                    "There is no key named {key} (inherits, description, background, [palette], [syntax], [ui])",
+                    key = k
+                ),
             ));
         }
     }
     let parent = match doc.get("inherits") {
         None => DEFAULT.to_string(),
         Some(i) => {
-            i.as_str().ok_or_else(|| err(i.span(), "inherits にはテーマの名前（文字列）を書く".into()))?.to_string()
+            i.as_str().ok_or_else(|| err(i.span(), tr!("inherits must be a theme name (a string)")))?.to_string()
         }
     };
     if let Some(b) = doc.get("background")
         && !matches!(b.as_str(), Some("dark" | "light"))
     {
-        return Err(err(b.span(), "background には \"dark\" か \"light\" を書く".into()));
+        return Err(err(b.span(), tr!("background must be \"dark\" or \"light\"")));
     }
     // 色の名前
     let mut names: HashMap<String, Rgb> = HashMap::new();
     if let Some(item) = doc.get("palette") {
-        let t = item.as_table_like().ok_or_else(|| err(item.span(), "[palette] は表にする".into()))?;
+        let t = item.as_table_like().ok_or_else(|| err(item.span(), tr!("[palette] must be a table")))?;
         for (k, v) in t.iter() {
             let c = v.as_str().and_then(|s| plain_color(s, &HashMap::new()).flatten()).ok_or_else(|| {
                 err(
                     v.span(),
-                    format!("[palette] の {k} には色（\"#rrggbb\"、\"0\"〜\"255\"、端末の 16 色の名前）を書く"),
+                    tr!("{key} in [palette] must be a color (\"#rrggbb\", \"0\" to \"255\", or one of the 16 terminal color names)", key = k),
                 )
             })?;
             names.insert(k.to_string(), c);
@@ -240,13 +264,22 @@ pub fn parse(
     let mut p = inherit(&parent)?;
     for (section, table) in [("syntax", SYNTAX), ("ui", UI)] {
         let Some(item) = doc.get(section) else { continue };
-        let t = item.as_table_like().ok_or_else(|| err(item.span(), format!("[{section}] は表にする")))?;
+        let t = item.as_table_like().ok_or_else(|| err(item.span(), tr!("[{section}] must be a table", section)))?;
         for (k, v) in t.iter() {
             let Some(&(_, n, _)) = table.iter().find(|(name, ..)| *name == k) else {
                 let list: Vec<&str> = table.iter().map(|(n, ..)| *n).collect();
-                return Err(err(v.span(), format!("[{section}] に {k} という項目は無い（{}）", list.join("、"))));
+                return Err(err(
+                    v.span(),
+                    tr!(
+                        "There is no item named {key} in [{section}] ({names})",
+                        section,
+                        key = k,
+                        names = list.join(&tr!(", "))
+                    ),
+                ));
             };
-            let mut l = look(v, &names).map_err(|m| err(v.span(), format!("[{section}] の {k}: {m}")))?;
+            let mut l = look(v, &names)
+                .map_err(|m| err(v.span(), tr!("{key} in [{section}]: {message}", section, key = k, message = m)))?;
             if section == "ui" && matches!(n, style::UNDERLINE_ERROR | style::UNDERLINE_WARNING | style::UNDERLINE_INFO)
             {
                 l.flags |= attr::UNDERLINE;
@@ -263,11 +296,13 @@ fn look(v: &Item, names: &HashMap<String, Rgb>) -> Result<Look, String> {
     if let Some(s) = v.as_str() {
         return Ok(Look { fg: color(s, names)?, ..Look::default() });
     }
-    let t = v.as_table_like().ok_or("色（文字列）か、{ fg = 色, bg = 色, bold = true } の形の表を書く")?;
+    let t = v
+        .as_table_like()
+        .ok_or_else(|| tr!("Write a color (a string), or a table like {{ fg = color, bg = color, bold = true }}"))?;
     let mut l = Look::default();
     for (k, x) in t.iter() {
-        let s = || x.as_str().ok_or_else(|| format!("{k} には色（文字列）を書く"));
-        let b = || x.as_bool().ok_or_else(|| format!("{k} には true か false を書く"));
+        let s = || x.as_str().ok_or_else(|| tr!("{key} must be a color (a string)", key = k));
+        let b = || x.as_bool().ok_or_else(|| tr!("{key} must be true or false", key = k));
         let flag = match k {
             "fg" => {
                 l.fg = color(s()?, names)?;
@@ -286,7 +321,12 @@ fn look(v: &Item, names: &HashMap<String, Rgb>) -> Result<Look, String> {
             "underlined" => attr::UNDERLINE,
             "reverse" => attr::REVERSE,
             "strike" => attr::STRIKE,
-            _ => return Err(format!("{k} は書けない（fg、bg、underline、bold、italic、underlined、reverse、strike）")),
+            _ => {
+                return Err(tr!(
+                    "{key} is not allowed (fg, bg, underline, bold, italic, underlined, reverse, strike)",
+                    key = k
+                ));
+            }
         };
         if b()? {
             l.flags |= flag;
@@ -300,7 +340,7 @@ fn look(v: &Item, names: &HashMap<String, Rgb>) -> Result<Look, String> {
 /// 色（`"none"` なら色を付けない）
 fn color(s: &str, names: &HashMap<String, Rgb>) -> Result<Option<Rgb>, String> {
     plain_color(s, names).ok_or_else(|| {
-        format!("色 {s:?} が分からない（\"#rrggbb\"、\"0\"〜\"255\"、端末の 16 色の名前、[palette] の名前、\"none\"）")
+        tr!("Unknown color {color} (\"#rrggbb\", \"0\" to \"255\", one of the 16 terminal color names, a name in [palette], or \"none\")", color = format!("{s:?}"))
     })
 }
 
@@ -379,10 +419,12 @@ pub fn template(name: &str, inherits: &str, user_dir: Option<&Path>) -> String {
          [syntax]\n"
     );
     for (k, n, doc) in SYNTAX {
+        let doc = syake_i18n::text(doc);
         s.push_str(&format!("# {k} = {}  # {doc}\n", fmt_look(&base.faces[*n as usize])));
     }
     s.push_str("\n[ui]\n");
     for (k, n, doc) in UI {
+        let doc = syake_i18n::text(doc);
         s.push_str(&format!("# {k} = {}  # {doc}\n", fmt_look(&base.styles[*n as usize])));
     }
     s
@@ -448,6 +490,7 @@ text = { fg = "none", bg = "17" }
 
     #[test]
     fn 書き誤りは行と項目を知らせる() {
+        crate::test_ja();
         let e = |src: &str| parse(src, "テーマ t", no_parent).unwrap_err();
         assert!(e("[syntax]\nkeyword = \"blu\"\n").contains("2 行目: [syntax] の keyword: 色 \"blu\" が分からない"));
         assert!(e("[syntax]\nkeywrd = \"red\"\n").contains("keywrd という項目は無い"));
@@ -461,6 +504,7 @@ text = { fg = "none", bg = "17" }
 
     #[test]
     fn 設定のフォルダのテーマは同梱のものより先で_輪は止める() {
+        crate::test_ja();
         let d = std::env::temp_dir().join(format!("syake-theme-test-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("dark.toml"), "[syntax]\nkeyword = \"#010203\"\n").unwrap();
@@ -486,6 +530,7 @@ text = { fg = "none", bg = "17" }
 
     #[test]
     fn ひな形はそのまま読め_受け継ぐ色をコメントに並べる() {
+        crate::test_ja();
         let t = template("mine", "dark", None);
         assert!(t.contains("inherits = \"dark\""));
         assert!(t.contains("# keyword = \"#c5a3ff\"  # キーワード"), "{t}");

@@ -9,6 +9,7 @@
 //! - ホイール（mwheel-scroll）: マウスの下のウィンドウを 3 行ずつスクロールする（選ぶウィンドウは変えない）
 //! - ミニバッファで読んでいる間と、置き換えの途中は、ホイールのほかは使わない
 
+use syake_i18n::tr;
 use syake_protocol::msg::{MouseEv, MouseKind};
 
 use super::Editor;
@@ -214,7 +215,13 @@ impl Editor {
 
     /// mouse-set-point: マウスで押した所にポイントを置く（ウィンドウも選ぶ）
     pub(super) fn mouse_set_point(&mut self, id: u32) -> Result<(), String> {
-        let (w, row, col) = self.views.get_mut(&id).expect("ある").mouse_at.take().ok_or("マウスで使うコマンド")?;
+        let (w, row, col) = self
+            .views
+            .get_mut(&id)
+            .expect("ある")
+            .mouse_at
+            .take()
+            .ok_or_else(|| tr!("This command is for the mouse"))?;
         if self.views[&id].wins.sel != w {
             self.select_window(id, w);
         }
@@ -227,9 +234,15 @@ impl Editor {
 
     /// mouse-drag-region: 押した所から、いまマウスのある所までをリージョンにする
     pub(super) fn mouse_drag_region(&mut self, id: u32) -> Result<(), String> {
-        let (_, row, col) = self.views.get_mut(&id).expect("ある").mouse_at.take().ok_or("マウスで使うコマンド")?;
+        let (_, row, col) = self
+            .views
+            .get_mut(&id)
+            .expect("ある")
+            .mouse_at
+            .take()
+            .ok_or_else(|| tr!("This command is for the mouse"))?;
         let Some(Drag::Text { start, marked }) = self.views[&id].drag.clone() else {
-            return Err("マウスで使うコマンド".into());
+            return Err(tr!("This command is for the mouse"));
         };
         let p = self.pos_at(id, row, col);
         if !marked {

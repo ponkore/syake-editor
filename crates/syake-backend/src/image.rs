@@ -11,6 +11,7 @@
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
+use syake_i18n::tr;
 
 use resvg::{tiny_skia, usvg};
 
@@ -52,39 +53,39 @@ pub fn mermaid(src: &str, max_cols: usize, cell: (u16, u16)) -> Result<Png, Stri
     let svg = std::panic::catch_unwind(|| {
         mmdflux::render_diagram(src, mmdflux::OutputFormat::Svg, &mmdflux::RenderConfig::default())
     })
-    .map_err(|_| "図を描けなかった（mmdflux が止まった）".to_string())?
-    .map_err(|e| format!("図を描けなかった（{}）", e.to_string().lines().next().unwrap_or("").trim()))?;
+    .map_err(|_| tr!("Cannot draw the diagram (mmdflux stopped)"))?
+    .map_err(|e| tr!("Cannot draw the diagram ({error})", error = e.to_string().lines().next().unwrap_or("").trim()))?;
     svg_to_png(&svg, None, max_cols, cell, Some(tiny_skia::Color::WHITE))
 }
 
 /// 画像のファイルを PNG にする
 pub fn file(path: &Path, max_cols: usize, cell: (u16, u16)) -> Result<Png, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("読めない（{e}）"))?;
+    let meta = std::fs::metadata(path).map_err(|e| tr!("cannot read it ({error})", error = e))?;
     if !meta.is_file() {
-        return Err("ファイルでない".into());
+        return Err(tr!("not a file"));
     }
     if meta.len() > MAX_FILE {
-        return Err(format!("大きすぎる（{} MB）", meta.len() >> 20));
+        return Err(tr!("too large ({size} MB)", size = meta.len() >> 20));
     }
     let dir = path.parent().map(Path::to_path_buf);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "svg" || ext == "svgz" {
-        let data = std::fs::read(path).map_err(|e| format!("読めない（{e}）"))?;
+        let data = std::fs::read(path).map_err(|e| tr!("cannot read it ({error})", error = e))?;
         let svg = if ext == "svgz" {
             // usvg に任せる（gzip を開く）
             let tree = parse_data(&data, dir.as_deref())?;
             return tree_to_png(&tree, max_cols, cell, None);
         } else {
-            String::from_utf8(data).map_err(|_| "UTF-8 でない".to_string())?
+            String::from_utf8(data).map_err(|_| tr!("not UTF-8"))?
         };
         return svg_to_png(&svg, dir.as_deref(), max_cols, cell, None);
     }
-    let size = imagesize::size(path).map_err(|e| format!("画像の形式が分からない（{e}）"))?;
+    let size = imagesize::size(path).map_err(|e| tr!("unknown image format ({error})", error = e))?;
     let (w, h) = (size.width as u64, size.height as u64);
     if w == 0 || h == 0 || w * h > MAX_PIXELS {
-        return Err(format!("画素が多すぎる（{w}×{h}）"));
+        return Err(tr!("too many pixels ({width}×{height})", width = w, height = h));
     }
-    let name = path.file_name().and_then(|n| n.to_str()).ok_or("ファイルの名前が読めない")?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| tr!("cannot read the file name"))?;
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}"><image width="{w}" height="{h}" xlink:href="{}"/></svg>"#,
         xml_escape(name)
@@ -106,7 +107,7 @@ fn options(dir: Option<&Path>) -> usvg::Options {
 
 fn parse_data(data: &[u8], dir: Option<&Path>) -> Result<usvg::Tree, String> {
     let resolvers = usvg::Resolvers { font: &*FONTS, ..Default::default() };
-    usvg::Tree::from_data(data, &options(dir), &resolvers).map_err(|e| format!("SVG を読めない（{e}）"))
+    usvg::Tree::from_data(data, &options(dir), &resolvers).map_err(|e| tr!("cannot read the SVG ({error})", error = e))
 }
 
 fn svg_to_png(
@@ -117,7 +118,8 @@ fn svg_to_png(
     bg: Option<tiny_skia::Color>,
 ) -> Result<Png, String> {
     let resolvers = usvg::Resolvers { font: &*FONTS, ..Default::default() };
-    let tree = usvg::Tree::from_str(svg, &options(dir), &resolvers).map_err(|e| format!("SVG を読めない（{e}）"))?;
+    let tree = usvg::Tree::from_str(svg, &options(dir), &resolvers)
+        .map_err(|e| tr!("cannot read the SVG ({error})", error = e))?;
     tree_to_png(&tree, max_cols, cell, bg)
 }
 
@@ -149,7 +151,7 @@ fn tree_to_png(
     let size = tree.size();
     let (w, h) = (size.width(), size.height());
     if !(w > 0.0 && h > 0.0) {
-        return Err("大きさが 0".into());
+        return Err(tr!("the size is 0"));
     }
     let (cols, rows) = fit(w, h, max_cols, cell);
     let (cw, ch) = cell_px(cell);
@@ -158,7 +160,7 @@ fn tree_to_png(
     // 1 桁と 1 行の画素は整数にする（行ごとの帯に切って置く端末で、帯の境がずれないように）
     let (ckw, ckh) = ((cw * k).floor().max(1.0) as u32, (ch * k).floor().max(1.0) as u32);
     let (bw, bh) = (cols as u32 * ckw, rows as u32 * ckh);
-    let mut pm = tiny_skia::Pixmap::new(bw.max(1), bh.max(1)).ok_or("画素を用意できない")?;
+    let mut pm = tiny_skia::Pixmap::new(bw.max(1), bh.max(1)).ok_or_else(|| tr!("cannot allocate the pixels"))?;
     // 縦横の比を保って箱に収める（左上にそろえる）
     let s = (bw as f32 / w).min(bh as f32 / h);
     if let Some(c) = bg {
@@ -169,7 +171,7 @@ fn tree_to_png(
         }
     }
     resvg::render(tree, tiny_skia::Transform::from_scale(s, s), &mut pm.as_mut());
-    let data = pm.encode_png().map_err(|e| format!("PNG にできない（{e}）"))?;
+    let data = pm.encode_png().map_err(|e| tr!("cannot convert to PNG ({error})", error = e))?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (&data, cols, rows).hash(&mut hasher);
     Ok(Png { data: Arc::new(data), cols, rows, key: hasher.finish() })
@@ -195,6 +197,7 @@ mod tests {
 
     #[test]
     fn mermaid_の図と画像のファイルを_png_にする() {
+        crate::test_ja();
         let p = mermaid("flowchart TD\n  A[エディタ] --> B[保存]\n", 60, (8, 16)).unwrap();
         assert!(p.data.starts_with(b"\x89PNG"));
         assert!(p.cols > 0 && p.cols <= 60 && p.rows > 0 && p.rows <= MAX_ROWS, "{} {}", p.cols, p.rows);

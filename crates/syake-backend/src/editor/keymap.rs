@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use syake_i18n::tr;
 
 use syake_protocol::msg::{Key, KeyEv};
 
@@ -612,7 +613,7 @@ pub fn parse_keys(spec: &str) -> Result<Vec<KeyEv>, String> {
     let keys: Option<Vec<KeyEv>> = spec.split_whitespace().map(|k| try_parse_key(k).map(normalize)).collect();
     match keys {
         Some(k) if !k.is_empty() => Ok(k),
-        _ => Err(format!("キーの表記が不正: \"{spec}\"（例: \"C-x C-f\"、\"M-<\"、\"<f5>\"）")),
+        _ => Err(tr!("Invalid key: \"{key}\" (write it like \"C-x C-f\", \"M-<\" or \"<f5>\")", key = spec)),
     }
 }
 
@@ -783,14 +784,14 @@ impl Keymap {
             return Ok(());
         };
         if let Some(n) = (1..keys.len()).find(|n| self.bindings.contains_key(&keys[..*n])) {
-            return Err(format!(
-                "{} はコマンドなので、{} はプレフィックスにできない",
-                keys_name(&keys[..n]),
-                keys_name(keys)
+            return Err(tr!(
+                "{key} runs a command, so {keys} cannot use it as a prefix",
+                key = keys_name(&keys[..n]),
+                keys = keys_name(keys)
             ));
         }
         if self.prefixes.contains_key(keys) {
-            return Err(format!("{} はプレフィックスなので、コマンドを割り当てられない", keys_name(keys)));
+            return Err(tr!("{keys} is a prefix key, so a command cannot be bound to it", keys = keys_name(keys)));
         }
         self.bindings.insert(keys.to_vec(), cmd);
         self.rebuild_prefixes();
@@ -888,6 +889,7 @@ mod tests {
 
     #[test]
     fn 設定からの割り当て() {
+        crate::test_ja();
         let mut m = Keymap::default();
         let k = |s: &str| parse_keys(s).unwrap();
         m.set(&k("C-x C-g"), Some(Bound::Cmd(Cmd::KeyboardQuit))).unwrap();

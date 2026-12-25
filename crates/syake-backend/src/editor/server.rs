@@ -17,6 +17,7 @@
 //!   止まっていても終われるように）。`--wait` のクライアントはバックエンドに送る
 
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use super::files::same_file;
 use super::keymap::Cmd;
@@ -65,8 +66,11 @@ impl Editor {
         v.wait.push(WaitFile { path: path.to_path_buf(), new_buf: !existed, closed: false });
         if !asking {
             // 開いたときの知らせ（行数など）の後ろに付ける（*Messages* には残さない）
-            let hint = format!("編集が終わったら {done}（保存して戻る）。取りやめるなら M-x server-edit-abort");
-            v.echo = if v.echo.is_empty() { hint } else { format!("{}。{hint}", v.echo) };
+            let hint = tr!(
+                "When you finish editing, press {keys} (save and return). M-x server-edit-abort cancels",
+                keys = done
+            );
+            v.echo = if v.echo.is_empty() { hint } else { tr!("{message}. {hint}", message = v.echo, hint) };
         }
     }
 
@@ -79,7 +83,7 @@ impl Editor {
     pub(super) fn server_edit(&mut self, id: u32) -> Result<(), String> {
         let v = &self.views[&id];
         if !v.waiting() {
-            return Err("待っているファイルは無い（syake --wait で開いたときに使う）".into());
+            return Err(tr!("No files are waiting (for files opened with syake --wait)"));
         }
         let b = v.buf;
         let path = self.bufs[&b].file.as_ref().map(|f| f.path.clone());
@@ -91,15 +95,15 @@ impl Editor {
                 // どれもバッファを閉じた: 保存せずに終わったことにする
                 if wait.iter().all(|w| w.closed) {
                     self.finished.push((id, false));
-                    self.echo(id, "待っているファイルは閉じてあるので、保存せずに編集を終えた");
+                    self.echo(id, tr!("The waiting files are killed, so the edit ended without saving"));
                     return Ok(());
                 }
                 // 開くのをやめた（大きいファイルを開くか尋ねて n と答えた、など）
                 self.finished.push((id, true));
-                return Err("待っているファイルを開いていないので、取りやめた".into());
+                return Err(tr!("The waiting files are not open, so the edit was canceled"));
             };
             self.switch_to(id, n);
-            return Err("このバッファは --wait で開いたものではない（待っているファイルへ移った）".into());
+            return Err(tr!("This buffer was not opened with --wait (moved to the waiting file)"));
         };
         if self.bufs[&b].buf.is_modified() {
             self.save_buffer(id, b, false);
@@ -125,12 +129,12 @@ impl Editor {
             Some(next) => {
                 let rest = v.wait.len();
                 self.switch_to(id, next);
-                self.echo(id, format!("{name} を終えた（待っているファイルは、あと {rest} 個）"));
+                self.echo(id, tr!("Finished {name} ({rest} waiting files are left)", name, rest));
             }
             None => {
                 self.views.get_mut(&id).expect("ある").wait.clear();
                 self.finished.push((id, false));
-                self.echo(id, format!("{name} の編集を終えた"));
+                self.echo(id, tr!("Finished editing {name}", name));
             }
         }
     }
@@ -139,7 +143,7 @@ impl Editor {
     pub(super) fn server_edit_abort(&mut self, id: u32) -> Result<(), String> {
         let wait = std::mem::take(&mut self.views.get_mut(&id).expect("ある").wait);
         if wait.is_empty() {
-            return Err("待っているファイルは無い（syake --wait で開いたときに使う）".into());
+            return Err(tr!("No files are waiting (for files opened with syake --wait)"));
         }
         for w in wait.iter().filter(|w| w.new_buf) {
             if let Some(b) = self.buffer_of_path(&w.path)
@@ -150,14 +154,14 @@ impl Editor {
             }
         }
         self.finished.push((id, true));
-        self.echo(id, "編集を取りやめた");
+        self.echo(id, tr!("Canceled the edit"));
         Ok(())
     }
 
     /// C-x C-c（`--wait` のクライアントから届く）と M-x kill-syake: 編集を取りやめるか尋ねる。待っていなければ、クライアントを終える
     pub(super) fn kill_terminal(&mut self, id: u32) {
         if self.views.get(&id).is_some_and(View::waiting) {
-            self.ask(id, "変更をとりやめますか？ (y / n) ", YesNo::AbortWait);
+            self.ask(id, tr!("Cancel the edit? (y / n) "), YesNo::AbortWait);
         } else {
             self.finished.push((id, false));
         }
@@ -167,7 +171,7 @@ impl Editor {
     pub(super) fn abort_wait_answer(&mut self, id: u32, yes: bool) {
         if !yes {
             let done = self.keymap.keys_for(Cmd::ServerEdit).unwrap_or_else(|| "M-x server-edit".into());
-            self.echo(id, format!("編集に戻った（終えるなら {done}）"));
+            self.echo(id, tr!("Back to editing ({keys} finishes)", keys = done));
         } else if let Err(e) = self.server_edit_abort(id) {
             self.echo(id, e);
         }
@@ -186,7 +190,14 @@ impl Editor {
         }
         let name = self.bufs[&b].name.clone();
         for id in ids {
-            self.echo(id, format!("待っている {name} を閉じた（{done} で、保存せずに編集を終える）"));
+            self.echo(
+                id,
+                tr!(
+                    "Killed {name}, which is being waited for ({keys} ends the edit without saving)",
+                    name,
+                    keys = done
+                ),
+            );
         }
     }
 }

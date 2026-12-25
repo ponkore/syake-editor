@@ -15,6 +15,7 @@
 //!   前回の組と履歴は、文字列と正規表現で分ける
 
 use std::ops::Range;
+use syake_i18n::tr;
 
 use syake_buffer::{Bias, Version};
 use syake_protocol::msg::{Key, KeyEv};
@@ -44,8 +45,12 @@ pub struct Replace {
 impl Replace {
     /// エコー領域に出す問い
     pub fn prompt(&self) -> String {
-        let what = if self.regex { "正規表現 " } else { "" };
-        format!("{what}{} を {} に置き換える？ (y / n / ! / . / q / ?)", self.from, self.to)
+        let (from, to) = (&self.from, &self.to);
+        if self.regex {
+            tr!("Replace regexp {from} with {to}? (y / n / ! / . / q / ?)", from, to)
+        } else {
+            tr!("Replace {from} with {to}? (y / n / ! / . / q / ?)", from, to)
+        }
     }
 
     /// 探すもの（正規表現は、始めるときに確かめてある）
@@ -85,9 +90,9 @@ fn match_case(matched: &str, to: &str, fold: bool) -> String {
 impl Editor {
     /// M-%（`regex` なら C-M-%）: 置き換える文字列を読む
     pub(super) fn query_replace(&mut self, id: u32, regex: bool) {
-        let what = if regex { "置き換える正規表現" } else { "置き換える文字列" };
+        let what = if regex { tr!("Query replace regexp") } else { tr!("Query replace") };
         let prompt = match &self.replace_last[regex as usize] {
-            Some((f, t)) => format!("{what}（既定は {f} → {t}）: "),
+            Some((from, to)) => tr!("{what} (default {from} → {to}): ", what, from, to),
             None => format!("{what}: "),
         };
         self.read(id, prompt, "", None, Read::ReplaceFrom(regex));
@@ -98,16 +103,19 @@ impl Editor {
         if from.is_empty() {
             match self.replace_last[regex as usize].clone() {
                 Some((f, t)) => self.replace_start(id, f, t, regex),
-                None => self.echo(id, "置き換える文字列が無い"),
+                None => self.echo(id, tr!("No string to replace")),
             }
             return;
         }
         if regex && let Err(e) = Pattern::regex(&from, true) {
-            self.echo(id, format!("正規表現の誤り: {e}"));
+            self.echo(id, tr!("Invalid regular expression: {error}", error = e));
             return;
         }
-        let what = if regex { "正規表現 " } else { "" };
-        let prompt = format!("{what}{from} を置き換える文字列: ");
+        let prompt = if regex {
+            tr!("Query replace regexp {from} with: ", from)
+        } else {
+            tr!("Query replace {from} with: ", from)
+        };
         self.read(id, prompt, "", None, Read::ReplaceTo(from, regex));
     }
 
@@ -115,7 +123,7 @@ impl Editor {
     pub(super) fn replace_start(&mut self, id: u32, from: String, to: String, regex: bool) {
         if self.cur(id).read_only {
             let name = self.cur(id).name.clone();
-            self.echo(id, format!("{name} は読み取り専用"));
+            self.echo(id, tr!("{name} is read-only", name));
             return;
         }
         self.replace_last[regex as usize] = Some((from.clone(), to.clone()));
@@ -135,7 +143,7 @@ impl Editor {
             _ => smart_fold(&from),
         };
         if regex && let Err(e) = Pattern::regex(&from, fold) {
-            self.echo(id, format!("正規表現の誤り: {e}"));
+            self.echo(id, tr!("Invalid regular expression: {error}", error = e));
             return;
         }
         // 置き換え全体を 1 つの undo にする
@@ -245,7 +253,7 @@ impl Editor {
         if self.point(id) != r.start {
             self.set_mark(id, r.start, false);
         }
-        self.echo(id, format!("{} 個置き換えた", r.count));
+        self.echo(id, tr!("Replaced {count} occurrences", count = r.count));
     }
 
     /// 置き換えの途中のキー。置き換えで扱わないキーなら false を返す（終えて、そのキーをふつうに扱う）
@@ -278,9 +286,9 @@ impl Editor {
             }
             Key::Char('q') | Key::Enter if plain => self.replace_finish(id),
             Key::Char('?') if plain => {
-                self.views.get_mut(&id).expect("ある").echo =
-                    "y / SPC: 置き換えて次へ、n / DEL: 飛ばす、!: 残りをすべて、.: 置き換えて終える、q / RET: 終える"
-                        .into();
+                self.views.get_mut(&id).expect("ある").echo = tr!(
+                    "y / SPC: replace and go on, n / DEL: skip, !: replace all the rest, .: replace and stop, q / RET: stop"
+                );
             }
             _ => {
                 self.replace_finish(id);

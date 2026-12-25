@@ -8,6 +8,7 @@
 //!   正しく効くように）。長さ 0 の一致（`^` など）もある
 
 use std::ops::Range;
+use syake_i18n::tr;
 
 use regex::{Captures, Regex, RegexBuilder};
 use syake_buffer::Buffer;
@@ -58,7 +59,9 @@ impl Pattern {
     /// 正規表現（書き方が誤っていれば、その理由）
     pub fn regex(pat: &str, fold: bool) -> Result<Self, String> {
         RegexBuilder::new(pat).case_insensitive(fold).multi_line(true).build().map(Self::Regex).map_err(|e| match e {
-            regex::Error::Syntax(s) => s.lines().last().unwrap_or("正規表現の誤り").trim().to_string(),
+            regex::Error::Syntax(s) => {
+                s.lines().last().unwrap_or(&tr!("invalid regular expression")).trim().to_string()
+            }
             e => e.to_string(),
         })
     }

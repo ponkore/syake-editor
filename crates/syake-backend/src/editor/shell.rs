@@ -14,6 +14,7 @@
 //!   1 つなら補い、いくつもあれば共通の部分まで補って、候補をエコー領域に並べる）
 
 use syake_buffer::{AnchorId, Bias, Buffer};
+use syake_i18n::tr;
 
 use super::Editor;
 use super::minibuf::Read;
@@ -67,16 +68,16 @@ impl Editor {
     /// M-! / M-| / M-&: コマンドを読む
     pub(super) fn shell_command_read(&mut self, id: u32, kind: ShellKind) -> Result<(), String> {
         if matches!(kind, ShellKind::Region { .. }) {
-            self.mark(id).ok_or("マークが無い")?;
+            self.mark(id).ok_or_else(|| tr!("The mark is not set"))?;
         }
         let modifies = matches!(kind, ShellKind::Command { insert: true } | ShellKind::Region { replace: true });
         if modifies && self.cur(id).read_only {
-            return Err(format!("{} は読み取り専用", self.cur(id).name));
+            return Err(tr!("{name} is read-only", name = self.cur(id).name));
         }
         let prompt = match kind {
-            ShellKind::Command { .. } => "シェルのコマンド: ",
-            ShellKind::Region { .. } => "リージョンを渡すシェルのコマンド: ",
-            ShellKind::Async => "非同期で動かすシェルのコマンド: ",
+            ShellKind::Command { .. } => tr!("Shell command: "),
+            ShellKind::Region { .. } => tr!("Shell command on region: "),
+            ShellKind::Async => tr!("Async shell command: "),
         };
         self.read(id, prompt, "", None, Read::Shell(kind));
         Ok(())
@@ -86,7 +87,7 @@ impl Editor {
     pub(super) fn shell_command_start(&mut self, id: u32, kind: ShellKind, command: String) -> Result<(), String> {
         let mut command = command.trim().to_string();
         if command.is_empty() {
-            return Err("コマンドが空".into());
+            return Err(tr!("The command is empty"));
         }
         // M-! の末尾の & は M-&（emacs と同じ）
         let mut kind = kind;
@@ -97,7 +98,7 @@ impl Editor {
             kind = ShellKind::Async;
         }
         if kind != ShellKind::Async && self.shell_runs.values().any(|r| r.view == id && r.waits()) {
-            return Err("ほかのシェルのコマンドを実行中（C-g で止める）".into());
+            return Err(tr!("Another shell command is running (C-g stops it)"));
         }
         let coding = crate::file::parse_coding(&self.global.shell_coding);
         let enc = shell::encoding_of(coding);
@@ -160,9 +161,9 @@ impl Editor {
         let run = ShellRun { view: id, command: command.clone(), target, out: Vec::new(), err: Vec::new(), enc };
         self.shell_runs.insert(job, run);
         if waits {
-            self.echo(id, format!("実行中: {command}（C-g で止める）"));
+            self.echo(id, tr!("Running: {command} (C-g stops it)", command));
         } else {
-            self.echo(id, format!("{command} を動かし始めた（{ASYNC} を閉じると止める）"));
+            self.echo(id, tr!("Started {command} (killing {buffer} stops it)", command, buffer = ASYNC));
         }
         Ok(())
     }
@@ -233,8 +234,8 @@ impl Editor {
         };
         let failed = match code {
             Some(0) => None,
-            Some(n) => Some(format!("終了コード {n}")),
-            None => Some("シグナルで終わった".to_string()),
+            Some(n) => Some(tr!("exit code {code}", code = n)),
+            None => Some(tr!("killed by a signal")),
         };
         let errors = shell::decode_all(&run.err, run.enc);
         // 標準エラーは、出力を見せた後で別のウィンドウに（出力が *Shell Command Output* なら、その下に分ける）
@@ -244,8 +245,8 @@ impl Editor {
             let name = self.global.shell_error_buffer.clone();
             let lines = errors.lines().count();
             Some(match failed {
-                Some(f) => format!("{f}、標準エラーに {lines} 行出た（{name}）"),
-                None => format!("標準エラーに {lines} 行出た（{name}）"),
+                Some(f) => tr!("{status}, {lines} lines on stderr ({name})", status = f, lines, name),
+                None => tr!("{lines} lines on stderr ({name})", lines, name),
             })
         };
         self.shell_finish_target(run, failed);
@@ -260,7 +261,11 @@ impl Editor {
             Target::Async { buf, mut dec } => {
                 let rest = dec.push(&[], true);
                 self.append_output(buf, &rest);
-                let msg = format!("{} が終わった（{}）", run.command, failed.as_deref().unwrap_or("終了コード 0"));
+                let msg = tr!(
+                    "{command} finished ({status})",
+                    command = run.command,
+                    status = failed.unwrap_or_else(|| tr!("exit code 0"))
+                );
                 self.log_message(&msg);
                 if self.views.contains_key(&id) {
                     self.echo(id, msg);
@@ -327,7 +332,7 @@ impl Editor {
             self.set_point(id, start);
             self.set_mark(id, end, false);
             match failed {
-                Some(f) => self.echo(id, format!("（シェルのコマンドは{f}）")),
+                Some(f) => self.echo(id, tr!("(The shell command failed: {status})", status = f)),
                 None => self.echo(id, ""),
             }
         }
@@ -341,8 +346,8 @@ impl Editor {
         }
         if text.is_empty() {
             let msg = match failed {
-                Some(f) => format!("（シェルのコマンドは{f}。出力は無い）"),
-                None => "（シェルのコマンドは出力なしで終わった）".to_string(),
+                Some(f) => tr!("(The shell command failed with no output: {status})", status = f),
+                None => tr!("(The shell command succeeded with no output)"),
             };
             self.echo(id, msg);
             return;
@@ -358,7 +363,7 @@ impl Editor {
             e.clear_undo();
             e.set_base();
         }
-        let note = failed.map(|f| format!("（{f}）")).unwrap_or_default();
+        let note = failed.map(|f| tr!(" ({status})", status = f)).unwrap_or_default();
         let body = text.strip_suffix('\n').unwrap_or(text);
         if !body.contains('\n') {
             self.echo(id, format!("{body}{note}"));
@@ -367,7 +372,7 @@ impl Editor {
         self.show_in_other_window(id, b);
         self.for_window_showing(id, b, |ed, id| ed.set_point(id, 0));
         let lines = body.lines().count();
-        self.echo(id, format!("出力は {lines} 行（{OUTPUT}）{note}"));
+        self.echo(id, tr!("{lines} lines of output ({buffer}){note}", lines, buffer = OUTPUT, note));
     }
 
     /// C-g: このクライアントが待っているコマンドを止める（止めたら true）
@@ -452,6 +457,15 @@ pub(super) struct Completed {
     pub cands: Option<String>,
 }
 
+/// シェルか端末のプロセスが終わったことの知らせ
+pub(super) fn exited(program: &str, code: Option<u32>) -> String {
+    match code {
+        Some(0) => tr!("Process {program} finished", program),
+        Some(code) => tr!("Process {program} exited with code {code}", program, code),
+        None => tr!("Process {program} exited (code unknown)", program),
+    }
+}
+
 /// シェルのコマンドの、ポイントの前の語をファイル名として補う（`sep` はディレクトリの後ろに付ける区切り）。
 /// Unix では、空白などの前の `\` を逃がしとして読み、補った名前にも付ける。`"` で始まる語は逃がさない
 pub(super) fn complete_file_word(
@@ -493,14 +507,14 @@ pub(super) fn complete_file_word(
     };
     let (dir_part, name) = super::complete::split_dir(&word);
     let fold = |s: &str| if cfg!(windows) { s.to_lowercase() } else { s.to_string() };
-    let rd = std::fs::read_dir(super::complete::expand_dir(dir_part, dir)).map_err(|_| "補う候補は無い".to_string())?;
+    let rd = std::fs::read_dir(super::complete::expand_dir(dir_part, dir)).map_err(|_| tr!("Nothing to complete"))?;
     let mut cands: Vec<(String, bool)> = rd
         .filter_map(Result::ok)
         .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir())))
         .filter(|(n, _)| fold(n).starts_with(&fold(name)) && (name.starts_with('.') || !n.starts_with('.')))
         .collect();
     if cands.is_empty() {
-        return Err("補う候補は無い".into());
+        return Err(tr!("Nothing to complete"));
     }
     cands.sort();
     // 共通の部分（文字の単位で）
@@ -546,7 +560,7 @@ pub(super) fn complete_file_word(
     let list = (!single).then(|| {
         let names: Vec<String> =
             cands.iter().take(30).map(|(n, d)| if *d { format!("{n}{sep}") } else { n.clone() }).collect();
-        let more = if cands.len() > 30 { format!(" …（ほか {} 個）", cands.len() - 30) } else { String::new() };
+        let more = if cands.len() > 30 { tr!(" … ({count} more)", count = cands.len() - 30) } else { String::new() };
         format!("{}{more}", names.join("  "))
     });
     Ok(Completed { text: out, cursor, cands: list })

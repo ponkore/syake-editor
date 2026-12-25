@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use syake_i18n::tr;
 
 /// 起こしてもらう
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -64,7 +65,7 @@ impl HttpJobs {
         };
         let f = finish.clone();
         if let Err(e) = std::thread::Builder::new().name(format!("http-{job}")).spawn(move || f(run(&req))) {
-            finish(HttpResult::Err(format!("スレッドを作れなかった: {e}")));
+            finish(HttpResult::Err(tr!("Cannot make a thread: {error}", error = e)));
         }
         job
     }
@@ -125,7 +126,7 @@ fn send(req: &HttpReq) -> Result<(u16, Vec<u8>), String> {
         b = b.header(k.as_str(), v.as_str());
     }
     let body = req.body.clone().unwrap_or_default();
-    let r = b.body(body).map_err(|e| format!("要求を作れない: {e}"))?;
+    let r = b.body(body).map_err(|e| tr!("Cannot make the request: {error}", error = e))?;
     let a = agent();
     let local = is_loopback(r.uri().host().unwrap_or_default());
     let mut c = a.configure_request(r).timeout_global(Some(req.timeout));
@@ -148,9 +149,9 @@ fn is_loopback(host: &str) -> bool {
 /// 失敗の理由（URL の中の認証情報などは出さない）
 fn describe(e: ureq::Error) -> String {
     match e {
-        ureq::Error::Timeout(_) => "時間切れ（応答が無い）".into(),
-        ureq::Error::HostNotFound => "ホストが見つからない".into(),
-        ureq::Error::BodyExceedsLimit(n) => format!("応答が大きすぎる（{n} バイトまで）"),
+        ureq::Error::Timeout(_) => tr!("Timed out (no response)"),
+        ureq::Error::HostNotFound => tr!("The host was not found"),
+        ureq::Error::BodyExceedsLimit(n) => tr!("The response is too large (limit: {n} bytes)", n),
         e => e.to_string(),
     }
 }

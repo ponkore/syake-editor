@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use toml_edit::{DocumentMut, Item, Table, value};
 
@@ -65,7 +66,7 @@ impl TrustStore {
         let Some(path) = &self.path else { return Ok(()) };
         let mut doc = DocumentMut::new();
         doc.decor_mut().set_prefix(
-            "# syake-editor が信頼したプロジェクトの設定（M-x trust-project）。内容が変われば、また信頼を求める\n",
+            "# Project configurations that syake-editor trusts (M-x trust-project). If the contents change, it asks again\n",
         );
         let mut arr = toml_edit::ArrayOfTables::new();
         for (p, c) in &self.map {
@@ -87,7 +88,7 @@ impl TrustStore {
             std::fs::write(&tmp, doc.to_string())?;
             std::fs::rename(&tmp, path)
         });
-        r.map_err(|e| format!("{} に書き出せない: {e}", path.display()))
+        r.map_err(|e| tr!("Cannot write to {path}: {error}", path = path.display(), error = e))
     }
 }
 

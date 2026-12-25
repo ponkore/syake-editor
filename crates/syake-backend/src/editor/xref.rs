@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use serde_json::{Value, json};
 use syake_buffer::{AnchorId, Bias, Buffer};
@@ -43,12 +44,12 @@ pub(super) enum XrefKind {
 }
 
 impl XrefKind {
-    fn what(self) -> &'static str {
+    fn what(self) -> String {
         match self {
-            XrefKind::Definition => "定義",
-            XrefKind::References => "参照",
-            XrefKind::TypeDefinition => "型の定義",
-            XrefKind::Implementation => "実装",
+            XrefKind::Definition => tr!("Definitions"),
+            XrefKind::References => tr!("References to the symbol"),
+            XrefKind::TypeDefinition => tr!("Type definitions"),
+            XrefKind::Implementation => tr!("Implementations"),
         }
     }
 }
@@ -156,14 +157,14 @@ impl Editor {
         let locs = match result {
             Ok(v) => parse_locations(v),
             Err(e) => {
-                self.echo(id, format!("{what}を頼めなかった: {e}"));
+                self.echo(id, tr!("{what}: the request failed: {error}", what, error = e));
                 return true;
             }
         };
         match (req.kind, locs.len()) {
-            (_, 0) => self.echo(id, format!("{what}が見つからない")),
+            (_, 0) => self.echo(id, tr!("{what}: not found", what)),
             _ if req.list => {
-                let pick = self.xref_labels(id, &req, locs, what);
+                let pick = self.xref_labels(id, &req, locs, &what);
                 self.xref_list(id, pick);
             }
             (XrefKind::Definition | XrefKind::TypeDefinition | XrefKind::Implementation, 1) => {
@@ -174,7 +175,7 @@ impl Editor {
                     self.echo(id, e);
                 }
             }
-            _ => self.xref_pick(id, req, locs, what),
+            _ => self.xref_pick(id, req, locs, &what),
         }
         true
     }
@@ -183,7 +184,7 @@ impl Editor {
     fn xref_pick(&mut self, id: u32, req: XrefReq, locs: Vec<Loc>, what: &str) {
         let pick = self.xref_labels(id, &req, locs, what);
         let n = pick.locs.len();
-        self.read(id, format!("{what}（{n} 件）: "), "", None, Read::Xref(Box::new(pick)));
+        self.read(id, tr!("{what} ({n}): ", what, n), "", None, Read::Xref(Box::new(pick)));
         self.xref_preview(id);
     }
 
@@ -232,7 +233,7 @@ impl Editor {
                 super::loclist::Entry { loc: l.clone(), file: file.to_string(), text: rest.to_string() }
             })
             .collect();
-        let title = format!("{}（{} 件）", pick.what, pick.locs.len());
+        let title = tr!("{what} ({n})", what = pick.what, n = pick.locs.len());
         self.show_loclist(id, "*xref*", &title, entries, Some(pick.key), pick.utf8, super::loclist::Source::Xref);
     }
 
@@ -277,7 +278,7 @@ impl Editor {
     pub(super) fn xref_chosen(&mut self, id: u32, pick: XrefPick, text: &str) {
         let Some(i) = pick.labels.iter().position(|l| l == text) else {
             self.xref_restore(id, &pick, None);
-            self.echo(id, format!("{text} という場所は無い"));
+            self.echo(id, tr!("There is no location named {name}", name = text));
             return;
         };
         // 元の場所に戻ってから移る（戻る場所と、C-x b の既定を元の場所にする）
@@ -369,7 +370,7 @@ impl Editor {
 
     /// M-,
     pub(super) fn xref_go_back(&mut self, id: u32) -> Result<(), String> {
-        let (b, p) = self.xref_pop(id).ok_or("戻る場所が無い")?;
+        let (b, p) = self.xref_pop(id).ok_or_else(|| tr!("No location to go back to"))?;
         self.switch_to(id, b);
         self.set_point(id, p);
         Ok(())

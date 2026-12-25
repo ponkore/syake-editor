@@ -12,6 +12,7 @@
 //! 差分は作った時点のもの。元のバッファが変わったら、モードラインに「古い」と出し、`g` で作り直す。
 
 use syake_buffer::{Bias, Buffer, Version};
+use syake_i18n::tr;
 use syake_protocol::msg::face;
 
 use super::Editor;
@@ -90,7 +91,7 @@ pub(super) fn unified(old: &str, new: &str, context: usize) -> Unified {
     };
     // 最後の行に改行が無いことを示す（diff と同じく、その行の直後に出す）
     let no_nl = |line: usize, lines: &[&str], ends_nl: bool| !ends_nl && line + 1 == lines.len();
-    const NO_NL: &str = "\\ ファイルの末尾に改行が無い";
+    let no_nl_text = format!("\\ {}", tr!("No newline at end of file"));
     let mut i = 0;
     while i < hunks.len() {
         // 文脈が重なるか接する変更をまとめる
@@ -111,7 +112,7 @@ pub(super) fn unified(old: &str, new: &str, context: usize) -> Unified {
         let context_line = |u: &mut Unified, o: usize, n: usize| {
             push(u, format!(" {}", nl[n]), face::NONE, Some((n, true)));
             if no_nl(n, &nl, nnl) || no_nl(o, &ol, onl) {
-                push(u, NO_NL.into(), face::COMMENT, None);
+                push(u, no_nl_text.clone(), face::COMMENT, None);
             }
         };
         for h in &hunks[i..j] {
@@ -122,13 +123,13 @@ pub(super) fn unified(old: &str, new: &str, context: usize) -> Unified {
             for k in h.0.clone() {
                 push(&mut u, format!("-{}", ol[k]), face::DIFF_REMOVED, Some((h.1.start, false)));
                 if no_nl(k, &ol, onl) {
-                    push(&mut u, NO_NL.into(), face::COMMENT, None);
+                    push(&mut u, no_nl_text.clone(), face::COMMENT, None);
                 }
             }
             for k in h.1.clone() {
                 push(&mut u, format!("+{}", nl[k]), face::DIFF_ADDED, Some((k, true)));
                 if no_nl(k, &nl, nnl) {
-                    push(&mut u, NO_NL.into(), face::COMMENT, None);
+                    push(&mut u, no_nl_text.clone(), face::COMMENT, None);
                 }
             }
             (o, n) = (h.0.end, h.1.end);
@@ -176,7 +177,7 @@ impl Editor {
         let source = self.diff_source(id);
         let e = &self.bufs[&source];
         if kind == DiffKind::File && e.file.is_none() {
-            return Err(format!("{} にはファイルが無い", e.name));
+            return Err(tr!("{name} is not visiting a file", name = e.name));
         }
         if kind == DiffKind::Head {
             self.head_text(source)?;
@@ -190,9 +191,13 @@ impl Editor {
         let from_source = self.diff_of(id).is_none_or(|d| d.kind != kind);
         if !changed && from_source {
             let msg = match kind {
-                DiffKind::Reviewed => format!("{} は、前回見た時点（{}）から変わっていない", e.name, reviewed_label(e)),
-                DiffKind::File => format!("{} に未保存の変更は無い", e.name),
-                _ => format!("{} は HEAD（{}）から変わっていない", e.name, self.head_label(source)),
+                DiffKind::Reviewed => tr!(
+                    "{name} has not changed since it was last viewed ({when})",
+                    name = e.name,
+                    when = reviewed_label(e)
+                ),
+                DiffKind::File => tr!("{name} has no unsaved changes", name = e.name),
+                _ => tr!("{name} has not changed from HEAD ({head})", name = e.name, head = self.head_label(source)),
             };
             return Err(msg);
         }
@@ -207,27 +212,36 @@ impl Editor {
         let (old, title, from, to) = match kind {
             DiffKind::Reviewed => (
                 e.buf.reviewed_text(),
-                format!("{}: 前回見た時点（{}）からの変更", e.name, reviewed_label(e)),
-                "確認済み".to_string(),
-                "いま",
+                tr!("{name}: changes since it was last viewed ({when})", name = e.name, when = reviewed_label(e)),
+                tr!("Reviewed"),
+                tr!("Now"),
             ),
-            DiffKind::File => (e.buf.base_text(), format!("{}: 未保存の変更", e.name), "ディスク".into(), "バッファ"),
+            DiffKind::File => {
+                (e.buf.base_text(), tr!("{name}: unsaved changes", name = e.name), tr!("Disk"), tr!("Buffer"))
+            }
             DiffKind::Head | DiffKind::Commit => {
                 let head = self.head_label(source);
                 let old = self.head_text(source).map(|t| t.to_string()).unwrap_or_default();
-                (old, format!("{}: HEAD（{head}）からの変更", e.name), format!("HEAD {head}"), "いま")
+                (
+                    old,
+                    tr!("{name}: changes from HEAD ({head})", name = e.name, head),
+                    format!("HEAD {head}"),
+                    tr!("Now"),
+                )
             }
         };
         let label = e.file.as_ref().map_or(e.name.clone(), |f| self.show_path(&f.path));
         let help = match kind {
-            DiffKind::Reviewed => "n / p: 次 / 前の変更  RET: その位置へ  r: 確認済みにする  g: 作り直す  q: 戻る",
-            _ => "n / p: 次 / 前の変更  RET: その位置へ  g: 作り直す  q: 戻る",
+            DiffKind::Reviewed => {
+                tr!("n / p: next / previous change  RET: go there  r: mark as reviewed  g: refresh  q: quit")
+            }
+            _ => tr!("n / p: next / previous change  RET: go there  g: refresh  q: quit"),
         };
         let header = vec![
             (title, face::DIFF_HEADER),
-            (help.into(), face::COMMENT),
-            (format!("--- {label}（{from}）"), face::DIFF_HEADER),
-            (format!("+++ {label}（{to}）"), face::DIFF_HEADER),
+            (help, face::COMMENT),
+            (tr!("--- {label} ({when})", label, when = from), face::DIFF_HEADER),
+            (tr!("+++ {label} ({when})", label, when = to), face::DIFF_HEADER),
         ];
         self.put_diff(id, source, kind, header, (&old, &new), first);
     }
@@ -249,7 +263,7 @@ impl Editor {
         let mut faces: Vec<u8> = header.iter().map(|(_, f)| *f).collect();
         let mut targets = vec![None; skip];
         if u.lines.is_empty() {
-            text.push_str("（変更は無い）\n");
+            text.push_str(&tr!("(no changes)\n"));
             faces.push(face::COMMENT);
             targets.push(None);
         }
@@ -306,13 +320,13 @@ impl Editor {
 
     /// 差分のバッファを作り直す（g）
     pub(super) fn refresh_diff(&mut self, id: u32) -> Result<(), String> {
-        let d = self.diff_of(id).ok_or("差分のバッファではない")?;
+        let d = self.diff_of(id).ok_or_else(|| tr!("Not a diff buffer"))?;
         let (source, kind) = (d.source, d.kind);
         if kind == DiffKind::Commit {
-            return Err("コミットの差分は変わらないので、作り直さない".into());
+            return Err(tr!("The diff of a commit never changes, so it is not refreshed"));
         }
         if !self.bufs.contains_key(&source) {
-            return Err("元のバッファは閉じられた".into());
+            return Err(tr!("The original buffer was killed"));
         }
         if kind == DiffKind::Head {
             self.head_text(source)?;
@@ -323,7 +337,7 @@ impl Editor {
 
     /// 次（`n` が負なら前）の変更の塊の見出しへ
     pub(super) fn diff_hunk_move(&mut self, id: u32, n: i64) -> Result<(), String> {
-        let d = self.diff_of(id).ok_or("差分のバッファではない")?;
+        let d = self.diff_of(id).ok_or_else(|| tr!("Not a diff buffer"))?;
         let cur = self.buf_line(id);
         let mut line = cur;
         for _ in 0..n.unsigned_abs() {
@@ -335,11 +349,7 @@ impl Editor {
             match next {
                 Some(h) => line = h,
                 None if line == cur => {
-                    return Err(if n >= 0 {
-                        "これより後に変更は無い".into()
-                    } else {
-                        "これより前に変更は無い".into()
-                    });
+                    return Err(if n >= 0 { tr!("No more changes below") } else { tr!("No more changes above") });
                 }
                 None => break,
             }
@@ -351,20 +361,20 @@ impl Editor {
 
     /// 差分の行の、元のバッファの位置へ（RET）
     pub(super) fn diff_goto_source(&mut self, id: u32) -> Result<(), String> {
-        let d = self.diff_of(id).ok_or("差分のバッファではない")?;
+        let d = self.diff_of(id).ok_or_else(|| tr!("Not a diff buffer"))?;
         let line = self.buf_line(id);
         if d.kind == DiffKind::Commit {
-            return Err("コミットの差分からは、元のバッファへ移れない".into());
+            return Err(tr!("Cannot go to the original buffer from the diff of a commit"));
         }
         let Some((src_line, start, keep)) = d.targets.get(line).copied().flatten() else {
-            return Err("変更の行の上で押す".into());
+            return Err(tr!("Not on a line of a change"));
         };
         let source = d.source;
         let version = d.basis.0;
         // 行の中の桁（先頭の 1 文字の印を除く）
         let b = &self.cur(id).buf;
         let col = if keep { self.point(id).saturating_sub(b.line_start(line) + 1) } else { 0 };
-        let Some(e) = self.bufs.get(&source) else { return Err("元のバッファは閉じられた".into()) };
+        let Some(e) = self.bufs.get(&source) else { return Err(tr!("The original buffer was killed")) };
         let sb = &e.buf;
         let line_start = match sb.log().transform(start, Bias::Left, version) {
             Some(off) => sb.line_start(sb.line_of(off)),
@@ -384,7 +394,7 @@ impl Editor {
     /// いまの内容を確認済みにする（差分のバッファなら、その元を。差分のバッファは作り直す）
     pub(super) fn mark_reviewed(&mut self, id: u32) {
         if self.diff_of(id).is_some_and(|d| d.kind == DiffKind::Commit) {
-            self.echo(id, "コミットの差分では、確認済みにできない");
+            self.echo(id, tr!("The diff of a commit cannot be marked as reviewed"));
             return;
         }
         let source = self.diff_source(id);
@@ -397,7 +407,7 @@ impl Editor {
         if self.diff_of(id).is_some() {
             let _ = self.refresh_diff(id);
         }
-        self.echo(id, format!("{name} を確認済みにした"));
+        self.echo(id, tr!("Marked {name} as reviewed", name));
     }
 
     /// 前のバッファに戻る（q）。履歴のバッファからは、元のバッファへ戻る
@@ -418,8 +428,8 @@ impl Editor {
 /// いつ確認済みにしたか（`開いた時点` / `3 分前`）
 pub(super) fn reviewed_label(e: &super::BufEntry) -> String {
     match e.reviewed_at {
-        None => "開いた時点".into(),
-        Some(ms) => format!("{}に確認済み", crate::autosave::ago(ms)),
+        None => tr!("when opened"),
+        Some(ms) => tr!("reviewed {ago}", ago = crate::autosave::ago(ms)),
     }
 }
 
@@ -462,6 +472,7 @@ mod tests {
 
     #[test]
     fn 先頭と末尾_空のファイル_改行の無い末尾() {
+        crate::test_ja();
         assert_eq!(lines(&unified("", "a\n", 3)), ["@@ -0,0 +1 @@", "+a"]);
         assert_eq!(lines(&unified("a\nb\n", "", 3)), ["@@ -1,2 +0,0 @@", "-a", "-b"]);
         assert_eq!(lines(&unified("a\nb\n", "a\nb\nc\n", 3)), ["@@ -1,2 +1,3 @@", " a", " b", "+c"]);

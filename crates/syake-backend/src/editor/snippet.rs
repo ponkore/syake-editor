@@ -8,6 +8,7 @@
 //!   移って終わる。ポイントがスニペットの外へ出たら終わる。C-g でも終わる
 
 use std::ops::Range;
+use syake_i18n::tr;
 
 use syake_buffer::{AnchorId, AnchorSetId, Bias, Version};
 use syake_protocol::msg::Key;
@@ -252,10 +253,11 @@ impl Editor {
         let msg = if a == b {
             String::new()
         } else {
-            "（打つと既定の文字を置き換える。TAB で次の欄、S-TAB で前の欄）".into()
+            tr!(" (typing replaces the default text; TAB: next field, S-TAB: previous field)")
         };
         if !msg.is_empty() {
-            self.views.get_mut(&id).expect("ある").echo = format!("欄 {}/{}{msg}", i + 1, self.snippet_len(id));
+            self.views.get_mut(&id).expect("ある").echo =
+                tr!("Field {n}/{total}{help}", n = i + 1, total = self.snippet_len(id), help = msg);
         }
     }
 
@@ -266,7 +268,7 @@ impl Editor {
     /// TAB / S-TAB: 次 / 前の欄へ（`SnippetNextField` / `SnippetPrevField`）
     pub(super) fn snippet_move(&mut self, id: u32, forward: bool) -> Result<(), String> {
         let Some(s) = self.views[&id].snippet.as_ref() else {
-            return Err("スニペットの欄を移っていない".into());
+            return Err(tr!("Not moving between snippet fields"));
         };
         let (cur, n) = (s.cur, s.fields.len());
         if forward {

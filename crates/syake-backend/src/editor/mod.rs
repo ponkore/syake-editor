@@ -86,6 +86,7 @@ mod xref;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use syake_i18n::tr;
 
 use syake_buffer::{AnchorId, Bias, Buffer, Version};
 use syake_protocol::msg::{CursorLook, Key, KeyEv, KeyMode, Palette, Rgb, Row, TermInfo, face};
@@ -105,19 +106,23 @@ use crate::watch::DirWatcher;
 const SCRATCH: &str = "*scratch*";
 const MESSAGES: &str = "*Messages*";
 
-const WELCOME: &str = "\
-syake-editor（Phase 1）
-
-  C-x C-f  ファイルを開く       C-x C-s  保存          C-x b  バッファの切り替え
-  C-x C-c  終了（バックエンドは残る）                   C-g    やめる
-  C-/      undo                 C-M-_    redo          M-x    名前でコマンドを実行
-";
+/// *scratch* の初めの中身
+fn welcome() -> String {
+    let lines = [
+        tr!("C-x C-f  Open a file        C-x C-s  Save      C-x b  Switch buffers"),
+        tr!("C-x C-c  Quit (the backend keeps running)      C-g    Cancel"),
+        tr!("C-/      Undo               C-M-_    Redo      M-x    Run a command by name"),
+    ];
+    format!("syake-editor\n\n  {}\n", lines.join("\n  "))
+}
 
 /// 続けて入力した文字を、undo の 1 つのまとまりにする上限（emacs と同じ）
 const UNDO_RUN: usize = 20;
 
 /// 読み取り専用の範囲を変えようとしたときの知らせ（emacs の `Text is read-only`）
-const READ_ONLY_TEXT: &str = "読み取り専用の所は変えられない";
+fn read_only_text() -> String {
+    tr!("Text is read-only")
+}
 
 /// kill ring に残す数の既定値（emacs の kill-ring-max。設定の editor.kill_ring_max）
 pub(crate) const KILL_RING_MAX: usize = 120;
@@ -559,7 +564,7 @@ impl Editor {
             trust: Default::default(),
         };
         ed.language_check();
-        ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
+        ed.create_buffer(SCRATCH, Buffer::from_text(&welcome()));
         ed
     }
 
@@ -798,9 +803,12 @@ impl Editor {
         if !pending.is_empty() {
             let names: Vec<String> = pending.iter().map(|p| files::file_name(p)).collect();
             for p in &pending {
-                self.log_message(&format!("自動保存が残っている: {}", self.show_path(p)));
+                self.log_message(&tr!("An auto-save file exists: {path}", path = self.show_path(p)));
             }
-            let msg = format!("自動保存が残っている: {}（開くと復元するか尋ねる）", names.join("、"));
+            let msg = tr!(
+                "Auto-save files exist: {names} (open the file to be asked whether to recover it)",
+                names = names.join(&tr!(", "))
+            );
             self.views.get_mut(&id).expect("加えた").echo = msg;
         }
         if let Some(msg) = self.config_error.take() {
@@ -850,10 +858,10 @@ impl Editor {
                 Some(rest) => Path::new("~").join(rest),
                 None => p.clone(),
             };
-            format!("設定（{}）", self.show_path(&shown))
+            tr!("the configuration ({path})", path = self.show_path(&shown))
         } else {
             let rest: PathBuf = p.components().rev().take(2).collect::<Vec<_>>().into_iter().rev().collect();
-            format!("プロジェクトの設定（{}）", self.show_path(&rest))
+            tr!("the project configuration ({path})", path = self.show_path(&rest))
         }
     }
 
@@ -930,6 +938,10 @@ impl Editor {
 
     /// 画面の言語（設定の display.language）か、設定のフォルダの訳が変わっていれば、読み直す
     pub(super) fn language_check(&mut self) {
+        #[cfg(test)]
+        if self.language_seen.is_none() {
+            crate::test_ja();
+        }
         // テストは、動かす環境の言語によらず日本語にする
         let setting = if cfg!(test) && self.global.language == "auto" { "ja" } else { &self.global.language };
         let lang = syake_i18n::Lang::from_setting(setting);
@@ -1079,28 +1091,32 @@ impl Editor {
                     .filter(|(_, h)| h.is_some())
                     .map(|(p, _)| p.display().to_string())
                     .collect();
-                log!("設定を読んだ: {}", if files.is_empty() { "（ファイルは無い）".into() } else { files.join("、") });
+                log!("設定を読んだ: {}", if files.is_empty() { tr!("(no file)") } else { files.join(", ") });
                 if startup {
                     return;
                 }
                 let what: Vec<String> = changed.iter().map(|&i| self.config_label(i)).collect();
                 if what.is_empty() {
-                    "設定を読み直した".to_string()
+                    tr!("Reloaded the configuration")
                 } else {
-                    format!("{}を読み直した", what.join("と"))
+                    tr!("Reloaded {files}", files = what.join(&tr!(" and ")))
                 }
             }
             Err(errs) => {
                 for e in &errs {
                     log!("設定のエラー: {e}");
-                    self.log_message(&format!("設定のエラー: {e}"));
+                    self.log_message(&tr!("Configuration error: {error}", error = e));
                 }
                 let more = if errs.len() > 1 {
-                    format!("ほか {} か所。*Messages* を見る", errs.len() - 1)
+                    tr!(" (and {count} more; see *Messages*)", count = errs.len() - 1)
                 } else {
                     String::new()
                 };
-                let msg = format!("設定のエラー（前の設定のまま）: {}{more}", errs[0].short());
+                let msg = tr!(
+                    "Configuration error (the previous settings are kept): {error}{more}",
+                    error = errs[0].short(),
+                    more
+                );
                 if startup {
                     self.config_error = Some(msg);
                     return;
@@ -1118,45 +1134,58 @@ impl Editor {
     fn describe_settings(&mut self, id: u32) {
         let v = &self.views[&id];
         let (s, origins) = self.config.resolve(&Ctx::for_term(v.term.term_program.as_deref()));
-        let term = v.term.term_program.clone().unwrap_or_else(|| "（不明）".into());
+        let term = v.term.term_program.clone().unwrap_or_else(|| tr!("(unknown)"));
         let mut text = format!(
-            "設定（M-x find-config-file で開く。保存すると、すぐに反映する）\n\n\
-             OS: {}  端末（TERM_PROGRAM）: {term}\n読むファイル:\n",
-            std::env::consts::OS
+            "{}\n\n{}\n{}\n",
+            tr!("Settings (M-x find-config-file opens the file; saving it applies the changes at once)"),
+            tr!("OS: {os}  Terminal (TERM_PROGRAM): {term}", os = std::env::consts::OS, term),
+            tr!("Files to read:")
         );
         for p in &self.config_paths {
-            let state = if p.exists() { "" } else { "（無い）" };
+            let state = if p.exists() { String::new() } else { tr!(" (none)") };
             text.push_str(&format!("  {}{state}\n", self.show_path(p)));
         }
         if self.config_paths.is_empty() {
-            text.push_str("  （設定のファイルを使っていない）\n");
+            text.push_str(&format!("  {}\n", tr!("(no configuration file is used)")));
         }
         for spec in config::SCHEMA {
             let value = s.get(spec.key).expect("一覧にある");
-            let from = origins.iter().find(|(k, _)| *k == spec.key).map_or("既定".to_string(), |(_, at)| at.clone());
+            let from =
+                origins.iter().find(|(k, _)| *k == spec.key).map_or_else(|| tr!("default"), |(_, at)| at.clone());
             let def = Settings::default().get(spec.key).expect("一覧にある");
             let range = match spec.check {
-                config::Check::Range(lo, hi) => format!("{lo}〜{hi}。"),
-                config::Check::OneOf(xs) => format!("{}。", xs.join(" / ")),
-                config::Check::Coding { .. } => "文字コードの名前（C-x RET r と同じ）。".into(),
-                config::Check::Color => "\"#rrggbb\" か、256 色の番号 \"0\"〜\"255\"。".into(),
-                config::Check::Theme => format!("{}。", crate::theme::names(self.theme_dir().as_deref()).join(" / ")),
+                config::Check::Range(lo, hi) => tr!("{lo} to {hi}. ", lo, hi),
+                config::Check::OneOf(xs) => tr!("{choices}. ", choices = xs.join(" / ")),
+                config::Check::Coding { .. } => tr!("A coding system name (as in C-x RET r). "),
+                config::Check::Color => tr!("\"#rrggbb\", or a 256-color number from \"0\" to \"255\". "),
+                config::Check::Theme => {
+                    tr!("{choices}. ", choices = crate::theme::names(self.theme_dir().as_deref()).join(" / "))
+                }
                 config::Check::Program => {
-                    "プログラムを動かすので、プロジェクトの設定に書いたものは信頼したときだけ使う。".into()
+                    tr!("It runs a program, so a value in the project configuration is used only when you trust it. ")
                 }
                 config::Check::Guarded => {
-                    "守りに関わるので、プロジェクトの設定に書いたものは信頼したときだけ使う。".into()
+                    tr!("It affects safety, so a value in the project configuration is used only when you trust it. ")
                 }
                 config::Check::Any => String::new(),
             };
-            let scope =
-                if spec.scope == config::Scope::View { "端末のプロファイルで変えられる。" } else { "" };
+            let scope = if spec.scope == config::Scope::View {
+                tr!("Terminal profiles can change it. ")
+            } else {
+                String::new()
+            };
             text.push_str(&format!(
-                "\n{} = {value}    （{from}）\n    {}。{range}{scope}既定は {def}\n",
-                spec.key, spec.doc
+                "\n{} = {value}    {}\n    {}{range}{scope}{}\n",
+                spec.key,
+                tr!("({origin})", origin = from),
+                tr!("{doc}. ", doc = syake_i18n::text(spec.doc)),
+                tr!("Default: {value}", value = def)
             ));
         }
-        text.push_str("\nキーバインドは [keys] に書く（\"C-z\" = \"undo\"）。いまの割り当ては C-h k で見られる\n");
+        text.push_str(&format!(
+            "\n{}\n",
+            tr!("Write key bindings in [keys] (\"C-z\" = \"undo\"). C-h k shows the command of a key")
+        ));
         self.show_text(id, "*Settings*", &text);
     }
 
@@ -1166,7 +1195,7 @@ impl Editor {
         if let Some(dir) = path.parent()
             && let Err(e) = std::fs::create_dir_all(dir)
         {
-            self.echo(id, format!("{} を作れない: {e}", self.show_path(dir)));
+            self.echo(id, tr!("Cannot create {dir}: {error}", dir = self.show_path(dir), error = e));
             return;
         }
         self.find_file(id, path, false);
@@ -1175,7 +1204,7 @@ impl Editor {
             self.cur_mut(id).buf.edit(0..0, &config::template());
             self.set_point(id, 0);
             let name = files::file_name(path);
-            self.echo(id, format!("{name} は無いので雛形を入れた（保存すると作る）"));
+            self.echo(id, tr!("{name} does not exist, so a template was inserted (saving creates the file)", name));
         }
         self.update_watch();
     }
@@ -1465,7 +1494,7 @@ impl Editor {
                 let cmd = match found {
                     Lookup::Command(c) => Some((c.name().to_string(), c.doc())),
                     Lookup::Ext(n) => {
-                        let doc = self.ext_doc(&n).unwrap_or_else(|| "（拡張のコマンド。init.scm に無い）".into());
+                        let doc = self.ext_doc(&n).unwrap_or_else(|| tr!("(command of an extension; not in init.scm)"));
                         Some((n.to_string(), doc))
                     }
                     _ if matches!(ev, KeyEv { key: Key::Char(_), ctrl: false, alt: false }) => {
@@ -1474,8 +1503,8 @@ impl Editor {
                     _ => None,
                 };
                 let msg = match cmd {
-                    Some((n, doc)) => format!("{name} は {n}: {doc}"),
-                    None => format!("{name} は未定義"),
+                    Some((n, doc)) => tr!("{name} is on {keys}: {doc}", name, keys = n, doc),
+                    None => tr!("{name} is undefined", name),
                 };
                 self.echo(id, msg);
             }
@@ -1503,7 +1532,7 @@ impl Editor {
                         v.arg = None;
                         let name = keymap::keys_name(&keys);
                         self.kmacro_error();
-                        self.echo(id, format!("{name} は未定義"));
+                        self.echo(id, tr!("{name} is undefined", name));
                     }
                 }
             }
@@ -1599,7 +1628,7 @@ impl Editor {
                 self.set_point(id, point);
             }
             self.kmacro_error();
-            self.echo(id, READ_ONLY_TEXT.to_string());
+            self.echo(id, read_only_text());
         } else if let Err(msg) = result {
             self.kmacro_error();
             self.echo(id, msg);
@@ -1662,7 +1691,7 @@ impl Editor {
         }
         // シェルのコマンド（M-! と M-|）を待っていれば、止める
         if self.shell_cancel_view(id) {
-            self.echo(id, "シェルのコマンドを止めた");
+            self.echo(id, tr!("Stopped the shell command"));
             return;
         }
         // 置き換えの途中なら終える（置き換えたものは残す）
@@ -1674,7 +1703,7 @@ impl Editor {
         // 補完の小窓を出していれば、閉じるだけ（クライアントは C-g を優先の経路で送る）
         if v.popup.is_some() && v.keys.is_empty() && v.mini.is_none() {
             self.capf_close(id);
-            self.echo(id, "Quit（補完）");
+            self.echo(id, tr!("Quit (completion)"));
             return;
         }
         // 埋め込みの端末にキーを送っていれば、C-g も送る
@@ -1708,7 +1737,7 @@ impl Editor {
         self.capf_close(id);
         self.snippet_end(id);
         self.cur_mut(id).mark_active = false;
-        self.echo(id, if had_mini { "Quit（ミニバッファ）" } else { "Quit" });
+        self.echo(id, if had_mini { tr!("Quit (minibuffer)") } else { "Quit".into() });
     }
 }
 

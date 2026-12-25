@@ -8,6 +8,7 @@
 //!   スクロールは、どれもこの幅を使う）。幅が変われば、すべての行が変わるので、全部を送り直すことになる
 
 use std::rc::Rc;
+use syake_i18n::tr;
 
 use syake_buffer::Buffer;
 use syake_protocol::msg::{Attr, Frame, Row, Span, face, style};
@@ -587,7 +588,7 @@ impl Editor {
     pub(super) fn scroll_page(&mut self, id: u32, delta: isize, lines: bool) -> Result<(), String> {
         let term = self.vterm_live(self.views[&id].buf);
         let r = if delta > 0 && !term && !self.can_advance(id, delta as usize) {
-            Err("バッファの末尾".into())
+            Err(tr!("End of buffer"))
         } else {
             self.scroll(id, delta)
         };
@@ -625,7 +626,7 @@ impl Editor {
             self.retreat(id, top, delta.unsigned_abs())
         };
         if new_top == top {
-            return Err(if delta >= 0 { "バッファの末尾".into() } else { "バッファの先頭".into() });
+            return Err(if delta >= 0 { tr!("End of buffer") } else { tr!("Beginning of buffer") });
         }
         self.views.get_mut(&id).expect("ある").top = new_top;
         // ポイントを、画面の中の同じ桁あたりに置く
@@ -1164,15 +1165,17 @@ impl Editor {
             (true, true) => "%*",
         };
         let flags = match &e.file {
-            Some(f) if f.conflict.is_some() => " [外部の変更と衝突]",
-            Some(f) if f.missing => " [ディスクから消えた]",
-            Some(_) if e.unreviewed_external => " [未確認の外部の変更]",
+            Some(f) if f.conflict.is_some() => tr!(" [Conflicts with outside changes]"),
+            Some(f) if f.missing => tr!(" [Deleted from disk]"),
+            Some(_) if e.unreviewed_external => tr!(" [Outside changes not reviewed]"),
             // プロジェクトの設定に、信頼していないので外した設定がある
-            Some(_) if !self.config.untrusted.is_empty() || self.ext.untrusted.is_some() => " [未信頼の設定]",
+            Some(_) if !self.config.untrusted.is_empty() || self.ext.untrusted.is_some() => {
+                tr!(" [Untrusted settings]")
+            }
             _ => match &e.diff {
-                Some(d) if !self.bufs.contains_key(&d.source) => " [元のバッファが無い]",
-                Some(d) if self.diff_is_stale(d) => " [古い。g で作り直す]",
-                _ => "",
+                Some(d) if !self.bufs.contains_key(&d.source) => tr!(" [Original buffer is gone]"),
+                Some(d) if self.diff_is_stale(d) => tr!(" [Outdated; g refreshes]"),
+                _ => String::new(),
             },
         };
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
@@ -1187,7 +1190,7 @@ impl Editor {
         };
         let lang = lang
             + &self.lsp_label(e.id).unwrap_or_default()
-            + self.overlay_label(e.id).unwrap_or("")
+            + &self.overlay_label(e.id).unwrap_or_default()
             + &self.comint_label(e.id).or_else(|| self.vterm_label(e.id)).unwrap_or_default();
         let position = self.position_label(id);
         // プロジェクトの名前は、emacs の project-mode-line と同じく後ろに
@@ -1224,7 +1227,7 @@ impl Editor {
                 lsp_name: self.lsp_server_name(bid),
                 errors,
                 warnings,
-                overlay: self.overlay_label(bid).map(str::to_string).and_then(strip),
+                overlay: self.overlay_label(bid).and_then(strip),
                 shell: self.comint_label(bid).or_else(|| self.vterm_label(bid)).and_then(strip),
                 git: self.git_status(bid),
                 project: project.clone(),

@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use syake_i18n::tr;
 
 use syake_term::send::SendPolicy;
 use syake_term::{Candidate, Env, Kind, PaneInfo, detect};
@@ -43,7 +44,7 @@ pub(crate) struct Targets {
 }
 
 const HEADER: &str =
-    "# syake: 送り先のペインの記憶（プロジェクト、送り先、端末、端末の実体、ペイン、タイトル、cwd をタブで区切る）";
+    "# syake: panes to send to (tab-separated: project, destination, terminal, instance, pane, title, cwd)";
 
 /// タブと改行は区切りに使うので、空白にする
 fn field(s: &str) -> String {
@@ -138,7 +139,8 @@ impl Editor {
     /// C-c C-a: `@path#L10-20` をエージェントの入力欄に置き、エージェントのペインへ移る
     pub(super) fn send_context_to_agent(&mut self, id: u32) -> Result<(), String> {
         let e = self.cur(id);
-        let file = e.file.as_ref().ok_or("ファイルを開いているバッファではない（送るパスが無い）")?;
+        let file =
+            e.file.as_ref().ok_or_else(|| tr!("This buffer is not visiting a file (there is no path to send)"))?;
         let path = self.agent_path(&file.path);
         let lines = self.region_lines(id);
         let what = match lines {
@@ -148,12 +150,12 @@ impl Editor {
         };
         let ops = SendPolicy::paste_only().plan(&format!("{what} "));
         let note = if e.buf.is_modified() {
-            "。未保存の変更がある（エージェントはディスクの内容を読む）"
+            tr!(". The buffer has unsaved changes (the agent reads the file on disk)")
         } else {
-            ""
+            String::new()
         };
         self.cur_mut(id).mark_active = false;
-        self.send_to(id, Target::Agent, Pending { ops, focus: true, what, note: note.into() })
+        self.send_to(id, Target::Agent, Pending { ops, focus: true, what, note })
     }
 
     /// リージョン（無ければ今の行）を送る。シェルには実行させ、エージェントには入力欄に置いて移る
@@ -161,17 +163,17 @@ impl Editor {
         let (text, what) = match self.active_region(id) {
             Some(r) => {
                 let n = self.buf(id).slice(r.clone()).trim_end_matches('\n').lines().count();
-                (self.buf(id).slice(r), format!("リージョン（{n} 行）"))
+                (self.buf(id).slice(r), tr!("the region ({n} lines)", n))
             }
             None => {
                 let b = self.buf(id);
                 let line = b.line_of(self.point(id));
                 let end = if line + 1 < b.line_count() { b.line_start(line + 1) } else { b.len_bytes() };
-                (b.slice(b.line_start(line)..end), "今の行".into())
+                (b.slice(b.line_start(line)..end), tr!("the current line"))
             }
         };
         if text.trim().is_empty() {
-            return Err("送るものが無い（空の行）".into());
+            return Err(tr!("Nothing to send (empty line)"));
         }
         let (policy, focus) = match target {
             Target::Shell => (SendPolicy::shell(), false),
@@ -187,7 +189,7 @@ impl Editor {
         if cands.is_empty() {
             return Err(term::not_in_terminal());
         }
-        self.read(id, "送り先の種類: ", "", Some(Target::Agent.id().into()), Read::SendTarget);
+        self.read(id, tr!("Kind of destination: "), "", Some(Target::Agent.id().into()), Read::SendTarget);
         Ok(())
     }
 
@@ -217,7 +219,7 @@ impl Editor {
     /// 送り先の種類を決めた（[`Read::SendTarget`]）
     pub(super) fn send_target_chosen(&mut self, id: u32, text: &str) {
         let Some(target) = Target::parse(text.trim()) else {
-            self.echo(id, format!("{text} という送り先は無い"));
+            self.echo(id, tr!("There is no destination named {name}", name = text));
             return;
         };
         let env = self.term_env(id);
@@ -229,7 +231,7 @@ impl Editor {
     /// 送り先のペインを決めた（[`Read::SendPane`]）
     pub(super) fn send_pane_chosen(&mut self, id: u32, pick: PanePick, text: &str) {
         let Some(i) = pick.labels.iter().position(|l| l == text) else {
-            self.echo(id, format!("{text} というペインは無い"));
+            self.echo(id, tr!("There is no pane named {name}", name = text));
             return;
         };
         let p = &pick.listing.panes[i];
@@ -248,7 +250,10 @@ impl Editor {
                     self.echo(id, e);
                 }
             }
-            None => self.echo(id, format!("{}の送り先を {}にした", pick.target.label(), pane.describe())),
+            None => self.echo(
+                id,
+                tr!("The destination of {target} is now {pane}", target = pick.target.label(), pane = pane.describe()),
+            ),
         }
     }
 
@@ -275,11 +280,22 @@ impl Editor {
             },
             Done::Sent { view, target, to, result, pending } => match result {
                 Ok(()) => {
-                    let moved = if pending.focus { "（ペインを移った）" } else { "" };
-                    // 英数字で終わるとき（@path など）だけ、後ろに空白を入れる
-                    let sp = if pending.what.ends_with(|c: char| c.is_ascii()) { " " } else { "" };
-                    let (what, note, label, to) = (&pending.what, &pending.note, target.label(), to.describe());
-                    self.echo(view, format!("{what}{sp}を{label}（{to}）に送った{moved}{note}"));
+                    let moved = if pending.focus { tr!(" (moved to the pane)") } else { String::new() };
+                    // 日本語では、英数字で終わるとき（@path など）だけ、後ろに空白を入れる
+                    let ja = syake_i18n::lang() == syake_i18n::Lang::Ja;
+                    let sp = if ja && pending.what.ends_with(|c: char| c.is_ascii()) { " " } else { "" };
+                    let what = format!("{}{sp}", pending.what);
+                    self.echo(
+                        view,
+                        tr!(
+                            "Sent {what} to {target} ({pane}){moved}{note}",
+                            what,
+                            target = target.label(),
+                            pane = to.describe(),
+                            moved,
+                            note = pending.note
+                        ),
+                    );
                 }
                 Err(SendError::Gone) if self.views.contains_key(&view) => {
                     // 閉じたペイン。記憶を消して、選び直してもらう
@@ -303,10 +319,10 @@ impl Editor {
         }
         l.panes.retain(|p| p.id != l.self_pane);
         if l.panes.is_empty() {
-            let msg = format!(
-                "送り先にできるペインが {} に無い（{}のペインを開いてから、もう一度）",
-                l.kind.label(),
-                target.label()
+            let msg = tr!(
+                "{terminal} has no pane for it (open a pane of {target}, then try again)",
+                terminal = l.kind.label(),
+                target = target.label()
             );
             self.echo(id, msg);
             return;
@@ -320,8 +336,12 @@ impl Editor {
             .iter()
             .map(|p| format!("{}  {}", short_id(l.kind, &p.id), p.title.as_deref().unwrap_or("").trim()))
             .collect();
-        let why = if retry { "（前のペインは無くなった）" } else { "" };
-        let prompt = format!("{}の送り先のペイン{why}: ", target.label());
+        let target_name = target.label();
+        let prompt = if retry {
+            tr!("Pane to send to for {target} (the previous pane is gone): ", target = target_name)
+        } else {
+            tr!("Pane to send to for {target}: ", target = target_name)
+        };
         self.read(id, prompt, "", None, Read::SendPane(Box::new(PanePick { target, listing: l, labels, then })));
     }
 
@@ -331,7 +351,7 @@ impl Editor {
         Target::ALL
             .iter()
             .map(|t| {
-                let cur = self.send_targets.find(*t, &cands).map(|p| format!("いま: {}", p.describe()));
+                let cur = self.send_targets.find(*t, &cands).map(|p| tr!("current: {pane}", pane = p.describe()));
                 Cand::new(t.id(), format!("{}  {}", t.label(), cur.unwrap_or_default()))
             })
             .collect()

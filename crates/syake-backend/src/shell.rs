@@ -12,6 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use syake_i18n::tr;
 
 use encoding_rs::Encoding;
 
@@ -88,7 +89,7 @@ impl ShellJobs {
         let sink = Sink { job, events: self.events.clone(), wake: self.wake.clone() };
         let s = sink.clone();
         if let Err(e) = std::thread::Builder::new().name(format!("shell-{job}")).spawn(move || run(req, cancel, s)) {
-            sink.push(ShellEv::Done(Err(format!("スレッドを起動できない: {e}"))));
+            sink.push(ShellEv::Done(Err(tr!("Cannot start a thread: {error}", error = e))));
         }
         job
     }
@@ -181,7 +182,7 @@ fn run(req: ShellReq, cancel: Arc<AtomicBool>, sink: Sink) {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            sink.push(ShellEv::Done(Err(format!("{} を起動できない: {e}", req.program[0]))));
+            sink.push(ShellEv::Done(Err(tr!("Cannot start {program}: {error}", program = req.program[0], error = e))));
             return;
         }
     };

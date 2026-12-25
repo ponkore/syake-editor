@@ -9642,7 +9642,7 @@ fn 関数の一覧の文書が作ってあるものと合っている() {
     assert_eq!(doc.difference(&have).collect::<Vec<_>>(), Vec::<&String>::new(), "文書にだけある");
     assert!(have.len() > 200, "{}", have.len());
 
-    let words = |s: &str| s.split('、').map(str::to_string).collect::<Vec<_>>();
+    let words = |s: &str| s.split(", ").map(str::to_string).collect::<Vec<_>>();
     for h in super::ext::HOOKS {
         assert!(DOC.contains(&format!("\n|`{h}` |")), "フック {h} が文書に無い");
     }
@@ -9695,6 +9695,59 @@ fn コマンドの説明は英語で書いてあり_日本語の訳がそろっ�
     let sources = docs.iter().map(|d| d.strip_prefix("Toggle the mode: ").unwrap_or(d));
     let missing: Vec<&str> = sources.filter(|d| !has_japanese(&syake_i18n::text(d))).collect();
     assert_eq!(missing, Vec::<&str>::new(), "messages/ja.toml に訳が無い");
+}
+
+/// 見せるときに訳す表（色の項目、文字コード、モードの項目）の説明にも、訳がある
+#[test]
+fn 表の説明は英語で書いてあり_訳がある() {
+    let ja = syake_i18n::Catalog::load(syake_i18n::Lang::Ja, None).0;
+    let have: std::collections::BTreeSet<&str> = ja.sources().collect();
+    let faces = crate::theme::SYNTAX.iter().chain(crate::theme::UI).map(|(.., d)| *d);
+    let codings = crate::file::CODINGS.iter().map(|(_, d)| *d);
+    let docs = faces.chain(codings).chain(super::ext::MODE_CLAUSES.iter().map(|(_, d)| *d));
+    let bad: Vec<&str> =
+        docs.filter(|d| has_japanese(d) || !(have.contains(d) || matches!(*d, "EUC-JP" | "UTF-8"))).collect();
+    assert_eq!(bad, Vec::<&str>::new());
+}
+
+/// 言語が英語なら、よく使う知らせに日本語が出ない
+#[test]
+fn 英語では知らせに日本語が混ざらない() {
+    syake_i18n::with(Default::default(), || {
+        let mut e = ed("fn main() {}\n");
+        // エディタを作ると、テストの言語（日本語）になるので、英語に戻す
+        syake_i18n::set_in_thread(Default::default());
+        for k in [
+            "C-y",
+            "M-y",
+            "C-f",
+            "C-b",
+            "C-v",
+            "M-v",
+            "C-SPC",
+            "C-w",
+            "C-/",
+            "C-x o",
+            "C-x 0",
+            "C-x C-s",
+            "C-c C-d",
+            "C-x v l",
+            "C-x v g",
+            "C-x C-d",
+            "M-.",
+            "C-M-i",
+            "C-x e",
+            "C-x )",
+            "C-s z z RET",
+            "C-h k C-k",
+            "C-h c C-z",
+            "C-x C-q",
+            "C-g",
+        ] {
+            keys(&mut e, k);
+            assert!(!has_japanese(&echo(&e)), "{k}: {}", echo(&e));
+        }
+    });
 }
 
 /// コードの `tr!("…")` と `(tr "…")` には訳があり、訳の左の文はどれもコードにある
