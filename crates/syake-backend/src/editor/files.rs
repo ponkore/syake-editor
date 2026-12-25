@@ -97,6 +97,20 @@ impl Editor {
         path_text(p, self.path_sep())
     }
 
+    /// 一覧などに見せる短いパス（ホームのフォルダを `~` にして、区切りを設定に合わせる。emacs の abbreviate-file-name）
+    pub(super) fn short_path(&self, p: &Path) -> String {
+        // Windows のパスは、大文字と小文字を区別しない
+        let fold = |p: &Path| if cfg!(windows) { p.to_string_lossy().to_lowercase().into() } else { p.to_path_buf() };
+        match std::env::home_dir().filter(|h| !h.as_os_str().is_empty()) {
+            Some(home) if fold(p).starts_with(fold(&home)) => {
+                let rest = p.components().skip(home.components().count());
+                let short: PathBuf = std::iter::once(std::path::Component::Normal("~".as_ref())).chain(rest).collect();
+                self.show_path(&short)
+            }
+            _ => self.show_path(p),
+        }
+    }
+
     /// ディレクトリを、ミニバッファの最初の文字列にする（後ろに区切りを付ける）
     pub(super) fn dir_input(&self, dir: &Path) -> String {
         let sep = self.path_sep();

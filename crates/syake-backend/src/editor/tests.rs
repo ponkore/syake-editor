@@ -8413,6 +8413,37 @@ fn バッファの一覧は_名前が日本語でも最後まで描く() {
     }
 }
 
+#[test]
+fn バッファの一覧のパスは_ホームを短くして区切りを設定に合わせる() {
+    let (mut e, _t) = ext_ed("abc\n", "");
+    e.resize(1, 200, 24);
+    // 無いファイルなので、ディスクには何も書かない
+    let home = std::env::home_dir().unwrap().display().to_string();
+    let mut paths = vec![format!("{home}/no-such-dir/a.txt"), format!("{home}2/b.txt")];
+    let mut want = vec!["~/no-such-dir/a.txt".to_string(), format!("{home}2/b.txt")];
+    if cfg!(windows) {
+        // 打ったままの / と、大文字と小文字のちがい
+        paths[0] = paths[0].replace('\\', "/");
+        paths.push(format!(r"{}\no-such-dir\c.txt", home.to_lowercase()));
+        want.push("~/no-such-dir/c.txt".into());
+    }
+    for p in &paths {
+        e.find_file(1, Path::new(p), false);
+    }
+    for sep in ["/", "\\"] {
+        e.global.path_separator = sep.into();
+        keys(&mut e, "C-x C-b");
+        let s = text(&e);
+        for w in &want {
+            // macOS と Linux では、設定によらず /
+            let w = if cfg!(windows) { w.replace(['/', '\\'], sep) } else { w.clone() };
+            assert!(s.lines().any(|l| l.ends_with(&format!(" {w}"))), "{w}:\n{s}");
+        }
+        keys(&mut e, "q");
+    }
+    assert_eq!(eval(&mut e, r#"(abbreviate-file-name (expand-file-name "~"))"#), "~");
+}
+
 /// 行の、アイコン（私用領域の文字）と、その色
 fn icons_in(row: &Row) -> Vec<(char, Option<Rgb>)> {
     let private = |c: &char| ('\u{E000}'..='\u{F8FF}').contains(c) || *c >= '\u{F0000}';

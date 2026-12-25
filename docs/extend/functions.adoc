@@ -825,6 +825,9 @@
 |`+(expand-file-name パス)+`
 |`+~+` や相対パスを、絶対パスにします。
 
+|`+(abbreviate-file-name パス)+`
+|画面に見せる短いパスです。ホームのフォルダを `+~+` にします。Windows では、区切りを設定 `display.path_separator` に合わせます。
+
 |`+(file-name-nondirectory パス)+`
 |パスの最後の名前です。
 

@@ -66,16 +66,6 @@
 ;; 右寄せ
 (define (bl-lpad s w) (string-append (bl-spaces (- w (string-width s))) s))
 
-;; ホームのフォルダを ~ にする
-(define (bl-abbrev path)
-  (let ([home (expand-file-name "~")])
-    ;; /home/me2 は /home/me の中ではない（続きが区切りのときだけ）
-    (if (and (> (string-length path) (string-length home))
-             (equal? (substring path 0 (string-length home)) home)
-             (member (string-ref path (string-length home)) '(#\/ #\\)))
-        (string-append "~" (substring path (string-length home) (string-length path)))
-        path)))
-
 ;; ---------------------------------------------------------------------------
 ;; 描く
 ;; ---------------------------------------------------------------------------
@@ -98,7 +88,7 @@
           (buffer-icon b)
           (bl-pad name bl-name-width)
           (string-append " " (bl-lpad size bl-size-width) " " (bl-pad (buffer-mode-name b) bl-mode-width) " "
-                         (if file (bl-abbrev file) "")))))
+                         (if file (abbreviate-file-name file) "")))))
 
 ;; アイコンの列（(文字 色) か、無ければ #f）
 (define (bl-insert-icon! icon)

@@ -4524,6 +4524,8 @@ fn install_more(e: &mut Engine) {
         let cut = path.rfind(|c| c == '/' || (cfg!(windows) && c == '\\')).map_or(0, |i| i + 1);
         path[cut..].to_string()
     });
+    // 画面に見せる短いパス
+    e.register_fn("abbreviate-file-name", |path: String| with_ed(|ed, _| Ok(ed.short_path(Path::new(&path)))));
     // 末尾の区切りは、渡したものに付いていたときだけ残す（"~" → "/home/me"。emacs と同じ）
     e.register_fn("expand-file-name", |path: String| {
         with_ed(|ed, ctx| {

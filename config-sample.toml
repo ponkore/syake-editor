@@ -83,7 +83,7 @@
 # アイコンと色は、設定のフォルダの icons.toml で 1 つずつ変えられる（書き方は docs/concept-r4.md §5-20）
 # nerd_font_available = false
 
-# Windows で、ミニバッファ（C-x C-f など）やエコー領域に見せるパスの区切り。"/" か "\\"。
+# Windows で、ミニバッファ（C-x C-f など）、エコー領域、バッファの一覧に見せるパスの区切り。"/" か "\\"。
 # どちらで打っても開ける。macOS と Linux では、いつも /
 # path_separator = "/"
 
