@@ -34,7 +34,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 
 | ファイル | モジュール | 中身 |
 |---|---|---|
-| `scheme/syake/calendar.scm` | `syake/calendar` | カレンダー（`M-x calendar`。§5-15） |
+| `scheme/syake/calendar.scm` | `syake/calendar` | カレンダー（`M-x calendar`。§5-15）。`define-mode` でモードを作る見本 |
 | `scheme/syake/mode-line.scm` | `syake/mode-line` | モードラインを作る道具と、見本の形（starship 風、絵文字。§5-16） |
 | `scheme/syake/buffer-list.scm` | `syake/buffer-list` | バッファの一覧（`C-x C-b`。§5-18） |
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
@@ -42,6 +42,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 | `scheme/syake/vterm.scm` | `syake/vterm` | 埋め込みの端末を開くコマンド（`M-x vterm`、`vterm-other-window`、`vterm-project`、`vterm-run`）と、init.scm から使う `vterm-app`（§5-23） |
 | `scheme/syake/filer.scm` | `syake/filer` | ファイラー（`C-x d`）を端末のペインに出す形（§5-8） |
 | `scheme/syake/keyhelp.scm` | `syake/keyhelp` | キーバインドの一覧（`C-h b`、`M-x describe-bindings`。§5-21） |
+| `scheme/syake/help.scm` | `syake/help` | モードの説明（`C-h m`、`M-x describe-mode`。§5-21） |
 | `scheme/syake/csv.scm` | `syake/csv` | CSV / TSV のコマンド（`TAB`、`M-x csv-align-mode`、`M-x csv-set-separator`。§5-22） |
 | `scheme/syake/ai.scm` | `syake/ai` | AI プロバイダの層（足し方はファイルの先頭。§5-12） |
 | `scheme/syake/plamo.scm` | `syake/plamo` | 手元の llama-server で動かす PLaMo 3 Translate（§5-12） |

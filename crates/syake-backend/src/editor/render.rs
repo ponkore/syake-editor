@@ -1145,16 +1145,10 @@ impl Editor {
         };
         let format = e.file.as_ref().map(|f| f.format.label()).map(|l| format!("  [{l}]")).unwrap_or_default();
         let (line, col) = self.line_col(id, p);
-        // 拡張のモードの名前（そのバッファだけ変えてあれば、それ）
-        let ext_label = e.ext_label.as_deref().or_else(|| e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)));
+        // モードの名前（言語か拡張のモード。そのバッファだけ変えてあれば、それ）
         let csv_label = self.csv_label(id);
-        let lang = e
-            .lang
-            .map(|l| l.label)
-            .or(ext_label)
-            .or(csv_label.as_deref())
-            .map(|l| format!("  ({l})"))
-            .unwrap_or_default();
+        let mode_label = self.ext.buffer_label(e, e.ext_label.as_deref()).or(csv_label.as_deref());
+        let lang = mode_label.map(|l| format!("  ({l})")).unwrap_or_default();
         let lang = lang
             + &self.lsp_label(e.id).unwrap_or_default()
             + self.overlay_label(e.id).unwrap_or("")
@@ -1188,7 +1182,7 @@ impl Editor {
                 line: line + 1,
                 column: col,
                 coding: e.file.as_ref().map(|f| f.format.label().to_string()),
-                mode: e.lang.map(|l| l.label).or(ext_label).or(csv_label.as_deref()).map(str::to_string),
+                mode: mode_label.map(str::to_string),
                 lsp: self.lsp_label(bid).and_then(strip),
                 lsp_name: self.lsp_server_name(bid),
                 errors,

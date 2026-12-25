@@ -183,6 +183,8 @@ pub struct BufEntry {
     ext_label: Option<String>,
     /// モードのフックを動かしたモード（`add-mode-hook!`。同じモードで何度も動かさないため）
     mode_ran: Option<String>,
+    /// モードが決めた、バッファを読む言語（`define-mode` の `grammar`。モードが変われば `lang` を決め直す）
+    mode_grammar: Option<&'static Lang>,
     /// editorconfig の字下げ（タブを使うか、幅）。言語を決めるときに読む
     indent_ec: (Option<bool>, Option<usize>),
     /// 拡張が付けた色（`put-face!`）
@@ -598,6 +600,7 @@ impl Editor {
             ext_mode: None,
             ext_label: None,
             mode_ran: None,
+            mode_grammar: None,
             indent_ec: (None, None),
             locs: None,
             preview: None,
@@ -1472,7 +1475,7 @@ impl Editor {
         if e.mark_active && e.rect_mark {
             maps.push(("rectangle-mark-mode".to_string(), &self.rect_keymap));
         }
-        if let Some(m) = self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name))
+        if let Some(m) = self.ext.buffer_mode(e)
             && let Some(k) = self.ext.mode_keymap(m)
         {
             maps.push((m.to_string(), k));

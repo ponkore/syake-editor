@@ -17,9 +17,10 @@ impl Editor {
             let ec = crate::file::EditorConfig::for_path(&f.path);
             e.indent_ec = (ec.indent_tabs, ec.indent_size);
         }
-        // ファイル名で決まらなければ、先頭の行の #! から
-        let lang = e.file.as_ref().and_then(|f| {
-            syntax::detect(&f.path).or_else(|| {
+        // 拡張のモードが決めていれば（define-mode の grammar）それ。ファイル名で決まらなければ、先頭の行の #! から
+        e.mode_grammar = self.ext.mode_grammar(e);
+        let lang = e.mode_grammar.or_else(|| {
+            syntax::detect(&e.file.as_ref()?.path).or_else(|| {
                 let end = e.buf.line_end(0);
                 (end <= 512).then(|| syntax::detect_shebang(&e.buf.slice(0..end))).flatten()
             })
@@ -28,6 +29,9 @@ impl Editor {
             e.lang = lang;
             self.restart_syntax(b);
             self.ext_mode_changed(b);
+        } else {
+            // 言語が同じでも、ファイルの名前で決まるモード（define-mode の files）は変わったかもしれない
+            self.ext_mode_hooks(b, false);
         }
     }
 

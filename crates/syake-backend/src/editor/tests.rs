@@ -6493,6 +6493,224 @@ fn 拡張のモードを言語につなぐ() {
     assert!(eval(&mut e, r#"(set-language-mode! "cobol" "my-rust-mode")"#).contains("という言語は無い"));
 }
 
+const TODO_MODE: &str = r#"
+(define-mode todo-mode "Todo"
+  (doc "やることの一覧を扱う。")
+  (files "*.todo" "TODO" "tasks/*.txt")
+  (grammar markdown)
+  (cmd todo-toggle ("C-c C-t" "C-c t") "印を付け外しする" (insert! "x") (message "toggle"))
+  (cmd todo-sort #f "並べ替える" (message "sort"))
+  (keys ("C-c C-n" next-line) ("C-c C-p" "previous-line"))
+  (hook (lambda (b) (with-current-buffer b (goto-char! (point-max)) (insert! "hook\n")))))
+"#;
+
+#[test]
+fn define_mode_でファイルの名前とキーとコマンドとフックを並べてモードを作る() {
+    let (mut e, t) = ext_ed("", TODO_MODE);
+    std::fs::create_dir_all(t.path("tasks/sub")).unwrap();
+    for f in ["a.todo", "B.TODO", "TODO", "TODO.md", "a.todo.bak", "tasks/a.txt", "tasks/sub/a.txt"] {
+        std::fs::write(t.path(f), "# a\n").unwrap();
+    }
+    let mut open = |f: &str| {
+        e.find_file(1, &t.path(f), false);
+        e.ext_flush();
+        let mode = eval(&mut e, "(buffer-mode (current-buffer))");
+        (mode, e.cur(1).lang.map(|l| l.name), text(&e))
+    };
+    // 拡張子（大文字と小文字は区別しない）、ファイルの名前、フォルダを含む形
+    for f in ["a.todo", "B.TODO", "TODO", "tasks/a.txt"] {
+        assert_eq!(open(f), ("todo-mode".into(), Some("markdown"), "# a\nhook\n".into()), "{f}");
+    }
+    // 合わないものには付けない
+    assert_eq!(open("TODO.md"), ("#false".into(), Some("markdown"), "# a\n".into()));
+    assert_eq!(open("a.todo.bak"), ("#false".into(), None, "# a\n".into()));
+    assert_eq!(open("tasks/sub/a.txt"), ("#false".into(), None, "# a\n".into()));
+    // 表示名は、色付けの言語の名前より先に出す
+    e.find_file(1, &t.path("a.todo"), false);
+    assert!(mode_line(&mut e).contains("(Todo)"), "{}", mode_line(&mut e));
+    assert_eq!(eval(&mut e, "(buffer-mode-name (current-buffer))"), "Todo");
+    // どちらのキーでも、M-x でも動く
+    for k in ["C-c C-t", "C-c t"] {
+        keys(&mut e, k);
+        assert_eq!(echo(&e), "toggle");
+    }
+    mx(&mut e, "todo-sort");
+    assert_eq!(echo(&e), "sort");
+    // 名前を変えて保存すれば、モードも決め直す
+    keys(&mut e, "C-x C-w C-a C-k");
+    typing(&mut e, 1, &t.path("a.log").display().to_string());
+    keys(&mut e, "RET");
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "#false");
+    assert_eq!(e.cur(1).lang, None);
+}
+
+#[test]
+fn define_mode_は開いているバッファにも効き_読み直して消せば外れる() {
+    let t = Tmp::new("define-mode-reload");
+    std::fs::write(t.path("a.todo"), "a\n").unwrap();
+    let mut e = ed("");
+    e.find_file(1, &t.path("a.todo"), false);
+    assert_eq!(e.cur(1).lang, None);
+    std::fs::write(t.path("init.scm"), TODO_MODE).unwrap();
+    e.ext_start_now(vec![t.path("init.scm")]);
+    e.ext_flush();
+    assert_eq!(e.cur(1).lang.map(|l| l.name), Some("markdown"));
+    assert_eq!(text(&e), "a\nhook\n");
+    // 読み直しても、フックは動かし直さない
+    e.ext_reload();
+    ext_wait(&mut e);
+    e.ext_flush();
+    assert_eq!(text(&e), "a\nhook\n");
+    std::fs::write(t.path("init.scm"), "(define x 1)").unwrap();
+    ext_wait(&mut e);
+    e.ext_flush();
+    assert_eq!(e.cur(1).lang, None);
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "#false");
+}
+
+#[test]
+fn define_mode_の優先順は_付けたもの_ファイルの名前_言語() {
+    let scm = r#"
+(define-mode a-mode "A" (language rust))
+(define-mode b-mode "B" (files "*.x.rs"))
+(define-mode c-mode "C" (files "b.x.rs"))
+(define-mode d-mode "D" (grammar "python"))
+"#;
+    let (mut e, t) = ext_ed("", scm);
+    let mut mode = |f: &str| {
+        std::fs::write(t.path(f), "").unwrap();
+        e.find_file(1, &t.path(f), false);
+        eval(&mut e, "(buffer-mode (current-buffer))")
+    };
+    assert_eq!(mode("a.rs"), "a-mode");
+    assert_eq!(mode("a.x.rs"), "b-mode");
+    assert_eq!(mode("b.x.rs"), "c-mode", "いくつも合えば、後から作ったもの");
+    // 付けたモードの grammar も当てはめ、外せば元の言語に戻す
+    eval(&mut e, "(set-buffer-mode! (current-buffer) 'd-mode)");
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "d-mode");
+    assert_eq!(e.cur(1).lang.map(|l| l.name), Some("python"));
+    eval(&mut e, "(set-buffer-mode! (current-buffer) #f)");
+    assert_eq!(e.cur(1).lang.map(|l| l.name), Some("rust"));
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "c-mode");
+    // ファイルの無いバッファでも
+    e.switch_to(1, 1);
+    eval(&mut e, "(set-buffer-mode! (current-buffer) 'd-mode)");
+    assert_eq!(e.cur(1).lang.map(|l| l.name), Some("python"));
+    eval(&mut e, "(set-buffer-mode! (current-buffer) #f)");
+    assert_eq!(e.cur(1).lang, None);
+    // 作り直して language を除けば、言語とのつなぎも外れる
+    eval(&mut e, r#"(define-mode a-mode "A")"#);
+    e.find_file(1, &t.path("a.rs"), false);
+    assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "#false");
+}
+
+#[test]
+fn define_mode_の書き間違いは_モードと項目の名前を添えて知らせる() {
+    let (mut e, _t) = ext_ed("", "");
+    let mut err = |clause: &str| eval(&mut e, &format!(r#"(define-mode x-mode "X" {clause})"#));
+    let cases = [
+        (r#"(colour "red")"#, "x-mode: colour という項目は無い（doc、files、language、grammar、keys、cmd、hook）"),
+        ("oops", "x-mode: oops という項目は無い"),
+        (r#"(cmd x-run "C-c x" "説明")"#, "x-mode: cmd の書き方が違う。(cmd 名前"),
+        (r#"(cmd x-run "説明" (message "a") (message "b"))"#, "x-mode: cmd の書き方が違う"),
+        (r#"(cmd next-line "C-c x" "説明" 1)"#, "x-mode: next-line は組み込みのコマンドの名前"),
+        (r#"(keys "C-c x" "next-line")"#, "x-mode: keys の書き方が違う"),
+        (r#"(keys ("C-c C-" "next-line"))"#, "x-mode: "),
+        (r#"(keys ("C-c" "next-line") ("C-c x" "next-line"))"#, "x-mode: キー C-c x"),
+        ("(language cobol)", "x-mode: cobol という言語は無い"),
+        ("(files)", "x-mode: files の書き方が違う"),
+        ("(doc)", "x-mode: doc の書き方が違う"),
+        ("(hook 1)", "x-mode: hook の書き方が違う"),
+        ("(cmd)", "x-mode: cmd の書き方が違う"),
+    ];
+    for (clause, want) in cases {
+        let got = err(clause);
+        assert!(got.contains(want), "{clause}: {got}");
+    }
+    // 項目の名前が変数と重なっている
+    let got = eval(&mut e, r#"(let ([files 1]) (define-mode x-mode "X" (files "*.x")))"#);
+    assert!(got.contains("x-mode: files という変数か関数がある"), "{got}");
+    // 誤りがあれば、モードもコマンドも作らない
+    eval(&mut e, r#"(define-mode x-mode "X" (cmd x-run "C-c x" "説明" 1) (colour))"#);
+    assert_eq!(eval(&mut e, r#"(command-doc "x-run")"#), "#false");
+    assert_eq!(eval(&mut e, "(mode-info 'x-mode 'label)"), "#false");
+    // 無いコマンドを割り当てたら知らせる（1 度だけ）
+    eval(&mut e, r#"(define-mode x-mode "X" (keys ("C-c x" "x-runn")))"#);
+    e.ext_flush();
+    assert_eq!(echo(&e), "x-mode の C-c x に割り当てた x-runn というコマンドは無い");
+    eval(&mut e, r#"(define-mode y-mode "Y")"#);
+    e.ext_flush();
+    assert_eq!(echo(&e), "");
+}
+
+/// Steel のモジュールの中では、組み込みの関数の名前が書き換わる。項目の名前がそれと重ならないこと
+#[test]
+fn define_mode_はモジュールの中でも使える() {
+    let (mut e, t) = ext_ed("", "");
+    std::fs::write(
+        t.path("m.scm"),
+        format!("(provide zz)\n(define zz 1)\n{TODO_MODE}(define-mode r-mode \"R\" (language rust))"),
+    )
+    .unwrap();
+    let path = t.path("m.scm").display().to_string().replace('\\', "/");
+    assert_eq!(eval(&mut e, &format!("(require \"{path}\") zz")), "1");
+    std::fs::write(t.path("a.todo"), "").unwrap();
+    e.find_file(1, &t.path("a.todo"), false);
+    e.ext_flush();
+    assert_eq!(text(&e), "hook\n");
+    keys(&mut e, "C-c t");
+    assert_eq!(echo(&e), "toggle");
+    assert_eq!(eval(&mut e, "(car (mode-info 'r-mode 'languages))"), "rust");
+}
+
+#[test]
+fn describe_mode_でモードの説明とキーを見せる() {
+    let (mut e, t) = ext_ed("", TODO_MODE);
+    e.resize(1, 100, 40);
+    std::fs::write(t.path("a.todo"), "").unwrap();
+    e.find_file(1, &t.path("a.todo"), false);
+    keys(&mut e, "C-h m");
+    assert_eq!(e.cur(1).name, "*Help*", "{}", echo(&e));
+    let s = text(&e);
+    let want = "Todo（todo-mode）
+やることの一覧を扱う。
+
+対象のファイル: *.todo、TODO、tasks/*.txt
+このバッファの言語: markdown
+
+キー（todo-mode）
+  C-c C-t, C-c t  todo-toggle    印を付け外しする
+  C-c C-n         next-line      ";
+    assert!(s.starts_with(want.trim_end()), "{s}");
+    assert!(s.contains("\nキーの無いコマンド\n  M-x  todo-sort  並べ替える\n"), "{s}");
+    assert!(e.cur(1).read_only);
+    // *Help* 自身の説明。q で閉じる
+    keys(&mut e, "C-h m");
+    assert!(text(&e).starts_with("Help（help-mode）\n説明を読むバッファ。\n"), "{}", text(&e));
+    keys(&mut e, "q");
+    assert_eq!(e.cur(1).name, "a.todo");
+    // カレンダー（同梱の見本）
+    mx(&mut e, "calendar");
+    keys(&mut e, "C-h m");
+    let s = text(&e);
+    assert!(s.starts_with("Calendar（calendar-mode）\n3 か月分のカレンダー"), "{s}");
+    assert!(s.contains("\n  C-f, <right>  calendar-forward-day"), "{s}");
+    assert!(s.contains("  g d "), "{s}");
+    // define-mode を使っていないモード
+    keys(&mut e, "q");
+    std::fs::write(t.path("a.csv"), "a,b\n").unwrap();
+    e.find_file(1, &t.path("a.csv"), false);
+    keys(&mut e, "C-h m");
+    let s = text(&e);
+    assert!(s.starts_with("CSV\n") && s.contains("キー（csv-mode）\n"), "{s}");
+    keys(&mut e, "q");
+    std::fs::write(t.path("a.rs"), "").unwrap();
+    e.find_file(1, &t.path("a.rs"), false);
+    mx(&mut e, "describe-mode");
+    let s = text(&e);
+    assert!(s.starts_with("Rust\n") && s.contains("このモードだけのキーは無い。"), "{s}");
+}
+
 #[test]
 fn 拡張のモードのキーは_組み込みのバッファのキーより先に引く() {
     let scm = r#"

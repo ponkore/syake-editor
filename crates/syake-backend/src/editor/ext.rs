@@ -14,6 +14,8 @@
 //! - プロセス（`run-process`、`start-process`）は [`crate::shell::ShellJobs`] で動かす（シェルを通さない）。
 //!   `kill-process!` で止める。Engine を差し替えたら、古い世代のプロセスは止める
 //! - ウィンドウ（`selected-window`、`split-window!` など）は、コマンドを実行したビューのウィンドウ
+//! - モードは `define-mode` で、対象のファイル、キー、コマンド、説明、フックを 1 か所に並べて作る（中身は
+//!   `define-mode*`）
 //! - 言語の major mode とのつなぎ: `(set-language-mode! "rust" "my-rust-mode")` で、その言語のバッファに
 //!   拡張のモード（キーとモードのフック）を付ける
 
@@ -34,9 +36,10 @@ use syake_buffer::{AnchorId, AnchorSetId, Bias, Sticky};
 use syake_term::detect;
 
 use super::keymap::{self, Bound, Cmd, Keymap};
-use super::{Arg, Buffer, Editor, READ_ONLY_TEXT, SCRATCH};
+use super::{Arg, BufEntry, Buffer, Editor, READ_ONLY_TEXT, SCRATCH};
 use crate::ext::Ctl;
 use crate::filer::Wait;
+use crate::syntax::Lang;
 use syake_protocol::msg::{Attr, Rgb, Row, Span, attr, face, style};
 
 /// 拡張のファイルの名前
@@ -192,10 +195,64 @@ pub(super) enum MiniAct {
     Quit,
 }
 
-/// 拡張のモード（`define-mode!`）。そのバッファだけのキーと、モードラインの名前
+/// 拡張のモード（`define-mode`、`define-mode!`）。そのバッファだけのキーと、モードラインの名前
 struct Mode {
     label: String,
     keymap: Keymap,
+    /// ここから下は `define-mode` で書いたもの（`define-mode!` なら空）
+    decl: ModeDecl,
+    /// 作った順（`files` がいくつものモードに合えば、後から作ったものにする）
+    order: u64,
+    /// キーのコマンドがあるかを確かめた（無いことを、何度も知らせないため）
+    checked: bool,
+}
+
+/// `define-mode` の項目
+#[derive(Default)]
+struct ModeDecl {
+    /// `define-mode` で作った（表示名を、言語の名前より先にモードラインに出す）
+    declared: bool,
+    doc: Option<String>,
+    /// 対象のファイルの名前（書いた形と、それを正規表現にしたもの）
+    files: Vec<(String, Regex)>,
+    /// 対象の言語
+    languages: Vec<&'static str>,
+    /// どの言語として読むか（色付け、字下げ、括弧、LSP）
+    grammar: Option<&'static Lang>,
+    /// キーとコマンド（書いた順。describe-mode で見せる）
+    keys: Vec<(String, String)>,
+    /// `cmd` で作ったコマンド（書いた順）
+    commands: Vec<String>,
+    hooks: Vec<SteelVal>,
+}
+
+/// `define-mode` の項目の書き方（名前、書き方）。書き方が違うときに見せる
+const MODE_CLAUSES: &[(&str, &str)] = &[
+    ("doc", "(doc \"説明\")"),
+    ("files", "(files \"*.拡張子\" \"名前\" …)"),
+    ("language", "(language 言語 …)"),
+    ("grammar", "(grammar 言語)"),
+    ("keys", "(keys (\"キー\" \"コマンド\") …)"),
+    ("cmd", "(cmd 名前 \"キー\" \"説明\" 式 …)。キーは (\"C-f\" \"<right>\") のように並べられ、無ければ #f"),
+    ("hook", "(hook 関数 …)"),
+];
+
+/// `files` の書き方（`*.ts`、`Makefile`、`.github/workflows/*.yml`）を正規表現にする。`*` と `?` はフォルダの
+/// 区切りに合わない。区切りを含まなければファイルの名前に、含めばパスの終わりに当てる。大文字と小文字は区別しない
+/// （言語の拡張子と同じ）
+fn file_glob(glob: &str) -> Result<Regex, String> {
+    if glob.is_empty() {
+        return Err("files の名前が空".into());
+    }
+    let pat = regex::escape(glob).replace("\\*", "[^/]*").replace("\\?", "[^/]");
+    Regex::new(&format!("(?i)(?:^|/){pat}$")).map_err(|e| format!("files の {glob}: {e}"))
+}
+
+fn lang_named(name: &str) -> Result<&'static Lang, String> {
+    crate::syntax::LANGS.iter().find(|l| l.name == name).ok_or_else(|| {
+        let names: Vec<&str> = crate::syntax::LANGS.iter().map(|l| l.name).collect();
+        format!("{name} という言語は無い（{}）", names.join("、"))
+    })
 }
 
 /// 拡張がバッファに付けた色（`put-face!`。範囲は Anchor で、編集に追従する）
@@ -360,6 +417,7 @@ pub struct Ext {
     pub(super) untrusted: Option<(PathBuf, String)>,
     /// モード（名前 → モード。いまの Engine のもの）
     modes: HashMap<String, Mode>,
+    next_mode: u64,
     /// ミニバッファの差し込み口（いまの Engine のもの）
     mini: MiniExt,
     /// ミニバッファのコマンドが頼んだこと（Steel から戻ってから行う）
@@ -409,13 +467,44 @@ impl Ext {
     }
 
     /// モードラインに出すモードの名前
-    pub(super) fn mode_label(&self, mode: &str) -> Option<&str> {
+    fn mode_label(&self, mode: &str) -> Option<&str> {
         self.modes.get(mode).map(|m| m.label.as_str())
     }
 
-    /// バッファのモード: `set-buffer-mode!` で付けたもの、無ければ言語につないだもの（`set-language-mode!`）
-    pub(super) fn buffer_mode<'a>(&'a self, ext_mode: Option<&'a str>, lang: Option<&str>) -> Option<&'a str> {
-        ext_mode.or_else(|| lang.and_then(|l| self.lang_modes.get(l)).map(String::as_str))
+    /// バッファのモード: `set-buffer-mode!` で付けたもの、無ければファイルの名前で決まるもの（`define-mode` の
+    /// `files`）、無ければ言語につないだもの（`language`、`set-language-mode!`）
+    pub(super) fn buffer_mode<'a>(&'a self, e: &'a BufEntry) -> Option<&'a str> {
+        self.named_mode(e).or_else(|| e.lang.and_then(|l| self.lang_modes.get(l.name)).map(String::as_str))
+    }
+
+    /// 言語によらずに決まるモード
+    fn named_mode<'a>(&'a self, e: &'a BufEntry) -> Option<&'a str> {
+        e.ext_mode.as_deref().or_else(|| self.file_mode(&e.file.as_ref()?.path))
+    }
+
+    fn file_mode(&self, path: &Path) -> Option<&str> {
+        let mut modes = self.modes.iter().filter(|(_, m)| !m.decl.files.is_empty()).peekable();
+        modes.peek()?;
+        let path = path.to_str()?;
+        let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
+        modes
+            .filter(|(_, m)| m.decl.files.iter().any(|(_, re)| re.is_match(&path)))
+            .max_by_key(|(_, m)| m.order)
+            .map(|(n, _)| n.as_str())
+    }
+
+    /// モードが決めた、バッファを読む言語（`grammar`）
+    pub(super) fn mode_grammar(&self, e: &BufEntry) -> Option<&'static Lang> {
+        self.modes.get(self.named_mode(e)?)?.decl.grammar
+    }
+
+    /// モードラインとバッファの一覧に出す、バッファのモードの名前。`define-mode` で作ったモードは、言語の名前より
+    /// 先に出す。`own` は、そのバッファだけ変えた名前（モードラインに出すとき）
+    pub(super) fn buffer_label<'a>(&'a self, e: &'a BufEntry, own: Option<&'a str>) -> Option<&'a str> {
+        if let Some(m) = self.buffer_mode(e).and_then(|m| self.modes.get(m)).filter(|m| m.decl.declared) {
+            return own.or(Some(&m.label));
+        }
+        e.lang.map(|l| l.label).or(own).or_else(|| self.mode_label(e.ext_mode.as_deref()?))
     }
 
     /// Engine を作っている（テスト用）
@@ -1183,6 +1272,30 @@ const PRELUDE: &str = r#"
          (delete-anchor! %a)
          %r))]))
 
+;; モードを、項目を並べて作る:
+;;   (define-mode "todo-mode" "Todo"
+;;     (doc "説明") (files "*.todo" "TODO") (language 言語 ...) (grammar 言語)
+;;     (keys ("C-c C-n" "next-line") ...) (cmd todo-x "C-c x" "説明" 式 ...) (hook 関数 ...))
+;; 名前は、記号（todo-mode）でも文字列でもよい。中身を確かめるのは define-mode* （どの項目の誤りかを知らせるため）
+(define-syntax define-mode
+  (syntax-rules ()
+    [(_ name label clause ...)
+     (define-mode* 'name label (list (mode-clause* clause) ...))]))
+
+;; 項目の名前が変数や関数の名前と重なっていると（モジュールの中では、Steel の組み込みの関数とも）、項目として
+;; 読めない。そのため command と syntax（Steel にある）は使わず、cmd と grammar にした
+(define-syntax mode-clause*
+  (syntax-rules (doc files language grammar keys cmd hook)
+    [(_ (doc s)) (list 'doc s)]
+    [(_ (files f ...)) (list 'files f ...)]
+    [(_ (language l ...)) '(language l ...)]
+    [(_ (grammar l)) '(grammar l)]
+    [(_ (keys k ...)) '(keys k ...)]
+    [(_ (cmd c k d body0 body ...)) (list 'cmd 'c 'k d (lambda () body0 body ...))]
+    [(_ (hook f ...)) (list 'hook f ...)]
+    [(_ (other x ...)) '(bad other x ...)]
+    [(_ other) '(bad other)]))
+
 ;; 連想リストの値（(key . 値) でも (key 値) でもよい）。無ければ default
 (define (minibuffer-option opts key default)
   (cond
@@ -1619,9 +1732,9 @@ impl Editor {
 
     /// バッファのモードのフックを積む。`again` でなければ、そのモードで一度動かしたバッファには動かさない
     /// （読み直したときや、起動の後で拡張を読んだときに、言語につないだモードのフックを動かすため）
-    fn ext_mode_hooks(&mut self, b: u32, again: bool) {
+    pub(super) fn ext_mode_hooks(&mut self, b: u32, again: bool) {
         let Some(e) = self.bufs.get(&b) else { return };
-        let mode = self.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).map(str::to_string);
+        let mode = self.ext.buffer_mode(e).map(str::to_string);
         if mode.is_none() || (!again && e.mode_ran == mode) {
             if mode.is_none() {
                 self.bufs.get_mut(&b).expect("ある").mode_ran = None;
@@ -1631,10 +1744,48 @@ impl Editor {
         let mode = mode.expect("確かめた");
         self.bufs.get_mut(&b).expect("ある").mode_ran = Some(mode.clone());
         let era = self.ext.era;
-        for f in self.ext.mode_hooks.get(&mode).cloned().unwrap_or_default() {
+        let own = self.ext.modes.get(&mode).map(|m| m.decl.hooks.clone()).unwrap_or_default();
+        for f in own.into_iter().chain(self.ext.mode_hooks.get(&mode).cloned().unwrap_or_default()) {
             let h =
                 Hook { era, view: None, buf: b, name: "モードのフック", args: vec![buf_val(b)], func: Some(f) };
             self.ext.hook_queue.push(h);
+        }
+    }
+
+    /// バッファの言語を、モードの `grammar` に合わせる（モードを付け外ししたとき、モードが変わったとき）
+    fn ext_sync_grammar(&mut self, b: u32) {
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        let want = self.ext.mode_grammar(e);
+        if e.mode_grammar == want {
+            return;
+        }
+        if e.file.is_none() {
+            e.mode_grammar = want;
+            self.set_scratch_language(b, want);
+            return;
+        }
+        let old = e.lang;
+        self.set_language(b);
+        if self.bufs[&b].lang != old {
+            self.lsp_attach(b);
+        }
+    }
+
+    /// モードのキーに割り当てた拡張のコマンドが無ければ知らせる（名前の打ち間違いなど。モードごとに 1 度だけ）
+    fn ext_check_modes(&mut self) {
+        let mut missing = Vec::new();
+        let cmds = &self.ext.cmds;
+        for (name, m) in self.ext.modes.iter_mut().filter(|(_, m)| !m.checked) {
+            m.checked = true;
+            let bad = m.keymap.ext_bindings().into_iter().filter(|(_, c)| !cmds.contains_key(&**c));
+            missing.extend(bad.map(|(k, c)| format!("{name} の {k} に割り当てた {c} というコマンドは無い")));
+        }
+        missing.sort();
+        for msg in &missing {
+            log!("{msg}");
+        }
+        if !missing.is_empty() {
+            self.ext_notify(missing.join("\n"));
         }
     }
 
@@ -1673,8 +1824,10 @@ impl Editor {
         if self.ext.engine.is_some() && std::mem::take(&mut self.ext.mode_dirty) {
             let bs: Vec<u32> = self.bufs.keys().copied().collect();
             for b in bs {
+                self.ext_sync_grammar(b);
                 self.ext_mode_hooks(b, false);
             }
+            self.ext_check_modes();
         }
         // フックの中で保存すれば、またフックが積まれる。限りなく続かないように打ち切る
         for _ in 0..100 {
@@ -2314,6 +2467,141 @@ fn install_windows(e: &mut Engine) {
 // バッファを作る、モード、色（同梱の拡張のカレンダーなどで使う）
 // ---------------------------------------------------------------------------
 
+/// モードの引数（名前か #f）。無い名前ならエラー
+fn mode_arg(ed: &Editor, mode: &SteelVal) -> Result<Option<String>, String> {
+    if let SteelVal::BoolV(false) = mode {
+        return Ok(None);
+    }
+    let m = name_of(mode).ok_or("モードは名前（文字列か記号）か #f")?;
+    if !ed.ext.modes.contains_key(&m) {
+        return Err(format!("{m} というモードは無い（define-mode で作る）"));
+    }
+    Ok(Some(m))
+}
+
+impl Ext {
+    /// モードを加える（同じ名前なら置き換える。前の `language` のつなぎは外す）
+    fn add_mode(&mut self, name: String, label: String, keymap: Keymap, decl: ModeDecl) {
+        if let Some(old) = self.modes.get(&name) {
+            for l in &old.decl.languages {
+                if self.lang_modes.get(*l) == Some(&name) {
+                    self.lang_modes.remove(*l);
+                }
+            }
+        }
+        for l in &decl.languages {
+            self.lang_modes.insert(l.to_string(), name.clone());
+        }
+        self.next_mode += 1;
+        self.modes.insert(name, Mode { label, keymap, decl, order: self.next_mode, checked: false });
+        // 開いているバッファにも当てはめる
+        self.mode_dirty = true;
+    }
+}
+
+impl Editor {
+    /// `define-mode`: 項目（`(項目の名前 値 …)`。書き方が違えば `(bad 項目の名前)`）を確かめて、モードと
+    /// コマンドを登録する
+    fn ext_define_mode(&mut self, name: &str, label: String, clauses: &[SteelVal]) -> Result<(), String> {
+        let mut d = ModeDecl { declared: true, ..Default::default() };
+        let mut keymap = Keymap::from_table(&[]);
+        let mut cmds = Vec::new();
+        for c in clauses {
+            let c = list_of(c).ok_or("項目は (doc …) のようなリスト")?;
+            let (Some(head), rest) = (c.first().and_then(name_of), &c[1.min(c.len())..]) else {
+                return Err("項目は (doc …) のようなリスト".into());
+            };
+            let usage = |k: &str| {
+                let u = MODE_CLAUSES.iter().find(|(n, _)| *n == k).map_or("", |(_, u)| u);
+                format!("{k} の書き方が違う。{u} と書く")
+            };
+            let wrong = || usage(&head);
+            let names = || rest.iter().map(|v| name_of(v).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>();
+            match (head.as_str(), rest) {
+                ("doc", [SteelVal::StringV(s)]) => d.doc = Some(s.to_string()),
+                ("files", [_, ..]) => {
+                    for g in names()? {
+                        let re = file_glob(&g)?;
+                        d.files.push((g, re));
+                    }
+                }
+                ("language", [_, ..]) => {
+                    for l in names()? {
+                        d.languages.push(lang_named(&l)?.name);
+                    }
+                }
+                ("grammar", [l]) => d.grammar = Some(lang_named(&name_of(l).ok_or_else(wrong)?)?),
+                ("hook", [_, ..]) if rest.iter().all(is_function) => d.hooks.extend(rest.iter().cloned()),
+                ("keys", _) => {
+                    for k in rest {
+                        let k = list_of(k).ok_or_else(wrong)?;
+                        let [SteelVal::StringV(spec), cmd] = k.as_slice() else { return Err(wrong()) };
+                        d.keys.push((spec.to_string(), name_of(cmd).ok_or_else(wrong)?));
+                    }
+                }
+                ("cmd", [cmd, keys, SteelVal::StringV(doc), f]) => {
+                    let cmd = name_of(cmd).ok_or_else(wrong)?;
+                    if Cmd::by_name(&cmd).is_some() {
+                        return Err(format!("{cmd} は組み込みのコマンドの名前"));
+                    }
+                    let specs = match keys {
+                        SteelVal::StringV(s) => vec![s.to_string()],
+                        SteelVal::BoolV(false) => Vec::new(),
+                        v => list_of(v)
+                            .and_then(|l| {
+                                let s = |v: &SteelVal| matches!(v, SteelVal::StringV(_)).then(|| name_of(v)).flatten();
+                                l.iter().map(s).collect::<Option<Vec<_>>>()
+                            })
+                            .ok_or_else(wrong)?,
+                    };
+                    d.keys.extend(specs.into_iter().map(|s| (s, cmd.clone())));
+                    d.commands.push(cmd.clone());
+                    cmds.push((cmd, ExtCmd { doc: doc.to_string(), func: Some(f.clone()), module: None }));
+                }
+                ("bad", [v, args @ ..]) => {
+                    let k = name_of(v).unwrap_or_else(|| v.to_string());
+                    // モジュールの中で名前が重なると、Steel が前に印（##mm123__%#__）を付ける
+                    let k = k.rsplit("__%#__").next().unwrap_or(&k);
+                    let shape = match k {
+                        "doc" | "grammar" => args.len() == 1,
+                        "cmd" => args.len() >= 4,
+                        _ => true,
+                    };
+                    return Err(match MODE_CLAUSES.iter().any(|(n, _)| *n == k) {
+                        // 書き方は合っているのに項目として読めなかった
+                        true if shape => {
+                            format!("{k} という変数か関数があるので、項目として読めない。その名前を変える")
+                        }
+                        true => usage(k),
+                        false => {
+                            let all: Vec<&str> = MODE_CLAUSES.iter().map(|(n, _)| *n).collect();
+                            format!("{k} という項目は無い（{}）", all.join("、"))
+                        }
+                    });
+                }
+                _ => return Err(wrong()),
+            }
+        }
+        for (spec, cmd) in &mut d.keys {
+            let ks = keymap::parse_keys(spec)?;
+            keymap.set(&ks, Some(Bound::from_name(cmd))).map_err(|e| format!("キー {spec}: {e}"))?;
+            // key-bindings と同じ書き方にそろえる
+            *spec = keymap::keys_name(&ks);
+        }
+        self.ext.cmds.extend(cmds);
+        self.ext.add_mode(name.to_string(), label, keymap, d);
+        Ok(())
+    }
+}
+
+/// リストの中身
+fn list_of(v: &SteelVal) -> Option<Vec<SteelVal>> {
+    match v {
+        SteelVal::ListV(l) => Some(l.iter().cloned().collect()),
+        _ => None,
+    }
+}
+
 fn install_modes(e: &mut Engine) {
     e.register_fn("get-buffer-create", |name: String| {
         with_ed(|ed, ctx| {
@@ -2470,22 +2758,60 @@ fn install_modes(e: &mut Engine) {
                 let ks = keymap::parse_keys(spec)?;
                 keymap.set(&ks, Some(Bound::from_name(cmd)))?;
             }
-            ed.ext.modes.insert(name, Mode { label, keymap });
+            ed.ext.add_mode(name, label, keymap, ModeDecl::default());
             Ok(())
+        })
+    });
+    // define-mode（PRELUDE）の中身。項目をすべて確かめてから登録する
+    e.register_fn("define-mode*", |name: SteelVal, label: SteelVal, clauses: Vec<SteelVal>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let name = name_of(&name).ok_or("define-mode のモードの名前は、記号か文字列")?;
+            let r = match label {
+                SteelVal::StringV(l) => ed.ext_define_mode(&name, l.to_string(), &clauses),
+                _ => Err("2 つ目は、モードラインに出す名前（文字列）".into()),
+            };
+            r.map_err(|e| format!("{name}: {e}"))
+        })
+    });
+    // モードの項目: (mode-info "calendar-mode" 'doc)。モードか項目が無ければ #f
+    e.register_fn("mode-info", |name: SteelVal, what: SteelVal| {
+        with_ed(|ed, _| {
+            let name = name_of(&name).ok_or("モードの名前は、記号か文字列")?;
+            let what = name_of(&what).ok_or("項目の名前は、記号か文字列")?;
+            let s = |x: &str| SteelVal::StringV(x.to_string().into());
+            let list = |v: Vec<SteelVal>| SteelVal::ListV(v.into());
+            let none = SteelVal::BoolV(false);
+            let Some(m) = ed.ext.modes.get(&name) else { return Ok(none) };
+            Ok(match what.as_str() {
+                "label" => s(&m.label),
+                "doc" => m.decl.doc.as_deref().map_or(none, s),
+                "files" => list(m.decl.files.iter().map(|(g, _)| s(g)).collect()),
+                "languages" => {
+                    let mut ls: Vec<&str> =
+                        ed.ext.lang_modes.iter().filter(|(_, m)| **m == name).map(|(l, _)| l.as_str()).collect();
+                    ls.sort_unstable();
+                    list(ls.into_iter().map(s).collect())
+                }
+                "grammar" => m.decl.grammar.map_or(none, |l| s(l.name)),
+                "keys" => list(m.decl.keys.iter().map(|(k, c)| list(vec![s(k), s(c)])).collect()),
+                "commands" => list(m.decl.commands.iter().map(|c| s(c)).collect()),
+                _ => {
+                    return Err(format!(
+                        "{what} という項目は無い（label、doc、files、languages、grammar、keys、commands）"
+                    ));
+                }
+            })
         })
     });
     e.register_fn("set-buffer-mode!", |b: BufRef, mode: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let b = ed.ext_buffer(b)?;
-            let m = match mode {
-                SteelVal::StringV(s) if ed.ext.modes.contains_key(s.as_str()) => Some(s.to_string()),
-                SteelVal::StringV(s) => return Err(format!("{s} というモードは無い（define-mode! で作る）")),
-                SteelVal::BoolV(false) => None,
-                _ => return Err("モードは名前（文字列）か #f".into()),
-            };
+            let m = mode_arg(ed, &mode)?;
             let e = ed.bufs.get_mut(&b).expect("確かめた");
             (e.ext_mode, e.ext_label) = (m, None);
+            ed.ext_sync_grammar(b);
             ed.ext_mode_hooks(b, true);
             Ok(())
         })
@@ -2506,7 +2832,7 @@ fn install_modes(e: &mut Engine) {
     e.register_fn("buffer-mode", |b: BufRef| {
         with_ed(|ed, _| {
             let e = &ed.bufs[&ed.ext_buffer(b)?];
-            Ok(ed.ext.buffer_mode(e.ext_mode.as_deref(), e.lang.map(|l| l.name)).map(str::to_string))
+            Ok(ed.ext.buffer_mode(e).map(str::to_string))
         })
     });
     e.register_fn("buffer-language", |b: BufRef| {
@@ -2515,29 +2841,21 @@ fn install_modes(e: &mut Engine) {
     e.register_fn("set-language-mode!", |lang: String, mode: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
-            if !crate::syntax::LANGS.iter().any(|l| l.name == lang) {
-                let names: Vec<&str> = crate::syntax::LANGS.iter().map(|l| l.name).collect();
-                return Err(format!("{lang} という言語は無い（{}）", names.join("、")));
-            }
-            match mode {
-                SteelVal::StringV(s) if ed.ext.modes.contains_key(s.as_str()) => {
-                    ed.ext.lang_modes.insert(lang.clone(), s.to_string());
-                }
-                SteelVal::StringV(s) => return Err(format!("{s} というモードは無い（define-mode! で作る）")),
-                SteelVal::BoolV(false) => {
-                    ed.ext.lang_modes.remove(&lang);
-                }
-                _ => return Err("モードは名前（文字列）か #f".into()),
-            }
+            let lang = lang_named(&lang)?.name.to_string();
+            match mode_arg(ed, &mode)? {
+                Some(m) => ed.ext.lang_modes.insert(lang, m),
+                None => ed.ext.lang_modes.remove(&lang),
+            };
             // もう開いているバッファにも、モードのフックを動かす（読み込みの後で add-mode-hook! したものも
             // 動かすように、すぐには動かさずに、次に待たせたフックを動かすときに）
             ed.ext.mode_dirty = true;
             Ok(())
         })
     });
-    e.register_fn("add-mode-hook!", |mode: String, f: SteelVal| {
+    e.register_fn("add-mode-hook!", |mode: SteelVal, f: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
+            let mode = name_of(&mode).ok_or("モードの名前は、記号か文字列")?;
             if !is_function(&f) {
                 return Err("add-mode-hook! の 2 つ目の引数は関数（バッファを受け取る）".into());
             }
@@ -3365,10 +3683,8 @@ impl Editor {
     /// バッファのモードの名前（バッファの一覧に出すもの。Rust、Shell、Calendar、Fundamental など）
     pub(super) fn ext_mode_name(&self, b: u32) -> String {
         let e = &self.bufs[&b];
-        if let Some(l) = e.lang {
-            return l.label.to_string();
-        }
-        if let Some(l) = e.ext_mode.as_deref().and_then(|m| self.ext.mode_label(m)) {
+        // そのバッファだけ変えた名前は、モードラインだけに出す（絞り込みの状態などが入るため）
+        if let Some(l) = self.ext.buffer_label(e, None) {
             return l.to_string();
         }
         let name = if e.comint.is_some() {

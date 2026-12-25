@@ -653,6 +653,8 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-x C-b", "list-buffers"),
     // キーバインドの一覧（syake/keyhelp）
     ("C-h b", "describe-bindings"),
+    // いまのモードの説明（syake/help）
+    ("C-h m", "describe-mode"),
     // 翻訳（syake/translate）
     ("C-c T t", "translate-dwim"),
     ("C-c T c", "translate-comments"),

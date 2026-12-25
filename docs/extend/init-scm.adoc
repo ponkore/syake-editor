@@ -101,23 +101,25 @@ syake は、設定のフォルダの `init.scm` に書いた Scheme で拡張で
                      (lambda (code) (message "ping が終わりました"))))))
 ----
 
-== 言語ごとのキーとフック
+== モードを作る
 
-`define-mode!` でモードを作り、`set-language-mode!` で言語につなぎます。
+ファイルの種類ごとのキー、コマンド、フックは、`define-mode` にまとめて書きます。
 
 [source,scheme]
 ----
 ;; Rust のファイルでは、C-c C-c で cargo check を動かす
-(define-command! "rust-check" "cargo check を動かす"
-  (lambda ()
+(define-mode my-rust-mode "Rust"
+  (doc "Rust のファイルで cargo を使います。")
+  (language rust)
+  (cmd rust-check "C-c C-c" "cargo check を動かす"
     (run-process '("cargo" "check")
                  (lambda (out code)
                    (message (if (eqv? code 0) "問題ありません" "エラーがあります"))))))
-(define-mode! "my-rust-mode" "Rust" '(("C-c C-c" "rust-check")))
-(set-language-mode! "rust" "my-rust-mode")
 ----
 
-モードが始まるときに動く関数は、`(add-mode-hook! "my-rust-mode" (lambda (b) …))` で足せます。
+対象を拡張子で決めるときは、`language` の代わりに `+(files "*.ts" "*.tsx")+` のように書きます。モードが始まるときに動く関数は、`(hook (lambda (b) …))` で足せます。書いた説明とキーは、`C-h m`（`M-x describe-mode`）で見られます。
+
+すべての項目は、link:functions.adoc#modes[関数一覧の「モード」]をご覧ください。
 
 == ファイルを分ける
 
