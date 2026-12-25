@@ -5,14 +5,17 @@ mod cli;
 use std::process::ExitCode;
 
 use cli::Command;
+use syake_i18n::tr;
 use syake_protocol::project::Project;
 
 fn main() -> ExitCode {
+    // 訳は、初めて文を出すときに読む（バックエンドは、設定を読んだときに決め直す）
+    syake_i18n::set_loader(|| syake_i18n::Catalog::for_config(&syake_protocol::dirs::config_dir()));
     let cmd = match cli::parse(std::env::args_os().skip(1)) {
         Ok(c) => c,
         Err(msg) => {
             eprintln!("syake: {msg}");
-            eprintln!("詳しくは syake --help");
+            eprintln!("{}", tr!("See syake --help"));
             return ExitCode::from(2);
         }
     };
@@ -30,11 +33,11 @@ fn run(cmd: Command) -> std::io::Result<()> {
     let exe = || std::env::current_exe();
     match cmd {
         Command::Help => {
-            println!("{}", cli::USAGE);
+            println!("{}", cli::usage());
             Ok(())
         }
         Command::Version => {
-            println!("syake {}（プロトコル {}）", syake_protocol::APP_VERSION, syake_protocol::PROTO_VERSION);
+            println!("{}", syake_client::version_text());
             Ok(())
         }
         Command::Client { files, wait } => syake_client::run(syake_client::Options { files, wait }, &exe()?),

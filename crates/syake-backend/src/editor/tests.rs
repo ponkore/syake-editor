@@ -9774,9 +9774,8 @@ fn 英語では拡張のバッファに日本語が混ざらない() {
     assert_eq!(eval(&mut e, "(calendar-holiday-name 2027 1 1)"), "元日");
 }
 
-/// コードの `tr!("…")` と `(tr "…")` には訳があり、訳の左の文はどれもコードにある
-#[test]
-fn 訳の原文がコードと合っている() {
+/// 訳を確かめるコード（`crates/*/src` と `scheme/`。テストだけのファイルは除く）
+fn source_files() -> Vec<PathBuf> {
     fn files(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
@@ -9793,6 +9792,105 @@ fn 訳の原文がコードと合っている() {
         files(&e.path().join("src"), &mut list);
     }
     files(&root.join("scheme"), &mut list);
+    list
+}
+
+/// コードの、日本語を含む文字列（行、中身）。注記と、訳さないもの（ログ、起きないはずのエラー、テスト）は除く
+fn japanese_strings(src: &str, scheme: bool) -> Vec<(usize, String)> {
+    const SKIP: &[&str] =
+        &["log!", "expect", "panic!", "unreachable!", "assert!", "assert_eq!", "assert_ne!", "debug_assert!"];
+    let b: Vec<char> = src.chars().collect();
+    let at = |i: usize| b.get(i).copied().unwrap_or('\0');
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '!';
+    let (mut i, mut line, mut out) = (0, 1, Vec::new());
+    // 開いている括弧の、前の名前（関数かマクロ）
+    let mut open: Vec<String> = Vec::new();
+    while i < b.len() {
+        let start = (i, line);
+        match b[i] {
+            '/' if !scheme && at(i + 1) == '/' => i += b[i..].iter().take_while(|c| **c != '\n').count(),
+            ';' if scheme => i += b[i..].iter().take_while(|c| **c != '\n').count(),
+            // 文字（'"' や '\'' など）。寿命の名前（'a）は飛ばさない
+            '\'' if !scheme && at(i + 1) == '\\' => i += 3 + b[i + 3..].iter().take_while(|c| **c != '\'').count() + 1,
+            '\'' if !scheme && at(i + 2) == '\'' => i += 3,
+            '#' if scheme && at(i + 1) == '\\' => i += 3,
+            '"' => {
+                // r"…"、r#"…"#
+                let hashes = b[..i].iter().rev().take_while(|c| **c == '#').count();
+                let raw = !scheme && i > hashes && b[i - hashes - 1] == 'r';
+                i += 1;
+                while i < b.len() {
+                    match b[i] {
+                        '\\' if !raw => i += 1,
+                        '"' if !raw || (1..=hashes).all(|n| at(i + n) == '#') => break,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                let s: String = b[start.0 + 1..i.min(b.len())].iter().collect();
+                line += s.matches('\n').count();
+                i += 1;
+                if has_japanese(&s) && !open.iter().any(|n| SKIP.contains(&n.as_str())) {
+                    out.push((start.1, s));
+                }
+            }
+            c => {
+                match c {
+                    '(' | '[' | '{' => {
+                        let n = b[..i].iter().rev().take_while(|c| word(**c)).count();
+                        open.push(b[i - n..i].iter().collect());
+                    }
+                    ')' | ']' | '}' => drop(open.pop()),
+                    '\n' => line += 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn 日本語を含む文字列を探す() {
+    let lines = |s: &str, scheme| japanese_strings(s, scheme).into_iter().map(|(l, s)| format!("{l}:{s}")).collect();
+    let rs = "// \"注記\"\nf(\"あ\", '\"', '\\'', \"b\");\nlog!(\"い{}\", g(\"う\"));\nlet x: &'a str = r#\"え\"お\"#;\nok(\"か\").expect(\"き\")";
+    let got: Vec<String> = lines(rs, false);
+    assert_eq!(got, ["2:あ", "4:え\"お", "5:か"]);
+    let got: Vec<String> = lines("; \"注記\"\n(f #\\\" \"あ\\\"い\")", true);
+    assert_eq!(got, ["2:あ\\\"い"]);
+}
+
+/// 見せる文を日本語でコードに書いていない（英語で書いて `tr!` に渡し、訳を messages/ja.toml に置く）
+#[test]
+fn コードに日本語の文を書いていない() {
+    // 文ではないもの: 行の始めと終わりに置かない文字の表、Steel のコード（注記が日本語）
+    const DATA: &[&str] = &["NO_START", "NO_END", "PRELUDE"];
+    // ログにだけ出すもの
+    const LOG_ONLY: &[&str] = &["common.rs", "conpty.rs"];
+    let test_mod = regex::Regex::new(r"\n#\[cfg\(test\)\]\n(?:#\[.*\]\n)?(?:pub\(crate\) )?mod ").unwrap();
+    let mut bad = Vec::new();
+    for f in source_files() {
+        let src = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
+        let name = f.file_name().unwrap().to_str().unwrap();
+        if f.components().any(|c| c.as_os_str() == "syake-pty") && LOG_ONLY.contains(&name) {
+            continue;
+        }
+        let code = test_mod.split(&src).next().unwrap();
+        let all: Vec<&str> = code.lines().collect();
+        for (l, s) in japanese_strings(code, name.ends_with(".scm")) {
+            if !DATA.iter().any(|d| all[l - 1].contains(&format!("const {d}:"))) {
+                bad.push(format!("{}:{l}: {}", f.display(), s.lines().next().unwrap_or_default()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// コードの `tr!("…")` と `(tr "…")` には訳があり、訳の左の文はどれもコードにある
+#[test]
+fn 訳の原文がコードと合っている() {
+    let list = source_files();
     let mut code = String::new();
     for f in &list {
         for l in std::fs::read_to_string(f).unwrap().lines() {

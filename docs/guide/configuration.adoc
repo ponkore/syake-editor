@@ -72,7 +72,7 @@ theme = "nord"
 language = "ja"      # "auto"（既定）、"en"、"ja"
 ----
 
-NOTE: `syake` コマンドの出力（`syake --help` など）は、まだ日本語だけです。
+`+syake --help+` などの、`syake` コマンドの出力も同じ設定で決まります。
 
 訳を変えたいときは、設定のフォルダの `messages/ja.toml` に、変えたい行だけを書きます。書き方は link:../../CUSTOMIZE.md[CUSTOMIZE.md] にあります。
 

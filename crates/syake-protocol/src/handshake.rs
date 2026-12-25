@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use syake_i18n::tr;
+
 /// 接続の最初の 4 バイト。
 pub const MAGIC: [u8; 4] = *b"SYKE";
 
@@ -57,7 +59,9 @@ pub enum HandshakeError {
 impl fmt::Display for HandshakeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadMagic(m) => write!(f, "接続の相手が syake ではない（目印 {m:02x?}）"),
+            Self::BadMagic(m) => {
+                f.write_str(&tr!("The other end is not syake (magic {magic})", magic = format!("{m:02x?}")))
+            }
         }
     }
 }

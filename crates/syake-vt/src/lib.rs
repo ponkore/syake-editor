@@ -39,7 +39,7 @@ impl std::fmt::Display for Error {
             ffi::GHOSTTY_NO_VALUE => "NO_VALUE",
             _ => "?",
         };
-        write!(f, "libghostty-vt のエラー {} ({name})", self.0)
+        write!(f, "libghostty-vt error {} ({name})", self.0)
     }
 }
 

@@ -9,6 +9,7 @@
 //! - 出している間は、自動の説明（hover）を出さない（上書きしないように）
 
 use std::ops::Range;
+use syake_i18n::tr;
 
 use serde_json::{Value, json};
 use syake_buffer::Version;
@@ -78,7 +79,7 @@ fn parse(v: &Value, utf8: bool) -> Option<(String, Option<Range<usize>>)> {
         }
         _ => None,
     });
-    let text = if sigs.len() > 1 { format!("{label}（{}/{}）", i + 1, sigs.len()) } else { label };
+    let text = if sigs.len() > 1 { tr!("{label} ({i}/{n})", label, i = i + 1, n = sigs.len()) } else { label };
     Some((text, active))
 }
 

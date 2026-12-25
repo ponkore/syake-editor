@@ -14,6 +14,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use syake_i18n::tr;
+
 use crate::dirs;
 use crate::project::Project;
 
@@ -194,7 +196,7 @@ mod imp {
     pub async fn connect(ep: &Endpoint) -> io::Result<Stream> {
         let s = UnixStream::connect(sock_path(ep)).await?;
         if s.peer_cred()?.uid() != my_uid() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "バックエンドが別のユーザーのもの"));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr!("The backend belongs to another user")));
         }
         Ok(s)
     }
@@ -411,7 +413,7 @@ mod imp {
             }
         };
         if !owner_is_me(HANDLE(c.as_raw_handle()))? {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "パイプの所有者が本人ではない"));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr!("The pipe is owned by another user")));
         }
         Ok(c)
     }

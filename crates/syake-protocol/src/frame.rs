@@ -2,6 +2,8 @@
 
 use std::io;
 
+use syake_i18n::tr;
+
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -32,7 +34,7 @@ pub async fn read_msg<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R) -> i
     r.read_exact(&mut len).await?;
     let len = u32::from_le_bytes(len) as usize;
     if len > MAX_FRAME {
-        return Err(invalid(format!("メッセージが大きすぎる（{len} バイト）")));
+        return Err(invalid(tr!("The message is too large ({n} bytes)", n = len)));
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).await?;

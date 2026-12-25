@@ -14,6 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use syake_i18n::tr;
 use syake_protocol::endpoint::{self, Endpoint};
 use syake_protocol::project::{Project, display_path, simplify};
 use syake_protocol::sys;
@@ -66,12 +67,12 @@ pub fn start(exe: &Path) -> io::Result<()> {
     rt()?.block_on(async {
         let mut c = connect_or_spawn(&ep, Some(exe)).await.map_err(|e| match e {
             ConnectError::Mismatch { .. } => {
-                io::Error::other(format!("{e}。syake kill で止めてから起動し直してください"))
+                io::Error::other(tr!("{error}. Stop it with syake kill, then start it again", error = e))
             }
             e => e.into(),
         })?;
         let s = stats(&mut c).await?;
-        let what = if c.spawned.is_some() { "起動した" } else { "すでに動いている" };
+        let what = if c.spawned.is_some() { tr!("Started") } else { tr!("Already running") };
         println!("{what}: pid={} {}", s.pid, ep.project.describe());
         Ok(())
     })
@@ -81,19 +82,24 @@ pub fn start(exe: &Path) -> io::Result<()> {
 /// つないで聞けたときはその版、聞けなければ情報ファイルに書いてある版
 fn proto_text(proto: u32) -> String {
     if proto == PROTO_VERSION {
-        format!("プロトコル {proto}")
+        tr!("protocol {n}", n = proto)
     } else {
-        format!("プロトコル {proto}（この syake とは違う）")
+        tr!("protocol {n} (different from this syake)", n = proto)
     }
+}
+
+/// この syake の版（`syake --version`）
+pub fn version_text() -> String {
+    tr!("syake {version} (protocol {protocol})", version = APP_VERSION, protocol = PROTO_VERSION)
 }
 
 /// 動いているバックエンドの一覧（`syake list`）。落ちたバックエンドの情報ファイルは消す。
 /// 1 行目は、呼び出した syake 自身の版（`syake --version` と同じ）。
 pub fn list() -> io::Result<()> {
-    println!("syake {APP_VERSION}（プロトコル {PROTO_VERSION}）");
+    println!("{}", version_text());
     let infos = endpoint::list_infos();
     if infos.is_empty() {
-        println!("動いているバックエンドはありません");
+        println!("{}", tr!("No backends are running"));
         return Ok(());
     }
     rt()?.block_on(async {
@@ -102,26 +108,31 @@ pub fn list() -> io::Result<()> {
             let name = info.project.describe();
             match connect_or_spawn(&ep, None).await {
                 Ok(mut c) => match stats(&mut c).await {
-                    Ok(s) => println!(
-                        "pid={} {}  クライアント {} 個  {} 行  {}  起動から {:.0} 秒  {name}",
-                        s.pid,
-                        proto_text(s.proto),
-                        s.clients,
-                        s.lines,
-                        sys::mib(s.rss),
-                        s.uptime_ms as f64 / 1000.0
-                    ),
-                    Err(e) => println!("pid={} {}  応答なし（{e}）  {name}", info.pid, proto_text(info.proto)),
+                    Ok(s) => {
+                        let state = tr!(
+                            "{clients} clients  {lines} lines  {memory}  up {seconds} s",
+                            clients = s.clients,
+                            lines = s.lines,
+                            memory = sys::mib(s.rss),
+                            seconds = format!("{:.0}", s.uptime_ms as f64 / 1000.0)
+                        );
+                        println!("pid={} {}  {state}  {name}", s.pid, proto_text(s.proto))
+                    }
+                    Err(e) => {
+                        let state = tr!("no response ({error})", error = e);
+                        println!("pid={} {}  {state}  {name}", info.pid, proto_text(info.proto))
+                    }
                 },
                 Err(ConnectError::Mismatch { backend_proto, .. }) => {
-                    println!("pid={} {}  版が違う  {name}", info.pid, proto_text(backend_proto))
+                    println!("pid={} {}  {}  {name}", info.pid, proto_text(backend_proto), tr!("different version"))
                 }
                 Err(ConnectError::Io(_)) if !sys::pid_alive(info.pid) => {
                     let _ = std::fs::remove_file(&info.path);
-                    println!("pid={} 落ちていた（情報ファイルを消した）  {name}", info.pid);
+                    println!("pid={} {}  {name}", info.pid, tr!("had crashed (removed its information file)"));
                 }
                 Err(ConnectError::Io(e)) => {
-                    println!("pid={} {}  つながらない（{e}）  {name}", info.pid, proto_text(info.proto))
+                    let state = tr!("cannot connect ({error})", error = e);
+                    println!("pid={} {}  {state}  {name}", info.pid, proto_text(info.proto))
                 }
             }
         }
@@ -140,7 +151,7 @@ pub fn kill(all: bool) -> io::Result<()> {
         vec![(p, pid)]
     };
     if targets.is_empty() {
-        println!("動いているバックエンドはありません");
+        println!("{}", tr!("No backends are running"));
     }
     rt()?.block_on(async {
         for (project, pid) in targets {
@@ -153,7 +164,7 @@ pub fn kill(all: bool) -> io::Result<()> {
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            let what = if ok { "止めた" } else { "動いていない" };
+            let what = if ok { tr!("Stopped") } else { tr!("Not running") };
             println!("{what}: {}", ep.project.describe());
         }
         Ok(())
@@ -171,7 +182,10 @@ mod tests {
 
     #[test]
     fn 一覧のプロトコルの版は_違えば印を付ける() {
-        assert_eq!(proto_text(PROTO_VERSION), format!("プロトコル {PROTO_VERSION}"));
-        assert_eq!(proto_text(PROTO_VERSION - 1), format!("プロトコル {}（この syake とは違う）", PROTO_VERSION - 1));
+        assert_eq!(proto_text(PROTO_VERSION), format!("protocol {PROTO_VERSION}"));
+        assert_eq!(
+            proto_text(PROTO_VERSION - 1),
+            format!("protocol {} (different from this syake)", PROTO_VERSION - 1)
+        );
     }
 }

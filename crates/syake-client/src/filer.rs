@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+use syake_i18n::tr;
+
 /// キーを読むスレッドを止める / 動かす（ファイラーが端末を使っている間、キーを横取りしないように）
 #[derive(Default)]
 pub(crate) struct Gate {
@@ -70,7 +72,7 @@ pub(crate) const FAST_WINDOW: Duration = Duration::from_secs(3);
 
 /// ファイラーを動かし、選んだファイル（絶対パス）を返す。端末の明け渡しは呼ぶ側がする
 pub(crate) fn choose_files(program: &str, start: &str, env: &[(String, String)]) -> Result<Vec<String>, String> {
-    let chooser = chooser_file().map_err(|e| format!("一時ファイルを作れない: {e}"))?;
+    let chooser = chooser_file().map_err(|e| tr!("Cannot create a temporary file: {error}", error = e))?;
     let status = std::process::Command::new(program)
         .arg("--chooser-file")
         .arg(&chooser)
@@ -80,13 +82,13 @@ pub(crate) fn choose_files(program: &str, start: &str, env: &[(String, String)])
     let chosen = std::fs::read_to_string(&chooser).unwrap_or_default();
     let _ = std::fs::remove_file(&chooser);
     let status = status.map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => format!("{program} が見つからない（PATH に無い）"),
-        _ => format!("{program} を起動できない: {e}"),
+        io::ErrorKind::NotFound => tr!("{program} was not found (not in PATH)", program),
+        _ => tr!("Cannot start {program}: {error}", program, error = e),
     })?;
     let paths: Vec<String> =
         chosen.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty()).map(String::from).collect();
     if paths.is_empty() && !status.success() {
-        return Err(format!("{program} が失敗した（{status}）"));
+        return Err(tr!("{program} failed ({status})", program, status));
     }
     Ok(paths.into_iter().map(|p| absolute(&p, start)).collect())
 }
@@ -114,7 +116,7 @@ fn chooser_file() -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
-    Err(io::Error::other("名前が空いていない"))
+    Err(io::Error::other(tr!("No unused name was found")))
 }
 
 #[cfg(test)]
@@ -124,7 +126,7 @@ mod tests {
     #[test]
     fn 見つからないファイラー() {
         let e = choose_files("syake-no-such-filer", "/", &[]).unwrap_err();
-        assert!(e.contains("が見つからない"), "{e}");
+        assert!(e.contains("was not found"), "{e}");
     }
 
     /// yazi の代わりに、選んだことにするスクリプト
@@ -150,7 +152,7 @@ mod tests {
         assert_eq!(choose_files(&script.display().to_string(), &start, &env).unwrap(), ["/x/y"]);
         // 失敗した
         std::fs::write(&script, "#!/bin/sh\nexit 3\n").unwrap();
-        assert!(choose_files(&script.display().to_string(), &start, &[]).unwrap_err().contains("が失敗した"));
+        assert!(choose_files(&script.display().to_string(), &start, &[]).unwrap_err().contains("failed ("));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

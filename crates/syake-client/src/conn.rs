@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 
+use syake_i18n::tr;
 use syake_protocol::endpoint::{self, Endpoint, SpawnInfo, Stream};
 use syake_protocol::frame::{read_handshake, read_msg, write_handshake, write_msg};
 use syake_protocol::msg::{C2S, S2C, Stats};
@@ -30,15 +31,19 @@ pub enum ConnectError {
     Io(io::Error),
 }
 
+/// 版が違うことの知らせ
+pub fn mismatch_text(backend_proto: u32) -> String {
+    tr!(
+        "The backend is of a different version (backend: protocol {backend}, client: protocol {client})",
+        backend = backend_proto,
+        client = PROTO_VERSION
+    )
+}
+
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConnectError::Mismatch { backend_proto, .. } => {
-                write!(
-                    f,
-                    "バックエンドの版が違う（バックエンドはプロトコル {backend_proto}、クライアントは {PROTO_VERSION}）"
-                )
-            }
+            ConnectError::Mismatch { backend_proto, .. } => f.write_str(&mismatch_text(*backend_proto)),
             ConnectError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -75,7 +80,7 @@ pub async fn connect_or_spawn(ep: &Endpoint, spawn_exe: Option<&Path>) -> Result
                         let log = ep.log_path();
                         return Err(io::Error::new(
                             e.kind(),
-                            format!("バックエンドにつながらない（{e}）。ログ: {}", log.display()),
+                            tr!("Cannot connect to the backend ({error}). Log: {log}", error = e, log = log.display()),
                         )
                         .into());
                     }

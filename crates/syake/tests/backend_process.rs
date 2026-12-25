@@ -34,6 +34,8 @@ impl Env {
             .current_dir(&self.project)
             .env("SYAKE_RUNTIME_DIR", self.base.join("run"))
             .env("SYAKE_STATE_DIR", self.base.join("state"))
+            .env("SYAKE_CONFIG_DIR", self.base.join("config"))
+            .env("SYAKE_LANG", "ja")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -186,4 +188,22 @@ fn ヘルプと版() {
     assert!(env.stdout(&["--help"]).contains("syake start"));
     let out = env.run(&["--bogus"]);
     assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("知らないオプション: --bogus"));
+}
+
+#[test]
+fn 出力の言語を環境変数と設定で選ぶ() {
+    let env = Env::new();
+    let help = |lang: &str| {
+        let out = env.cmd(&["--help"]).env("SYAKE_LANG", lang).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(help("en").starts_with("Usage:") && help("en").is_ascii(), "{}", help("en"));
+    assert!(help("ja").starts_with("使い方:"), "{}", help("ja"));
+    // 設定は環境変数より先
+    let conf = env.base.join("config");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("config.toml"), "[display]\nlanguage = \"en\"\n").unwrap();
+    assert!(help("ja").starts_with("Usage:"), "{}", help("ja"));
+    assert!(env.stdout(&["list"]).contains("No backends are running"));
 }

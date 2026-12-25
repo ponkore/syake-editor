@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// 同梱の訳（日本語）
 pub const JA: &str = include_str!("../../../messages/ja.toml");
@@ -82,6 +82,16 @@ impl Catalog {
         }
     }
 
+    /// 設定のフォルダの `config.toml` の display.language と、訳のファイルから。読めない設定は無いものとみなす
+    /// （誤りはバックエンドが知らせる）
+    pub fn for_config(dir: &Path) -> Catalog {
+        let conf = std::fs::read_to_string(dir.join("config.toml")).unwrap_or_default();
+        let doc = toml_edit::Document::parse(conf).ok();
+        let setting = doc.as_ref().and_then(|d| d.get("display")?.get("language")?.as_str()).unwrap_or("auto");
+        let lang = Lang::from_setting(setting);
+        Catalog::load(lang, Some(&user_file(dir, lang))).0
+    }
+
     fn merge(&mut self, text: &str) -> Result<(), String> {
         let doc = toml_edit::Document::parse(text).map_err(|e| e.to_string())?;
         for (name, item) in doc.iter() {
@@ -116,8 +126,11 @@ impl Catalog {
     }
 }
 
-/// 使っている訳。決めるまでは英語
+/// 使っている訳。決めるまでは [`set_loader`] のもの、それも無ければ英語
 static CURRENT: RwLock<Option<Arc<Catalog>>> = RwLock::new(None);
+
+/// 訳を決めないうちに文を出すときに、訳を読むもの
+static LOADER: OnceLock<fn() -> Catalog> = OnceLock::new();
 
 thread_local! {
     /// このスレッドだけの訳（[`set_in_thread`]、[`with`]）
@@ -127,6 +140,11 @@ thread_local! {
 /// 使う訳を決める
 pub fn set(c: Catalog) {
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(c));
+}
+
+/// 訳を決めないうちに文を出すときの、読み方を決める。クライアントはふつう文を出さないので、起動のたびには読まない
+pub fn set_loader(f: fn() -> Catalog) {
+    let _ = LOADER.set(f);
 }
 
 /// このスレッドだけの訳を決める（並んで動くテストが、互いの言語を変えないように）
@@ -147,7 +165,12 @@ pub fn with<R>(c: Catalog, f: impl FnOnce() -> R) -> R {
 }
 
 fn current() -> Option<Arc<Catalog>> {
-    LOCAL.with_borrow(Clone::clone).or_else(|| CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone())
+    LOCAL.with_borrow(Clone::clone).or_else(|| CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()).or_else(
+        || {
+            let c = Arc::new(LOADER.get()?());
+            Some(CURRENT.write().unwrap_or_else(|e| e.into_inner()).get_or_insert(c).clone())
+        },
+    )
 }
 
 /// いまの言語
@@ -324,6 +347,15 @@ mod tests {
         let (c, err) = Catalog::load(Lang::Ja, Some(&file));
         assert!(err.unwrap().contains("undo"));
         assert_ne!(c.commands["undo"], "もどす");
+        // config.toml の display.language から（クライアント）
+        let conf = |s: &str| std::fs::write(dir.join("config.toml"), s).unwrap();
+        conf("[display]\nlanguage = \"ja\"\n");
+        std::fs::write(&file, "[commands]\nundo = \"もどす\"\n").unwrap();
+        assert_eq!(Catalog::for_config(&dir).commands["undo"], "もどす");
+        conf("display.language = \"en\"\n");
+        assert_eq!(Catalog::for_config(&dir).lang, Lang::En);
+        conf("[display\n");
+        assert_eq!(Catalog::for_config(&dir).lang, Lang::system(), "読めなければ auto");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

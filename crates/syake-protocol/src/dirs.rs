@@ -101,6 +101,7 @@ mod imp {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::path::Path;
+    use syake_i18n::tr;
 
     pub fn default_runtime_dir() -> PathBuf {
         match env_dir("XDG_RUNTIME_DIR") {
@@ -140,14 +141,18 @@ mod imp {
         if m.uid() != uid {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("{} の所有者が本人ではない（uid={}）", d.display(), m.uid()),
+                tr!("{dir} is owned by another user (uid={uid})", dir = d.display(), uid = m.uid()),
             ));
         }
         if m.mode() & 0o077 != 0 {
             if strict {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    format!("{} の権限が 0700 ではない（{:o}）", d.display(), m.mode() & 0o777),
+                    tr!(
+                        "The permissions of {dir} are not 0700 ({mode})",
+                        dir = d.display(),
+                        mode = format!("{:o}", m.mode() & 0o777)
+                    ),
                 ));
             }
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;

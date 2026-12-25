@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use syake_i18n::tr;
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
 use syake_protocol::msg::{C2S, S2C};
@@ -24,61 +25,61 @@ const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-0
 
 /// 道具の一覧（名前、説明、引数の JSON Schema）
 fn tools() -> Value {
-    let file = json!({ "type": "string", "description": "プロジェクトのルートからの相対パス（絶対パスでもよい）" });
+    let file = json!({ "type": "string", "description": tr!("Path relative to the project root (an absolute path also works)") });
     json!([
         {
             "name": "get_editor_state",
-            "description": "syake エディタの状態を返す。利用者がいま見ているファイル、カーソルの位置、選択範囲（その文字列も）、画面に見えている行、分けたウィンドウそれぞれのファイル、開いているファイルの一覧（未保存の変更があるか、エラーと警告の数）。行と桁は 1 から数え、桁は文字の数。「ここ」「選んだところ」など、利用者がエディタで見ているものを指すときに使う",
+            "description": tr!("Returns the state of the syake editor: the file the user is looking at, the cursor position, the selection (with its text), the visible lines, the file in each split window, and the list of open files (whether they have unsaved changes, and the numbers of errors and warnings). Lines and columns start at 1, and columns count characters. Use this when the user refers to what they see in the editor, such as \"here\" or \"the selected part\""),
             "inputSchema": { "type": "object", "properties": {} },
         },
         {
             "name": "get_diagnostics",
-            "description": "エディタの LSP の診断（エラー、警告など）を返す。file を省くと、開いているファイルすべて。保存していない変更に対する診断も含む",
+            "description": tr!("Returns the LSP diagnostics (errors, warnings and so on) of the editor. Without file, returns those of all open files. Includes diagnostics for unsaved changes"),
             "inputSchema": { "type": "object", "properties": { "file": file } },
         },
         {
             "name": "read_buffer",
-            "description": "エディタのバッファの中身を返す（保存していない変更も含む）。開いていないファイルは読めない（ディスクのファイルをそのまま読む）。一度に 2000 行まで",
+            "description": tr!("Returns the contents of a buffer in the editor (including unsaved changes). Files that are not open cannot be read (read them from disk instead). At most 2000 lines at a time"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "file": file,
-                    "start_line": { "type": "integer", "description": "最初の行（1 から。省くと 1）" },
-                    "end_line": { "type": "integer", "description": "最後の行（含む。省くと末尾）" },
+                    "start_line": { "type": "integer", "description": tr!("First line (from 1; 1 if omitted)") },
+                    "end_line": { "type": "integer", "description": tr!("Last line (inclusive; the end if omitted)") },
                 },
                 "required": ["file"],
             },
         },
         {
             "name": "edit_buffer",
-            "description": "エディタのバッファの old_string を new_string に置き換える（保存していない変更も含めて探す）。開いていなければ開く。ディスクには書かない（保存するには save_buffer で利用者に求める）。利用者は 1 回の undo で戻せる。old_string は 1 か所に決まるように前後を含める（replace_all なら、すべてを置き換える）。無いファイルは、old_string を空にすると新しく作る",
+            "description": tr!("Replaces old_string with new_string in a buffer of the editor (unsaved changes are searched too). Opens the file if it is not open. Does not write to disk (use save_buffer to ask the user to save). The user can revert the edit with one undo. Include enough context for old_string to match exactly one place (with replace_all, every match is replaced). For a file that does not exist, an empty old_string creates it"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "file": file,
-                    "old_string": { "type": "string", "description": "置き換える文字列（そのままの一致。空なら新しいファイル）" },
-                    "new_string": { "type": "string", "description": "置き換えた後の文字列" },
-                    "replace_all": { "type": "boolean", "description": "すべての一致を置き換える（既定は false）" },
+                    "old_string": { "type": "string", "description": tr!("Text to replace (matched literally; empty for a new file)") },
+                    "new_string": { "type": "string", "description": tr!("Text to replace it with") },
+                    "replace_all": { "type": "boolean", "description": tr!("Replace every match (false by default)") },
                 },
                 "required": ["file", "old_string", "new_string"],
             },
         },
         {
             "name": "open_file",
-            "description": "利用者がいま使っているエディタの画面に、ファイルを開いて見せる（行と桁を指定すれば、そこへカーソルを移す）",
+            "description": tr!("Opens a file and shows it in the editor the user is using (with a line and a column, moves the cursor there)"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "file": file,
-                    "line": { "type": "integer", "description": "行（1 から）" },
-                    "column": { "type": "integer", "description": "桁（1 から。文字の数）" },
+                    "line": { "type": "integer", "description": tr!("Line (from 1)") },
+                    "column": { "type": "integer", "description": tr!("Column (from 1, in characters)") },
                 },
                 "required": ["file"],
             },
         },
         {
             "name": "save_buffer",
-            "description": "バッファをディスクに保存するよう利用者に求める。エディタに差分を出して y / n で尋ね、利用者が答えるまで待つ。断られたら失敗を返す（バッファの変更は残る）",
+            "description": tr!("Asks the user to save a buffer to disk. The editor shows the diff, asks y / n, and waits for the answer. Fails if the user refuses (the changes stay in the buffer)"),
             "inputSchema": { "type": "object", "properties": { "file": file }, "required": ["file"] },
         },
     ])
@@ -117,9 +118,9 @@ pub fn serve() -> io::Result<()> {
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "syake", "version": syake_protocol::APP_VERSION },
-                    "instructions": format!(
-                        "syake エディタ（{}）の状態を読み、バッファを編集する。利用者がエディタで見ているもの・選んだものを知りたいときは get_editor_state を使う",
-                        project.describe()
+                    "instructions": tr!(
+                        "Reads the state of the syake editor ({project}) and edits its buffers. Use get_editor_state to learn what the user is looking at or has selected in the editor",
+                        project = project.describe()
                     ),
                 })
             }
@@ -146,7 +147,7 @@ pub fn serve() -> io::Result<()> {
                 continue;
             }
             _ => {
-                let error = json!({ "code": -32601, "message": format!("{method} は扱わない") });
+                let error = json!({ "code": -32601, "message": tr!("{method} is not supported", method) });
                 send(&out, json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                 continue;
             }
@@ -170,9 +171,9 @@ fn call(project: &Project, req: u64, tool: &str, args: &Value) -> Result<(bool, 
         let mut c = match connect_or_spawn(&ep, None).await {
             Ok(c) => c,
             Err(ConnectError::Io(_)) => {
-                return Err(format!(
-                    "このプロジェクト（{}）の syake エディタが動いていない。利用者が syake でファイルを開いていれば使える",
-                    project.describe()
+                return Err(tr!(
+                    "The syake editor of this project ({project}) is not running. It is available while the user has files open in syake",
+                    project = project.describe()
                 ));
             }
             Err(e) => return Err(e.to_string()),
@@ -182,7 +183,7 @@ fn call(project: &Project, req: u64, tool: &str, args: &Value) -> Result<(bool, 
         loop {
             match read_msg::<_, S2C>(&mut c.rd).await {
                 Ok((S2C::McpResult { req: r, ok, text }, _)) if r == req => return Ok((ok, text)),
-                Ok((S2C::Bye, _)) | Err(_) => return Err("エディタが終わった".into()),
+                Ok((S2C::Bye, _)) | Err(_) => return Err(tr!("The editor has exited")),
                 Ok(_) => {}
             }
         }

@@ -15,14 +15,15 @@ use crossterm::{cursor, execute, queue};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use unicode_width::UnicodeWidthStr;
 
+use syake_i18n::tr;
+use syake_protocol::APP_VERSION;
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
 use syake_protocol::msg::{
     C2S, CursorLook, Frame, Key, KeyEv, KeyMode, Look, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, attr, style,
 };
-use syake_protocol::{APP_VERSION, PROTO_VERSION};
 
-use crate::conn::{Conn, ConnectError, connect_or_spawn, shutdown_mismatched};
+use crate::conn::{Conn, ConnectError, connect_or_spawn, mismatch_text, shutdown_mismatched};
 use crate::filer::{self, Gate};
 use crate::image::{self, Images};
 
@@ -377,8 +378,10 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     execute!(out, event::DisableMouseCapture, event::DisableFocusChange, terminal::LeaveAlternateScreen)?;
     terminal::disable_raw_mode()?;
     match result? {
-        End::Stopped => eprintln!("バックエンドが止められたので終了した（未保存の変更は自動保存した）"),
-        End::WaitDone { aborted: true } => return Err(io::Error::other("編集を取りやめた")),
+        End::Stopped => {
+            eprintln!("{}", tr!("Exited because the backend was stopped (unsaved changes were auto-saved)"))
+        }
+        End::WaitDone { aborted: true } => return Err(io::Error::other(tr!("Editing was aborted"))),
         End::Quit | End::WaitDone { aborted: false } => {}
     }
     Ok(())
@@ -411,18 +414,19 @@ async fn connect_with_restart(ep: &Endpoint, exe: &Path) -> io::Result<Conn> {
     match connect_or_spawn(ep, Some(exe)).await {
         Ok(c) => Ok(c),
         Err(ConnectError::Mismatch { backend_proto, stream }) => {
+            eprintln!("{}", mismatch_text(backend_proto));
             eprintln!(
-                "バックエンドの版が違う（バックエンドはプロトコル {backend_proto}、クライアントは {PROTO_VERSION}）。"
+                "{}",
+                tr!(
+                    "When stopped, the backend writes out unsaved changes (you are asked about recovering them when you open the files again)."
+                )
             );
-            eprintln!(
-                "止めるとき、自動保存に対応したバックエンドなら未保存の変更を書き出す（開き直すと復元するか尋ねる）。"
-            );
-            eprintln!("対応していない古いバックエンドなら、未保存の変更は失われる。");
-            eprint!("バックエンドを止めて起動し直しますか？ [y/N] ");
+            eprintln!("{}", tr!("An old backend without auto-save loses unsaved changes."));
+            eprint!("{}", tr!("Stop the backend and start it again? [y/N] "));
             let mut s = String::new();
             io::stdin().read_line(&mut s)?;
             if !s.trim().eq_ignore_ascii_case("y") {
-                return Err(io::Error::other("中止した"));
+                return Err(io::Error::other(tr!("Canceled")));
             }
             shutdown_mismatched(ep, stream).await?;
             Ok(connect_or_spawn(ep, Some(exe)).await?)
@@ -521,7 +525,7 @@ async fn run_session(
                     // バックエンドが落ちた。起動し直してつなぎ直す。開き直したファイルに自動保存が残っていれば、
                     // バックエンドが復元するか尋ねる（§5-14）
                     execute!(out, cursor::MoveTo(0, 0), terminal::Clear(ClearType::All),
-                        Print("バックエンドとの接続が切れた。起動し直しています…"))?;
+                        Print(tr!("Lost the connection to the backend. Starting it again…")))?;
                     *conn = connect_or_spawn(ep, Some(exe)).await?;
                     hello(conn, files, wait).await?;
                 }

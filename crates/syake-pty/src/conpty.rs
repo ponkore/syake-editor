@@ -31,6 +31,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use syake_i18n::tr;
+
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Console::{COORD, HPCON, SetConsoleCtrlHandler};
@@ -149,7 +151,7 @@ fn load_api(dirs: &[PathBuf]) -> Result<(Api, ConptyKind)> {
             proc_addr::<CloseFn>(k32, s!("ClosePseudoConsole")),
         ) {
             (Some(create), Some(resize), Some(close)) => Ok((Api { create, resize, close }, ConptyKind::System)),
-            _ => Err(std::io::Error::other("この Windows には ConPTY がありません")),
+            _ => Err(std::io::Error::other(tr!("This Windows does not have ConPTY"))),
         }
     }
 }

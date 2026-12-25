@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use syake_i18n::tr;
+
 use crate::Result;
 pub(crate) use crate::common::{CloseReport, ExitStatus, PtyWriter, WriteMsg, foreign_terminal_var};
 
@@ -190,7 +192,7 @@ impl Pty {
         on_exit: impl FnOnce(ExitStatus) + Send + 'static,
     ) -> Result<Pty> {
         if opts.argv.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "コマンドが空です"));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, tr!("The command is empty")));
         }
         let (mut master_fd, mut slave_fd) = (-1 as RawFd, -1 as RawFd);
         let mut ws = winsize(opts.cols, opts.rows, opts.cell);
@@ -254,7 +256,7 @@ impl Pty {
                     on_exit(ExitStatus { code: eof_at, closed_by_us });
                     let _ = done_tx.send(());
                 })
-                .map_err(|e| io::Error::other(format!("読みのスレッドを作れません: {e}")))?
+                .map_err(|e| io::Error::other(tr!("Cannot start a thread for the terminal: {error}", error = e)))?
         };
 
         // 書きのスレッド
@@ -271,7 +273,7 @@ impl Pty {
                         }
                     }
                 })
-                .map_err(|e| io::Error::other(format!("書きのスレッドを作れません: {e}")))?
+                .map_err(|e| io::Error::other(tr!("Cannot start a thread for the terminal: {error}", error = e)))?
         };
 
         Ok(Pty {

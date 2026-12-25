@@ -12,6 +12,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use syake_i18n::tr;
+
 pub const MARKER: &str = ".syake-project";
 const VCS: &[&str] = &[".git"];
 const OTHERS: &[&str] = &[".jj", ".hg", ".vscode"];
@@ -57,7 +59,7 @@ impl Project {
     pub fn describe(&self) -> String {
         match self {
             Project::Root(p) => display_path(p),
-            Project::None => "（プロジェクトなし）".into(),
+            Project::None => tr!("(no project)"),
         }
     }
 
