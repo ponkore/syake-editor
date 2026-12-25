@@ -16,6 +16,7 @@ MIT、Apache-2.0、BSD-3-Clause、Unicode-3.0 の本文は、上の「Cargo の�
 | Wuffs 0.4 | Apache-2.0 OR MIT | Copyright 2017 The Wuffs Authors | https://github.com/google/wuffs |
 | Zig の compiler_rt | MIT | Copyright (c) Zig contributors | https://github.com/ziglang/zig |
 | libc++ のヘッダ（インライン展開された部分だけ） | Apache-2.0 WITH LLVM-exception | LLVM Project contributors | https://github.com/llvm/llvm-project |
+| libstdc++ のヘッダ（Linux の配布物だけ。インライン展開された部分だけ） | GPL-3.0-or-later WITH GCC-exception-3.1 | Copyright (C) Free Software Foundation, Inc. | https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html |
 
 ## 同梱のテーマの配色（実行ファイルに埋め込んでいる）
 

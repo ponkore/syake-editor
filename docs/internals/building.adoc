@@ -65,6 +65,16 @@ cargo xtask dist
 
 動かした OS と CPU の書庫が、`target/dist/` にできます。
 
+Linux では、ビルドした環境より古い glibc では動かないものになります。配るものは、Docker の中の古い環境（glibc 2.28）で作ります。macOS の Docker でも動きます。
+
+[source,sh]
+----
+scripts/dist-linux.sh          # いまの CPU
+scripts/dist-linux.sh x86_64   # CPU を選ぶ（ほかに aarch64）
+----
+
+GitHub Actions でも、手動で動かすワークフロー（link:../../.github/workflows/dist-linux.yml[dist-linux.yml]）が、同じスクリプトで両方の CPU のものを作ります。
+
 書庫を自分で展開して使うときは、フォルダごと置き、中の `syake` へのリンクを `PATH` の通った所に張ります。文法のライブラリは `syake` の隣の `grammars/` から探すので、`syake` だけを移さないでください。
 
 == リポジトリの構成

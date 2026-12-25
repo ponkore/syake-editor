@@ -52,7 +52,9 @@ if command -v sha256sum >/dev/null; then sha256sum -c "$file.sha256"; else shasu
   die "SHA256 が合わない"
 tar -xzf "$file"
 name=${file%.tar.gz}
-"./$name/syake" --version >/dev/null || die "取った syake が動かない"
+hint=
+case "$target" in *-linux-*) hint="（glibc 2.28 以降の Linux が要る。Alpine などの musl では動かない）" ;; esac
+"./$name/syake" --version >/dev/null || die "取った syake が動かない$hint"
 
 # 同じ版を入れ直すときは、古い方をどけてから置く
 if [ -e "$dir/$name" ]; then mv "$dir/$name" "$tmp/old"; fi

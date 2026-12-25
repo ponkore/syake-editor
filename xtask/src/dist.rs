@@ -73,6 +73,11 @@ pub fn dist() -> Result<(), String> {
         // C のコードの __FILE__（assert の場所）。cl.exe の、頭のパスを切り落とすフラグ
         let trim: Vec<String> = homes.iter().map(|(from, _)| format!("/d1trimfile:{}\\", from.display())).collect();
         cmd.env("CFLAGS", trim.join(" "));
+    } else if cfg!(target_os = "linux") {
+        // 同じく __FILE__。gcc と clang のフラグ（macOS の assert は、ファイル名だけを残すので要らない）
+        let map: Vec<String> =
+            homes.iter().map(|(from, to)| format!("-ffile-prefix-map={}={to}", from.display())).collect();
+        cmd.env("CFLAGS", map.join(" "));
     }
     run(cmd
         .args(["build", "--release", "--locked", "--workspace", "--exclude", "xtask", "--target-dir"])
