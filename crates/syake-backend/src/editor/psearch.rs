@@ -5,8 +5,14 @@
 //! - 探すのは、いまのバッファのプロジェクト。C-u を付けると、フォルダか、ファイルの名前の形（`*.rs` など）で絞る。
 //!   プロジェクトの外では、探すフォルダをいつも尋ねる
 //! - 結果は `*search*` バッファに、場所の一覧（[`super::loclist`]）として出す。g で、同じものを探し直す
+//! - 置き換え（`C-x p r` か、結果の一覧の r）: 置き換えた後の文字列を読み、項目ごとに変更前と変更後の行を並べる。
+//!   M-% と同じ SPC / y で 1 つずつ置き換えて次へ移り、n で飛ばし、! で残りをすべて置き換える。C-c C-c は一覧のすべて。
+//!   d で外し、C-c C-k でやめる。置き換えた後の書き方と大文字小文字は M-% / C-M-% と同じ
+//! - 置き換えたファイルは、保存せずにバッファとして開いておく。ファイルごとに 1 回の undo で戻せる。一覧を作った後に
+//!   変わった行、読み取り専用のファイルなどは、置き換えずに数を知らせる
 //! - 待っている間も編集できる。C-g でやめる。終わったときにほかのことをしていれば、画面は変えずに知らせるだけにする
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use syake_i18n::tr;
 
@@ -15,12 +21,13 @@ use syake_protocol::project::Project;
 
 use super::Editor;
 use super::capf::is_word;
-use super::loclist::{Entry, Source};
+use super::loclist::{Change, Entry, Planned, Source};
 use super::minibuf::{Kind, Read};
-use super::search::{build_regex, smart_fold, smart_fold_regex};
-use super::xref::Loc;
+use super::replace::match_case;
+use super::search::{build_regex, expand_emacs, smart_fold, smart_fold_regex};
+use super::xref::{Loc, short_path};
 use crate::file;
-use crate::grep::{self, Found, Request};
+use crate::grep::{self, Found, Replacer, Request};
 
 /// 結果のバッファの名前
 const BUFFER: &str = "*search*";
@@ -34,6 +41,20 @@ pub struct Query {
     pub root: PathBuf,
     /// 絞り込み（打ったまま。フォルダか、空白で区切ったファイルの名前の形）
     pub files: String,
+    /// 置き換えるなら、置き換えた後の文字列
+    pub to: Option<String>,
+}
+
+/// ミニバッファで探す文字列を読んでいる
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub regex: bool,
+    /// 絞り込みも尋ねる（C-u）
+    files: bool,
+    /// 置き換える（C-x p r）
+    replace: bool,
+    /// 何も打たなかったときに探すもの
+    word: Option<String>,
 }
 
 /// 探している途中の検索
@@ -47,29 +68,34 @@ pub(super) struct SearchRun {
 }
 
 impl Editor {
-    /// C-x p g: 探す文字列を読む（`ask` なら、その後で絞り込みも読む）
-    pub(super) fn project_search(&mut self, id: u32, ask: bool) {
+    /// C-x p g / C-x p r: 探す文字列を読む（`files` なら、その後で絞り込みも読む）
+    pub(super) fn project_search(&mut self, id: u32, files: bool, replace: bool) {
         let word = self.search_word(id);
-        self.search_read(id, false, ask, word, "");
+        self.search_read(id, Ask { regex: false, files, replace, word }, "");
     }
 
-    fn search_read(&mut self, id: u32, regex: bool, ask: bool, word: Option<String>, initial: &str) {
+    fn search_read(&mut self, id: u32, ask: Ask, initial: &str) {
         // 正規表現では、既定の文字列をそのままの文字として探す形にする
-        let def = word.as_ref().map(|w| if regex { regex::escape(w) } else { w.clone() });
-        let what = if regex { tr!("Search project for regexp") } else { tr!("Search project") };
+        let def = ask.word.as_ref().map(|w| if ask.regex { regex::escape(w) } else { w.clone() });
+        let what = match (ask.replace, ask.regex) {
+            (false, false) => tr!("Search project"),
+            (false, true) => tr!("Search project for regexp"),
+            (true, false) => tr!("Replace in project"),
+            (true, true) => tr!("Replace regexp in project"),
+        };
         let prompt = match &def {
             Some(d) => tr!("{what} (default {default}): ", what, default = d),
             None => format!("{what}: "),
         };
-        self.read(id, prompt, initial, def, Read::Search { regex, ask, word });
+        self.read(id, prompt, initial, def, Read::Search(ask));
     }
 
     /// M-r: 文字列と正規表現を切り替える（打った文字は残す）
     pub(super) fn search_toggle_regex(&mut self, id: u32) {
         let Some(m) = self.views.get(&id).and_then(|v| v.mini.as_ref()) else { return };
-        let Kind::Read(Read::Search { regex, ask, word }) = &m.kind else { return };
-        let (regex, ask, word, text, cursor) = (!regex, *ask, word.clone(), m.text.clone(), m.cursor);
-        self.search_read(id, regex, ask, word, &text);
+        let Kind::Read(Read::Search(ask)) = &m.kind else { return };
+        let (ask, text, cursor) = (Ask { regex: !ask.regex, ..ask.clone() }, m.text.clone(), m.cursor);
+        self.search_read(id, ask, &text);
         if let Some(m) = self.views.get_mut(&id).and_then(|v| v.mini.as_mut()) {
             m.cursor = cursor;
         }
@@ -105,54 +131,226 @@ impl Editor {
     }
 
     /// 探す文字列を読んだ
-    pub(super) fn search_read_done(&mut self, id: u32, text: String, regex: bool, ask: bool) {
+    pub(super) fn search_read_done(&mut self, id: u32, text: String, ask: Ask) {
         if text.is_empty() {
             self.echo(id, tr!("No string to search for"));
             return;
         }
-        if regex && let Err(e) = build_regex(&text, true) {
+        if ask.regex
+            && let Err(e) = build_regex(&text, true)
+        {
             self.echo(id, tr!("Invalid regular expression: {error}", error = e));
             return;
         }
-        match self.search_root(id) {
-            Some(root) if !ask => self.search_or_echo(id, Query { text, regex, root, files: String::new() }),
-            Some(root) => {
-                self.read(
-                    id,
-                    tr!("Search in (folder or *.rs): "),
-                    "",
-                    None,
-                    Read::SearchFiles(Box::new((text, regex, root))),
-                );
-            }
-            // プロジェクトの外: いまのフォルダでよいかを確かめてもらう
-            None => {
-                let dir = self.default_directory(id);
-                let initial = self.dir_input(&dir);
-                let kind = Read::SearchFiles(Box::new((text, regex, dir)));
-                self.read(id, tr!("Search in (folder or *.rs): "), &initial, None, kind);
-            }
+        let root = self.search_root(id);
+        // プロジェクトの外では、いまのフォルダでよいかを確かめてもらう
+        let outside = root.is_none();
+        let root = root.unwrap_or_else(|| self.default_directory(id));
+        let initial = if outside { self.dir_input(&root) } else { String::new() };
+        let q = Query { text, regex: ask.regex, root, files: String::new(), to: None };
+        if ask.files || outside {
+            let kind = Read::SearchFiles(Box::new(q), ask.replace);
+            self.read(id, tr!("Search in (folder or *.rs): "), &initial, None, kind);
+        } else {
+            self.search_files_done(id, String::new(), q, ask.replace);
         }
     }
 
-    /// 絞り込みを読んだ
-    pub(super) fn search_files_done(&mut self, id: u32, files: String, (text, regex, root): (String, bool, PathBuf)) {
-        self.search_or_echo(id, Query { text, regex, root, files: files.trim().to_string() });
+    /// 絞り込みを読んだ（尋ねなかった）
+    pub(super) fn search_files_done(&mut self, id: u32, files: String, mut q: Query, replace: bool) {
+        q.files = files.trim().to_string();
+        if !replace {
+            self.search_or_echo(id, q, false);
+        } else if let Err(e) = scope(&q.root, &q.files) {
+            self.echo(id, e);
+        } else {
+            self.search_read_to(id, q, "", false);
+        }
     }
 
-    fn search_or_echo(&mut self, id: u32, q: Query) {
-        if let Err(e) = self.search_start(id, q, false) {
+    fn search_read_to(&mut self, id: u32, q: Query, initial: &str, refresh: bool) {
+        let prompt = tr!("Replace {text} with: ", text = q.text);
+        self.read(id, prompt, initial, None, Read::SearchTo(Box::new(q), refresh));
+    }
+
+    /// 置き換えた後の文字列を読んだ（空なら消す）
+    pub(super) fn search_to_done(&mut self, id: u32, to: String, mut q: Query, refresh: bool) {
+        q.to = Some(to);
+        self.search_or_echo(id, q, refresh);
+    }
+
+    /// 一覧の r: 一致を置き換える（確かめている途中なら、置き換えた後の文字列を打ち直す）
+    pub(super) fn search_replace(&mut self, id: u32) -> Result<(), String> {
+        let q = self.cur(id).locs.as_ref().and_then(|l| l.query()).cloned();
+        let q = q.ok_or_else(|| tr!("Not a list of matches"))?;
+        let initial = q.to.clone().unwrap_or_default();
+        self.search_read_to(id, q, &initial, true);
+        Ok(())
+    }
+
+    /// 置き換えを確かめている一覧の、探したもの
+    fn replace_query(&self, id: u32) -> Result<Query, String> {
+        let q = self.cur(id).locs.as_ref().and_then(|l| l.query()).filter(|q| q.to.is_some());
+        q.cloned().ok_or_else(|| tr!("Not a list of replacements"))
+    }
+
+    /// C-c C-k: 置き換えをやめて、検索の結果に戻す
+    pub(super) fn replace_quit(&mut self, id: u32) -> Result<(), String> {
+        let q = self.replace_query(id)?;
+        self.search_start(id, Query { to: None, ..q }, true)
+    }
+
+    /// SPC / y: この行の項目を置き換えて、次へ移る（置き換えないものの上なら、次へ移るだけ）
+    pub(super) fn replace_and_next_item(&mut self, id: u32) -> Result<(), String> {
+        self.replace_query(id)?;
+        let line = self.buf(id).line_of(self.point(id));
+        let l = self.cur(id).locs.as_ref().expect("上で確かめた");
+        let one: Vec<Planned> =
+            l.planned(line).into_iter().take(1).filter(|p| l.item_at(line) == Some(p.item)).collect();
+        if one.is_empty() {
+            if l.planned(line).is_empty() {
+                return Err(tr!("No more places to replace after this line"));
+            }
+            self.loc_next_pending(id, line);
+            return Ok(());
+        }
+        let (n, _, skip) = self.replace_items(id, one)?;
+        self.loc_next_pending(id, line);
+        let (left, _) = self.cur(id).locs.as_ref().expect("一覧のまま").plan_count();
+        debug_assert!(skip.is_none(), "1 つだけなので、置き換えられなければ上で終わっている");
+        self.echo(id, tr!("Replaced {n} places, {left} left (not saved)", n, left));
+        Ok(())
+    }
+
+    /// !: この行から後ろを、すべて置き換える
+    pub(super) fn replace_rest(&mut self, id: u32) -> Result<(), String> {
+        let line = self.buf(id).line_of(self.point(id));
+        self.replace_from(id, line)
+    }
+
+    /// C-c C-c: 外していない項目を、すべて置き換える
+    pub(super) fn replace_apply(&mut self, id: u32) -> Result<(), String> {
+        self.replace_from(id, 0)
+    }
+
+    fn replace_from(&mut self, id: u32, line: usize) -> Result<(), String> {
+        self.replace_query(id)?;
+        let items = self.cur(id).locs.as_ref().expect("上で確かめた").planned(line);
+        let (n, files, skip) = self.replace_items(id, items)?;
+        let mut msg = tr!("Replaced {n} places in {files} files (not saved; C-x s saves them)", n, files);
+        if let Some(s) = skip {
+            msg = format!("{msg}  {s}");
+        }
+        self.echo(id, msg);
+        Ok(())
+    }
+
+    /// 項目を置き換えて、一覧に印を付ける（保存はしない）。置き換えた数、ファイルの数、置き換えなかったものの説明を返す。
+    /// 1 つも置き換えられなければ、その理由
+    fn replace_items(&mut self, id: u32, items: Vec<Planned>) -> Result<(usize, usize, Option<String>), String> {
+        // 探し直している途中なら、いま見えているものを置き換える
+        self.search_cancel(id);
+        let mut files: Vec<(PathBuf, Vec<Planned>)> = Vec::new();
+        for p in items {
+            match files.last_mut() {
+                Some((path, items)) if *path == p.loc.path => items.push(p),
+                _ => files.push((p.loc.path.clone(), vec![p])),
+            }
+        }
+        self.typing = None;
+        let (mut n, mut n_files, mut skipped, mut why) = (0, 0, 0, None);
+        let (mut done, mut added) = (Vec::new(), Vec::new());
+        for (path, items) in files {
+            let b = match self.replace_buffer(&path) {
+                Ok(b) => b,
+                Err(e) => {
+                    skipped += items.iter().map(|p| p.edits.len()).sum::<usize>();
+                    why.get_or_insert(e);
+                    continue;
+                }
+            };
+            let file = file_name(&path);
+            let buf = &mut self.bufs.get_mut(&b).expect("開いた").buf;
+            let mut edits = Vec::new();
+            for p in items {
+                let line = p.loc.line as usize;
+                let (start, end) = (buf.line_start(line), buf.line_end(line));
+                if line >= buf.line_count() || grep::line_hash(&buf.slice(start..end)) != p.hash {
+                    skipped += p.edits.len();
+                    why.get_or_insert_with(|| tr!("{file} has changed since the search", file));
+                    continue;
+                }
+                done.push(p.item);
+                // 置き換えた後の文字列に改行があれば、後ろの項目の行がずれる
+                let lines: usize = p.edits.iter().map(|(_, to)| to.matches('\n').count()).sum();
+                if lines > 0 {
+                    added.push((path.clone(), p.loc.line, lines as u32));
+                }
+                edits.extend(p.edits.into_iter().map(|(r, to)| (start + r.start..start + r.end, to)));
+            }
+            if edits.is_empty() {
+                continue;
+            }
+            n += edits.len();
+            n_files += 1;
+            buf.undo_boundary();
+            // 後ろから置き換える（前の位置がずれないように）
+            for (r, to) in edits.into_iter().rev() {
+                buf.edit(r, &to);
+            }
+            buf.undo_boundary();
+        }
+        let skip = why.map(|why| tr!("{n} places were not replaced: {why}", n = skipped, why));
+        if n == 0 {
+            return Err(skip.unwrap_or_else(|| tr!("Nothing to replace")));
+        }
+        self.loc_set_done(self.views[&id].buf, &done, &added);
+        Ok((n, n_files, skip))
+    }
+
+    /// 置き換えるファイルのバッファ（開いていなければ開く）。置き換えられなければ、その理由
+    fn replace_buffer(&mut self, path: &Path) -> Result<u32, String> {
+        let b = match self.buffer_of_path(path) {
+            Some(b) => b,
+            None => {
+                // 自動保存が残っていれば、復元するかを決めてもらうまで変えない（変えると、自動保存を上書きする）
+                if self.autosave.as_ref().is_some_and(|a| a.read(path).is_some()) {
+                    let name = file_name(path);
+                    return Err(tr!("{name} has an auto-save file (open it to decide whether to recover it)", name));
+                }
+                self.open_quietly(path)?
+            }
+        };
+        let e = &self.bufs[&b];
+        if e.read_only {
+            return Err(tr!("{name} is read-only", name = e.name));
+        }
+        if e.file.as_ref().is_some_and(|f| f.lossy) {
+            return Err(tr!("{name} has bytes that cannot be decoded", name = e.name));
+        }
+        Ok(b)
+    }
+
+    fn search_or_echo(&mut self, id: u32, q: Query, refresh: bool) {
+        if let Err(e) = self.search_start(id, q, refresh) {
             self.echo(id, e);
         }
     }
 
-    /// 拡張の `project-search`: 尋ねずに、いまのプロジェクトを探す
-    pub(super) fn search_from_ext(&mut self, id: u32, text: String, regex: bool, files: String) -> Result<(), String> {
+    /// 拡張の `project-search` と `project-replace`（`to`）: 尋ねずに、いまのプロジェクトを探す
+    pub(super) fn search_from_ext(
+        &mut self,
+        id: u32,
+        text: String,
+        to: Option<String>,
+        regex: bool,
+        files: String,
+    ) -> Result<(), String> {
         if text.is_empty() {
             return Err(tr!("No string to search for"));
         }
         let root = self.search_root(id).unwrap_or_else(|| self.default_directory(id));
-        self.search_start(id, Query { text, regex, root, files }, false)
+        self.search_start(id, Query { text, regex, root, files, to }, false)
     }
 
     /// 探し始める
@@ -165,6 +363,13 @@ impl Editor {
         };
         let pat = if query.regex { query.text.clone() } else { regex::escape(&query.text) };
         let re = build_regex(&pat, fold).map_err(|e| tr!("Invalid regular expression: {error}", error = e))?;
+        let replace = query.to.clone().map(|to| -> Replacer {
+            let regex = query.regex;
+            Box::new(move |c| {
+                let to = if regex { expand_emacs(c, &to) } else { to.clone() };
+                match_case(&c[0], &to, fold)
+            })
+        });
         let (dir, filter) = scope(&query.root, &query.files)?;
         let buffers = self
             .bufs
@@ -174,7 +379,7 @@ impl Editor {
         let coding = file::parse_coding(&self.global.charset);
         let old = self.search_run.take();
         self.grep
-            .start(Request { re, root: dir, filter, buffers, coding })
+            .start(Request { re, replace, root: dir, filter, buffers, coding })
             .map_err(|e| tr!("Cannot make a thread: {error}", error = e))?;
         // ほかの画面で待っていた検索は止めた
         if let Some(o) = old
@@ -216,22 +421,30 @@ impl Editor {
             self.note(id, busy, tr!("No matches for {text}", text));
             return;
         }
-        let msg = tr!("{n} matches for {text}", n = found.matches, text);
+        let msg = if run.query.to.is_some() {
+            tr!("{n} places to replace (SPC: one by one, C-c C-c: all)", n = found.matches)
+        } else {
+            tr!("{n} matches for {text}", n = found.matches, text)
+        };
         let title = self.search_title(&run.query, &found);
         let sep = self.path_sep();
         let root = scope(&run.query.root, &run.query.files).map_or(run.query.root.clone(), |s| s.0);
-        // 見出しのパスは、プロジェクトのルートからの相対にする
-        let base = root.strip_prefix(&run.query.root).unwrap_or(Path::new("")).to_path_buf();
         let mut entries = Vec::new();
         for f in found.files {
             let path = root.join(&f.rel);
-            let file = super::files::path_text(&base.join(&f.rel), sep);
+            let file = short_path(&path, &run.query.root, sep);
             for l in f.lines {
                 let head = format!("{}:{}: ", l.line + 1, l.chars + 1);
                 entries.push(Entry {
                     loc: Loc { path: path.clone(), line: l.line as u32, character: l.col as u32 },
                     file: file.clone(),
-                    marks: l.marks.iter().map(|r| r.start + head.len()..r.end + head.len()).collect(),
+                    marks: shifted(&l.marks, head.len()),
+                    found: Some((l.count, l.hash)),
+                    change: l.change.map(|c| {
+                        // 変更後の行は、変更前の行と桁をそろえる
+                        let arrow = format!("{:>w$}", "=> ", w = head.chars().count());
+                        Change { text: arrow.clone() + &c.text, marks: shifted(&c.marks, arrow.len()), line: c }
+                    }),
                     text: head + &l.text,
                 });
             }
@@ -257,13 +470,22 @@ impl Editor {
     /// 一覧の見出し（探したもの、数、絞り込み、出していないもの）
     fn search_title(&self, q: &Query, found: &Found) -> String {
         let (text, n, files) = (&q.text, found.matches, found.files.len());
-        let mut t = if q.regex {
+        let mut t = if let Some(to) = &q.to {
+            let text = one_line(text);
+            tr!("Replace: {text} → {to} ({n} places, {files} files)", text, to = one_line(to), n, files)
+        } else if q.regex {
             tr!("Regexp search: {text} ({n} matches, {files} files)", text, n, files)
         } else {
             tr!("Search: {text} ({n} matches, {files} files)", text, n, files)
         };
         if !q.files.is_empty() {
             t += &tr!(" in {files}", files = q.files);
+        }
+        if q.to.is_some() {
+            t.push('\n');
+            t += &tr!("SPC: replace and go on, n: skip, !: replace the rest, C-c C-c: replace all");
+            t.push('\n');
+            t += &tr!("d: exclude / include, r: change the replacement, C-c C-k: quit");
         }
         if found.truncated {
             t.push('\n');
@@ -275,6 +497,20 @@ impl Editor {
         }
         t
     }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// 見出しに出す文字（改行を 1 行に見せる）
+fn one_line(s: &str) -> String {
+    s.replace('\n', "↵")
+}
+
+/// 範囲を `n` だけ後ろにずらす
+fn shifted(marks: &[Range<usize>], n: usize) -> Vec<Range<usize>> {
+    marks.iter().map(|r| r.start + n..r.end + n).collect()
 }
 
 /// 絞り込みを、探すフォルダと、ファイルの名前の形にする。
@@ -294,7 +530,8 @@ fn scope(root: &Path, files: &str) -> Result<(PathBuf, Option<ignore::overrides:
         // 末尾の区切りと `.` を除く
         return Ok((dir.components().collect(), None));
     }
-    if home.is_some() || Path::new(files).is_absolute() {
+    // Windows では、ドライブの無い `/名前` は is_absolute にならない
+    if home.is_some() || Path::new(files).has_root() {
         return Err(tr!("{path} is not a folder", path = files));
     }
     let mut b = OverrideBuilder::new(syake_protocol::project::canonical(root));

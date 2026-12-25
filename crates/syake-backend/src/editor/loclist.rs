@@ -9,8 +9,9 @@
 //!   n / p で次（前）の項目へ移り、その場所をほかのウィンドウに見せる。q で閉じる（前のバッファに戻す）
 //! - 一覧の位置は、作ったときの行と桁（後から編集すると、ずれることがある。診断は g で作り直す）
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
+use std::path::PathBuf;
 use syake_i18n::tr;
 
 use syake_buffer::Buffer;
@@ -19,6 +20,7 @@ use syake_protocol::msg::{Attr, face, style};
 use super::Editor;
 use super::lsp::ServerKey;
 use super::xref::Loc;
+use crate::grep;
 
 /// 一覧の出どころ（g で作り直すため）
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +39,13 @@ pub(super) struct LocList {
     locs: Vec<Loc>,
     /// 項目ごとの、一致の範囲（項目の文字の中）
     marks: Vec<Vec<Range<usize>>>,
+    /// 項目ごとの置き換え（置き換えを確かめている間だけ）。項目は、変更前と変更後の 2 行になる
+    changes: Vec<Option<Change>>,
+    /// 項目ごとの、一致の数と、行のハッシュ（検索の結果だけ）
+    found: Vec<Option<(usize, u64)>>,
+    /// 置き換えないことにした項目と、置き換えた項目
+    off: HashSet<usize>,
+    done: HashSet<usize>,
     /// 見出し（一覧の題）の行の数
     head: usize,
     /// 移るときにつなぐサーバー（定義や参照）と、桁の数え方
@@ -54,10 +63,32 @@ pub(super) struct Entry {
     pub text: String,
     /// 目立たせる範囲（`text` の中。検索の一致）
     pub marks: Vec<Range<usize>>,
+    /// 一致の数と、行のハッシュ（検索の結果だけ）
+    pub found: Option<(usize, u64)>,
+    /// 置き換え
+    pub change: Option<Change>,
 }
 
-/// 項目の行の字下げ
+/// 項目の置き換え
+pub(super) struct Change {
+    /// 変更後の行に出す文字と、置き換えた所
+    pub text: String,
+    pub marks: Vec<Range<usize>>,
+    pub line: grep::Change,
+}
+
+/// 置き換える 1 項目
+pub(super) struct Planned {
+    pub item: usize,
+    pub loc: Loc,
+    pub hash: u64,
+    pub edits: Vec<(Range<usize>, String)>,
+}
+
+/// 項目の行の字下げと、置き換えないことにした印、置き換えた印（どれも同じ長さ）
 const INDENT: &str = "  ";
+const OFF: &str = "x ";
+const DONE: &str = "+ ";
 
 impl LocList {
     /// 検索の結果なら、探したもの
@@ -71,17 +102,73 @@ impl LocList {
     /// 行 `lines` に付ける色（ファイルの見出しと一致）
     pub(super) fn faces(&self, b: &Buffer, lines: Range<usize>) -> Vec<(Range<usize>, u8, u8, Option<Attr>)> {
         let mut out = Vec::new();
+        let on = |start: usize, marks: &[Range<usize>], f: u8, st: u8, out: &mut Vec<_>| {
+            let at = start + INDENT.len();
+            out.extend(marks.iter().map(|r| (at + r.start..at + r.end, f, st, None)));
+        };
         for line in lines.start.max(self.head)..lines.end.min(self.rows.len()) {
             let start = b.line_start(line);
             match self.rows[line] {
                 None => out.push((start..b.line_start(line + 1), face::HEADING, 0, None)),
-                Some(i) => out.extend(self.marks[i].iter().map(|r| {
-                    let at = start + INDENT.len();
-                    (at + r.start..at + r.end, 0, style::LAZY, None)
-                })),
+                Some(i) if self.off.contains(&i) => out.push((start..b.line_end(line), 0, style::DIM, None)),
+                // 置き換えたものは、変更前の行だけを薄くする
+                Some(i) if self.done.contains(&i) && !self.is_after(line) => {
+                    out.push((start..b.line_end(line), 0, style::DIM, None))
+                }
+                Some(i) => match &self.changes[i] {
+                    None => on(start, &self.marks[i], 0, style::LAZY, &mut out),
+                    Some(c) if self.is_after(line) => on(start, &c.marks, face::DIFF_ADDED, 0, &mut out),
+                    Some(_) => on(start, &self.marks[i], face::DIFF_REMOVED, 0, &mut out),
+                },
             }
         }
         out
+    }
+
+    /// この行の項目
+    pub(super) fn item_at(&self, line: usize) -> Option<usize> {
+        self.rows.get(line).copied().flatten()
+    }
+
+    /// 項目の 2 行目（変更後）か
+    fn is_after(&self, line: usize) -> bool {
+        line > 0 && self.rows[line].is_some() && self.rows[line - 1] == self.rows[line]
+    }
+
+    /// まだ置き換えていない（外してもいない）項目か
+    fn pending(&self, i: usize) -> bool {
+        !self.off.contains(&i) && !self.done.contains(&i)
+    }
+
+    /// 行 `from` 以降の、これから置き換える項目（一覧の順に）
+    pub(super) fn planned(&self, from: usize) -> Vec<Planned> {
+        let mut items: Vec<usize> = self.rows.iter().skip(from).flatten().copied().collect();
+        items.dedup();
+        items
+            .into_iter()
+            .filter(|&i| self.pending(i))
+            .filter_map(|i| {
+                let edits = self.changes[i].as_ref()?.line.edits.clone();
+                Some(Planned { item: i, loc: self.locs[i].clone(), hash: self.found[i]?.1, edits })
+            })
+            .collect()
+    }
+
+    /// これから置き換える数と、一致の数
+    pub(super) fn plan_count(&self) -> (usize, usize) {
+        let n = |i: usize| self.found[i].map_or(0, |f| f.0);
+        let all = 0..self.locs.len();
+        (all.clone().filter(|&i| self.pending(i)).map(n).sum(), all.map(n).sum())
+    }
+
+    /// すべて置き換えた（外したものは除く）
+    pub(super) fn finished(&self) -> bool {
+        !self.done.is_empty() && (0..self.locs.len()).all(|i| !self.pending(i))
+    }
+
+    /// 作り直しても、置き換えないことにした項目を保つための印（ファイルと行の中身）
+    fn off_keys(&self) -> HashSet<(PathBuf, u64)> {
+        self.off.iter().filter_map(|&i| Some((self.locs[i].path.clone(), self.found[i]?.1))).collect()
     }
 }
 
@@ -107,6 +194,12 @@ fn layout(title: &str, entries: &[Entry]) -> (String, Vec<Option<usize>>) {
             text.push_str(&entries[i].text);
             text.push('\n');
             rows.push(Some(i));
+            if let Some(c) = &entries[i].change {
+                text.push_str(INDENT);
+                text.push_str(&c.text);
+                text.push('\n');
+                rows.push(Some(i));
+            }
         }
     }
     (text, rows)
@@ -151,23 +244,133 @@ impl Editor {
     ) -> u32 {
         let (text, rows) = layout(title, &entries);
         let b = self.fill_text(name, &text);
-        let (locs, marks) = entries.into_iter().map(|e| (e.loc, e.marks)).unzip();
+        let (mut locs, mut marks, mut found, mut changes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for e in entries {
+            locs.push(e.loc);
+            marks.push(e.marks);
+            found.push(e.found);
+            changes.push(e.change);
+        }
         let head = title.split('\n').count();
-        self.bufs.get_mut(&b).expect("作った").locs = Some(LocList { rows, locs, marks, head, key, utf8, source });
+        let (off, done) = Default::default();
+        let l = LocList { rows, locs, marks, changes, found, off, done, head, key, utf8, source };
+        self.bufs.get_mut(&b).expect("作った").locs = Some(l);
         b
     }
 
-    /// 一覧のバッファ `name` を作り直す。出しているウィンドウでは、ポイントの行を保つ
+    /// 一覧のバッファ `name` を作り直す。出しているウィンドウでは、ポイントを同じ場所の項目に置く
+    /// （無ければ同じ行）。置き換えないことにした項目も保つ
     pub(super) fn refill_loclist(&mut self, name: &str, title: &str, entries: Vec<Entry>, source: Source) {
         let old = self.buffer_by_name(name);
-        let line = |ed: &Self, id: u32| ed.buf(id).line_of(ed.point(id));
-        let shown: Vec<(u32, usize)> =
-            self.views.keys().copied().filter(|v| Some(self.views[v].buf) == old).map(|v| (v, line(self, v))).collect();
-        self.fill_loclist(name, title, entries, None, true, source);
-        for (v, l) in shown {
-            let b = self.buf(v);
-            let p = b.line_start(l.min(b.line_count() - 1));
+        let shown: Vec<(u32, usize, Option<Loc>)> = self
+            .views
+            .keys()
+            .copied()
+            .filter(|v| Some(self.views[v].buf) == old)
+            .map(|v| (v, self.buf(v).line_of(self.point(v)), self.loc_at_point(v).map(|l| l.0)))
+            .collect();
+        let off = old.and_then(|b| self.bufs[&b].locs.as_ref()).map(LocList::off_keys).unwrap_or_default();
+        let b = self.fill_loclist(name, title, entries, None, true, source);
+        let l = self.bufs[&b].locs.as_ref().expect("作った");
+        let hash = |i: usize| l.found[i].map(|f| f.1);
+        let keep = (0..l.locs.len()).filter(|&i| hash(i).is_some_and(|h| off.contains(&(l.locs[i].path.clone(), h))));
+        let keep: Vec<usize> = if off.is_empty() { Vec::new() } else { keep.collect() };
+        self.loc_set_off(b, &keep, true);
+        for (v, line, loc) in shown {
+            let l = self.bufs[&b].locs.as_ref().expect("作った");
+            let same = |i: usize| loc.as_ref().is_some_and(|o| o.path == l.locs[i].path && o.line == l.locs[i].line);
+            let line = l.rows.iter().position(|r| r.is_some_and(same)).unwrap_or(line);
+            let buf = self.buf(v);
+            let p = buf.line_start(line.min(buf.line_count() - 1));
             self.set_point(v, p);
+        }
+    }
+
+    /// 項目を、置き換えないことにする（`off`）か、戻す
+    fn loc_set_off(&mut self, b: u32, items: &[usize], off: bool) {
+        let Some(l) = self.bufs.get_mut(&b).and_then(|e| e.locs.as_mut()) else { return };
+        if off {
+            l.off.extend(items);
+        } else {
+            for i in items {
+                l.off.remove(i);
+            }
+        }
+        self.loc_mark(b, items, if off { OFF } else { INDENT });
+    }
+
+    /// 項目を、置き換えたことにする。`added` は、増えた行（パス、元の行、増えた数）
+    pub(super) fn loc_set_done(&mut self, b: u32, items: &[usize], added: &[(PathBuf, u32, u32)]) {
+        let Some(l) = self.bufs.get_mut(&b).and_then(|e| e.locs.as_mut()) else { return };
+        l.done.extend(items);
+        if !added.is_empty() {
+            for loc in &mut l.locs {
+                let n: u32 = added.iter().filter(|(p, line, _)| *p == loc.path && *line < loc.line).map(|a| a.2).sum();
+                loc.line += n;
+            }
+        }
+        self.loc_mark(b, items, DONE);
+    }
+
+    /// 項目の行の頭に印を付ける
+    fn loc_mark(&mut self, b: u32, items: &[usize], mark: &str) {
+        let e = self.bufs.get_mut(&b).expect("呼んだ側で確かめた");
+        let Some(l) = e.locs.as_ref() else { return };
+        let items: HashSet<usize> = items.iter().copied().collect();
+        for (line, _) in l.rows.iter().enumerate().filter(|(_, r)| r.is_some_and(|i| items.contains(&i))) {
+            let at = e.buf.line_start(line);
+            e.buf.edit(at..at + INDENT.len(), mark);
+        }
+        e.buf.clear_undo();
+        e.buf.set_base();
+    }
+
+    /// d: この行の項目（ファイルの見出しなら、そのファイルのすべて）を、置き換えないことにするか、戻す。次の項目へ移る。
+    /// 検索の結果の一覧でも使える（r で置き換えを始めたときに引き継ぐ）
+    pub(super) fn loc_toggle(&mut self, id: u32) -> Result<(), String> {
+        let b = self.views[&id].buf;
+        let line = self.buf(id).line_of(self.point(id));
+        let l = self.bufs[&b].locs.as_ref().filter(|l| l.query().is_some());
+        let l = l.ok_or_else(|| tr!("Not a list of matches"))?;
+        let planning = l.query().is_some_and(|q| q.to.is_some());
+        let (mut items, next): (Vec<usize>, _) = match l.rows.get(line) {
+            Some(Some(i)) => (vec![*i], (line..l.rows.len()).find(|&r| l.rows[r] != Some(*i))),
+            Some(None) if line >= l.head => {
+                let end = (line + 1..l.rows.len()).find(|&r| l.rows[r].is_none());
+                (l.rows[line + 1..end.unwrap_or(l.rows.len())].iter().flatten().copied().collect(), end)
+            }
+            _ => return Err(tr!("No item on this line")),
+        };
+        items.retain(|i| !l.done.contains(i));
+        if items.is_empty() {
+            return Err(tr!("Already replaced (C-/ in the file undoes it)"));
+        }
+        // 1 つでも置き換えるものがあれば外し、すべて外してあれば戻す
+        let off = items.iter().any(|i| !l.off.contains(i));
+        self.loc_set_off(b, &items, off);
+        if let Some(r) = next {
+            let p = self.buf(id).line_start(r);
+            self.set_point(id, p);
+        }
+        let (n, total) = self.bufs[&b].locs.as_ref().expect("上で確かめた").plan_count();
+        let msg = if planning {
+            tr!("{n} of {total} places will be replaced", n, total)
+        } else {
+            tr!("{n} of {total} places will be replaced (r starts replacing)", n, total)
+        };
+        self.echo(id, msg);
+        Ok(())
+    }
+
+    /// 行 `from` 以降の、これから置き換える項目へ移り、その場所をほかのウィンドウに見せる。無ければ何もしない
+    pub(super) fn loc_next_pending(&mut self, id: u32, from: usize) {
+        let Some(l) = &self.cur(id).locs else { return };
+        let next = (from..l.rows.len()).find(|&r| l.rows[r].is_some_and(|i| l.pending(i)));
+        if let Some(r) = next {
+            let p = self.buf(id).line_start(r);
+            self.set_point(id, p);
+            // 見せられなくても（ウィンドウが小さいなど）、置き換えは続けられる
+            let _ = self.loc_goto(id, false);
         }
     }
 
@@ -205,11 +408,11 @@ impl Editor {
         let Some(l) = &e.locs else { return Err(tr!("Not a list of locations")) };
         let mut line = e.buf.line_of(self.point(id));
         for _ in 0..n.unsigned_abs() {
-            let next = if n >= 0 {
-                (line + 1..l.rows.len()).find(|&r| l.rows[r].is_some())
-            } else {
-                (0..line).rev().find(|&r| l.rows[r].is_some())
-            };
+            // 項目の最初の行へ移る（変更後の行には止まらない）
+            let cur = l.rows.get(line).copied().flatten();
+            let ok = |r: usize| l.rows[r].is_some() && l.rows[r] != cur && !l.is_after(r);
+            let next =
+                if n >= 0 { (line + 1..l.rows.len()).find(|&r| ok(r)) } else { (0..line).rev().find(|&r| ok(r)) };
             match next {
                 Some(r) => line = r,
                 None => return Err(if n >= 0 { tr!("Last item") } else { tr!("First item") }),
@@ -231,6 +434,10 @@ impl Editor {
                 let p = b.line_start(line.min(b.line_count() - 1));
                 self.set_point(id, p);
                 Ok(())
+            }
+            // すべて置き換えた後の g は、残っている一致を見せる（置き換えた後の文字列を、また置き換えないように）
+            Some(Source::Search(q)) if self.cur(id).locs.as_ref().is_some_and(LocList::finished) => {
+                self.search_again(id, super::psearch::Query { to: None, ..*q })
             }
             Some(Source::Search(q)) => self.search_again(id, *q),
             Some(Source::Xref) => Err(tr!("A list of references cannot be refreshed (search again with M-?)")),
@@ -272,6 +479,8 @@ impl Editor {
                     file: file.clone(),
                     text: format!("{}:{}: {glyph} {msg}{src}", line + 1, chars + 1),
                     marks: Vec::new(),
+                    found: None,
+                    change: None,
                 });
             }
         }
@@ -306,9 +515,30 @@ mod tests {
     fn ファイルごとにまとめる() {
         let loc = |l| Loc { path: PathBuf::from("x"), line: l, character: 0 };
         let entries = vec![
-            Entry { loc: loc(1), file: "a.rs".into(), text: "2: one".into(), marks: Vec::new() },
-            Entry { loc: loc(2), file: "b.rs".into(), text: "3: two".into(), marks: Vec::new() },
-            Entry { loc: loc(3), file: "a.rs".into(), text: "4: three".into(), marks: Vec::new() },
+            Entry {
+                loc: loc(1),
+                file: "a.rs".into(),
+                text: "2: one".into(),
+                marks: Vec::new(),
+                found: None,
+                change: None,
+            },
+            Entry {
+                loc: loc(2),
+                file: "b.rs".into(),
+                text: "3: two".into(),
+                marks: Vec::new(),
+                found: None,
+                change: None,
+            },
+            Entry {
+                loc: loc(3),
+                file: "a.rs".into(),
+                text: "4: three".into(),
+                marks: Vec::new(),
+                found: None,
+                change: None,
+            },
         ];
         let (text, rows) = layout("参照", &entries);
         assert_eq!(text, "参照\na.rs\n  2: one\n  4: three\nb.rs\n  3: two\n");

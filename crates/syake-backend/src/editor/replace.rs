@@ -70,7 +70,7 @@ impl Replace {
 }
 
 /// 置き換えた後の文字列を、一致の大文字と小文字に合わせる（区別しないとき、置き換えた後の文字列が小文字だけなら）
-fn match_case(matched: &str, to: &str, fold: bool) -> String {
+pub(super) fn match_case(matched: &str, to: &str, fold: bool) -> String {
     if !fold || to.chars().any(char::is_uppercase) {
         return to.to_string();
     }

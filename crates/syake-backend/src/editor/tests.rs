@@ -10139,3 +10139,216 @@ fn 拡張からプロジェクトを検索する() {
     search_wait(&mut e);
     assert!(text(&e).starts_with("検索: foo（5 件"), "{}", text(&e));
 }
+
+/// foo を bar に置き換える一覧を出した状態
+fn replace_list(t: &Tmp) -> Editor {
+    let mut e = search_project(t);
+    keys(&mut e, "C-x p r");
+    assert!(echo_line(&mut e).contains("プロジェクトで置き換え（既定は fn）: "), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "foo\n");
+    assert!(echo_line(&mut e).contains("foo を何に置き換える: "), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "bar\n");
+    search_wait(&mut e);
+    e
+}
+
+fn buf_text(e: &Editor, name: &str) -> String {
+    e.bufs[&e.buffer_by_name(name).unwrap()].buf.text()
+}
+
+#[test]
+fn プロジェクトの一致をまとめて置き換える() {
+    let t = Tmp::new("replace-project");
+    let mut e = replace_list(&t);
+    assert!(text(&e).starts_with("置き換え: foo → bar（5 か所、2 ファイル）\nSPC: "), "{}", text(&e));
+    let want = [
+        "a.rs",
+        "  1:4: fn foo() {}",
+        "    => fn bar() {}",
+        "  2:9: let x = Foo + foo;",
+        "    => let x = Bar + bar;",
+        "sub/b.txt",
+        "  1:3: foo.bar",
+        "    => bar.bar",
+        "  2:3: foo_bar",
+        "    => bar_bar",
+    ];
+    assert_eq!(text(&e).lines().skip(3).collect::<Vec<_>>(), want);
+    // 変更前と変更後に色が付く
+    let l = e.cur(1).locs.as_ref().unwrap();
+    let at: Vec<_> = l.faces(&e.cur(1).buf, 4..6).iter().map(|f| (e.cur(1).buf.slice(f.0.clone()), f.1)).collect();
+    assert_eq!(at, [("foo".to_string(), face::DIFF_REMOVED), ("bar".to_string(), face::DIFF_ADDED)]);
+    // n は次の項目へ（変更後の行には止まらない）。d で外して次へ移る
+    assert_eq!(lc(&e).0, 4);
+    keys(&mut e, "n");
+    assert_eq!(lc(&e).0, 6);
+    keys(&mut e, "p d");
+    assert_eq!((lc(&e).0, echo(&e).as_str()), (6, "5 か所のうち 4 か所を置き換える"));
+    assert!(text(&e).contains("\nx 1:4: fn foo() {}\nx   => fn bar() {}\n"), "{}", text(&e));
+    // 打ち直しても、外したものは保つ
+    keys(&mut e, "r C-a C-k");
+    typing(&mut e, 1, "baz\n");
+    search_wait(&mut e);
+    assert!(text(&e).contains("\nx 1:4: fn foo() {}\nx   => fn baz() {}\n"), "{}", text(&e));
+    assert_eq!(lc(&e).0, 6, "同じ項目に留まる");
+    // ファイルの見出しの d で、そのファイルのすべてを外す / 戻す
+    keys(&mut e, "M-> C-p C-p C-p C-p C-p d");
+    assert_eq!(echo(&e), "5 か所のうち 2 か所を置き換える");
+    keys(&mut e, "d");
+    assert_eq!(echo(&e), "5 か所のうち 4 か所を置き換える");
+    // 当てる: 保存しない。ポイントがどこにあっても、外していないものすべて
+    keys(&mut e, "C-c C-c");
+    assert!(echo(&e).starts_with("2 ファイルの 4 か所を置き換えた"), "{}", echo(&e));
+    assert_eq!(buf_text(&e, "a.rs"), "fn foo() {}\nlet x = Baz + baz;\n");
+    assert_eq!(buf_text(&e, "b.txt"), "  baz.bar\n  baz_bar\n");
+    assert_eq!(std::fs::read_to_string(t.path("sub/b.txt")).unwrap(), "  foo.bar\n  foo_bar\n");
+    assert!(text(&e).contains("\nx 1:4: fn foo() {}\n") && text(&e).contains("\n+ 2:9: let x = Foo + foo;\n+   => "));
+    // もう当てない。置き換えたものは外せない
+    keys(&mut e, "C-c C-c");
+    assert_eq!(echo(&e), "置き換えるものが無い");
+    keys(&mut e, "d");
+    assert!(echo(&e).contains("もう置き換えた"), "{}", echo(&e));
+    // すべて済んだ後の g は、残っている一致を見せる
+    keys(&mut e, "g");
+    search_wait(&mut e);
+    assert!(text(&e).starts_with("検索: foo（1 件、1 ファイル）\na.rs\nx 1:4: "), "{}", text(&e));
+    // 移って、1 回の undo でファイルごとに戻る
+    keys(&mut e, "M-< C-n C-n RET");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("a.rs", (0, 3)));
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "fn foo() {}\nlet x = Foo + foo;\n");
+}
+
+#[test]
+fn 一覧から_1_つずつ置き換える() {
+    let t = Tmp::new("replace-step");
+    let mut e = replace_list(&t);
+    // SPC で置き換えて次へ移り、その場所をほかのウィンドウに見せる
+    keys(&mut e, "SPC");
+    assert_eq!(echo(&e), "1 か所を置き換えた。残り 4 か所（未保存）");
+    assert_eq!((lc(&e).0, e.cur(1).name.as_str()), (6, "*search*"));
+    assert_eq!(buf_text(&e, "a.rs"), "fn bar() {}\nlet x = Foo + foo;\n");
+    let shown = |e: &Editor| {
+        let o = e.views[&1].wins.others.values().next().unwrap();
+        e.bufs[&o.buf_id()].name.clone()
+    };
+    // n で飛ばす。y は SPC と同じ
+    keys(&mut e, "n");
+    assert_eq!((lc(&e).0, shown(&e).as_str()), (9, "b.txt"));
+    keys(&mut e, "y");
+    assert_eq!(buf_text(&e, "b.txt"), "  bar.bar\n  foo_bar\n");
+    // ! は、ここから後ろだけ（飛ばしたものは残す）
+    keys(&mut e, "!");
+    assert_eq!(echo(&e), "1 ファイルの 1 か所を置き換えた（未保存。C-x s で保存）");
+    assert_eq!(buf_text(&e, "b.txt"), "  bar.bar\n  bar_bar\n");
+    assert_eq!(buf_text(&e, "a.rs"), "fn bar() {}\nlet x = Foo + foo;\n");
+    keys(&mut e, "SPC");
+    assert!(echo(&e).contains("この行の後ろに、置き換えるものは無い"), "{}", echo(&e));
+    // 戻って SPC。1 つずつ undo で戻せる
+    keys(&mut e, "p p SPC");
+    assert_eq!(echo(&e), "1 か所を置き換えた。残り 0 か所（未保存）".replace("1 か所を", "2 か所を"));
+    let a = e.buffer_by_name("a.rs").unwrap();
+    e.bufs.get_mut(&a).unwrap().buf.undo();
+    assert_eq!(buf_text(&e, "a.rs"), "fn bar() {}\nlet x = Foo + foo;\n");
+    // 改行を入れると、後ろの項目の行がずれる
+    let t = Tmp::new("replace-step-nl");
+    let mut e = replace_list(&t);
+    e.kill_ring.push("X\nY".into());
+    keys(&mut e, "r C-a C-k C-y RET");
+    search_wait(&mut e);
+    keys(&mut e, "SPC SPC");
+    assert_eq!(buf_text(&e, "a.rs"), "fn X\nY() {}\nlet x = X\nY + X\nY;\n");
+}
+
+#[test]
+fn 検索の一覧で外してから置き換える() {
+    let t = Tmp::new("search-exclude");
+    let mut e = search_project(&t);
+    keys(&mut e, "C-x p g");
+    typing(&mut e, 1, "foo\n");
+    search_wait(&mut e);
+    keys(&mut e, "d");
+    assert_eq!(echo(&e), "5 か所のうち 4 か所を置き換える（r で始める）");
+    assert!(text(&e).contains("\nx 1:4: fn foo() {}\n  2:9: "), "{}", text(&e));
+    keys(&mut e, "r");
+    typing(&mut e, 1, "bar\n");
+    search_wait(&mut e);
+    keys(&mut e, "C-c C-c");
+    assert_eq!(buf_text(&e, "a.rs"), "fn foo() {}\nlet x = Bar + bar;\n");
+}
+
+#[test]
+fn 置き換えられない所は残して知らせる() {
+    let t = Tmp::new("replace-skip");
+    let mut e = search_project(&t);
+    std::fs::write(t.path("c.txt"), "foo\n").unwrap();
+    std::fs::write(t.path("d.txt"), b"foo \x80\xff\xfe\x81\n").unwrap();
+    e.find_file(1, &t.path("sub/b.txt"), false);
+    e.bufs.get_mut(&e.views[&1].buf.clone()).unwrap().read_only = true;
+    e.find_file(1, &t.path("a.rs"), false);
+    // 正規表現。\1 と改行も使える
+    keys(&mut e, "C-u C-x p r M-r");
+    typing(&mut e, 1, "(f)oo\n");
+    typing(&mut e, 1, "a.rs *.txt\n");
+    typing(&mut e, 1, "\\1<\\&>");
+    e.kill_ring.push("\n".into());
+    keys(&mut e, "C-y RET");
+    search_wait(&mut e);
+    assert!(text(&e).contains("=> let x = F<Foo>↵ + f<foo>↵;"), "{}", text(&e));
+    // 検索した後に a.rs の 1 行目を変える
+    let a = e.buffer_by_name("a.rs").unwrap();
+    e.bufs.get_mut(&a).unwrap().buf.edit(0..2, "FN");
+    keys(&mut e, "C-c C-c");
+    assert_eq!(e.bufs[&a].buf.text(), "FN foo() {}\nlet x = F<Foo>\n + f<foo>\n;\n");
+    let c = e.buffer_by_name("c.txt").unwrap();
+    assert_eq!(e.bufs[&c].buf.text(), "f<foo>\n\n");
+    let b = e.buffer_by_name("b.txt").unwrap();
+    assert_eq!(e.bufs[&b].buf.text(), "  foo.bar\n  foo_bar\n", "読み取り専用");
+    assert!(echo(&e).contains("a.rs が、検索した後に変わった"), "{}", echo(&e));
+    // 置き換えなかったものは、印の無いまま残る。打ち直せる
+    assert!(text(&e).contains("\n  1:3: foo.bar\n") && text(&e).contains("\n+ 1:1: foo\n"), "{}", text(&e));
+    keys(&mut e, "r C-a C-k");
+    typing(&mut e, 1, "x\n");
+    search_wait(&mut e);
+    assert!(text(&e).starts_with("置き換え: "), "{}", text(&e));
+    // C-c C-k でやめる
+    keys(&mut e, "C-c C-k");
+    search_wait(&mut e);
+    assert!(text(&e).starts_with("正規表現の検索: "), "{}", text(&e));
+}
+
+#[test]
+fn 自動保存の残っているファイルは置き換えない() {
+    let t = Tmp::new("replace-autosave");
+    let mut e = search_project(&t);
+    std::fs::create_dir_all(t.path("as")).unwrap();
+    let saver = crate::autosave::AutoSave::sync(t.path("as"));
+    saver.write(&t.path("sub/b.txt"), None, Buffer::from_text("大事な変更\n").snapshot());
+    e.autosave = Some(saver);
+    e.ext_start_now(vec![t.path("init.scm")]);
+    let _ = eval(&mut e, r#"(project-replace "foo" "bar" #f "*.txt")"#);
+    search_wait(&mut e);
+    keys(&mut e, "C-c C-c");
+    assert!(echo(&e).contains("自動保存が残っている"), "{}", echo(&e));
+    assert!(e.buffer_by_name("b.txt").is_none());
+    assert_eq!(e.autosave.as_ref().unwrap().read(&t.path("sub/b.txt")).unwrap().text, "大事な変更\n");
+    assert!(text(&e).starts_with("置き換え: "), "一覧は残す");
+}
+
+#[test]
+fn 残りをすべて保存する() {
+    let t = Tmp::new("save-rest");
+    let mut e = ed("");
+    for n in ["a", "b", "c", "d"] {
+        std::fs::write(t.path(n), "x\n").unwrap();
+        e.find_file(1, &t.path(n), false);
+        typing(&mut e, 1, n);
+    }
+    // c は外部でも変わっている
+    std::fs::write(t.path("c"), "other\n").unwrap();
+    keys(&mut e, "C-x s n !");
+    assert!(e.views[&1].mini.is_none());
+    assert_eq!(echo(&e), "2 個のファイルを保存した  保存していない: c（それぞれ C-x C-s で）");
+    let disk = |n: &str| std::fs::read_to_string(t.path(n)).unwrap();
+    assert_eq!([disk("a"), disk("b"), disk("c"), disk("d")], ["x\n", "bx\n", "other\n", "dx\n"]);
+}

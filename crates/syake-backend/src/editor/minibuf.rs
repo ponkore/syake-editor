@@ -50,14 +50,12 @@ pub enum Read {
     ReplaceFrom(bool),
     /// 置き換えた後の文字列（置き換える文字列、正規表現か）
     ReplaceTo(String, bool),
-    /// プロジェクト全体で探す文字列（正規表現か、絞り込みも尋ねるか、何も打たなかったときに探すもの。C-x p g）
-    Search {
-        regex: bool,
-        ask: bool,
-        word: Option<String>,
-    },
-    /// 探すファイルの絞り込み（探す文字列、正規表現か、プロジェクトのルート。C-u C-x p g）
-    SearchFiles(Box<(String, bool, PathBuf)>),
+    /// プロジェクト全体で探す文字列（C-x p g、C-x p r）
+    Search(super::psearch::Ask),
+    /// 探すファイルの絞り込み（探すもの、置き換えるか。C-u C-x p g）
+    SearchFiles(Box<super::psearch::Query>, bool),
+    /// 置き換えた後の文字列（探すもの、いまの一覧を作り直すか）
+    SearchTo(Box<super::psearch::Query>, bool),
     /// シェルのコマンド（M-!、M-|、M-&）
     Shell(super::shell::ShellKind),
     /// Steel の式（M-:）
@@ -112,9 +110,10 @@ impl Read {
             Read::ReplaceFrom(false) => "replace-from",
             Read::ReplaceFrom(true) => "replace-regexp-from",
             Read::ReplaceTo(..) => "replace-to",
-            Read::Search { regex: false, .. } => "project-search",
-            Read::Search { regex: true, .. } => "project-search-regexp",
-            Read::SearchFiles(_) => "project-search-files",
+            Read::Search(a) if a.regex => "project-search-regexp",
+            Read::Search(_) => "project-search",
+            Read::SearchFiles(..) => "project-search-files",
+            Read::SearchTo(..) => "replace-to",
             // 3 つのコマンドで履歴を分けない（emacs の shell-command-history と同じ）
             Read::Shell(_) => "shell",
             Read::Eval => "eval",
@@ -137,7 +136,7 @@ impl Read {
             Read::SendPane(_) => "pane",
             Read::Xref(_) => "xref",
             Read::ReplaceFrom(_) | Read::ReplaceTo(..) => "replace",
-            Read::Search { .. } | Read::SearchFiles(_) => "search",
+            Read::Search(_) | Read::SearchFiles(..) | Read::SearchTo(..) => "search",
             Read::Shell(_) => "shell",
             Read::Eval => "eval",
             Read::Rename(_) => "rename",
@@ -363,8 +362,9 @@ impl Editor {
             Read::GotoLine
             | Read::ReplaceFrom(_)
             | Read::ReplaceTo(..)
-            | Read::Search { .. }
-            | Read::SearchFiles(_)
+            | Read::Search(_)
+            | Read::SearchFiles(..)
+            | Read::SearchTo(..)
             | Read::Shell(_)
             | Read::Eval
             | Read::Rename(_)
@@ -566,6 +566,15 @@ impl Editor {
         let sep = self.path_sep();
         let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
         let m = v.mini.as_mut().expect("呼んだ側で確かめた");
+        // C-x s の `!`: 残りをすべて保存する
+        if let (Kind::YesNo(YesNo::SaveSome(rest)), KeyEv { key: Key::Char('!'), ctrl: false, alt: false }) =
+            (&m.kind, ev)
+        {
+            let rest = rest.clone();
+            v.mini = None;
+            self.save_rest(id, rest);
+            return;
+        }
         if let Kind::YesNo(what) = &m.kind {
             let yes = match ev {
                 KeyEv { key: Key::Char('y' | 'Y' | ' '), ctrl: false, alt: false } => true,
@@ -609,7 +618,7 @@ impl Editor {
             }
         }
         // プロジェクト全体の検索の M-r: 文字列と正規表現を切り替える
-        if ev == KeyEv::alt('r') && matches!(m.kind, Kind::Read(Read::Search { .. })) {
+        if ev == KeyEv::alt('r') && matches!(m.kind, Kind::Read(Read::Search(_))) {
             self.search_toggle_regex(id);
             return;
         }
@@ -870,8 +879,9 @@ impl Editor {
             Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
             Read::Xref(p) => self.xref_chosen(id, *p, &text),
             Read::ReplaceFrom(regex) => self.replace_from_read(id, text, regex),
-            Read::Search { regex, ask, .. } => self.search_read_done(id, text, regex, ask),
-            Read::SearchFiles(q) => self.search_files_done(id, text, *q),
+            Read::Search(a) => self.search_read_done(id, text, a),
+            Read::SearchFiles(q, replace) => self.search_files_done(id, text, *q, replace),
+            Read::SearchTo(q, refresh) => self.search_to_done(id, text, *q, refresh),
             Read::Eval => self.ext_eval(id, text),
             Read::Rename(from) => self.lsp_rename_to(id, from, text),
             Read::Conflict(b) => self.resolve_conflict(id, b, &text),

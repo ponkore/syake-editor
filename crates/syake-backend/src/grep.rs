@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use ignore::overrides::Override;
 use ignore::{WalkBuilder, WalkState};
-use regex::Regex;
+use regex::{Captures, Regex};
 use syake_buffer::Snapshot;
 
 use crate::file::{self, Coding, EditorConfig};
@@ -32,9 +32,14 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_TEXT: usize = 240;
 const LEAD: usize = 40;
 
+/// 一致を置き換えた後の文字列を作る
+pub type Replacer = Box<dyn Fn(&Captures) -> String + Send + Sync>;
+
 /// 探すもの
 pub struct Request {
     pub re: Regex,
+    /// 置き換えるなら、置き換えた後の文字列の作り方
+    pub replace: Option<Replacer>,
     /// 探すフォルダ
     pub root: PathBuf,
     /// ファイルの絞り込み（`*.rs` など。無ければすべて）
@@ -43,6 +48,16 @@ pub struct Request {
     pub buffers: HashMap<PathBuf, Snapshot>,
     /// 中身から推測する前に試す文字コード（設定の files.charset）
     pub coding: Option<Coding>,
+}
+
+/// 行の置き換え
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// 行の中の一致（バイト）と、置き換えた後の文字列（前から順に）
+    pub edits: Vec<(Range<usize>, String)>,
+    /// 置き換えた後の行の、一覧に出す文字と、その中の置き換えた所
+    pub text: String,
+    pub marks: Vec<Range<usize>>,
 }
 
 /// 一致のある行
@@ -57,6 +72,10 @@ pub struct Line {
     pub marks: Vec<Range<usize>>,
     /// この行の一致の数
     pub count: usize,
+    /// 行のハッシュ（[`line_hash`]。置き換えるときに、変わっていないかを確かめる）
+    pub hash: u64,
+    /// 置き換え（置き換えるときだけ）
+    pub change: Option<Change>,
 }
 
 /// 一致のあるファイル
@@ -177,7 +196,8 @@ pub fn run(req: &Request, stop: &AtomicBool) -> Found {
                     }
                 },
             };
-            let Some(mut found) = text.map(|t| find_lines(&t, &req.re)).filter(|l| !l.is_empty()) else {
+            let Some(mut found) = text.map(|t| find_lines(&t, &req.re, req.replace.as_ref())).filter(|l| !l.is_empty())
+            else {
                 return WalkState::Continue;
             };
             let before = lines.fetch_add(found.len(), Ordering::Relaxed);
@@ -227,19 +247,47 @@ fn read(path: &Path, len: u64, re: &Regex, coding: Option<Coding>) -> Result<Opt
 }
 
 /// 一致のある行をすべて（長さ 0 の一致は除く）
-fn find_lines(text: &str, re: &Regex) -> Vec<Line> {
+fn find_lines(text: &str, re: &Regex, replace: Option<&Replacer>) -> Vec<Line> {
     let mut out = Vec::new();
     for (i, line) in text.split('\n').enumerate() {
         let hits: Vec<Range<usize>> = re.find_iter(line).map(|m| m.range()).filter(|r| !r.is_empty()).collect();
         let Some(first) = hits.first() else { continue };
         let (col, chars) = (first.start, line[..first.start].chars().count());
+        let change = replace.map(|f| change(line, re, f));
         let (text, marks) = excerpt(line, &hits);
-        out.push(Line { line: i, col, chars, text, marks, count: hits.len() });
+        out.push(Line { line: i, col, chars, text, marks, count: hits.len(), hash: line_hash(line), change });
         if out.len() > MAX_LINES {
             break;
         }
     }
     out
+}
+
+/// 行の一致をすべて置き換えたもの（長さ 0 の一致は除く）
+fn change(line: &str, re: &Regex, f: &Replacer) -> Change {
+    let edits: Vec<(Range<usize>, String)> = re
+        .captures_iter(line)
+        .map(|c| (c.get(0).expect("全体はいつもある").range(), c))
+        .filter(|(r, _)| !r.is_empty())
+        .map(|(r, c)| (r, f(&c)))
+        .collect();
+    let (mut new, mut hits, mut at) = (String::with_capacity(line.len()), Vec::with_capacity(edits.len()), 0);
+    for (r, to) in &edits {
+        new.push_str(&line[at..r.start]);
+        let start = new.len();
+        // 一覧では 1 行に見せる
+        new.push_str(&to.replace('\n', "↵"));
+        hits.push(start..new.len());
+        at = r.end;
+    }
+    new.push_str(&line[at..]);
+    let (text, marks) = excerpt(&new, &hits);
+    Change { edits, text, marks }
+}
+
+/// 行が変わっていないかを確かめるためのハッシュ（改行コードが混ざったファイルの `\r` は除く。バッファでは残ることがある）
+pub fn line_hash(line: &str) -> u64 {
+    file::hash(line.strip_suffix('\r').unwrap_or(line).as_bytes())
 }
 
 /// 一覧に出す文字と、その中の一致。前後の空白を除き（一致が空白なら残す）、長ければ最初の一致の前後だけにする
@@ -292,6 +340,7 @@ mod tests {
         fn req(&self, re: &str) -> Request {
             Request {
                 re: regex::RegexBuilder::new(re).multi_line(true).build().unwrap(),
+                replace: None,
                 root: self.0.clone(),
                 filter: None,
                 buffers: HashMap::new(),
@@ -391,7 +440,7 @@ mod tests {
 
     #[test]
     fn 長い行は一致の前後だけにする() {
-        let one = |line: &str, re: &str| find_lines(line, &Regex::new(re).unwrap()).remove(0);
+        let one = |line: &str, re: &str| find_lines(line, &Regex::new(re).unwrap(), None).remove(0);
         let l = one("\t  let x = 日本; // 日本  ", "日本");
         assert_eq!(l.text, "let x = 日本; // 日本");
         assert_eq!(l.marks.iter().map(|r| &l.text[r.clone()]).collect::<Vec<_>>(), ["日本", "日本"]);
@@ -403,6 +452,17 @@ mod tests {
         assert_eq!(l.marks.len(), 1);
         assert_eq!(&l.text[l.marks[0].clone()], "foo");
         assert_eq!((l.col, l.chars, l.count), (1500, 500, 2));
+        // 置き換えた後の行
+        let f: Replacer = Box::new(|c| format!("<{}>\n", &c[1]));
+        let l = find_lines("  a1 a2", &Regex::new(r"a(\d)").unwrap(), Some(&f)).remove(0);
+        let c = l.change.unwrap();
+        assert_eq!(c.edits, [(2..4, "<1>\n".to_string()), (5..7, "<2>\n".to_string())]);
+        assert_eq!((c.text.as_str(), l.hash), ("<1>↵ <2>↵", line_hash("  a1 a2\r")));
+        assert_eq!(c.marks.iter().map(|r| &c.text[r.clone()]).collect::<Vec<_>>(), ["<1>↵", "<2>↵"]);
+        // 行がすべて消える
+        let f: Replacer = Box::new(|_| String::new());
+        let l = find_lines("   xx  ", &Regex::new("x+").unwrap(), Some(&f)).remove(0);
+        assert_eq!(l.change.unwrap().text, "");
         // 一致そのものが長い、空白だけの一致
         assert_eq!(one(&"x".repeat(1000), "x+").marks, vec![0..MAX_TEXT]);
         assert_eq!(one("a  ", " +$").text, "a  ");

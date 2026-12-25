@@ -747,7 +747,14 @@ impl Editor {
                 self.diagnostics_list(id, Some(b))?;
             }
             FlymakeShowProjectDiagnostics => self.diagnostics_list(id, None)?,
-            ProjectSearch => self.project_search(id, raw),
+            ProjectSearch => self.project_search(id, raw, false),
+            ProjectReplace => self.project_search(id, raw, true),
+            ProjectReplaceMatches => self.search_replace(id)?,
+            ProjectReplaceToggle => self.loc_toggle(id)?,
+            ProjectReplaceAndNext => self.replace_and_next_item(id)?,
+            ProjectReplaceRest => self.replace_rest(id)?,
+            ProjectReplaceApply => self.replace_apply(id)?,
+            ProjectReplaceQuit => self.replace_quit(id)?,
             XrefGotoXref => self.loc_goto(id, true)?,
             XrefShowLocation => self.loc_goto(id, false)?,
             XrefNextLine => self.loc_next(id, n)?,

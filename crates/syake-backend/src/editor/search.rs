@@ -214,7 +214,7 @@ impl Pattern {
 }
 
 /// emacs の置き換えの書き方（`\&` は一致全体、`\1`〜`\9` はその番号の括弧、`\\` は `\`）を展開する
-fn expand_emacs(caps: &Captures, to: &str) -> String {
+pub fn expand_emacs(caps: &Captures, to: &str) -> String {
     let mut out = String::new();
     let mut it = to.chars();
     while let Some(c) = it.next() {

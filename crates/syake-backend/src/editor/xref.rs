@@ -235,6 +235,8 @@ impl Editor {
                     file: file.to_string(),
                     text: rest.to_string(),
                     marks: Vec::new(),
+                    found: None,
+                    change: None,
                 }
             })
             .collect();

@@ -1563,6 +1563,14 @@ const PRELUDE: &str = r#"
 ;; (project-search "文字列" [正規表現か] ["*.rs" などの絞り込み])
 (define (project-search text . opts)
   (project-search* text
+                   #f
+                   (if (and (pair? opts) (car opts)) #t #f)
+                   (if (and (pair? opts) (pair? (cdr opts)) (cadr opts)) (cadr opts) "")))
+
+;; (project-replace "文字列" "置き換えた後" [正規表現か] [絞り込み])。置き換えるものを並べるだけで、当てるのは C-c C-c
+(define (project-replace text to . opts)
+  (project-search* text
+                   to
                    (if (and (pair? opts) (car opts)) #t #f)
                    (if (and (pair? opts) (pair? (cdr opts)) (cadr opts)) (cadr opts) "")))
 
@@ -4642,15 +4650,15 @@ fn install_more(e: &mut Engine) {
             Ok(p.root().map(|r| r.display().to_string()))
         })
     });
-    // プロジェクト全体を探し、*search* に並べる（C-x p g の、尋ねない形）
-    e.register_fn("project-search*", |text: String, regex: bool, files: String| {
+    // プロジェクト全体を探し、*search* に並べる（C-x p g と C-x p r の、尋ねない形。to が文字列なら置き換えの一覧）
+    e.register_fn("project-search*", |text: String, to: SteelVal, regex: bool, files: String| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let id = ctx
                 .view
                 .filter(|v| ed.views.contains_key(v))
                 .ok_or_else(|| tr!("{name} is available only in a command", name = "project-search"))?;
-            ed.search_from_ext(id, text, regex, files)
+            ed.search_from_ext(id, text, text_opt(&to), regex, files)
         })
     });
     // 最後の区切りより後ろ（emacs と同じ名前）

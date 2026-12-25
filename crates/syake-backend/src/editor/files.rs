@@ -512,7 +512,30 @@ impl Editor {
         }
         let b = rest[0];
         let name = &self.bufs[&b].name;
-        self.ask(id, tr!("Save {name}? (y / n) ", name), YesNo::SaveSome(rest));
+        self.ask(id, tr!("Save {name}? (y / n, ! saves all the rest) ", name), YesNo::SaveSome(rest));
+    }
+
+    /// C-x s の `!`: 残りをすべて保存する。確かめが要るもの（外部で変わったなど）と、保存できないものは残して知らせる
+    pub(super) fn save_rest(&mut self, id: u32, rest: Vec<u32>) {
+        let (mut n, mut held) = (0, Vec::new());
+        for b in rest {
+            if !self.bufs.contains_key(&b) {
+                continue;
+            }
+            self.save_buffer(id, b, false);
+            if let Some(v) = self.views.get_mut(&id) {
+                v.mini = None;
+            }
+            match self.bufs.get(&b) {
+                Some(e) if e.buf.is_modified() => held.push(e.name.clone()),
+                _ => n += 1,
+            }
+        }
+        let mut msg = tr!("Saved {n} files", n);
+        if !held.is_empty() {
+            msg += &tr!("  Not saved: {names} (use C-x C-s in each)", names = held.join(", "));
+        }
+        self.echo(id, msg);
     }
 
     // -----------------------------------------------------------------------
