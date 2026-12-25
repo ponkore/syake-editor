@@ -367,9 +367,6 @@ pub struct Editor {
     vterm_last: (KeyEv, bool),
     /// 場所の一覧（`*xref*`、診断の一覧）のバッファの中だけで使うキー
     locs_keymap: Keymap,
-    /// 検索の結果と、置き換えを確かめている間に足すキー
-    search_keymap: Keymap,
-    replace_keymap: Keymap,
     preview_keymap: Keymap,
     /// CSV / TSV のバッファのキー
     csv_keymap: Keymap,
@@ -507,8 +504,6 @@ impl Editor {
             diff_keymap: Keymap::from_table(keymap::DIFF_KEYS),
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
             locs_keymap: Keymap::from_table(keymap::LOCS_KEYS),
-            search_keymap: Keymap::from_table(keymap::SEARCH_KEYS),
-            replace_keymap: Keymap::from_table(keymap::REPLACE_KEYS),
             preview_keymap: Keymap::from_table(keymap::PREVIEW_KEYS),
             csv_keymap: Keymap::from_ext_table(keymap::CSV_KEYS),
             rect_keymap: Keymap::from_ext_table(keymap::RECT_MARK_KEYS),
@@ -1584,13 +1579,7 @@ impl Editor {
                 }
                 maps.push(("vterm-mode".into(), term));
             }
-        } else if let Some(l) = &e.locs {
-            if let Some(q) = l.query() {
-                if q.to.is_some() {
-                    maps.push(("project-replace-mode".into(), &self.replace_keymap));
-                }
-                maps.push(("project-search-mode".into(), &self.search_keymap));
-            }
+        } else if e.locs.is_some() {
             maps.push(("xref-mode".into(), &self.locs_keymap));
         } else if e.preview.is_some() {
             maps.push(("preview-mode".into(), &self.preview_keymap));

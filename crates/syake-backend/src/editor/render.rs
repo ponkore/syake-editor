@@ -913,9 +913,9 @@ impl Editor {
             .as_ref()
             .map(|fs| fs.visible(b, b.line_start(shown.start)..b.line_start(shown.end)))
             .unwrap_or_default();
-        // 場所の一覧の、ファイルの見出しと一致
+        // 場所の一覧の、ファイルの見出し
         if let Some(l) = &e.locs {
-            ext_faces.extend(l.faces(b, shown.clone()));
+            ext_faces.extend(l.headings(b, shown.clone()).into_iter().map(|r| (r, face::HEADING, 0, None)));
         }
         let ext_face_at =
             |off: usize| ext_faces.iter().rev().find(|(r, f, ..)| *f != 0 && r.contains(&off)).map(|x| x.1);

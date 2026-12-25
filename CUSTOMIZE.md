@@ -39,6 +39,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 | `scheme/syake/calendar.scm` | `syake/calendar` | カレンダー（`M-x calendar`。§5-15）。`define-mode` でモードを作る見本 |
 | `scheme/syake/mode-line.scm` | `syake/mode-line` | モードラインを作る道具と、見本の形（starship 風、絵文字。§5-16） |
 | `scheme/syake/buffer-list.scm` | `syake/buffer-list` | バッファの一覧（`C-x C-b`。§5-18） |
+| `scheme/syake/project-search.scm` | `syake/project-search` | プロジェクト全体の検索と置き換え（`C-x p g`、`C-x p r`）の一覧。探すことと、ファイルの置き換えは Rust |
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
 | `scheme/syake/shell.scm` | `syake/shell` | シェルに重ねるモードと履歴（`M-x shell-mode`、`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |
 | `scheme/syake/vterm.scm` | `syake/vterm` | 埋め込みの端末を開くコマンド（`M-x vterm`、`vterm-other-window`、`vterm-project`、`vterm-run`）と、init.scm から使う `vterm-app`（§5-23） |

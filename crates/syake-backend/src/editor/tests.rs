@@ -9647,7 +9647,7 @@ fn 関数の一覧の文書が作ってあるものと合っている() {
     let mut have = find(r#"register_(?:fn|type::<\w+>)\(\s*"([^"]+)""#, src);
     have.extend(find(r#"\("([a-z-]+)", (?:false|true|Bias::\w+)\)"#, src));
     have.extend(find(r"(?m)^\(define(?:-syntax)? \(?([^\s()]+)", src));
-    have.retain(|n| !n.ends_with('*') && n != "minibuffer-option");
+    have.retain(|n| !n.ends_with('*') && !["minibuffer-option", "grep-options"].contains(&n.as_str()));
     // 文書の表の「関数」の列にあるもの
     let doc = find(r"(?m)^\|?`\+\(([^\s()]+)[^`]*\+`(?: \+)?$", DOC);
     assert_eq!(have.difference(&doc).collect::<Vec<_>>(), Vec::<&String>::new(), "文書に無い");
@@ -10006,9 +10006,18 @@ fn search_project(t: &Tmp) -> Editor {
     std::fs::write(t.path("a.rs"), "fn foo() {}\nlet x = Foo + foo;\n").unwrap();
     std::fs::write(t.path("sub/b.txt"), "  foo.bar\n  foo_bar\n").unwrap();
     let mut e = ed("");
+    e.ext_start_now(vec![t.path("init.scm")]);
     e.resize(1, 80, 20);
     e.find_file(1, &t.path("a.rs"), false);
     e
+}
+
+/// 行 `lines` の、拡張が付けた色（文字、構文の色、スタイル）
+fn styles(e: &Editor, lines: std::ops::Range<usize>) -> Vec<(String, u8, u8)> {
+    let c = e.cur(1);
+    let range = c.buf.line_start(lines.start)..c.buf.line_start(lines.end);
+    let v = c.ext_faces.as_ref().unwrap().visible(&c.buf, range);
+    v.into_iter().map(|(r, f, st, _)| (c.buf.slice(r), f, st)).collect()
 }
 
 #[test]
@@ -10028,10 +10037,8 @@ fn プロジェクトを検索して_移って_探し直す() {
     assert_eq!(lc(&e), (2, 0), "最初の項目の行");
     assert!(echo(&e).contains("5 件見つかった"), "{}", echo(&e));
     // 一致とファイルの見出しに色が付く
-    let l = e.cur(1).locs.as_ref().unwrap();
-    let faces = l.faces(&e.cur(1).buf, 0..4);
-    let at: Vec<_> = faces.iter().map(|f| e.cur(1).buf.slice(f.0.clone())).collect();
-    assert_eq!(at, ["a.rs\n", "foo", "Foo", "foo"]);
+    let at: Vec<_> = styles(&e, 0..4).into_iter().map(|s| s.0).collect();
+    assert_eq!(at, ["a.rs", "foo", "Foo", "foo"]);
     // n で見せ、RET で移り、M-, で戻る
     keys(&mut e, "n RET");
     assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("a.rs", (1, 8)));
@@ -10131,7 +10138,7 @@ fn 検索の途中でやめるか_ほかのことをしていれば_画面を変
 fn 拡張からプロジェクトを検索する() {
     let t = Tmp::new("search-ext");
     let mut e = search_project(&t);
-    e.ext_start_now(vec![t.path("init.scm")]);
+    let _ = eval(&mut e, r#"(require "syake/project-search")"#);
     let _ = eval(&mut e, r#"(project-search "fo+\\." #t "*.txt")"#);
     search_wait(&mut e);
     assert!(text(&e).starts_with("正規表現の検索: fo+\\.（1 件、1 ファイル） 範囲: *.txt\n"), "{}", text(&e));
@@ -10175,9 +10182,10 @@ fn プロジェクトの一致をまとめて置き換える() {
     ];
     assert_eq!(text(&e).lines().skip(3).collect::<Vec<_>>(), want);
     // 変更前と変更後に色が付く
-    let l = e.cur(1).locs.as_ref().unwrap();
-    let at: Vec<_> = l.faces(&e.cur(1).buf, 4..6).iter().map(|f| (e.cur(1).buf.slice(f.0.clone()), f.1)).collect();
-    assert_eq!(at, [("foo".to_string(), face::DIFF_REMOVED), ("bar".to_string(), face::DIFF_ADDED)]);
+    assert_eq!(
+        styles(&e, 4..6),
+        [("foo".to_string(), face::DIFF_REMOVED, 0), ("bar".to_string(), face::DIFF_ADDED, 0)]
+    );
     // n は次の項目へ（変更後の行には止まらない）。d で外して次へ移る
     assert_eq!(lc(&e).0, 4);
     keys(&mut e, "n");
@@ -10185,6 +10193,9 @@ fn プロジェクトの一致をまとめて置き換える() {
     keys(&mut e, "p d");
     assert_eq!((lc(&e).0, echo(&e).as_str()), (6, "5 か所のうち 4 か所を置き換える"));
     assert!(text(&e).contains("\nx 1:4: fn foo() {}\nx   => fn bar() {}\n"), "{}", text(&e));
+    // 外したものは 2 行とも薄く、ほかの行の色はそのまま
+    assert_eq!(styles(&e, 4..6).iter().map(|s| s.2).collect::<Vec<_>>(), [style::DIM; 2]);
+    assert_eq!(styles(&e, 6..8).len(), 4);
     // 打ち直しても、外したものは保つ
     keys(&mut e, "r C-a C-k");
     typing(&mut e, 1, "baz\n");
@@ -10261,6 +10272,77 @@ fn 一覧から_1_つずつ置き換える() {
 }
 
 #[test]
+fn 検索の文字列を打つ途中で正規表現に切り替えても_カーソルは動かない() {
+    let t = Tmp::new("search-toggle");
+    let mut e = search_project(&t);
+    keys(&mut e, "C-x p g");
+    typing(&mut e, 1, "fo(o");
+    keys(&mut e, "C-b C-b M-r M-r DEL");
+    typing(&mut e, 1, "u");
+    let m = e.views[&1].mini.as_ref().unwrap();
+    assert_eq!((m.text.as_str(), m.cursor), ("fu(o", 2));
+    assert!(echo_line(&mut e).contains("プロジェクトから検索（既定は fn）: "), "{}", echo_line(&mut e));
+    // 断りには、拡張のファイルの場所を付けない
+    keys(&mut e, "M-r RET");
+    assert!(echo(&e).starts_with("正規表現の誤り: "), "{}", echo(&e));
+}
+
+#[test]
+fn 拡張を読み直した後の一覧は_探し直すように知らせる() {
+    let t = Tmp::new("search-reload");
+    let mut e = replace_list(&t);
+    std::fs::write(t.path("init.scm"), "; 変えた\n").unwrap();
+    ext_wait(&mut e);
+    keys(&mut e, "C-x p g");
+    keys(&mut e, "C-g");
+    keys(&mut e, "C-c C-c");
+    assert!(echo(&e).contains("この一覧はもう使えない"), "{}", echo(&e));
+    assert_eq!(buf_text(&e, "a.rs"), "fn foo() {}\nlet x = Foo + foo;\n");
+}
+
+#[test]
+fn 拡張から探して_選んだ所だけを置き換える() {
+    let t = Tmp::new("grep-api");
+    let mut e = search_project(&t);
+    // M-: の式は 1 行で打つ
+    let ev = |e: &mut Editor, s: &str| eval(e, &s.split('\n').map(str::trim).collect::<Vec<_>>().join(" "));
+    let src = r#"(begin
+      (define got #f)
+      (project-grep "foo" (lambda (r) (set! got r)) '(to . "bar") '(files . "a.rs")))"#;
+    let _ = ev(&mut e, src);
+    search_wait(&mut e);
+    let info = r#"(let ([m (cadr (hash-ref got 'matches))])
+      (list (hash-ref got 'count) (hash-ref got 'files) (hash-ref got 'limit) (hash-ref got 'state) (grep-match? m)
+            (grep-match-label m) (grep-match-line m) (grep-match-column m) (grep-match-count m)
+            (grep-match-text m 'added) (grep-match-replacement m #f)))"#;
+    assert_eq!(
+        ev(&mut e, info),
+        r#"(3 1 #false idle #true "a.rs" 2 9 2 ("let x = " ("Foo" added) " + " ("foo" added) ";") ("let x = Bar + bar;"))"#
+    );
+    // 同じものを 2 度渡しても、1 度しか置き換えない
+    let twice = r#"(let ([r (grep-replace! (list (cadr (hash-ref got 'matches)) (cadr (hash-ref got 'matches))))])
+      (list (hash-ref r 'done) (hash-ref r 'count) (hash-ref r 'files) (hash-ref r 'skipped)))"#;
+    assert_eq!(ev(&mut e, twice), "((#true #false) 2 1 2)");
+    assert_eq!(buf_text(&e, "a.rs"), "fn foo() {}\nlet x = Bar + bar;\n");
+    // 置き換えた後の文字列が無ければ、置き換えない
+    let _ = eval(&mut e, r#"(project-grep "foo" (lambda (r) (set! got r)))"#);
+    search_wait(&mut e);
+    assert!(eval(&mut e, "(grep-replace! (hash-ref got 'matches))").contains("置き換えた後の文字列が無い"));
+}
+
+#[test]
+fn 色の付いた文字をまとめて入れ_一部の色を外す() {
+    let (mut e, _t) = ext_ed("", "");
+    let _ = eval(&mut e, r#"(insert-styled! (list "あ" (list "bc" 'bold) "\n" (list "de" 'dim)))"#);
+    assert_eq!(text(&e), "あbc\nde");
+    assert_eq!(styles(&e, 0..1), [("bc".to_string(), face::STRONG, 0)]);
+    let _ = eval(&mut e, "(remove-faces! 0 5)");
+    let left = e.cur(1).ext_faces.as_ref().unwrap().visible(&e.cur(1).buf, 0..8);
+    assert_eq!(left.iter().map(|f| (f.0.start, f.0.end)).collect::<Vec<_>>(), [(6, 8)]);
+    assert!(eval(&mut e, "(insert-styled! (list 1))").contains("insert-styled!"));
+}
+
+#[test]
 fn 検索の一覧で外してから置き換える() {
     let t = Tmp::new("search-exclude");
     let mut e = search_project(&t);
@@ -10325,7 +10407,7 @@ fn 自動保存の残っているファイルは置き換えない() {
     let saver = crate::autosave::AutoSave::sync(t.path("as"));
     saver.write(&t.path("sub/b.txt"), None, Buffer::from_text("大事な変更\n").snapshot());
     e.autosave = Some(saver);
-    e.ext_start_now(vec![t.path("init.scm")]);
+    let _ = eval(&mut e, r#"(require "syake/project-search")"#);
     let _ = eval(&mut e, r#"(project-replace "foo" "bar" #f "*.txt")"#);
     search_wait(&mut e);
     keys(&mut e, "C-c C-c");

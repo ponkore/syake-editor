@@ -275,5 +275,6 @@
 
 * link:../../scheme/syake/calendar.scm[calendar.scm]: キーの多いモード
 * link:../../scheme/syake/buffer-list.scm[buffer-list.scm]: 印を付けてまとめて動かす一覧
+* link:../../scheme/syake/project-search.scm[project-search.scm]: 裏で探した結果を、色を付けて並べる一覧
 * link:../../scheme/syake/translate.scm[translate.scm]: 設定の多いモード
 * link:../../scheme/syake/shell.scm[shell.scm]: 重ねて付けるモード

@@ -50,12 +50,6 @@ pub enum Read {
     ReplaceFrom(bool),
     /// 置き換えた後の文字列（置き換える文字列、正規表現か）
     ReplaceTo(String, bool),
-    /// プロジェクト全体で探す文字列（C-x p g、C-x p r）
-    Search(super::psearch::Ask),
-    /// 探すファイルの絞り込み（探すもの、置き換えるか。C-u C-x p g）
-    SearchFiles(Box<super::psearch::Query>, bool),
-    /// 置き換えた後の文字列（探すもの、いまの一覧を作り直すか）
-    SearchTo(Box<super::psearch::Query>, bool),
     /// シェルのコマンド（M-!、M-|、M-&）
     Shell(super::shell::ShellKind),
     /// Steel の式（M-:）
@@ -83,6 +77,8 @@ pub struct ExtRead {
     pub history: String,
     /// 注記の関数とミニバッファのキーを引く名前（`set-annotation-function!` など）
     pub category: String,
+    /// このミニバッファだけのキー（モードの名前。無ければ空）。上のもので割り当てたキーが先
+    pub keymap: String,
 }
 
 /// バッファを切り替える先
@@ -110,10 +106,6 @@ impl Read {
             Read::ReplaceFrom(false) => "replace-from",
             Read::ReplaceFrom(true) => "replace-regexp-from",
             Read::ReplaceTo(..) => "replace-to",
-            Read::Search(a) if a.regex => "project-search-regexp",
-            Read::Search(_) => "project-search",
-            Read::SearchFiles(..) => "project-search-files",
-            Read::SearchTo(..) => "replace-to",
             // 3 つのコマンドで履歴を分けない（emacs の shell-command-history と同じ）
             Read::Shell(_) => "shell",
             Read::Eval => "eval",
@@ -136,7 +128,6 @@ impl Read {
             Read::SendPane(_) => "pane",
             Read::Xref(_) => "xref",
             Read::ReplaceFrom(_) | Read::ReplaceTo(..) => "replace",
-            Read::Search(_) | Read::SearchFiles(..) | Read::SearchTo(..) => "search",
             Read::Shell(_) => "shell",
             Read::Eval => "eval",
             Read::Rename(_) => "rename",
@@ -271,6 +262,10 @@ impl Editor {
     ) {
         self.load_history(kind.history_key());
         let comp = self.completion_for(id, &kind);
+        // 拡張が開いたミニバッファを開き直すとき（キーの中から read-string を呼んだとき）は、前の答えを待たない
+        if let Some(Kind::Read(Read::Ext(r))) = self.views[&id].mini.as_ref().map(|m| &m.kind) {
+            self.ext.forget_callback(r.cb);
+        }
         let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
         v.mini = Some(Mini {
             cc: false,
@@ -362,9 +357,6 @@ impl Editor {
             Read::GotoLine
             | Read::ReplaceFrom(_)
             | Read::ReplaceTo(..)
-            | Read::Search(_)
-            | Read::SearchFiles(..)
-            | Read::SearchTo(..)
             | Read::Shell(_)
             | Read::Eval
             | Read::Rename(_)
@@ -382,11 +374,12 @@ impl Editor {
         let Some(Kind::Read(r)) = self.views[&id].mini.as_ref().map(|m| &m.kind) else { return false };
         let cat = r.category().to_string();
         let xref = matches!(r, Read::Xref(_));
+        let own = if let Read::Ext(r) = r { r.keymap.clone() } else { String::new() };
         let mut keys = self.views[&id].mini.as_ref().map(|m| m.pending.clone()).unwrap_or_default();
         keys.push(ev);
         let found = {
-            let maps: Vec<&Keymap> =
-                [Some(cat.as_str()), None].into_iter().filter_map(|c| self.ext.mini_keymap(c)).collect();
+            let shared = [Some(cat.as_str()), None].into_iter().filter_map(|c| self.ext.mini_keymap(c));
+            let maps: Vec<&Keymap> = shared.chain(self.ext.mode_keymap(&own)).collect();
             if maps.is_empty() && keys.len() == 1 {
                 return false;
             }
@@ -454,6 +447,13 @@ impl Editor {
             m.hist = None;
         }
         self.mini_refresh(id);
+    }
+
+    /// 拡張がカーソルを動かす（文字の境界に合わせる）
+    pub(super) fn mini_set_cursor(&mut self, id: u32, n: usize) {
+        if let Some(m) = self.views.get_mut(&id).and_then(|v| v.mini.as_mut()) {
+            m.cursor = m.text.floor_char_boundary(n);
+        }
     }
 
     /// 拡張が候補を選ぶ（`minibuffer-select!`。`None` なら入力そのもの）
@@ -616,11 +616,6 @@ impl Editor {
                 v.echo = "C-c-".into();
                 return;
             }
-        }
-        // プロジェクト全体の検索の M-r: 文字列と正規表現を切り替える
-        if ev == KeyEv::alt('r') && matches!(m.kind, Kind::Read(Read::Search(_))) {
-            self.search_toggle_regex(id);
-            return;
         }
         let files = m.comp.as_ref().is_some_and(|c| c.source == Source::Files);
         // ファイル名では、C-l は DEL と同じ（区切りの直後なら 1 つ上へ）
@@ -879,9 +874,6 @@ impl Editor {
             Read::SendPane(p) => self.send_pane_chosen(id, *p, &text),
             Read::Xref(p) => self.xref_chosen(id, *p, &text),
             Read::ReplaceFrom(regex) => self.replace_from_read(id, text, regex),
-            Read::Search(a) => self.search_read_done(id, text, a),
-            Read::SearchFiles(q, replace) => self.search_files_done(id, text, *q, replace),
-            Read::SearchTo(q, refresh) => self.search_to_done(id, text, *q, refresh),
             Read::Eval => self.ext_eval(id, text),
             Read::Rename(from) => self.lsp_rename_to(id, from, text),
             Read::Conflict(b) => self.resolve_conflict(id, b, &text),

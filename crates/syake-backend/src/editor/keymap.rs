@@ -264,18 +264,6 @@ commands! {
     FlymakeShowBufferDiagnostics = "flymake-show-buffer-diagnostics", "List the LSP diagnostics of this buffer";
     FlymakeShowProjectDiagnostics = "flymake-show-project-diagnostics",
         "List the diagnostics of all buffers connected to LSP";
-    ProjectSearch = "project-search",
-        "Search the files of the project and list the matches (C-u to choose the files, M-r for regexp)";
-    ProjectReplace = "project-replace",
-        "Search the files of the project and list what to replace (C-u to choose the files, M-r for regexp)";
-    ProjectReplaceMatches = "project-replace-matches", "Replace the matches of this list (shows the changes first)";
-    ProjectReplaceToggle = "project-replace-toggle",
-        "Exclude the item on this line from the replacement, or include it again (on a file name, the whole file)";
-    ProjectReplaceAndNext = "project-replace-and-next",
-        "Replace the item on this line of the list and go to the next one";
-    ProjectReplaceRest = "project-replace-rest", "Replace the item on this line of the list and all the items after it";
-    ProjectReplaceApply = "project-replace-apply", "Make the replacements of this list (the files are not saved)";
-    ProjectReplaceQuit = "project-replace-quit", "Quit replacing and go back to the list of matches";
     XrefGotoXref = "xref-goto-xref", "Go to the place on this line of the list (in another window)";
     XrefShowLocation = "xref-show-location-at-point", "Show the place on this line of the list in another window";
     XrefNextLine = "xref-next-line", "Move to the next item in the list and show its place";
@@ -437,8 +425,6 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x v [", Cmd::VcPreviousChange),
     ("C-x v l", Cmd::VcPrintLog),
     ("C-x v g", Cmd::VcAnnotate),
-    ("C-x p g", Cmd::ProjectSearch),
-    ("C-x p r", Cmd::ProjectReplace),
     ("C-x #", Cmd::ServerEdit),
     // --wait のクライアントだけが送ってくる（ほかのクライアントは自分で終わる）
     ("C-x C-c", Cmd::SaveBuffersKillTerminal),
@@ -577,19 +563,6 @@ pub const LOCS_KEYS: &[(&str, Cmd)] = &[
     ("DEL", Cmd::ScrollDown),
 ];
 
-/// 検索の結果（`*search*`）で、場所の一覧のキーに足すもの
-pub const SEARCH_KEYS: &[(&str, Cmd)] = &[("r", Cmd::ProjectReplaceMatches), ("d", Cmd::ProjectReplaceToggle)];
-
-/// 置き換えを確かめている間に、さらに足すもの。1 つずつ置き換えるキーは M-% と同じ（y / SPC、!。飛ばすのは一覧の n）。
-/// まとめて当てるのとやめるのは、emacs の wgrep と同じ
-pub const REPLACE_KEYS: &[(&str, Cmd)] = &[
-    ("SPC", Cmd::ProjectReplaceAndNext),
-    ("y", Cmd::ProjectReplaceAndNext),
-    ("!", Cmd::ProjectReplaceRest),
-    ("C-c C-c", Cmd::ProjectReplaceApply),
-    ("C-c C-k", Cmd::ProjectReplaceQuit),
-];
-
 /// 端末の違いをそろえる（C-/ と C-_ は C-7 として、C-@ は C-SPC として届くことがある）
 pub fn normalize(ev: KeyEv) -> KeyEv {
     match ev {
@@ -726,6 +699,9 @@ pub struct Keymap {
 const DEFAULT_EXT: &[(&str, &str)] = &[
     // バッファの一覧（syake/buffer-list）
     ("C-x C-b", "list-buffers"),
+    // プロジェクト全体の検索と置き換え（syake/project-search）
+    ("C-x p g", "project-search"),
+    ("C-x p r", "project-replace"),
     // キーバインドの一覧（syake/keyhelp）
     ("C-h b", "describe-bindings"),
     // いまのモードの説明（syake/help）

@@ -37,9 +37,11 @@ use syake_i18n::tr;
 use syake_term::detect;
 
 use super::keymap::{self, Bound, Cmd, Keymap};
+use super::psearch::{Attention, Match, Query, Results};
 use super::{Arg, BufEntry, Buffer, Editor, SCRATCH, read_only_text};
 use crate::ext::Ctl;
 use crate::filer::Wait;
+use crate::grep;
 use crate::syntax::Lang;
 use syake_protocol::msg::{Attr, Rgb, Row, Span, attr, face, style};
 
@@ -168,6 +170,13 @@ impl Custom for AnchorRef {
     // equal? で比べられるように（同じものを指していれば等しい）
     fn equality_hint(&self, other: &dyn steel::rvals::CustomType) -> bool {
         steel::rvals::as_underlying_type::<Self>(other) == Some(self)
+    }
+}
+
+/// 検索で見つかった行（Steel の値）。中身は `grep-match-…` で読む
+impl Custom for Match {
+    fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
+        Some(Ok(format!("#<grep-match {}:{}>", self.label(), self.line() + 1)))
     }
 }
 
@@ -591,6 +600,11 @@ impl Ext {
         self.mode_keymap(m)
     }
 
+    /// ミニバッファを開き直したので、前のコールバックは使わない
+    pub(super) fn forget_callback(&mut self, n: u64) {
+        self.callbacks.remove(&n);
+    }
+
     /// ミニバッファのコマンドが頼んだことを受け取る
     pub(super) fn take_mini_action(&mut self) -> Option<MiniAct> {
         self.mini_act.take()
@@ -714,6 +728,14 @@ struct Ctx {
     pure: bool,
     /// 読み取り専用の範囲も変える（`with-inhibit-read-only`。emacs の `inhibit-read-only`。呼び出しごとに戻す）
     inhibit_read_only: bool,
+    /// 使う人の操作への断り（`user-error`、検索の文字列の誤りなど）。拡張の誤りではないので、場所を付けずに知らせる
+    user_error: Option<String>,
+}
+
+/// 使う人の操作への断りにする
+fn user_err(ctx: &mut Ctx, msg: String) -> String {
+    ctx.user_error = Some(msg.clone());
+    msg
 }
 
 /// ものを変えるホスト関数の始めに確かめる
@@ -1140,19 +1162,24 @@ impl Editor {
             in_command,
             pure,
             inhibit_read_only: false,
+            user_error: None,
         };
         CTX.with(|c| *c.borrow_mut() = Some(ctx));
         ctl.begin(engine.get_thread_state_controller());
         let t = Instant::now();
         let r = f(&mut engine);
         let interrupted = ctl.end();
-        CTX.with(|c| c.borrow_mut().take());
+        let user_error = CTX.with(|c| c.borrow_mut().take()).and_then(|c| c.user_error);
         let ms = t.elapsed().as_millis() as u64;
         let r = r.map_err(|e| match interrupted {
             Some(_) => ExtError::plain(tr!("Interrupted with C-g (after {ms} ms)", ms)),
+            // with-handler で拾われた後に、ほかの誤りで止まったのでないかを確かめる
+            None if user_error.as_ref().is_some_and(|m| e.to_string().ends_with(m.as_str())) => {
+                ExtError { user: true, ..ExtError::plain(user_error.unwrap_or_default()) }
+            }
             None => {
                 let full = engine.raise_error_to_string(e.clone()).unwrap_or_else(|| e.to_string());
-                ExtError { short: short_error(&e, &full), full: full.trim_end().to_string() }
+                ExtError { short: short_error(&e, &full), full: full.trim_end().to_string(), user: false }
             }
         });
         self.ext.engine = Some(engine);
@@ -1253,12 +1280,14 @@ impl Editor {
 struct ExtError {
     short: String,
     full: String,
+    /// 使う人の操作への断り（`user-error`）
+    user: bool,
 }
 
 impl ExtError {
     fn plain(msg: impl Into<String>) -> Self {
         let msg = msg.into();
-        ExtError { short: msg.clone(), full: msg }
+        ExtError { short: msg.clone(), full: msg, user: false }
     }
 }
 
@@ -1558,21 +1587,19 @@ const PRELUDE: &str = r#"
                 (minibuffer-option opts 'initial "")
                 (minibuffer-option opts 'default #f)
                 (minibuffer-option opts 'history "")
-                (minibuffer-option opts 'category "")))
+                (minibuffer-option opts 'category "")
+                (minibuffer-option opts 'keymap "")))
 
-;; (project-search "文字列" [正規表現か] ["*.rs" などの絞り込み])
-(define (project-search text . opts)
-  (project-search* text
-                   #f
-                   (if (and (pair? opts) (car opts)) #t #f)
-                   (if (and (pair? opts) (pair? (cdr opts)) (cadr opts)) (cadr opts) "")))
-
-;; (project-replace "文字列" "置き換えた後" [正規表現か] [絞り込み])。置き換えるものを並べるだけで、当てるのは C-c C-c
-(define (project-replace text to . opts)
-  (project-search* text
-                   to
-                   (if (and (pair? opts) (car opts)) #t #f)
-                   (if (and (pair? opts) (pair? (cdr opts)) (cadr opts)) (cadr opts) "")))
+;; プロジェクトのファイルを裏で探し、終わったら f に結果のハッシュを渡す（C-g でやめたら呼ばない）:
+;;   (project-grep "文字列" f '(regex . #t) '(to . "置き換えた後") '(root . "フォルダ") '(files . "*.rs"))
+(define (project-grep text f . opts) (project-grep* text f (grep-options opts)))
+;; 探さずに、正規表現と範囲の書き方だけを確かめる（誤っていれば user-error）
+(define (project-grep-check text . opts) (project-grep-check* text (grep-options opts)))
+(define (grep-options opts)
+  (list (minibuffer-option opts 'regex #f)
+        (minibuffer-option opts 'to #f)
+        (minibuffer-option opts 'root #f)
+        (minibuffer-option opts 'files #f)))
 
 ;; (completing-read "プロンプト: " 候補 f '(require-match . #f) ...)
 ;; 候補は "名前" でも ("名前" . "注記") でもよい
@@ -1632,6 +1659,16 @@ fn install(e: &mut Engine) -> Result<(), String> {
             let id =
                 ctx.view.filter(|id| ed.views.contains_key(id)).ok_or_else(|| tr!("No client to send the keys to"))?;
             ed.kmacro_request(id, &spec, count as i64)
+        })
+    });
+    // 使う人の操作への断り（emacs と同じ名前）。コマンドはここで終わる。拡張の誤りではないので、場所を付けない
+    e.register_fn("user-error", |msg: String| with_ed(|_, ctx| -> Result<(), String> { Err(user_err(ctx, msg)) }));
+    // *Messages* にだけ残す（ミニバッファを使っている間に、裏の処理が終わったときなど）
+    e.register_fn("log-message", |v: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.log_message(&display(&v));
+            Ok(())
         })
     });
     e.register_fn("message", |v: SteelVal| {
@@ -1808,6 +1845,31 @@ fn install(e: &mut Engine) -> Result<(), String> {
         with_ed(|ed, ctx| {
             let p = ed.ext_point(ctx, ctx.buf);
             ed.ext_edit(ctx, p..p, &text)?;
+            ed.ext_set_point(ctx, ctx.buf, p + text.len());
+            Ok(())
+        })
+    });
+    // 色の付いた文字をまとめて入れる: 文字列か (文字列 色) のリスト。1 つずつ put-face! するより、ずっと速い
+    e.register_fn("insert-styled!", |pieces: Vec<SteelVal>| {
+        with_ed(|ed, ctx| {
+            let (p, mut text, mut looks) = (ed.ext_point(ctx, ctx.buf), String::new(), Vec::new());
+            for v in &pieces {
+                match v {
+                    SteelVal::StringV(s) => text.push_str(s),
+                    SteelVal::ListV(l) => {
+                        let v: Vec<&SteelVal> = l.iter().collect();
+                        let [SteelVal::StringV(s), look] = v.as_slice() else {
+                            return Err(tr!("insert-styled! needs a list of strings and (string color)"));
+                        };
+                        let at = p + text.len();
+                        looks.push((at..at + s.len(), look_of(ed, look)?));
+                        text.push_str(s);
+                    }
+                    _ => return Err(tr!("insert-styled! needs a list of strings and (string color)")),
+                }
+            }
+            ed.ext_edit(ctx, p..p, &text)?;
+            ed.ext_add_faces(ctx.buf, looks);
             ed.ext_set_point(ctx, ctx.buf, p + text.len());
             Ok(())
         })
@@ -2312,7 +2374,11 @@ impl Editor {
             }
             self.ext_report(
                 view,
-                tr!("Error in an extension ({what}): {error}", what = syake_i18n::text(what), error = e.short),
+                if e.user {
+                    e.short
+                } else {
+                    tr!("Error in an extension ({what}): {error}", what = syake_i18n::text(what), error = e.short)
+                },
             );
         }
         // フックやコールバックの中で頼まれた minibuffer-exit! など（Steel から戻ってから行う）
@@ -2357,6 +2423,88 @@ impl Editor {
             _ => self.echo(id, tr!("Canceled, because the extensions were reloaded")),
         }
     }
+
+    /// プロジェクトを探し終わった（`project-grep` の関数に、結果のハッシュを渡す）
+    pub(super) fn ext_search_done(&mut self, id: u32, era: u64, f: SteelVal, r: Results) {
+        if era != self.ext.era {
+            self.echo(id, tr!("Canceled, because the extensions were reloaded"));
+            return;
+        }
+        let state = match r.attention {
+            Attention::Idle => "idle",
+            Attention::Moved => "moved",
+            Attention::Busy => "busy",
+        };
+        let matches = r.matches.into_iter().map(|m| m.into_steelval().expect("Custom の型は値にできる"));
+        let v = symbol_hash(vec![
+            ("matches", SteelVal::ListV(matches.collect())),
+            ("count", SteelVal::IntV(int(r.found.matches))),
+            ("files", SteelVal::IntV(int(r.found.files.len()))),
+            ("skipped", SteelVal::IntV(int(r.found.skipped))),
+            ("limit", if r.found.truncated { SteelVal::IntV(int(grep::MAX_LINES)) } else { SteelVal::BoolV(false) }),
+            ("state", SteelVal::SymbolV(state.into())),
+        ]);
+        self.ext_call(Some(id), None, f, vec![v], "project-grep");
+    }
+
+    /// いまのバッファに色を付ける（拡張の色）
+    fn ext_add_faces(&mut self, b: u32, items: Vec<(std::ops::Range<usize>, super::annot::Look)>) {
+        if items.is_empty() {
+            return;
+        }
+        let e = self.bufs.get_mut(&b).expect("呼んだ側で確かめた");
+        let faces = match &mut e.ext_faces {
+            Some(fs) => fs,
+            none => none.insert(Faces { set: e.buf.add_anchor_set(), items: Vec::new() }),
+        };
+        let ends: Vec<_> = items.iter().flat_map(|(r, _)| [(r.start, Bias::Right), (r.end, Bias::Left)]).collect();
+        let ids = e.buf.create_anchors(faces.set, &ends);
+        let looks = items.into_iter().map(|(_, l)| l);
+        faces.items.extend(ids.chunks(2).zip(looks).map(|(i, (f, st, at))| (i[0], i[1], f, st, at)));
+    }
+}
+
+/// 記号をキーにしたハッシュ
+#[allow(clippy::mutable_key_type)] // キーは記号だけ
+fn symbol_hash(items: Vec<(&str, SteelVal)>) -> SteelVal {
+    let m: HashMap<SteelVal, SteelVal> = items.into_iter().map(|(k, v)| (SteelVal::SymbolV(k.into()), v)).collect();
+    m.into_steelval().expect("ハッシュは値にできる")
+}
+
+/// 一致の文字を、`insert-styled!` に渡す形（文字列か、(文字列 色) のリスト）にする。`face` が #f なら色を付けない
+fn styled(text: &str, marks: &[std::ops::Range<usize>], face: &SteelVal) -> Vec<SteelVal> {
+    let s = |r: std::ops::Range<usize>| SteelVal::StringV(text[r].into());
+    if matches!(face, SteelVal::BoolV(false)) {
+        return vec![s(0..text.len())];
+    }
+    let (mut out, mut at) = (Vec::new(), 0);
+    for m in marks {
+        if at < m.start {
+            out.push(s(at..m.start));
+        }
+        out.push(SteelVal::ListV(vec![s(m.clone()), face.clone()].into()));
+        at = m.end;
+    }
+    if at < text.len() {
+        out.push(s(at..text.len()));
+    }
+    out
+}
+
+/// 拡張の `project-grep` に渡されたもの（`root` が空なら、いまのバッファのプロジェクトか、フォルダ）
+fn grep_query(ed: &Editor, ctx: &Ctx, text: String, q: &[SteelVal]) -> Result<Query, String> {
+    let [regex, to, root, files] = q else { return Err(tr!("Wrong options for project-grep")) };
+    let root = match text_opt(root).filter(|r| !r.is_empty()) {
+        Some(r) => ed.ext_path(ctx, &r),
+        None => {
+            let dir = ctx.view.filter(|v| ed.views.contains_key(v)).map(|v| ed.default_directory(v));
+            let dir = dir.unwrap_or_else(|| ed.default_dir.clone());
+            let p = syake_protocol::project::Project::detect(&dir);
+            p.root().map(Path::to_path_buf).or_else(|| ed.project.clone()).unwrap_or(dir)
+        }
+    };
+    let regex = !matches!(regex, SteelVal::BoolV(false));
+    Ok(Query { text, regex, root, files: text_opt(files).unwrap_or_default(), to: text_opt(to) })
 }
 
 /// バッファの Steel の値（フックの引数）
@@ -2403,8 +2551,15 @@ fn install_async(e: &mut Engine) {
     // read-string / completing-read は、PRELUDE が既定値を付けて包む（引数が多いので）
     e.register_fn(
         "read-string*",
-        |prompt: String, f: SteelVal, initial: String, default: SteelVal, history: String, category: String| {
+        |prompt: String,
+         f: SteelVal,
+         initial: String,
+         default: SteelVal,
+         history: String,
+         category: String,
+         keymap: SteelVal| {
             with_ed(|ed, ctx| {
+                let keymap = name_of(&keymap).ok_or_else(|| tr!("The name of a mode must be a symbol or a string"))?;
                 let (id, cb) = mini_start(ed, ctx, "read-string", f)?;
                 let kind = super::minibuf::Read::Ext(Box::new(super::minibuf::ExtRead {
                     cb,
@@ -2412,6 +2567,7 @@ fn install_async(e: &mut Engine) {
                     require_match: false,
                     history: mini_history(&history),
                     category: mini_category(&category),
+                    keymap,
                 }));
                 ed.read(id, prompt, &initial, text_opt(&default), kind);
                 Ok(())
@@ -2438,6 +2594,7 @@ fn install_async(e: &mut Engine) {
                     require_match,
                     history: mini_history(&history),
                     category: mini_category(&category),
+                    keymap: String::new(),
                 }));
                 ed.read(id, prompt, &initial, text_opt(&default), kind);
                 Ok(())
@@ -2496,6 +2653,15 @@ fn install_async(e: &mut Engine) {
         with_ed(|ed, ctx| {
             let id = mini_view(ed, ctx)?;
             ed.mini_set_contents(id, &text);
+            Ok(())
+        })
+    });
+    // 入力の中のカーソル（先頭からのバイト。#f なら開いていない）
+    e.register_fn("minibuffer-point", || with_ed(|ed, ctx| Ok(mini(ed, ctx).map(|m| int(m.cursor)))));
+    e.register_fn("set-minibuffer-point!", |n: usize| {
+        with_ed(|ed, ctx| {
+            let id = mini_view(ed, ctx)?;
+            ed.mini_set_cursor(id, n);
             Ok(())
         })
     });
@@ -2780,6 +2946,26 @@ fn install_windows(e: &mut Engine) {
             }
             ctx.buf = b;
             Ok(WinRef { view: v, win: ed.views[&v].wins.sel })
+        })
+    });
+    // ほかのウィンドウを選ぶ（1 つしか無ければ分ける。小さくて分けられなければ、そのまま）
+    e.register_fn("pop-to-other-window!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = view_of(ed, ctx)?;
+            ed.pop_to_other_window(v);
+            ctx.buf = ed.views[&v].buf;
+            Ok(WinRef { view: v, win: ed.views[&v].wins.sel })
+        })
+    });
+    // いまの場所を、M-, で戻る場所として覚える
+    e.register_fn("xref-push-point!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = view_of(ed, ctx)?;
+            let (b, p) = (ed.views[&v].buf, ed.point(v));
+            ed.xref_push_at(v, b, p);
+            Ok(())
         })
     });
     e.register_fn("get-buffer-window", |b: BufRef| {
@@ -3203,6 +3389,19 @@ fn install_modes(e: &mut Engine) {
         })
     });
 
+    // ファイルを、画面を切り替えずに開く（開いていれば、そのバッファ）
+    e.register_fn("find-file-noselect", |path: String| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let path = ed.ext_path(ctx, &path);
+            let b = match ed.buffer_of_path(&path) {
+                Some(b) => b,
+                None => ed.open_quietly(&path)?,
+            };
+            Ok(BufRef(b))
+        })
+    });
+
     // --- 読み取り専用の範囲（いまのバッファ。emacs の text property の read-only）
     e.register_fn("put-read-only!", |s: isize, t: isize| {
         with_ed(|ed, ctx| {
@@ -3478,14 +3677,29 @@ fn install_modes(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
-            let (f, st, at) = look_of(ed, &name)?;
+            let look = look_of(ed, &name)?;
+            ed.ext_add_faces(ctx.buf, vec![(a.min(b)..a.max(b), look)]);
+            Ok(())
+        })
+    });
+    // 範囲に重なる色を外す
+    e.register_fn("remove-faces!", |s: isize, t: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (a, b) = (pos(ed, ctx.buf, s)?, pos(ed, ctx.buf, t)?);
+            let (a, b) = (a.min(b), a.max(b));
             let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
-            let faces = match &mut e.ext_faces {
-                Some(fs) => fs,
-                none => none.insert(Faces { set: e.buf.add_anchor_set(), items: Vec::new() }),
-            };
-            let ids = e.buf.create_anchors(faces.set, &[(a.min(b), Bias::Right), (a.max(b), Bias::Left)]);
-            faces.items.push((ids[0], ids[1], f, st, at));
+            if let Some(fs) = &mut e.ext_faces {
+                let buf = &mut e.buf;
+                fs.items.retain(|(s, t, ..)| {
+                    let keep = buf.anchor(fs.set, *s) >= b || buf.anchor(fs.set, *t) <= a;
+                    if !keep {
+                        buf.remove_anchor(fs.set, *s);
+                        buf.remove_anchor(fs.set, *t);
+                    }
+                    keep
+                });
+            }
             Ok(())
         })
     });
@@ -4650,15 +4864,75 @@ fn install_more(e: &mut Engine) {
             Ok(p.root().map(|r| r.display().to_string()))
         })
     });
-    // プロジェクト全体を探し、*search* に並べる（C-x p g と C-x p r の、尋ねない形。to が文字列なら置き換えの一覧）
-    e.register_fn("project-search*", |text: String, to: SteelVal, regex: bool, files: String| {
+    // バックエンドを起動したプロジェクトのルート（プロジェクトの外なら #f）
+    e.register_fn("backend-project-root", || with_ed(|ed, _| Ok(ed.project.as_ref().map(|p| p.display().to_string()))));
+
+    // --- プロジェクト全体の検索と置き換え（一覧は同梱の syake/project-search）
+    e.register_type::<Match>("grep-match?");
+    e.register_fn("project-grep*", |text: String, f: SteelVal, opts: Vec<SteelVal>| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let id = ctx
                 .view
                 .filter(|v| ed.views.contains_key(v))
-                .ok_or_else(|| tr!("{name} is available only in a command", name = "project-search"))?;
-            ed.search_from_ext(id, text, text_opt(&to), regex, files)
+                .ok_or_else(|| tr!("{name} is available only in a command", name = "project-grep"))?;
+            if !is_function(&f) {
+                return Err(tr!("{name} needs a function", name = "project-grep"));
+            }
+            let q = grep_query(ed, ctx, text, &opts)?;
+            let era = ed.ext.era;
+            ed.search_start(id, q, f, era).map_err(|e| user_err(ctx, e))
+        })
+    });
+    e.register_fn("project-grep-check*", |text: String, opts: Vec<SteelVal>| {
+        with_ed(|ed, ctx| {
+            let q = grep_query(ed, ctx, text, &opts)?;
+            ed.search_check(&q).map_err(|e| user_err(ctx, e))
+        })
+    });
+    // 探している途中のものをやめる（やめたら #t）
+    e.register_fn("project-grep-cancel!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            Ok(ctx.view.is_some_and(|v| ed.search_cancel(v)))
+        })
+    });
+    e.register_fn("grep-match-file", |m: Match| m.path().display().to_string());
+    e.register_fn("grep-match-label", |m: Match| m.label().to_string());
+    e.register_fn("grep-match-line", |m: Match| int(m.line() + 1));
+    e.register_fn("grep-match-column", |m: Match| int(m.found().chars + 1));
+    e.register_fn("grep-match-count", |m: Match| int(m.found().count));
+    // ファイルと行の中身が同じなら、同じ文字列（探し直しても、同じ行かを見分ける）
+    e.register_fn("grep-match-key", |m: Match| format!("{:016x} {}", m.found().hash, m.path().display()));
+    e.register_fn("grep-match-text", |m: Match, face: SteelVal| styled(&m.found().text, &m.found().marks, &face));
+    // 置き換えた後の行（置き換えを渡さずに探したなら #f）
+    e.register_fn("grep-match-replacement", |m: Match, face: SteelVal| {
+        m.found().change.as_ref().map(|c| styled(&c.text, &c.marks, &face))
+    });
+    // いまのバッファの中での、一致の位置（行が短くなっていれば、その行の終わりまで）
+    e.register_fn("grep-match-point", |m: Match| {
+        with_ed(|ed, ctx| {
+            let buf = &ed.bufs[&ctx.buf].buf;
+            let line = m.line().min(buf.line_count() - 1);
+            let mut p = (buf.line_start(line) + m.found().col).min(buf.line_end(line));
+            while !buf.is_char_boundary(p) {
+                p -= 1;
+            }
+            Ok(int(p))
+        })
+    });
+    e.register_fn("grep-replace!", |items: Vec<Match>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let r = ed.search_replace(items)?;
+            let done: Vec<SteelVal> = r.done.into_iter().map(SteelVal::BoolV).collect();
+            Ok(symbol_hash(vec![
+                ("done", SteelVal::ListV(done.into())),
+                ("count", SteelVal::IntV(int(r.n))),
+                ("files", SteelVal::IntV(int(r.files))),
+                ("skipped", SteelVal::IntV(int(r.skipped))),
+                ("reason", r.why.map_or(SteelVal::BoolV(false), |w| SteelVal::StringV(w.into()))),
+            ]))
         })
     });
     // 最後の区切りより後ろ（emacs と同じ名前）
