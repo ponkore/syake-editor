@@ -14,6 +14,9 @@ xref:guide/configuration.adoc[設定]::
 link:../config-sample.toml[config-sample.toml]::
 すべての設定項目と、その既定値です。
 
+link:CHANGELOG.md[変更履歴]::
+版ごとの、使う人に関わる変更です。
+
 == 拡張する
 
 xref:extend/init-scm.adoc[Scheme で拡張する]::
@@ -35,6 +38,9 @@ xref:internals/building.adoc[ソースからビルドする]::
 
 link:concept-r4.md[設計の記録]::
 決めたことと、その理由、計測の結果、作業の経緯をまとめた長い記録です。ソースコードのコメントにある「§5-6」のような番号は、この文書の節を指します。内容は、少しずつ上の文書へ移していく予定です。
+
+xref:internals/backlog.adoc[先送りにした作業]::
+まだ作っていないものと、始めるきっかけの一覧です。
 
 link:../spikes/README.md[技術検証]::
 作り始める前に試したことの記録です。

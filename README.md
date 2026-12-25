@@ -185,6 +185,7 @@ theme = "nord"      # M-x load-theme で、見ながら選べます
 ## 文書
 
 - [文書の入り口](docs/index.adoc): 使い方、拡張、内部の作り
+- [変更履歴](docs/CHANGELOG.md)
 - [ソースからビルドする](docs/internals/building.adoc)
 - [設計の記録](docs/concept-r4.md): 決めたことと、その理由や計測の結果（長い作業記録です）
 
