@@ -97,6 +97,8 @@ pub static LANGS: &[Lang] = &[
     lang("asciidoc", "AsciiDoc", "asciidoc", "asciidoc", &["adoc", "asciidoc"], &[]),
     // LaTeX（tex）。LSP の languageId は latex。パッケージ（.sty）と文書クラス（.cls）も
     lang("latex", "LaTeX", "latex", "latex", &["tex", "sty", "cls", "ltx"], &[]),
+    // Org。段落の中（強調、リンク、日付）は crate::org が読み、`#+begin_src rust` のブロックはその言語の文法を埋め込む
+    lang("org", "Org", "org", "org", &["org"], &[]),
 ];
 
 /// 埋め込む言語の名前（```rust の `rust`、問い合わせの `markdown_inline` など）から、文法の名前を決める。
@@ -793,6 +795,17 @@ impl Highlighter {
             if lo >= hi {
                 continue;
             }
+            // 文法ではなく、自分で読むもの（Org の段落の中）
+            if site.language.starts_with("org_") {
+                let text = src.bytes(site.range.clone());
+                let own = std::str::from_utf8(&text).ok().and_then(|t| crate::org::highlight(&site.language, t));
+                for (i, f) in own.iter().flatten().enumerate().map(|(i, f)| (site.range.start + i, *f)) {
+                    if f != face::NONE && (lo..hi).contains(&i) {
+                        faces[i - range.start] = f;
+                    }
+                }
+                continue;
+            }
             let Some(name) = injection_grammar(&site.language) else { continue };
             let Some(sub) = self.injected(name) else { continue };
             // 中身を取り出して、その中の位置で解析する（中身が同じなら、前の構文木を使い回す）
@@ -1022,6 +1035,7 @@ pub(crate) mod tests {
         assert_eq!(name("README.adoc"), Some("asciidoc"));
         assert_eq!(name("paper.tex"), Some("latex"));
         assert_eq!(name("my.sty"), Some("latex"));
+        assert_eq!(name("notes.org"), Some("org"));
         // ファイル名で決まらなければ、先頭の #! から
         let sb = |line: &str| detect_shebang(line).map(|l| l.name);
         assert_eq!(sb("#!/bin/sh"), Some("shellscript"));
@@ -1425,6 +1439,7 @@ fn f() {}
             // 段落の中（埋め込んだ asciidoc_inline）の太字
             ("a.adoc", "= Title\n\nSome *bold* text.\n", "*bold*", face::STRONG),
             ("a.tex", "\\section{Intro} % c\n", "% c", face::COMMENT),
+            ("a.org", "# c\n\nSome *bold* text.\n", "*bold*", face::STRONG),
         ];
         assert_eq!(samples.len(), LANGS.len(), "同梱するすべての言語を確かめる");
         for (file, text, word, want) in samples {
@@ -1494,6 +1509,22 @@ fn f() {}
             ("a.md", "```latex\n\\section{Intro}\n```\n", &[("\\section", face::KEYWORD), ("{Intro}", face::HEADING)]),
             // LaTeX の minted の中の Python
             ("a.tex", "\\begin{minted}{python}\ndef f(): pass\n\\end{minted}\n", &[("def", face::KEYWORD)]),
+            // Org の `#+begin_src` のブロックと、見出しの中
+            (
+                "a.org",
+                "* TODO Head /i/ :tag:\n- [X] =v=\n\n#+begin_src emacs-lisp :results none\n(defun f (x) x)\n#+end_src\n\n#+begin_src nolang\nraw\n#+end_src\n\n| *c* |\n",
+                &[
+                    ("TODO", face::KEYWORD),
+                    ("Head", face::HEADING),
+                    ("/i/", face::EMPHASIS),
+                    (":tag:", face::ATTRIBUTE),
+                    ("=v=", face::CONSTANT),
+                    ("defun", face::KEYWORD),
+                    (" (x) ", face::NONE),
+                    ("raw", face::CONSTANT),
+                    ("*c*", face::STRONG),
+                ],
+            ),
         ];
         for (file, text, words) in samples {
             let faces = highlight_loaded(&mut h, file, text);

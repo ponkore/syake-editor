@@ -33,6 +33,8 @@ pub(super) fn quotes(lang: &str) -> &'static [char] {
         "markdown" | "asciidoc" => &['`'],
         // " と ' はふつうの引用符（` と ' で囲む）。$ は数式だが、対にはしない（AUCTeX の既定と同じ）
         "latex" => &[],
+        // 強調の印（* / = ~ など）は、見出しやリストの印、パスにも使うので対にしない
+        "org" => &[],
         "json" => &['"'],
         // ` はテンプレート文字列、コマンド置換
         "javascript" | "javascriptreact" | "typescript" | "typescriptreact" | "shellscript" => &['"', '\'', '`'],

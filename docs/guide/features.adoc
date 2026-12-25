@@ -204,10 +204,15 @@ vterm の中で動かした syake を終えるには、`ESC`、`x` と押して 
 [horizontal]
 プログラム:: Rust、Python、JavaScript、TypeScript（JSX、TSX も）、PHP、C#、Scheme、Emacs Lisp、シェル（bash、sh、zsh）、SQL
 Web:: HTML、CSS、SCSS
-文書:: Markdown、AsciiDoc、LaTeX
+文書:: Markdown、AsciiDoc、LaTeX、Org
 データ:: TOML、JSON、YAML
 
 HTML の中の JavaScript や、Markdown のコードブロックなど、文書の中のほかの言語にも色が付きます。拡張子の無いファイルは、`+#!+` の行で言語を決めます。
+
+Org（`.org`）は、色付けだけに対応しています。見出し、TODO、タグ、予定、リスト、表、強調、リンクに色が付き、`#+begin_src` のブロックにはその言語の色が付きます。
+
+* TODO の語として色が付くのは、`TODO`、`NEXT`、`WAITING`、`HOLD` と、`DONE`、`CANCELLED`、`CANCELED` です。`#+TODO:` の行は読みません。
+* 強調の印は、emacs と同じく、外側に空白か句読点が要ります。日本語の文では、`+これは *太字* です+` のように空けてください。
 
 == 文書のプレビュー
 

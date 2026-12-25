@@ -3646,6 +3646,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "syake-grammar-org"
+version = "0.4.0"
+dependencies = [
+ "cc",
+ "syake-grammar",
+ "tree-sitter",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "syake-grammar-php"
 version = "0.4.0"
 dependencies = [

@@ -14,3 +14,6 @@
 *.a binary
 *.dll binary
 *.exe binary
+
+# 取り込んだ文法の、生成された C のソース（差分と空白の検査の対象にしない）
+grammars/org/vendor/** linguist-vendored -diff -whitespace

@@ -236,7 +236,7 @@
   (let* ([r (if (region-active?) (cons (region-beginning) (region-end)) (tr-paragraph))]
          [text (buffer-substring (car r) (cdr r))]
          [lang (buffer-language (current-buffer))])
-    (if (or (not lang) (member lang '("markdown" "asciidoc" "latex")))
+    (if (or (not lang) (member lang '("markdown" "asciidoc" "latex" "org")))
         text
         (string-join (map tr-strip-line (split-many text "\n")) "\n"))))
 

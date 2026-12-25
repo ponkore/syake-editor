@@ -123,6 +123,9 @@ tree-sitter-sequel = "0.3"
 tree-sitter-asciidoc = "0.9"
 tree-sitter-asciidoc-inline = "0.9"
 codebook-tree-sitter-latex = "0.6"
+# grammars/org の C のソースをコンパイルする（Org の文法は、上流の Rust のクレートが古い tree-sitter 0.20 に依存していて
+# 使えないので、C のソースを取り込んだ）
+cc = "1"
 # OS
 libc = "0.2"
 windows = "0.62"

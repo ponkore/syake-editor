@@ -25,7 +25,7 @@ fn default_width(lang: &str) -> usize {
 /// 行の末尾のコメントの印
 pub(super) fn line_comment(lang: &str) -> &'static [&'static str] {
     match lang {
-        "python" | "shellscript" | "yaml" | "toml" => &["#"],
+        "python" | "shellscript" | "yaml" | "toml" | "org" => &["#"],
         "scheme" | "emacs-lisp" => &[";"],
         "sql" => &["--"],
         "latex" => &["%"],
@@ -112,7 +112,7 @@ impl Editor {
         self.views[&id].settings.electric_indent
             && e.comint.is_none()
             && !e.read_only
-            && e.lang.is_some_and(|l| !matches!(l.name, "markdown" | "asciidoc"))
+            && e.lang.is_some_and(|l| !matches!(l.name, "markdown" | "asciidoc" | "org"))
     }
 
     /// 1 段の幅と、タブを使うか

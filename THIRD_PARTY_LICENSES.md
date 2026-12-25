@@ -1,4 +1,4 @@
-<!-- cargo xtask licenses で作った。Cargo.lock e8a07b4713d1d640978bb3fd4d65d6aa1c3e6f1e43df80f6b24811662fb4b3ce / third-party/manual.md b23565a95070470d7a217025ed34f2d2dfb8cb7b338161ff80a77848c96b4a76 -->
+<!-- cargo xtask licenses で作った。Cargo.lock 7c5a4a3c588d721324f6c34e1db27641c2f42d369279f28dfda5da318277c295 / third-party/manual.md 3b316fdb44eeb651f65ad99e6435f139a2368035745c1bd1ef6c35eaf8a1c7de -->
 
 # 第三者のライセンス（Cargo の依存）
 
@@ -7679,6 +7679,12 @@ MIT、Apache-2.0、BSD-3-Clause、Unicode-3.0 の本文は、上の「Cargo の�
 | Zig の compiler_rt | MIT | Copyright (c) Zig contributors | https://github.com/ziglang/zig |
 | libc++ のヘッダ（インライン展開された部分だけ） | Apache-2.0 WITH LLVM-exception | LLVM Project contributors | https://github.com/llvm/llvm-project |
 | libstdc++ のヘッダ（Linux の配布物だけ。インライン展開された部分だけ） | GPL-3.0-or-later WITH GCC-exception-3.1 | Copyright (C) Free Software Foundation, Inc. | https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html |
+
+## 取り込んだ tree-sitter の文法（`grammars/org` のライブラリにリンクしている）
+
+| 部品 | ライセンス | 著作権の表示 | 出どころ |
+|---|---|---|---|
+| tree-sitter-org（コミット 219c0b2 の C のソース） | MIT | Copyright (c) 2021-2022 Emilia Simmons | https://github.com/nvim-orgmode/tree-sitter-org |
 
 ## 同梱のテーマの配色（実行ファイルに埋め込んでいる）
 

@@ -34,6 +34,7 @@ mod image;
 mod log;
 mod lsp;
 mod merge;
+mod org;
 mod shell;
 mod syntax;
 mod term;

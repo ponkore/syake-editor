@@ -34,13 +34,15 @@ fn comment_marks(lang: Option<&str>) -> &'static [&'static str] {
         Some("scheme" | "emacs-lisp") => &[";"],
         Some("markdown" | "html" | "asciidoc") => &[],
         Some("latex") => &["%"],
+        // `#` の後に空白が要る（`#+title:` などと分ける）
+        Some("org") => &["# "],
         _ => &["//", "#", ";", "%", "--"],
     }
 }
 
 /// プログラムの言語（コメントの中だけを詰め直す）
 fn is_prog(lang: Option<&str>) -> bool {
-    !matches!(lang, None | Some("markdown" | "html" | "asciidoc" | "latex"))
+    !matches!(lang, None | Some("markdown" | "html" | "asciidoc" | "latex" | "org"))
 }
 
 /// 1 行を、行の頭（空白、コメントの印、引用）と中身に分ける。中身の先頭のバイト位置を返す
@@ -122,6 +124,7 @@ fn is_separator(body: &str, lang: Option<&str>) -> bool {
                 || is_rule(b)
         }
         Some("latex") => is_latex_separator(b),
+        Some("org") => is_org_separator(b),
         _ => false,
     }
 }
@@ -131,6 +134,19 @@ fn is_rule(b: &str) -> bool {
     let mut cs = b.chars();
     let Some(c) = cs.next() else { return false };
     "-.=*_+/".contains(c) && b.chars().count() >= 4 && cs.all(|x| x == c)
+}
+
+/// Org の段落の区切り: 見出し、`#+` の行、引き出しと等幅の行、予定、LaTeX の環境、横線
+fn is_org_separator(b: &str) -> bool {
+    let stars = b.len() - b.trim_start_matches('*').len();
+    b.starts_with("#+")
+        || b == "#"
+        || (stars > 0 && b[stars..].starts_with(' '))
+        || b == ":"
+        || b.starts_with(": ")
+        || (b.starts_with(':') && b[1..].split_once(':').is_some_and(|(n, _)| !n.is_empty() && !n.contains(' ')))
+        || ["SCHEDULED:", "DEADLINE:", "CLOSED:", "\\begin{", "\\end{"].iter().any(|p| b.starts_with(p))
+        || (b.len() >= 5 && b.bytes().all(|c| c == b'-'))
 }
 
 /// LaTeX の段落の区切り（emacs の latex-mode の paragraph-separate と同じ考え方）: 環境の始めと終わり、見出しなどの

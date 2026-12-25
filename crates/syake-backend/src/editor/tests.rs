@@ -2130,6 +2130,18 @@ fn m_q_は_latex_と_asciidoc_の区切りの行をまたがない() {
     e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.adoc"));
     keys(&mut e, "C-n C-n M-q");
     assert_eq!(text(&e), "== Title\n:toc: left\none two\n----\ncode\n----\n");
+    // Org: 見出し、予定、引き出し、`#+` の行は段落に入れない。コメント（`# `）はその中だけ
+    let org = "* Head\nSCHEDULED: <2026-12-25 Fri>\n:ID: x\none\ntwo\n#+end_quote\n# c1\n# c2\n- a\n  b\n- c\n";
+    let mut e = ed(org);
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.org"));
+    keys(&mut e, "C-n C-n C-n M-q");
+    keys(&mut e, "C-n C-n M-q C-n M-q");
+    assert_eq!(text(&e), "* Head\nSCHEDULED: <2026-12-25 Fri>\n:ID: x\none two\n#+end_quote\n# c1 c2\n- a b\n- c\n");
+    // 文章なので、RET で字下げせず、引用符を対にしない
+    let mut e = ed("");
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.org"));
+    keys(&mut e, "( \" RET");
+    assert_eq!(text(&e), "(\"\n)");
 }
 
 #[test]

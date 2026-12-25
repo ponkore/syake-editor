@@ -18,6 +18,12 @@ MIT、Apache-2.0、BSD-3-Clause、Unicode-3.0 の本文は、上の「Cargo の�
 | libc++ のヘッダ（インライン展開された部分だけ） | Apache-2.0 WITH LLVM-exception | LLVM Project contributors | https://github.com/llvm/llvm-project |
 | libstdc++ のヘッダ（Linux の配布物だけ。インライン展開された部分だけ） | GPL-3.0-or-later WITH GCC-exception-3.1 | Copyright (C) Free Software Foundation, Inc. | https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html |
 
+## 取り込んだ tree-sitter の文法（`grammars/org` のライブラリにリンクしている）
+
+| 部品 | ライセンス | 著作権の表示 | 出どころ |
+|---|---|---|---|
+| tree-sitter-org（コミット 219c0b2 の C のソース） | MIT | Copyright (c) 2021-2022 Emilia Simmons | https://github.com/nvim-orgmode/tree-sitter-org |
+
 ## 同梱のテーマの配色（実行ファイルに埋め込んでいる）
 
 | 配色 | ライセンス | 著作権の表示 | 出どころ |

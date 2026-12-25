@@ -530,7 +530,7 @@
 [#languages]
 === 言語の名前
 
-`rust`、`toml`、`json`、`python`、`javascript`、`javascriptreact`、`typescript`、`typescriptreact`、`scheme`、`emacs-lisp`、`markdown`、`shellscript`、`php`、`html`、`css`、`csharp`、`scss`、`yaml`、`sql`、`asciidoc`、`latex` です。
+`rust`、`toml`、`json`、`python`、`javascript`、`javascriptreact`、`typescript`、`typescriptreact`、`scheme`、`emacs-lisp`、`markdown`、`shellscript`、`php`、`html`、`css`、`csharp`、`scss`、`yaml`、`sql`、`asciidoc`、`latex`、`org` です。
 
 [#minibuffer]
 == ミニバッファ
