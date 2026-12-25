@@ -52,6 +52,12 @@
 |`+(command-doc 名前)+`
 |コマンドの説明です。無ければ `+#f+` です。
 
+|`+(tr 原文 '名前 値 ...)+`
+|原文を画面の言語に訳し、`+{名前}+` に値を入れます。例: `+(message (tr "Copied {n} lines" 'n 3))+`。訳は、設定のフォルダの `messages/ja.toml` に書きます（xref:../guide/configuration.adoc#language[画面の言語]）。訳が無ければ、原文のままです。
+
+|`+(ui-language)+`
+|画面の言語です（`"en"` か `"ja"`）。
+
 |`+(key-bindings b)+`
 |そのバッファで効くキーを、`(キー コマンド 表の名前 効いているか)` のリストで返します。
 |===
@@ -826,7 +832,7 @@
 |`+~+` や相対パスを、絶対パスにします。
 
 |`+(abbreviate-file-name パス)+`
-|画面に見せる短いパスです。ホームのフォルダを `+~+` にします。Windows では、区切りを設定 `display.path_separator` に合わせます。
+|画面に見せる短いパスです。ホームのフォルダを `+~+` にします。Windows では、区切りを設定 `+display.path_separator+` に合わせます。
 
 |`+(file-name-nondirectory パス)+`
 |パスの最後の名前です。

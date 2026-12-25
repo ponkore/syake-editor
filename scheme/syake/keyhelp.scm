@@ -233,11 +233,11 @@
     (kh-draw! 2)))
 
 ;;;###autoload
-(define-command! "describe-bindings" "いまのバッファで効くキーを一覧にする（/ で絞り込む。C-u なら全体のキーを除く）"
+(define-command! "describe-bindings" "List the keys that work in this buffer (/ to filter; C-u leaves out the global keys)"
   (lambda () (keyhelp-show (and (prefix-arg) #t))))
 
 ;;;###autoload
-(define-command! "describe-binding" "describe-bindings と同じ"
+(define-command! "describe-binding" "Same as describe-bindings"
   (lambda () (keyhelp-show (and (prefix-arg) #t))))
 
 ;; ---------------------------------------------------------------------------
@@ -289,7 +289,7 @@
 
 (define-mode keyhelp-filter-mode ""
   (doc "キーバインドの一覧の絞り込みを入れる間のキー。")
-  (cmd keyhelp-filter-cycle-field "TAB" "絞り込みの対象の列を変える（絞り込みの途中）"
+  (cmd keyhelp-filter-cycle-field "TAB" "Change the column to filter (while filtering)"
     (set! kh-field (kh-next-field kh-field))
     (kh-draw! 2)
     (message (kh-label kh-field))))
@@ -299,45 +299,45 @@
   (parent special-mode)
   (doc "キーバインドの一覧（C-h b）。Context はキーを決めている表の名前で、State が shadowed なら、先に引く表に
 隠されていて効かない。")
-  (cmd keyhelp-filter ("/" "C-s") "表を絞り込む（1 文字打つたびに減る。TAB で対象の列、C-g で元に戻す）"
+  (cmd keyhelp-filter ("/" "C-s") "Filter the list as you type (TAB changes the column, C-g restores the list)"
     (kh-check!)
     (set! kh-saved (list kh-query kh-field))
     (read-string (string-append "Filter [" (kh-label kh-field) "] (TAB:列): ")
                  ;; 打つたびに当てはめてあるので、決めたときにすることは無い
                  (lambda (s) #t)
                  (cons 'initial kh-query) '(history . "keyhelp") '(category . "keyhelp")))
-  (cmd keyhelp-cycle-field "TAB" "絞り込みの対象の列を変える"
+  (cmd keyhelp-cycle-field "TAB" "Change the column to filter"
     (kh-check!)
     (set! kh-field (kh-next-field kh-field))
     (kh-draw! (kh-current-line))
     (message (string-append "絞り込みの対象: " (kh-label kh-field))))
-  (cmd keyhelp-clear-filter "DEL" "絞り込みをやめる"
+  (cmd keyhelp-clear-filter "DEL" "Clear the filter"
     (kh-check!)
     (set! kh-query "")
     (kh-draw! 2))
-  (cmd keyhelp-describe "RET" "この行のコマンドの説明を出す"
+  (cmd keyhelp-describe "RET" "Describe the command on this line"
     (let ([r (kh-row)])
       (when r
         (message (string-append (car r) " は " (cadr r) ": " (or (command-doc (cadr r)) "（説明が無い）")
                                 (if (kh-active? r) "" "（ほかの表に隠されていて効かない）"))))))
-  (cmd keyhelp-copy-key "w" "この行のキーを kill ring に入れる"
+  (cmd keyhelp-copy-key "w" "Copy the key on this line to the kill ring"
     (let ([r (kh-row)])
       (when r
         (kill-new (car r))
         (message (car r)))))
-  (cmd keyhelp-toggle-shadowed "t" "隠されて効かないキーを出すかを切り替える"
+  (cmd keyhelp-toggle-shadowed "t" "Toggle showing shadowed keys that have no effect"
     (kh-check!)
     (set! kh-shadowed (not kh-shadowed))
     (kh-draw! (kh-current-line))
     (message (if kh-shadowed "隠されたキー: 出す" "隠されたキー: 出さない")))
-  (cmd keyhelp-toggle-local-only "L" "全体のキー（global）を除くかを切り替える"
+  (cmd keyhelp-toggle-local-only "L" "Toggle leaving out the global keys"
     (kh-check!)
     (set! kh-local-only (not kh-local-only))
     (kh-collect!)
     (kh-measure!)
     (kh-draw! 2)
     (message (if kh-local-only "全体のキー: 除く" "全体のキー: 含む")))
-  (cmd keyhelp-sort "S" "ポイントのある列で並べ替える（もう一度で逆順、さらにもう一度で元の順）"
+  (cmd keyhelp-sort "S" "Sort by the column at point (again to reverse, once more for the original order)"
     (kh-check!)
     (let ([f (kh-field-at-point)] [col (current-column)])
       (cond [(not (equal? kh-sort f)) (set! kh-sort f) (set! kh-sort-reverse #f)]
@@ -346,7 +346,7 @@
       (kh-draw! 2)
       ;; 続けて押せるように、同じ列に置く
       (goto-char! (pos-at-column (kh-current-line) col))))
-  (cmd keyhelp-revert "g" "元のバッファから作り直す"
+  (cmd keyhelp-revert "g" "Rebuild the list from the original buffer"
     (kh-check!)
     (if (and kh-source (buffer-live? kh-source))
         (begin

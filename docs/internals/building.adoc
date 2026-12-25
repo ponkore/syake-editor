@@ -91,6 +91,7 @@ GitHub Actions でも、手動で動かすワークフロー（link:../../.githu
 |`crates/syake-term` |WezTerm、tmux、Rex のペインを操作します
 |`crates/syake-pty`、`crates/syake-vt` |シェルを動かす PTY と、端末の出力の解釈です
 |`grammars/` |言語ごとの文法です。1 つずつ動的ライブラリになります
+|`messages/` |画面のメッセージの訳です（xref:messages.adoc[メッセージと訳]）。実行ファイルに埋め込みます
 |`scheme/`、`themes/`、`icons.toml` |同梱の拡張、テーマ、アイコンです。実行ファイルに埋め込みます
 |`xtask/` |`cargo xtask` で動かす、開発用の道具です
 |`tools/bench/` |起動やキー入力の速さを測る道具です（link:../../tools/bench/README.md[説明]）

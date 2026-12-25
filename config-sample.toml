@@ -85,6 +85,10 @@
 # （端末が 2 桁で描くのに 1 のままだと、行の後ろがずれる。WezTerm なら treat_east_asian_ambiguous_width_as_wide）
 # ambiguous_width = 1
 
+# 画面のメッセージの言語。"auto"、"en"、"ja"。auto では、環境変数の SYAKE_LANG、LC_ALL、LC_MESSAGES、LANG、OS の設定の順に
+# 見て、日本語なら日本語、ほかは英語にする。訳は、設定のフォルダの messages/ja.toml などで 1 つずつ変えられる
+# language = "auto"
+
 # 端末のフォントに Nerd Font（v3）のアイコンがある。true なら、ミニバッファの候補（C-x C-f、C-x b、M-x など）と
 # バッファの一覧（C-x C-b）に、ファイルの種類ごとのアイコンを出す。あるかどうかは端末に尋ねられないので、ここで決める。端末ごと
 # （下のプロファイルの例のように、Nerd Font を使う端末だけ true にできる）。

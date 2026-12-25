@@ -2,7 +2,7 @@
 //!
 //! 1 つの書庫に、実行ファイル、文法のライブラリ、README、ライセンス、Windows では再配布版の ConPTY（§8 の C13）を
 //! 入れる。バックエンドは、文法のライブラリを実行ファイルの隣の `grammars/` から、ConPTY を実行ファイルの隣から探す。
-//! `scheme/`、`themes/`、`icons.toml` と設定の見本も入れる。どれも実行ファイルに埋め込んであり、syake は読まない。
+//! `scheme/`、`themes/`、`messages/`、`icons.toml` と設定の見本も入れる。どれも実行ファイルに埋め込んであり、syake は読まない。
 //! 利用者が直すときの元にする（`CUSTOMIZE.md`）。
 
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ pub fn dist() -> Result<(), String> {
     for f in ["README.md", "CUSTOMIZE.md", "LICENSE", LICENSES, "config-sample.toml", "icons.toml"] {
         files.push((root.join(f), f.into()));
     }
-    for d in ["scheme", "themes"] {
+    for d in ["scheme", "themes", "messages"] {
         bundled(&root, Path::new(d), &mut files)?;
     }
     if cfg!(windows) {

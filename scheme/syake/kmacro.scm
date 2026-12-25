@@ -56,7 +56,7 @@
     keys))
 
 ;;;###autoload
-(define-command! "kmacro-name-last-macro" "最後のキーボードマクロに名前を付けてコマンドにする（init.scm に書く形を kill ring に入れる）"
+(define-command! "kmacro-name-last-macro" "Name the last keyboard macro and make it a command (and copy the code for init.scm to the kill ring)"
   (lambda ()
     (let ([keys (kmacro-last-or-error)])
       (read-string "マクロの名前（M-x で呼ぶ名前）: "
@@ -70,7 +70,7 @@
                    '(history . "kmacro-name")))))
 
 ;;;###autoload
-(define-command! "insert-kbd-macro" "最後のキーボードマクロを、init.scm に書く形でポイントに入れる"
+(define-command! "insert-kbd-macro" "Insert the last keyboard macro at point as code for init.scm"
   (lambda ()
     (let ([keys (kmacro-last-or-error)])
       (read-string "マクロの名前（M-x で呼ぶ名前）: "
@@ -138,13 +138,13 @@
                '(history . "kmacro-counter")))
 
 ;;;###autoload
-(define-command! "kmacro-insert-counter" "キーボードマクロのカウンタを入れて 1 足す（数引数があれば、その数を足す）"
+(define-command! "kmacro-insert-counter" "Insert the keyboard macro counter and add 1 (or the prefix argument)"
   (lambda ()
     (insert! (kmacro-format-counter km-format km-counter))
     (set! km-counter (+ km-counter (or (prefix-arg) 1)))))
 
 ;;;###autoload
-(define-command! "kmacro-set-counter" "キーボードマクロのカウンタを決める（数引数か、ミニバッファで。記録の前なら、次の記録の始めの値）"
+(define-command! "kmacro-set-counter" "Set the keyboard macro counter (from the prefix argument or the minibuffer; before recording, the starting value)"
   (lambda ()
     (let ([set (lambda (n)
                  (set! km-counter n)
@@ -153,7 +153,7 @@
       (if (prefix-arg) (set (prefix-arg)) (km-read-number "カウンタの値: " set)))))
 
 ;;;###autoload
-(define-command! "kmacro-add-counter" "キーボードマクロのカウンタに足す（数引数か、ミニバッファで）"
+(define-command! "kmacro-add-counter" "Add to the keyboard macro counter (from the prefix argument or the minibuffer)"
   (lambda ()
     (let ([add (lambda (n)
                  (set! km-counter (+ km-counter n))
@@ -161,7 +161,7 @@
       (if (prefix-arg) (add (prefix-arg)) (km-read-number "カウンタに足す数: " add)))))
 
 ;;;###autoload
-(define-command! "kmacro-set-format" "キーボードマクロのカウンタの書式を決める（%d、%03d、%x など。空なら %d）"
+(define-command! "kmacro-set-format" "Set the format of the keyboard macro counter (%d, %03d, %x etc.; empty means %d)"
   (lambda ()
     (read-string "カウンタの書式（%d、%03d、%x など）: "
                  (lambda (s)
@@ -189,7 +189,7 @@
 (define (km-butlast xs) (reverse (cdr (reverse xs))))
 
 ;;;###autoload
-(define-command! "kmacro-cycle-ring-next" "キーボードマクロのリングの次のマクロを、最後のマクロにする"
+(define-command! "kmacro-cycle-ring-next" "Make the next macro in the keyboard macro ring the last macro"
   (lambda ()
     (let ([ring (km-ring-or-error)] [last (kmacro-last-or-error)])
       (set-last-kbd-macro! (car ring))
@@ -197,7 +197,7 @@
       (km-show))))
 
 ;;;###autoload
-(define-command! "kmacro-cycle-ring-previous" "キーボードマクロのリングの前のマクロを、最後のマクロにする"
+(define-command! "kmacro-cycle-ring-previous" "Make the previous macro in the keyboard macro ring the last macro"
   (lambda ()
     (let ([ring (km-ring-or-error)] [last (kmacro-last-or-error)])
       (set-last-kbd-macro! (car (reverse ring)))
@@ -205,11 +205,11 @@
       (km-show))))
 
 ;;;###autoload
-(define-command! "kmacro-view-macro" "最後のキーボードマクロを見せる"
+(define-command! "kmacro-view-macro" "Show the last keyboard macro"
   (lambda () (km-show)))
 
 ;;;###autoload
-(define-command! "kmacro-delete-ring-head" "最後のキーボードマクロを消す（リングの次のものが最後になる）"
+(define-command! "kmacro-delete-ring-head" "Delete the last keyboard macro (the next in the ring becomes the last)"
   (lambda ()
     (kmacro-last-or-error)
     (let ([ring (kbd-macro-ring)])
@@ -221,7 +221,7 @@
       (km-show))))
 
 ;;;###autoload
-(define-command! "kmacro-swap-ring" "最後のキーボードマクロと、リングの次のものを入れ替える"
+(define-command! "kmacro-swap-ring" "Swap the last keyboard macro with the next one in the ring"
   (lambda ()
     (let ([ring (km-ring-or-error)] [last (kmacro-last-or-error)])
       (set-last-kbd-macro! (car ring))
@@ -288,7 +288,7 @@
     (kill-buffer! b)))
 
 ;;;###autoload
-(define-command! "kmacro-edit-macro" "最後のキーボードマクロを *Edit Macro* バッファで直す（C-c C-c で決める）"
+(define-command! "kmacro-edit-macro" "Edit the last keyboard macro in the *Edit Macro* buffer (C-c C-c to finish)"
   (lambda ()
     (let ([keys (kmacro-last-or-error)] [cur (current-buffer)] [b (get-buffer-create km-edit-buffer-name)])
       (unless (equal? cur b) (set! km-edit-return cur))
@@ -305,13 +305,13 @@
 
 (define-mode kmacro-edit-mode "Edit Macro"
   (doc "キーボードマクロを直すバッファ。キーを空白か改行で区切って書く。")
-  (cmd kmacro-edit-finish "C-c C-c" "*Edit Macro* の内容を、最後のキーボードマクロにする"
+  (cmd kmacro-edit-finish "C-c C-c" "Make the contents of *Edit Macro* the last keyboard macro"
     (let ([spec (km-parse (buffer-string))])
       (when (equal? spec "")
         (error "キーが無い（やめるなら C-c C-k）"))
       (set-last-kbd-macro! spec)
       (km-edit-close)
       (message (string-append "マクロを直した: " spec))))
-  (cmd kmacro-edit-abort "C-c C-k" "*Edit Macro* をやめる（マクロは変えない）"
+  (cmd kmacro-edit-abort "C-c C-k" "Leave *Edit Macro* without changing the macro"
     (km-edit-close)
     (message "マクロを直すのをやめた")))

@@ -413,8 +413,9 @@ impl Editor {
                 if self.icons_file().as_deref() == Some(path.as_path()) {
                     self.icons_check();
                 }
-                // テーマのファイルなら、すぐに色を変える（初めて themes/ を作ったなら、そこも監視する）
-                if self.theme_dir().is_some_and(|d| path.parent() == Some(d.as_path())) {
+                // テーマか訳のファイルなら、すぐに反映する（初めてフォルダを作ったなら、そこも監視する）
+                let in_dir = |d: Option<PathBuf>| d.is_some_and(|d| path.parent() == Some(d.as_path()));
+                if in_dir(self.theme_dir()) || in_dir(self.messages_dir()) {
                     self.check_config();
                     self.update_watch();
                 }
@@ -494,6 +495,8 @@ impl Editor {
         dirs.extend(self.config_paths.iter().filter_map(|p| p.parent()).filter(|d| d.is_dir()).map(Path::to_path_buf));
         // 設定のフォルダのテーマ（保存したら、すぐに色を変える）
         dirs.extend(self.theme_dir().filter(|d| d.is_dir()));
+        // 設定のフォルダの訳（保存したら、すぐに読み直す）
+        dirs.extend(self.messages_dir().filter(|d| d.is_dir()));
         // git のリポジトリのフォルダ（コミットや checkout で HEAD が変わったら、差分マーカーを作り直す）
         dirs.extend(self.git_dirs());
         dirs.sort();

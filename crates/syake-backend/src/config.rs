@@ -215,6 +215,8 @@ settings! {
         "kill ring に残す数";
     ambiguous_width: usize = 1, "display.ambiguous_width", View, Check::Range(1, 2),
         "幅が曖昧な文字（○、※、①、ギリシャ文字など）の幅。端末の設定に合わせる";
+    language: String = "auto".into(), "display.language", Global, Check::OneOf(&["auto", "en", "ja"]),
+        "画面のメッセージの言語（\"auto\": 環境の言語。\"en\"、\"ja\"）。auto では、環境変数の SYAKE_LANG、LC_ALL、LC_MESSAGES、LANG、OS の設定の順に見て、日本語なら日本語、ほかは英語にする。訳は、設定のフォルダの messages/<言語>.toml で変えられる";
     nerd_font_available: bool = false, "display.nerd_font_available", View, Check::Any,
         "端末のフォントに Nerd Font（v3）のアイコンがある。true なら、ミニバッファの候補（C-x C-f、C-x b、M-x など）とバッファの一覧（C-x C-b）に、ファイルの種類ごとのアイコンを出す。あるかどうかは調べられないので、端末ごとに [profile] で決める。アイコンは設定のフォルダの icons.toml で変えられる";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),

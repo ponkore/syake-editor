@@ -26,10 +26,12 @@ macro_rules! commands {
                 }
             }
 
-            pub fn doc(self) -> &'static str {
-                match self {
+            /// 説明（画面の言語で）。原文は英語で、訳は messages/<言語>.toml の [commands] に、名前で書く
+            pub fn doc(self) -> String {
+                let source = match self {
                     $(Cmd::$id => $doc,)*
-                }
+                };
+                syake_i18n::command(self.name(), source)
             }
 
             pub fn by_name(name: &str) -> Option<Cmd> {
@@ -41,216 +43,260 @@ macro_rules! commands {
 
 commands! {
     // 移動
-    ForwardChar = "forward-char", "1 文字進む";
-    BackwardChar = "backward-char", "1 文字戻る";
-    NextLine = "next-line", "次の行へ（列を保つ）";
-    PreviousLine = "previous-line", "前の行へ（列を保つ）";
-    BeginningOfLine = "move-beginning-of-line", "行の先頭へ";
-    EndOfLine = "move-end-of-line", "行の末尾へ";
-    BackToIndentation = "back-to-indentation", "行の最初の空白でない文字へ";
-    ForwardWord = "forward-word", "単語の末尾へ進む";
-    BackwardWord = "backward-word", "単語の先頭へ戻る";
-    ForwardParagraph = "forward-paragraph", "段落の後ろへ";
-    BackwardParagraph = "backward-paragraph", "段落の前へ";
-    BeginningOfBuffer = "beginning-of-buffer", "バッファの先頭へ（マークを置く）";
-    EndOfBuffer = "end-of-buffer", "バッファの末尾へ（マークを置く）";
-    ScrollUp = "scroll-up-command", "1 画面先へ";
-    ScrollDown = "scroll-down-command", "1 画面前へ";
-    ScrollOtherWindow = "scroll-other-window", "ほかのウィンドウを 1 画面先へ（数引数は行数）";
-    ScrollOtherWindowDown = "scroll-other-window-down", "ほかのウィンドウを 1 画面前へ（数引数は行数）";
-    Recenter = "recenter-top-bottom", "ポイントの行を画面の中央、上、下へ";
-    ShellCommand = "shell-command", "シェルのコマンドを動かし、出力を見せる（C-u なら出力をポイントに入れる。末尾が & なら非同期）";
-    ShellCommandOnRegion = "shell-command-on-region", "リージョンを標準入力にしてシェルのコマンドを動かす（C-u ならリージョンを出力で置き換える）";
-    AsyncShellCommand = "async-shell-command", "シェルのコマンドを裏で動かし、出力を *Async Shell Command* に足していく";
-    Shell = "shell", "シェルを *shell* で動かす（comint。あれば表示し、終わっていれば起動し直す。C-u なら新しいバッファで）";
-    ComintSendInput = "comint-send-input", "入力をシェルに送る（前の行で押したら、その行の入力を末尾に写して送る）";
-    ComintInterruptSubjob = "comint-interrupt-subjob", "シェルで動いているコマンドを止める（C-c を送る）";
-    ComintStopSubjob = "comint-stop-subjob", "シェルで動いているコマンドを一時停止する（C-z を送る）";
-    ComintQuitSubjob = "comint-quit-subjob", "シェルで動いているコマンドを終わらせる（C-\\ を送る）";
-    ComintSendEof = "comint-send-eof", "入力を（改行を付けずに）送り、EOF（C-d）を送る";
-    ComintDelcharOrMaybeEof = "comint-delchar-or-maybe-eof", "文字を消す。入力が空で末尾にいれば EOF（C-d）を送る";
-    ComintPreviousInput = "comint-previous-input", "入力を、履歴の前のものに置き換える";
-    ComintNextInput = "comint-next-input", "入力を、履歴の後のものに置き換える";
-    ComintKillInput = "comint-kill-input", "入力を消す（kill ring に入れる）";
-    ComintBol = "comint-bol", "プロンプトの後ろへ移る（そこにいれば行の先頭へ）";
-    ComintPreviousPrompt = "comint-previous-prompt", "前のプロンプトの後ろへ移る";
-    ComintNextPrompt = "comint-next-prompt", "次のプロンプトの後ろへ移る";
-    ConsultHistory = "consult-history", "入力の履歴をミニバッファで絞り込んで選び、入力にする（consult の consult-history と同じ）";
-    ComintDeleteOutput = "comint-delete-output", "直前のコマンドの出力を消す（C-u なら kill ring に入れる）";
-    ComintShowOutput = "comint-show-output", "直前のコマンドの出力の始まりを、ウィンドウの先頭に出す";
-    ComintClearBuffer = "comint-clear-buffer", "いまのプロンプトより前を、すべて消す";
-    VtermSemiChar = "vterm-semi-char-mode", "端末: 決まったキー（terminal.editor_keys と C-c）のほかを、端末に送る（ふだんのモード）";
-    VtermChar = "vterm-char-mode", "端末: すべてのキーを端末に送る（M-RET で戻る）";
-    VtermEmacs = "vterm-emacs-mode", "端末: キーを送らず、ふつうのバッファとして読む（出力は写し続ける）";
-    VtermCopy = "vterm-copy-mode", "端末: 出力を止めて、選んで写す（もう一度で端末に戻る）";
-    VtermCopyDone = "vterm-copy-mode-done", "端末: リージョンを kill ring に入れて、コピーモードを終える";
-    VtermSendKey = "vterm-send-key", "端末: 最後に打ったキー（C-c C-z なら C-z）を、端末に送る";
-    VtermSendNextKey = "vterm-send-next-key", "端末: 次のキーを、そのまま端末に送る";
-    VtermYank = "vterm-yank", "端末: kill ring の先頭を、端末に貼り付ける";
-    VtermClear = "vterm-clear", "端末: スクロールバックと画面を消す";
-    VtermPreviousPrompt = "vterm-previous-prompt", "端末: 前のプロンプトへ（コピーモードに入る）";
-    VtermNextPrompt = "vterm-next-prompt", "端末: 次のプロンプトへ";
-    VtermCopyOutput = "vterm-copy-last-output", "端末: 直前のコマンドの出力を kill ring に入れる";
-    VtermCopyAll = "vterm-copy-all", "端末: スクロールバックと画面のすべてを kill ring に入れる";
-    SplitWindowBelow = "split-window-below", "ウィンドウを上下に分ける";
-    SplitWindowRight = "split-window-right", "ウィンドウを左右に分ける";
-    OtherWindow = "other-window", "次のウィンドウを選ぶ（数引数で、その数だけ先へ。負なら前へ）";
-    DeleteWindow = "delete-window", "選んでいるウィンドウを消す";
-    DeleteOtherWindows = "delete-other-windows", "ほかのウィンドウをすべて消す";
-    EnlargeWindow = "enlarge-window", "選んでいるウィンドウを高くする（数引数の行だけ。負なら低くする）";
-    ShrinkWindow = "shrink-window", "選んでいるウィンドウを低くする（数引数の行だけ）";
-    EnlargeWindowHorizontally = "enlarge-window-horizontally", "選んでいるウィンドウを広くする（数引数の桁だけ）";
-    ShrinkWindowHorizontally = "shrink-window-horizontally", "選んでいるウィンドウを狭くする（数引数の桁だけ）";
-    BalanceWindows = "balance-windows", "ウィンドウの大きさをそろえる";
-    FindFileOtherWindow = "find-file-other-window", "ファイルを、ほかのウィンドウで開く";
-    SwitchToBufferOtherWindow = "switch-to-buffer-other-window", "バッファを、ほかのウィンドウに切り替える";
-    DisplayBuffer = "display-buffer", "バッファを、ほかのウィンドウに出す（選ぶウィンドウは変えない）";
-    KillBufferAndWindow = "kill-buffer-and-window", "いまのバッファを閉じ、ウィンドウも消す";
-    GotoLine = "goto-line", "指定した行へ";
+    ForwardChar = "forward-char", "Move point forward one character";
+    BackwardChar = "backward-char", "Move point backward one character";
+    NextLine = "next-line", "Move to the next line (keeping the column)";
+    PreviousLine = "previous-line", "Move to the previous line (keeping the column)";
+    BeginningOfLine = "move-beginning-of-line", "Move to the beginning of the line";
+    EndOfLine = "move-end-of-line", "Move to the end of the line";
+    BackToIndentation = "back-to-indentation", "Move to the first non-blank character on the line";
+    ForwardWord = "forward-word", "Move forward to the end of a word";
+    BackwardWord = "backward-word", "Move backward to the beginning of a word";
+    ForwardParagraph = "forward-paragraph", "Move forward to the end of the paragraph";
+    BackwardParagraph = "backward-paragraph", "Move backward to the start of the paragraph";
+    BeginningOfBuffer = "beginning-of-buffer", "Move to the beginning of the buffer (setting the mark)";
+    EndOfBuffer = "end-of-buffer", "Move to the end of the buffer (setting the mark)";
+    ScrollUp = "scroll-up-command", "Scroll forward one screen";
+    ScrollDown = "scroll-down-command", "Scroll backward one screen";
+    ScrollOtherWindow = "scroll-other-window",
+        "Scroll the other window forward one screen (a prefix argument is the number of lines)";
+    ScrollOtherWindowDown = "scroll-other-window-down",
+        "Scroll the other window backward one screen (a prefix argument is the number of lines)";
+    Recenter = "recenter-top-bottom", "Move the current line to the center, top, then bottom of the window";
+    ShellCommand = "shell-command",
+        "Run a shell command and show its output (C-u inserts the output at point; a trailing & runs it asynchronously)";
+    ShellCommandOnRegion = "shell-command-on-region",
+        "Run a shell command with the region as its standard input (C-u replaces the region with the output)";
+    AsyncShellCommand = "async-shell-command",
+        "Run a shell command in the background, appending its output to *Async Shell Command*";
+    Shell = "shell",
+        "Run a shell in *shell* (comint; shows it if it exists, restarts it if it has exited; C-u uses a new buffer)";
+    ComintSendInput = "comint-send-input",
+        "Send the input to the shell (on an earlier line, copy that line's input to the end and send it)";
+    ComintInterruptSubjob = "comint-interrupt-subjob", "Interrupt the command running in the shell (send C-c)";
+    ComintStopSubjob = "comint-stop-subjob", "Suspend the command running in the shell (send C-z)";
+    ComintQuitSubjob = "comint-quit-subjob", "Quit the command running in the shell (send C-\\)";
+    ComintSendEof = "comint-send-eof", "Send the input (without a newline), then EOF (C-d)";
+    ComintDelcharOrMaybeEof = "comint-delchar-or-maybe-eof",
+        "Delete a character, or send EOF (C-d) at the end of the buffer if the input is empty";
+    ComintPreviousInput = "comint-previous-input", "Replace the input with the previous one in the history";
+    ComintNextInput = "comint-next-input", "Replace the input with the next one in the history";
+    ComintKillInput = "comint-kill-input", "Kill the input";
+    ComintBol = "comint-bol", "Move to just after the prompt (if already there, to the beginning of the line)";
+    ComintPreviousPrompt = "comint-previous-prompt", "Move to just after the previous prompt";
+    ComintNextPrompt = "comint-next-prompt", "Move to just after the next prompt";
+    ConsultHistory = "consult-history",
+        "Choose an input from the history in the minibuffer (like consult-history in consult)";
+    ComintDeleteOutput = "comint-delete-output", "Delete the output of the last command (C-u kills it instead)";
+    ComintShowOutput = "comint-show-output", "Put the start of the last command's output at the top of the window";
+    ComintClearBuffer = "comint-clear-buffer", "Delete everything before the current prompt";
+    VtermSemiChar = "vterm-semi-char-mode",
+        "Terminal: send all keys except a few (terminal.editor_keys and C-c) to the terminal (the usual mode)";
+    VtermChar = "vterm-char-mode", "Terminal: send every key to the terminal (M-RET to go back)";
+    VtermEmacs = "vterm-emacs-mode", "Terminal: read the buffer as usual without sending keys (output keeps coming)";
+    VtermCopy = "vterm-copy-mode",
+        "Terminal: freeze the output to select and copy it (again to return to the terminal)";
+    VtermCopyDone = "vterm-copy-mode-done", "Terminal: copy the region to the kill ring and leave copy mode";
+    VtermSendKey = "vterm-send-key", "Terminal: send the last key typed (C-z for C-c C-z) to the terminal";
+    VtermSendNextKey = "vterm-send-next-key", "Terminal: send the next key to the terminal as is";
+    VtermYank = "vterm-yank", "Terminal: paste the latest kill into the terminal";
+    VtermClear = "vterm-clear", "Terminal: clear the scrollback and the screen";
+    VtermPreviousPrompt = "vterm-previous-prompt", "Terminal: go to the previous prompt (entering copy mode)";
+    VtermNextPrompt = "vterm-next-prompt", "Terminal: go to the next prompt";
+    VtermCopyOutput = "vterm-copy-last-output", "Terminal: copy the last command's output to the kill ring";
+    VtermCopyAll = "vterm-copy-all", "Terminal: copy the whole scrollback and screen to the kill ring";
+    SplitWindowBelow = "split-window-below", "Split the window into two, one above the other";
+    SplitWindowRight = "split-window-right", "Split the window into two, side by side";
+    OtherWindow = "other-window",
+        "Select the next window (a prefix argument moves that many windows; negative goes backward)";
+    DeleteWindow = "delete-window", "Delete the selected window";
+    DeleteOtherWindows = "delete-other-windows", "Delete all the other windows";
+    EnlargeWindow = "enlarge-window",
+        "Make the selected window taller (by the prefix argument in lines; negative makes it shorter)";
+    ShrinkWindow = "shrink-window", "Make the selected window shorter (by the prefix argument in lines)";
+    EnlargeWindowHorizontally = "enlarge-window-horizontally",
+        "Make the selected window wider (by the prefix argument in columns)";
+    ShrinkWindowHorizontally = "shrink-window-horizontally",
+        "Make the selected window narrower (by the prefix argument in columns)";
+    BalanceWindows = "balance-windows", "Make all windows the same size";
+    FindFileOtherWindow = "find-file-other-window", "Open a file in another window";
+    SwitchToBufferOtherWindow = "switch-to-buffer-other-window", "Switch to a buffer in another window";
+    DisplayBuffer = "display-buffer", "Show a buffer in another window (without selecting it)";
+    KillBufferAndWindow = "kill-buffer-and-window", "Kill the current buffer and delete its window";
+    GotoLine = "goto-line", "Go to a line by number";
     // 検索
-    IsearchForward = "isearch-forward", "インクリメンタルサーチ（前へ）";
-    IsearchBackward = "isearch-backward", "インクリメンタルサーチ（後ろへ）";
-    QueryReplace = "query-replace", "尋ねながら置き換える（リージョンがあればその中、無ければポイントから末尾まで）";
-    MarkdownPreview = "markdown-preview", "Markdown のプレビューを隣のウィンドウに出す（打つたびに描き直す。分ける向きは markdown.preview_split）";
-    MarkdownPreviewToggleFollow = "markdown-preview-toggle-follow", "Markdown のプレビューが、元のバッファのポイントに追従するかを切り替える";
-    MarkdownPreviewToggleSplit = "markdown-preview-toggle-split", "Markdown のプレビューのウィンドウの分け方を、左右と上下で切り替える（既定は markdown.preview_split）";
-    MarkdownPreviewGotoSource = "markdown-preview-goto-source", "プレビューのポイントの所を、元のバッファで見せる";
-    Preview = "preview", "文書（Markdown、AsciiDoc、LaTeX）のプレビューを隣のウィンドウに出す（打つたびに描き直す。設定は markdown.preview_* を共に使う）";
-    AsciidocPreview = "asciidoc-preview", "AsciiDoc のプレビューを隣のウィンドウに出す（M-x preview と同じ）";
-    LatexPreview = "latex-preview", "LaTeX のプレビューを隣のウィンドウに出す（組版はせず、文章の形を見せる。M-x preview と同じ）";
-    PreviewToggleFollow = "preview-toggle-follow", "プレビューが、元のバッファのポイントに追従するかを切り替える（markdown-preview-toggle-follow と同じ）";
-    PreviewToggleSplit = "preview-toggle-split", "プレビューのウィンドウの分け方を、左右と上下で切り替える（markdown-preview-toggle-split と同じ）";
-    FillParagraph = "fill-paragraph", "段落を詰め直す（editor.fill_column の桁に収める。リージョンがあれば、その中の段落をすべて）";
-    IsearchForwardRegexp = "isearch-forward-regexp", "正規表現のインクリメンタルサーチ（前へ）";
-    IsearchBackwardRegexp = "isearch-backward-regexp", "正規表現のインクリメンタルサーチ（後ろへ）";
-    IsearchForwardMigemo = "isearch-forward-migemo", "migemo（ローマ字で日本語も探す）のインクリメンタルサーチ（前へ。設定の search.migemo によらない）";
-    IsearchBackwardMigemo = "isearch-backward-migemo", "migemo（ローマ字で日本語も探す）のインクリメンタルサーチ（後ろへ。設定の search.migemo によらない）";
-    QueryReplaceRegexp = "query-replace-regexp", "正規表現で、尋ねながら置き換える（\\1 などで括弧の中を使える）";
+    IsearchForward = "isearch-forward", "Search forward incrementally";
+    IsearchBackward = "isearch-backward", "Search backward incrementally";
+    QueryReplace = "query-replace",
+        "Replace, asking about each match (in the region if there is one, otherwise from point to the end)";
+    MarkdownPreview = "markdown-preview",
+        "Show a Markdown preview in the next window (updated as you type; markdown.preview_split sets the split)";
+    MarkdownPreviewToggleFollow = "markdown-preview-toggle-follow",
+        "Toggle whether the Markdown preview follows point in the source buffer";
+    MarkdownPreviewToggleSplit = "markdown-preview-toggle-split",
+        "Toggle the Markdown preview between side by side and below (markdown.preview_split is the default)";
+    MarkdownPreviewGotoSource = "markdown-preview-goto-source",
+        "Show the place at point in the preview in the source buffer";
+    Preview = "preview",
+        "Show a preview of the document (Markdown, AsciiDoc, LaTeX) in the next window (updated as you type; uses the markdown.preview_* settings)";
+    AsciidocPreview = "asciidoc-preview", "Show an AsciiDoc preview in the next window (same as M-x preview)";
+    LatexPreview = "latex-preview",
+        "Show a LaTeX preview in the next window (the shape of the text, not typeset; same as M-x preview)";
+    PreviewToggleFollow = "preview-toggle-follow",
+        "Toggle whether the preview follows point in the source buffer (same as markdown-preview-toggle-follow)";
+    PreviewToggleSplit = "preview-toggle-split",
+        "Toggle the preview between side by side and below (same as markdown-preview-toggle-split)";
+    FillParagraph = "fill-paragraph", "Refill the paragraph to editor.fill_column (or every paragraph in the region)";
+    IsearchForwardRegexp = "isearch-forward-regexp", "Search forward incrementally for a regular expression";
+    IsearchBackwardRegexp = "isearch-backward-regexp", "Search backward incrementally for a regular expression";
+    IsearchForwardMigemo = "isearch-forward-migemo",
+        "Search forward incrementally with migemo (finds Japanese from romaji; ignores search.migemo)";
+    IsearchBackwardMigemo = "isearch-backward-migemo",
+        "Search backward incrementally with migemo (finds Japanese from romaji; ignores search.migemo)";
+    QueryReplaceRegexp = "query-replace-regexp",
+        "Replace a regular expression, asking about each match (\\1 etc. stand for the groups)";
     // 編集
-    SelfInsert = "self-insert-command", "打った文字を入れる";
-    Newline = "newline", "改行を入れる（言語の決まったバッファでは、次の行を字下げする）";
-    OpenLine = "open-line", "ポイントの後ろに改行を入れる（ポイントは動かない）";
-    InsertTab = "indent-for-tab-command", "言語の決まったバッファでは今の行（リージョンがあれば、その行すべて）を字下げし、ほかではタブを入れる（C-u ならタブ）";
-    QuotedInsert = "quoted-insert", "次に打つ文字をそのまま入れる";
-    DeleteChar = "delete-char", "ポイントの文字を消す";
-    DeleteBackwardChar = "delete-backward-char", "ポイントの前の文字を消す";
-    DeleteHorizontalSpace = "delete-horizontal-space", "ポイントの前後の空白を消す";
-    JustOneSpace = "just-one-space", "ポイントの前後の空白を 1 つにする";
-    DeleteIndentation = "delete-indentation", "前の行とつなげる";
-    TransposeChars = "transpose-chars", "前後の文字を入れ替える";
+    SelfInsert = "self-insert-command", "Insert the character you type";
+    Newline = "newline", "Insert a newline (and indent the next line if the buffer has a language)";
+    OpenLine = "open-line", "Insert a newline after point (point does not move)";
+    InsertTab = "indent-for-tab-command",
+        "Indent the line, or all lines in the region, if the buffer has a language; otherwise insert a tab (C-u always inserts a tab)";
+    QuotedInsert = "quoted-insert", "Insert the next character you type as is";
+    DeleteChar = "delete-char", "Delete the character at point";
+    DeleteBackwardChar = "delete-backward-char", "Delete the character before point";
+    DeleteHorizontalSpace = "delete-horizontal-space", "Delete the spaces and tabs around point";
+    JustOneSpace = "just-one-space", "Leave just one space around point";
+    DeleteIndentation = "delete-indentation", "Join this line to the previous one";
+    TransposeChars = "transpose-chars", "Swap the characters around point";
     // S 式（括弧の組、文字列、記号）
-    ForwardSexp = "forward-sexp", "次の S 式の後ろへ（括弧の組、文字列、記号を 1 つ飛び越える）";
-    BackwardSexp = "backward-sexp", "前の S 式の先頭へ";
-    ForwardList = "forward-list", "次の括弧の組の後ろへ（記号や文字列は飛ばす）";
-    BackwardList = "backward-list", "前の括弧の組の先頭へ";
-    DownList = "down-list", "次の括弧の中へ入る";
-    BackwardUpList = "backward-up-list", "いまの括弧の外（開き括弧の前）へ出る";
-    KillSexp = "kill-sexp", "次の S 式を kill する（数引数が負なら前の S 式）";
-    MarkSexp = "mark-sexp", "次の S 式をリージョンにする（続けて押すと伸ばす）";
-    TransposeSexps = "transpose-sexps", "前後の S 式を入れ替える";
+    ForwardSexp = "forward-sexp", "Move forward over one expression (a balanced group, string or symbol)";
+    BackwardSexp = "backward-sexp", "Move backward to the start of the previous expression";
+    ForwardList = "forward-list", "Move forward over the next balanced group (skipping symbols and strings)";
+    BackwardList = "backward-list", "Move backward to the start of the previous balanced group";
+    DownList = "down-list", "Move into the next group of parentheses";
+    BackwardUpList = "backward-up-list", "Move out of the enclosing parentheses (before the opening one)";
+    KillSexp = "kill-sexp", "Kill the next expression (the previous one with a negative argument)";
+    MarkSexp = "mark-sexp", "Put the next expression in the region (repeat to extend it)";
+    TransposeSexps = "transpose-sexps", "Swap the expressions around point";
     GotoMatchingParen = "goto-matching-paren",
-        "ポイントの直後（カーソルの下）の括弧と対になる括弧へ飛ぶ（vim の %。マークを置く）。括弧の上で % を打っても呼ばれる";
-    UpcaseWord = "upcase-word", "単語を大文字にする";
-    DowncaseWord = "downcase-word", "単語を小文字にする";
-    CapitalizeWord = "capitalize-word", "単語の先頭を大文字にする";
+        "Jump to the bracket matching the one after point (vim's %; sets the mark). Typing % on a bracket also runs this";
+    UpcaseWord = "upcase-word", "Convert the word to upper case";
+    DowncaseWord = "downcase-word", "Convert the word to lower case";
+    CapitalizeWord = "capitalize-word", "Capitalize the word";
     // kill と yank
-    KillLine = "kill-line", "行の末尾まで kill する";
-    KillWord = "kill-word", "単語の末尾まで kill する";
-    BackwardKillWord = "backward-kill-word", "単語の先頭まで kill する";
-    KillRegion = "kill-region", "リージョンを kill する";
-    KillRingSave = "kill-ring-save", "リージョンを kill ring に入れる（消さない）";
-    Yank = "yank", "最後に kill したテキストを入れる";
-    YankPop = "yank-pop", "yank したテキストを、kill ring の 1 つ前のものに替える";
+    KillLine = "kill-line", "Kill to the end of the line";
+    KillWord = "kill-word", "Kill to the end of the word";
+    BackwardKillWord = "backward-kill-word", "Kill back to the beginning of the word";
+    KillRegion = "kill-region", "Kill the region";
+    KillRingSave = "kill-ring-save", "Copy the region to the kill ring";
+    Yank = "yank", "Insert the last killed text";
+    YankPop = "yank-pop", "Replace the yanked text with the previous one in the kill ring";
     // マーク
-    SetMark = "set-mark-command", "マークを置く";
-    ExchangePointAndMark = "exchange-point-and-mark", "ポイントとマークを入れ替える";
-    MarkWholeBuffer = "mark-whole-buffer", "バッファ全体をリージョンにする";
-    MouseSetPoint = "mouse-set-point", "マウスで押した所にポイントを置く（そのウィンドウを選ぶ）";
-    MouseDragRegion = "mouse-drag-region", "マウスで押した所から、ドラッグした所までをリージョンにする";
+    SetMark = "set-mark-command", "Set the mark";
+    ExchangePointAndMark = "exchange-point-and-mark", "Exchange point and mark";
+    MarkWholeBuffer = "mark-whole-buffer", "Put the whole buffer in the region";
+    MouseSetPoint = "mouse-set-point", "Put point where the mouse was pressed (selecting that window)";
+    MouseDragRegion = "mouse-drag-region", "Set the region from where the mouse was pressed to where it was dragged";
     // undo
-    Undo = "undo", "1 まとまり戻す";
-    UndoRedo = "undo-redo", "undo したものをやり直す";
+    Undo = "undo", "Undo one group of changes";
+    UndoRedo = "undo-redo", "Redo what was undone";
     // ファイルとバッファ
-    FindFile = "find-file", "ファイルを開く";
-    SaveBuffer = "save-buffer", "保存する";
-    WriteFile = "write-file", "別の名前で保存する";
-    SaveSomeBuffers = "save-some-buffers", "未保存のバッファを、尋ねながら保存する";
-    SwitchToBuffer = "switch-to-buffer", "バッファを切り替える";
-    KillBuffer = "kill-buffer", "バッファを閉じる";
-    RevertBuffer = "revert-buffer", "ファイルから読み直す";
-    RevertBufferWithCodingSystem = "revert-buffer-with-coding-system", "文字コードを指定してファイルから読み直す";
-    QuitWindow = "quit-window", "このバッファの表示をやめて、前のバッファに戻る";
+    FindFile = "find-file", "Open a file";
+    SaveBuffer = "save-buffer", "Save the buffer";
+    WriteFile = "write-file", "Save under another name";
+    SaveSomeBuffers = "save-some-buffers", "Save modified buffers, asking about each one";
+    SwitchToBuffer = "switch-to-buffer", "Switch to another buffer";
+    KillBuffer = "kill-buffer", "Kill a buffer";
+    RevertBuffer = "revert-buffer", "Reread the buffer from its file";
+    RevertBufferWithCodingSystem = "revert-buffer-with-coding-system",
+        "Reread the buffer from its file using a given character encoding";
+    QuitWindow = "quit-window", "Stop showing this buffer and go back to the previous one";
     // $EDITOR として待つクライアント（§5-3 の 4）
-    ServerEdit = "server-edit", "--wait で開いたファイルを保存して、編集を終える";
-    ServerEditAbort = "server-edit-abort", "--wait で開いたファイルの編集を、保存せずに取りやめる";
-    SaveBuffersKillTerminal = "save-buffers-kill-terminal", "クライアントを終える（--wait では、編集を取りやめるか尋ねる）。ふだんの C-x C-c はクライアントだけで処理する";
-    KillSyake = "kill-syake", "syake を終える（C-x C-c と同じ。バックエンドは残る）。C-x を打てない所（M-x vterm の中で動かした syake など）で使う";
+    ServerEdit = "server-edit", "Save a file opened with --wait and finish editing it";
+    ServerEditAbort = "server-edit-abort", "Give up editing a file opened with --wait, without saving it";
+    SaveBuffersKillTerminal = "save-buffers-kill-terminal",
+        "Quit the client (with --wait, ask whether to give up the edit). The usual C-x C-c is handled by the client alone";
+    KillSyake = "kill-syake",
+        "Quit syake (same as C-x C-c; the backend keeps running). For places where C-x cannot be typed, such as syake inside M-x vterm";
     // 端末のほかのペインへ送る（§5-3 の 3、§5-5）
-    SendContextToAgent = "send-context-to-agent", "ファイルとリージョンの行を @path#L10-20 の形でエージェントの入力欄に置き、エージェントのペインへ移る。C-u を付けると、リージョンの中身を貼り付ける（send-region-to-agent）";
-    SendRegionToAgent = "send-region-to-agent", "リージョン（無ければ今の行）をエージェントの入力欄に貼り付け、エージェントのペインへ移る";
-    SendRegion = "send-region", "リージョン（無ければ今の行）をシェルのペインに送って実行する";
-    SelectSendTarget = "select-send-target", "送り先（エージェント、シェル）のペインを選び直す";
+    SendContextToAgent = "send-context-to-agent",
+        "Put the file and region lines, as @path#L10-20, in the agent's input and go to the agent's pane. C-u pastes the text of the region (send-region-to-agent)";
+    SendRegionToAgent = "send-region-to-agent",
+        "Paste the region (or the current line) into the agent's input and go to the agent's pane";
+    SendRegion = "send-region", "Send the region (or the current line) to the shell's pane and run it";
+    SelectSendTarget = "select-send-target", "Choose again which pane to send to (agent or shell)";
     // 差分（§5-3 の 2）
-    DiffSinceReviewed = "diff-since-reviewed", "前回見た時点（確認済みにした時点）からの変更を見せる";
-    DiffBufferWithFile = "diff-buffer-with-file", "未保存の変更（ディスクの内容との差分）を見せる";
-    ResolveExternalConflict = "resolve-external-conflict", "外部の変更との衝突をどうするかを選ぶ（印を入れてマージ、バッファのまま、ディスクの内容、差分を見る）";
-    MarkReviewed = "mark-reviewed", "いまの内容を確認済みにする（前回見た時点を、いまにする）";
-    DiffHunkNext = "diff-hunk-next", "差分の、次の変更の塊へ";
-    DiffHunkPrev = "diff-hunk-prev", "差分の、前の変更の塊へ";
-    DiffGotoSource = "diff-goto-source", "差分の行の、元のバッファの位置へ";
+    DiffSinceReviewed = "diff-since-reviewed",
+        "Show the changes since your last review (when you marked the file reviewed)";
+    DiffBufferWithFile = "diff-buffer-with-file", "Show the unsaved changes (the difference from the file on disk)";
+    ResolveExternalConflict = "resolve-external-conflict",
+        "Choose how to resolve a conflict with an external change (merge with markers, keep the buffer, use the file on disk, or show the diff)";
+    MarkReviewed = "mark-reviewed", "Mark the current contents as reviewed";
+    DiffHunkNext = "diff-hunk-next", "Go to the next hunk in the diff";
+    DiffHunkPrev = "diff-hunk-prev", "Go to the previous hunk in the diff";
+    DiffGotoSource = "diff-goto-source", "Go to the place in the source buffer for this diff line";
     // git（§5-7）
-    VcDiff = "vc-diff", "git の HEAD からの変更を見せる";
-    VcNextChange = "diff-hl-next-hunk", "git の差分マーカーの、次の変更へ";
-    VcPreviousChange = "diff-hl-previous-hunk", "git の差分マーカーの、前の変更へ";
-    VcPrintLog = "vc-print-log", "ファイルの履歴（git log --follow）を見せる";
-    VcLogShow = "log-view-diff", "履歴の、ポイントの行のコミットの変更を見せる";
-    VcAnnotate = "vc-annotate", "blame（行ごとのコミット、日付、作者）の列を出す / 消す";
-    DisplayLineNumbersMode = "display-line-numbers-mode", "このバッファの行番号の列を出す / 消す";
-    DiffOverlayMode = "diff-overlay-mode", "前回見た時点からの差分を、バッファの中に重ねる / やめる（C-u で HEAD から）";
-    FlymakeGotoNextError = "flymake-goto-next-error", "LSP の次の診断へ";
-    FlymakeGotoPrevError = "flymake-goto-prev-error", "LSP の前の診断へ";
-    LspRestart = "lsp-restart", "このバッファの LSP のサーバーを起動し直す（つないでいなければ、つなぐ）";
-    TrustProject = "trust-project", "プロジェクトの設定の内容を見て信頼する（プログラムを動かす設定も使う）";
-    UntrustProject = "untrust-project", "プロジェクトの設定の信頼をやめる";
-    XrefFindDefinitions = "xref-find-definitions", "ポイントの記号の定義へ移る（LSP）";
-    XrefFindReferences = "xref-find-references", "ポイントの記号の参照を選んで移る（LSP）";
-    XrefGoBack = "xref-go-back", "定義や参照へ移る前の場所へ戻る";
-    LspFindTypeDefinition = "lsp-find-type-definition", "ポイントの記号の型の定義へ移る（LSP）";
-    LspRename = "lsp-rename", "ポイントの記号の名前を変える（LSP。ほかのファイルも。保存はしない）";
-    LspSignatureActivate = "lsp-signature-activate", "ポイントの所の関数の引数のヒントをエコー領域に出す（LSP）";
-    LspFindImplementation = "lsp-find-implementation", "ポイントの記号の実装へ移る（LSP。いくつかあれば選ぶ）";
-    FlymakeShowBufferDiagnostics = "flymake-show-buffer-diagnostics", "このバッファの LSP の診断を一覧にする";
-    FlymakeShowProjectDiagnostics = "flymake-show-project-diagnostics", "LSP をつないでいるすべてのバッファの診断を一覧にする";
-    XrefGotoXref = "xref-goto-xref", "一覧の、この行の場所へ移る（ほかのウィンドウで）";
-    XrefShowLocation = "xref-show-location-at-point", "一覧の、この行の場所をほかのウィンドウに見せる";
-    XrefNextLine = "xref-next-line", "一覧の次の項目へ移り、その場所を見せる";
-    XrefPrevLine = "xref-prev-line", "一覧の前の項目へ移り、その場所を見せる";
-    DisplayLocalHelp = "display-local-help", "ポイントの記号の説明（LSP の hover）を小窓に出す。もう一度押すと *lsp-help* に全文";
-    CompletionAtPoint = "completion-at-point", "ポイントの所の補完の候補を出す（LSP）";
-    CompletionAccept = "completion-accept", "補完の小窓で選んでいる候補を入れる（小窓の TAB / RET）";
-    SnippetNextField = "snippet-next-field", "スニペットの次の欄へ（欄を移っている間の TAB）";
-    SnippetPrevField = "snippet-prev-field", "スニペットの前の欄へ（欄を移っている間の S-TAB）";
-    Filer = "filer", "ファイラー（yazi）で選んだファイルを開く（C-u ならプロジェクトのルートから）";
+    VcDiff = "vc-diff", "Show the changes since git HEAD";
+    VcNextChange = "diff-hl-next-hunk", "Go to the next git change marker";
+    VcPreviousChange = "diff-hl-previous-hunk", "Go to the previous git change marker";
+    VcPrintLog = "vc-print-log", "Show the history of the file (git log --follow)";
+    VcLogShow = "log-view-diff", "Show the changes of the commit on this line of the history";
+    VcAnnotate = "vc-annotate", "Show or hide the blame column (commit, date and author of each line)";
+    DisplayLineNumbersMode = "display-line-numbers-mode", "Show or hide line numbers in this buffer";
+    DiffOverlayMode = "diff-overlay-mode",
+        "Show or hide the changes since your last review inside the buffer (C-u: since HEAD)";
+    FlymakeGotoNextError = "flymake-goto-next-error", "Go to the next LSP diagnostic";
+    FlymakeGotoPrevError = "flymake-goto-prev-error", "Go to the previous LSP diagnostic";
+    LspRestart = "lsp-restart", "Restart the LSP server for this buffer (or connect to one if there is none)";
+    TrustProject = "trust-project",
+        "Review the project's settings and trust them (allowing settings that run programs)";
+    UntrustProject = "untrust-project", "Stop trusting the project's settings";
+    XrefFindDefinitions = "xref-find-definitions", "Go to the definition of the symbol at point (LSP)";
+    XrefFindReferences = "xref-find-references", "Choose a reference to the symbol at point and go to it (LSP)";
+    XrefGoBack = "xref-go-back", "Go back to where you were before jumping to a definition or reference";
+    LspFindTypeDefinition = "lsp-find-type-definition", "Go to the type definition of the symbol at point (LSP)";
+    LspRename = "lsp-rename", "Rename the symbol at point (LSP; in other files too; nothing is saved)";
+    LspSignatureActivate = "lsp-signature-activate",
+        "Show the parameters of the function call at point in the echo area (LSP)";
+    LspFindImplementation = "lsp-find-implementation",
+        "Go to the implementation of the symbol at point (LSP; choose if there are several)";
+    FlymakeShowBufferDiagnostics = "flymake-show-buffer-diagnostics", "List the LSP diagnostics of this buffer";
+    FlymakeShowProjectDiagnostics = "flymake-show-project-diagnostics",
+        "List the diagnostics of all buffers connected to LSP";
+    XrefGotoXref = "xref-goto-xref", "Go to the place on this line of the list (in another window)";
+    XrefShowLocation = "xref-show-location-at-point", "Show the place on this line of the list in another window";
+    XrefNextLine = "xref-next-line", "Move to the next item in the list and show its place";
+    XrefPrevLine = "xref-prev-line", "Move to the previous item in the list and show its place";
+    DisplayLocalHelp = "display-local-help",
+        "Show help for the symbol at point (LSP hover) in a popup; press again for the full text in *lsp-help*";
+    CompletionAtPoint = "completion-at-point", "Show completions at point (LSP)";
+    CompletionAccept = "completion-accept", "Insert the selected completion (TAB / RET in the popup)";
+    SnippetNextField = "snippet-next-field", "Go to the next field of the snippet (TAB while in the fields)";
+    SnippetPrevField = "snippet-prev-field", "Go to the previous field of the snippet (S-TAB while in the fields)";
+    Filer = "filer", "Open a file chosen in the file manager (yazi; C-u starts at the project root)";
     // その他
-    ExecuteExtendedCommand = "execute-extended-command", "名前でコマンドを実行する（M-x）";
-    KeyboardQuit = "keyboard-quit", "やめる（C-g）";
-    RectangleMarkMode = "rectangle-mark-mode", "リージョンを矩形として選ぶ（もう一度でやめる）。選んでいる間、C-w / M-w / DEL / C-t / C-o などは矩形に効く";
-    KmacroStartMacro = "kmacro-start-macro", "キーボードマクロの記録を始める";
-    KmacroEndMacro = "kmacro-end-macro", "キーボードマクロの記録を終える";
-    KmacroEndAndCallMacro = "kmacro-end-and-call-macro", "最後のキーボードマクロを動かす（記録の途中なら終えてから。続けて e でまた動かす。数引数は回数、0 ならエラーになるまで）";
-    UniversalArgument = "universal-argument", "数引数（4 倍ずつ）";
-    DigitArgument = "digit-argument", "数引数（数字）";
-    NegativeArgument = "negative-argument", "数引数（負）";
-    WhatCursorPosition = "what-cursor-position", "ポイントの文字と位置を見せる";
+    ExecuteExtendedCommand = "execute-extended-command", "Run a command by name (M-x)";
+    KeyboardQuit = "keyboard-quit", "Quit what you are doing (C-g)";
+    RectangleMarkMode = "rectangle-mark-mode",
+        "Select the region as a rectangle (again to stop). Meanwhile C-w / M-w / DEL / C-t / C-o etc. work on the rectangle";
+    KmacroStartMacro = "kmacro-start-macro", "Start recording a keyboard macro";
+    KmacroEndMacro = "kmacro-end-macro", "Finish recording the keyboard macro";
+    KmacroEndAndCallMacro = "kmacro-end-and-call-macro",
+        "Run the last keyboard macro (finishing the recording first; then e runs it again; a prefix argument is a repeat count, 0 means until an error)";
+    UniversalArgument = "universal-argument", "Prefix argument (multiplies by 4)";
+    DigitArgument = "digit-argument", "Prefix argument (digit)";
+    NegativeArgument = "negative-argument", "Prefix argument (negative)";
+    WhatCursorPosition = "what-cursor-position", "Show the character and position at point";
     // 設定
-    DescribeSettings = "describe-settings", "設定の一覧と、いまの値を見せる";
-    FindConfigFile = "find-config-file", "ユーザーの設定のファイルを開く（無ければ雛形を入れる）";
-    FindProjectConfigFile = "find-project-config-file", "プロジェクトの設定のファイルを開く（無ければ雛形を入れる）";
-    ReloadConfig = "reload-config", "設定と拡張（init.scm）を読み直す（ふだんは保存すれば読み直す）";
+    DescribeSettings = "describe-settings", "List the settings and their current values";
+    FindConfigFile = "find-config-file", "Open your settings file (starting from a template if there is none)";
+    FindProjectConfigFile = "find-project-config-file",
+        "Open the project's settings file (starting from a template if there is none)";
+    ReloadConfig = "reload-config", "Reload the settings and extensions (init.scm); saving them usually does this";
     // 拡張（Steel。§4-5）
-    EvalExpression = "eval-expression", "Steel の式を評価して、値を見せる";
-    ExtCommand = "extension-command", "拡張のコマンドを実行する（キーや M-x から。名前で呼ぶ）";
-    DescribeKey = "describe-key", "次に打つキーのコマンドを見せる";
+    EvalExpression = "eval-expression", "Evaluate a Steel expression and show its value";
+    ExtCommand = "extension-command", "Run an extension command (called by name, from a key or M-x)";
+    DescribeKey = "describe-key", "Show the command bound to the next key you type";
 }
 
 /// キーバインドの初期値（【案】。§8 の B5）

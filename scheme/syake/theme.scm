@@ -23,7 +23,7 @@
     (message (string-append "テーマ " name " を直す（保存すると、すぐに反映する。M-x load-theme で " name " を選ぶ）"))))
 
 ;;;###autoload
-(define-command! "load-theme" "テーマを選んで、この端末で使う（設定の colors.theme は変えない）"
+(define-command! "load-theme" "Choose a theme and use it in this terminal (colors.theme does not change)"
   (lambda ()
     (completing-read (string-append "テーマ（いまは " (current-theme) "）: ") (theme-names)
                      (lambda (name)
@@ -33,7 +33,7 @@
                      '(category . "theme"))))
 
 ;;;###autoload
-(define-command! "edit-theme" "テーマのファイルを開く（無ければ、受け継ぐひな形を作る。保存すると、すぐに反映する）"
+(define-command! "edit-theme" "Open a theme file (created from a template to inherit from if there is none; saving applies it at once)"
   (lambda ()
     (completing-read "直すテーマ（新しい名前なら、いまのテーマを受け継いで作る）: " (theme-names)
                      theme-edit!

@@ -9656,3 +9656,145 @@ fn 関数の一覧の文書が作ってあるものと合っている() {
         assert!(DOC.contains(&format!("`{}`", l.name)), "言語 {} が文書に無い", l.name);
     }
 }
+
+// --- 画面の言語（docs/internals/messages.adoc）
+
+fn has_japanese(s: &str) -> bool {
+    s.chars().any(|c| matches!(c, '\u{3000}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}'))
+}
+
+/// 同梱の拡張のコマンド（読む前の、autoload の分）と、読んだ後のものの説明の原文
+fn bundled_docs() -> Vec<String> {
+    let (mut e, _t) = ext_ed("", "");
+    let mut docs: Vec<String> = Vec::new();
+    syake_i18n::with(Default::default(), || {
+        docs.extend(e.ext_command_names().into_iter().map(|(_, d)| d));
+        for (m, _) in super::ext::BUNDLED {
+            eval(&mut e, &format!("(require \"{m}\")"));
+        }
+        docs.extend(e.ext_command_names().into_iter().map(|(_, d)| d));
+    });
+    docs
+}
+
+#[test]
+fn コマンドの説明は英語で書いてあり_日本語の訳がそろっている() {
+    let ja = syake_i18n::Catalog::load(syake_i18n::Lang::Ja, None).0;
+    syake_i18n::set_in_thread(ja.clone());
+    let names: std::collections::BTreeSet<&str> = Cmd::ALL.iter().map(|c| c.name()).collect();
+    assert_eq!(ja.command_names().collect::<std::collections::BTreeSet<_>>(), names, "訳とコマンドが合わない");
+    for c in Cmd::ALL {
+        let en = syake_i18n::with(Default::default(), || c.doc());
+        assert!(!has_japanese(&en), "{}: {en}", c.name());
+        assert!(has_japanese(&c.doc()), "{}: {}", c.name(), c.doc());
+    }
+    let docs = bundled_docs();
+    assert!(docs.len() > 150, "{}", docs.len());
+    let japanese: Vec<&String> = docs.iter().filter(|d| has_japanese(d)).collect();
+    assert_eq!(japanese, Vec::<&String>::new(), "英語にしていない");
+    let sources = docs.iter().map(|d| d.strip_prefix("Toggle the mode: ").unwrap_or(d));
+    let missing: Vec<&str> = sources.filter(|d| !has_japanese(&syake_i18n::text(d))).collect();
+    assert_eq!(missing, Vec::<&str>::new(), "messages/ja.toml に訳が無い");
+}
+
+/// コードの `tr!("…")` と `(tr "…")` には訳があり、訳の左の文はどれもコードにある
+#[test]
+fn 訳の原文がコードと合っている() {
+    fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs" || x == "scm") && p.file_name().unwrap() != "tests.rs" {
+                out.push(p);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut list = Vec::new();
+    for e in std::fs::read_dir(root.join("crates")).unwrap().flatten().filter(|e| e.file_name() != "syake-i18n") {
+        files(&e.path().join("src"), &mut list);
+    }
+    files(&root.join("scheme"), &mut list);
+    let mut code = String::new();
+    for f in &list {
+        for l in std::fs::read_to_string(f).unwrap().lines() {
+            let t = l.trim_start();
+            if !t.starts_with("//") && !t.starts_with(";;") {
+                code.push_str(l);
+                code.push('\n');
+            }
+        }
+    }
+    let ja = syake_i18n::Catalog::load(syake_i18n::Lang::Ja, None).0;
+    let have: std::collections::BTreeSet<&str> = ja.sources().collect();
+    let re = regex::Regex::new(r#"(?:\btr!\(|\(tr)\s*"((?:[^"\\]|\\.)*)""#).unwrap();
+    let unescape = |s: &str| s.replace("\\\"", "\"").replace("\\n", "\n").replace("\\\\", "\\");
+    let used: Vec<String> = re.captures_iter(&code).map(|c| unescape(&c[1])).collect();
+    assert!(used.len() >= 3, "{used:?}");
+    let missing: Vec<&String> = used.iter().filter(|s| !have.contains(s.as_str())).collect();
+    assert_eq!(missing, Vec::<&String>::new(), "messages/ja.toml に訳が無い");
+    let code = unescape(&code);
+    let stale: Vec<&&str> = have.iter().filter(|s| !code.contains(&format!("\"{s}\""))).collect();
+    assert_eq!(stale, Vec::<&&str>::new(), "messages/ja.toml にだけある（原文を変えた？）");
+}
+
+#[test]
+fn 画面の言語を設定で切り替え_設定のフォルダの訳を重ねる() {
+    let t = Tmp::new("lang");
+    let (conf, user) = (t.path("config.toml"), t.path("messages/ja.toml"));
+    std::fs::write(&conf, "").unwrap();
+    let mut e = ed("");
+    e.set_config_paths(vec![conf.clone()]);
+    let key = |e: &mut Editor| {
+        keys(e, "C-h k C-k");
+        echo(e)
+    };
+    assert_eq!(key(&mut e), "C-k は kill-line: 行の末尾まで kill する");
+    // 設定を変えると、すぐに変わる
+    std::fs::write(&conf, "[display]\nlanguage = \"en\"\n").unwrap();
+    e.check_config();
+    assert!(key(&mut e).ends_with("kill-line: Kill to the end of the line"), "{}", echo(&e));
+    // 設定のフォルダの訳を重ねる。書いていないものは、同梱のもの
+    std::fs::write(&conf, "[display]\nlanguage = \"ja\"\n").unwrap();
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, "[commands]\nkill-line = \"行の残りを切り取る\"\n").unwrap();
+    e.check_config();
+    assert!(key(&mut e).ends_with("kill-line: 行の残りを切り取る"), "{}", echo(&e));
+    assert_eq!(Cmd::Undo.doc(), "1 まとまり戻す");
+    // 訳のファイルだけを変えても、読み直す。壊れていれば知らせて、同梱のものだけにする
+    std::fs::write(&user, "[text]\n\"{n} lines\" = \"{m} 行\"\n").unwrap();
+    e.check_config();
+    assert!(echo(&e).starts_with("訳のファイルを読めない: ") && echo(&e).contains("{m}"), "{}", echo(&e));
+    assert_eq!(Cmd::KillLine.doc(), "行の末尾まで kill する");
+    // 誤った値
+    std::fs::write(&conf, "[display]\nlanguage = \"xx\"\n").unwrap();
+    e.check_config();
+    assert!(echo(&e).contains("display.language"), "{}", echo(&e));
+}
+
+#[test]
+fn 拡張の文を訳す() {
+    let hello = r#"(define-command! "my-hello" "Say hello" (lambda () (message (tr "Hello, {name}" 'name "A"))))"#;
+    let (mut e, _t) = ext_ed("", hello);
+    let ja = r#"
+[text]
+"Say hello" = "あいさつする"
+"Hello, {name}" = "{name} さん、こんにちは"
+"#;
+    let file = std::env::temp_dir().join(format!("syake-tr-{}.toml", std::process::id()));
+    std::fs::write(&file, ja).unwrap();
+    assert_eq!(eval(&mut e, r#"(command-doc "my-hello")"#), "Say hello", "訳が無ければ原文");
+    let (c, err) = syake_i18n::Catalog::load(syake_i18n::Lang::Ja, Some(&file));
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(err, None);
+    syake_i18n::with(c, || {
+        assert_eq!(eval(&mut e, r#"(command-doc "my-hello")"#), "あいさつする");
+        mx(&mut e, "my-hello");
+        assert_eq!(echo(&e), "A さん、こんにちは");
+        assert_eq!(eval(&mut e, "(ui-language)"), "ja");
+    });
+    assert_eq!(eval(&mut e, r#"(tr "{n} of {total}" 'n 1 "total" 2.5)"#), "1 of 2.5");
+    assert_eq!(eval(&mut e, r#"(tr "No arguments")"#), "No arguments");
+    assert!(eval(&mut e, r#"(tr "{n}" 'n)"#).contains("name value"), "{}", echo(&e));
+}

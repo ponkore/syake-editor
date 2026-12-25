@@ -56,22 +56,22 @@
         (loop (- k 1))))))
 
 ;;;###autoload
-(define-command! "csv-forward-field" "CSV の次の項目へ（行の終わりなら、次の行の始めの項目へ）"
+(define-command! "csv-forward-field" "Go to the next CSV field (at the end of a row, to the first field of the next row)"
   (lambda () (csv-move-times 1)))
 
 ;;;###autoload
-(define-command! "csv-backward-field" "CSV の前の項目へ（項目の途中なら、その始めへ）"
+(define-command! "csv-backward-field" "Go to the previous CSV field (inside a field, to its beginning)"
   (lambda () (csv-move-times -1)))
 
 ;;;###autoload
-(define-command! "csv-align-mode" "CSV / TSV の列をそろえて見せるかを切り替える（見た目だけ。中身は変えない）"
+(define-command! "csv-align-mode" "Toggle aligning CSV / TSV columns (display only; the text does not change)"
   (lambda ()
     (let* ([b (current-buffer)] [on (not (csv-align? b))])
       (set-csv-align! b on)
       (message (if on "列をそろえて見せる" "列をそろえない")))))
 
 ;;;###autoload
-(define-command! "csv-header-line" "CSV の 1 行目を、ウィンドウの上に固定するかを切り替える"
+(define-command! "csv-header-line" "Toggle keeping the first CSV row at the top of the window"
   (lambda ()
     (csv-check!)
     (let* ([b (current-buffer)] [on (not (csv-header? b))])
@@ -79,7 +79,7 @@
       (message (if on "1 行目を上に固定する" "1 行目を固定しない")))))
 
 ;;;###autoload
-(define-command! "csv-set-separator" "CSV の区切りの文字を変える（空なら、1 行目から推測し直す）"
+(define-command! "csv-set-separator" "Change the CSV separator (empty guesses it again from the first row)"
   (lambda ()
     (let ([b (current-buffer)])
       (read-string "区切りの文字（TAB は tab、空なら推測する）: "

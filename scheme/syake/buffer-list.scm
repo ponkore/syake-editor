@@ -170,7 +170,7 @@
     (bl-draw! bl-return bl-return 2)))
 
 ;;;###autoload
-(define-command! "list-buffers" "バッファの一覧を見せる（C-u ならファイルのバッファだけ）"
+(define-command! "list-buffers" "List the buffers (C-u lists only file buffers)"
   (lambda () (buffer-list-show (and (prefix-arg) #t))))
 
 ;; ---------------------------------------------------------------------------
@@ -189,32 +189,32 @@
   (doc "バッファの一覧（C-x C-b）。列は、C（. は一覧を開く前のバッファ、D は消す印）、R（% は読み取り専用）、
 M（* は未保存、S は保存する印）、名前、バイト数、モード、ファイル。")
   (keys ("SPC" next-line))
-  (cmd Buffer-menu-this-window ("RET" "f") "この行のバッファを、このウィンドウに出す"
+  (cmd Buffer-menu-this-window ("RET" "f") "Show this line's buffer in this window"
     (let ([b (bl-target)]) (when b (switch-to-buffer! b))))
-  (cmd Buffer-menu-other-window "o" "この行のバッファを、ほかのウィンドウに出して選ぶ"
+  (cmd Buffer-menu-other-window "o" "Show this line's buffer in another window and select it"
     (let ([b (bl-target)]) (when b (pop-to-buffer! b))))
-  (cmd Buffer-menu-switch-other-window "C-o" "この行のバッファを、ほかのウィンドウに出す（選ばない）"
+  (cmd Buffer-menu-switch-other-window "C-o" "Show this line's buffer in another window (without selecting it)"
     (let ([b (bl-target)]) (when b (display-buffer b))))
-  (cmd Buffer-menu-1-window "1" "このウィンドウだけにして、この行のバッファを出す"
+  (cmd Buffer-menu-1-window "1" "Show this line's buffer in this window alone"
     (let ([b (bl-target)])
       (when b
         (delete-other-windows! (selected-window))
         (switch-to-buffer! b))))
-  (cmd Buffer-menu-delete ("d" "k") "消す印を付けて次の行へ" (bl-mark! 'delete 1))
-  (cmd Buffer-menu-delete-backwards "C-d" "消す印を付けて前の行へ" (bl-mark! 'delete -1))
-  (cmd Buffer-menu-save "s" "保存する印を付けて次の行へ" (bl-mark! 'save 1))
-  (cmd Buffer-menu-unmark "u" "印を外して次の行へ" (bl-mark! #f 1))
-  (cmd Buffer-menu-backup-unmark "DEL" "前の行の印を外す"
+  (cmd Buffer-menu-delete ("d" "k") "Mark to kill and move to the next line" (bl-mark! 'delete 1))
+  (cmd Buffer-menu-delete-backwards "C-d" "Mark to kill and move to the previous line" (bl-mark! 'delete -1))
+  (cmd Buffer-menu-save "s" "Mark to save and move to the next line" (bl-mark! 'save 1))
+  (cmd Buffer-menu-unmark "u" "Remove the mark and move to the next line" (bl-mark! #f 1))
+  (cmd Buffer-menu-backup-unmark "DEL" "Remove the mark on the previous line"
     (bl-check!)
     (let ([line (- (bl-current-line) 1)])
       (when (>= line 2)
         (goto-char! (line-start line))
         (bl-mark! #f 0))))
-  (cmd Buffer-menu-unmark-all "U" "すべての印を外す"
+  (cmd Buffer-menu-unmark-all "U" "Remove all marks"
     (bl-check!)
     (set! bl-marks (hash))
     (bl-redraw! (bl-current-line)))
-  (cmd Buffer-menu-execute "x" "印のとおりに保存し、消す"
+  (cmd Buffer-menu-execute "x" "Save and kill the marked buffers"
     (bl-check!)
     (let ([line (bl-current-line)] [errors '()] [killed 0] [saved 0])
       (for-each
@@ -239,25 +239,25 @@ M（* は未保存、S は保存する印）、名前、バイト数、モード
       (message (if (null? errors)
                    (string-append "保存 " (number->string saved) "、消した " (number->string killed))
                    (car errors)))))
-  (cmd Buffer-menu-not-modified "~" "未保存の印を外す（保存はしない）"
+  (cmd Buffer-menu-not-modified "~" "Clear the modified flag (without saving)"
     (let ([b (bl-target)])
       (when b
         (set-buffer-modified! b #f)
         (bl-redraw! (bl-current-line)))))
-  (cmd Buffer-menu-toggle-read-only "%" "読み取り専用を切り替える"
+  (cmd Buffer-menu-toggle-read-only "%" "Toggle read-only"
     (let ([b (bl-target)])
       (when b
         (set-buffer-read-only! b (not (buffer-read-only? b)))
         (bl-redraw! (bl-current-line)))))
-  (cmd Buffer-menu-toggle-files-only "T" "ファイルのバッファだけを見せるかを切り替える"
+  (cmd Buffer-menu-toggle-files-only "T" "Toggle listing only file buffers"
     (bl-check!)
     (set! bl-files-only (not bl-files-only))
     (bl-redraw! 2)
     (message (if bl-files-only "ファイルのバッファだけを見せる" "すべてのバッファを見せる")))
-  (cmd revert-buffer-list "g" "一覧を作り直す"
+  (cmd revert-buffer-list "g" "Rebuild the list"
     (bl-check!)
     (bl-redraw! (bl-current-line)))
-  (cmd Buffer-menu-quit "q" "一覧を開く前のバッファに戻る"
+  (cmd Buffer-menu-quit "q" "Go back to the buffer shown before the list"
     (bl-check!)
     (let ([back (and bl-return (buffer-live? bl-return) bl-return)])
       (switch-to-buffer! (or back (other-buffer))))))

@@ -36,6 +36,7 @@ theme = "nord"
 `init.scm`:: 拡張（xref:../extend/init-scm.adoc[Scheme で拡張する]）
 `themes/`:: 自分のテーマ
 `icons.toml`:: アイコンの文字と色
+`messages/ja.toml`:: 画面のメッセージの訳（<<language,画面の言語>>）
 `scheme/`:: 同梱の拡張の代わりに使うもの（link:../../CUSTOMIZE.md[CUSTOMIZE.md]）
 
 == キーの割り当て
@@ -59,6 +60,21 @@ theme = "nord"
 同梱のテーマは、`default`、`dark`、`light`、`solarized-dark`、`solarized-light`、`gruvbox-dark`、`gruvbox-light`、`nord`、`dracula` です。
 
 `M-x edit-theme` で、自分のテーマを作れます。ほかのテーマを受け継いで、一部の色だけを変えられます。
+
+[#language]
+== 画面の言語
+
+既定では、環境の言語が日本語なら日本語、ほかは英語になります。環境変数（`+LC_ALL+`、`LANG` など）を先に見て、無ければ OS の設定に合わせます。いつも同じ言語にするには、設定に書きます。
+
+[source,toml]
+----
+[display]
+language = "ja"      # "auto"（既定）、"en"、"ja"
+----
+
+NOTE: いま切り替わるのは、コマンドの説明（`M-x`、`C-h k` など）だけです。ほかのメッセージは、まだ日本語だけです。
+
+訳を変えたいときは、設定のフォルダの `messages/ja.toml` に、変えたい行だけを書きます。書き方は link:../../CUSTOMIZE.md[CUSTOMIZE.md] にあります。
 
 == モードライン
 

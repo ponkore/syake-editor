@@ -4,6 +4,7 @@
 #   syake（実行ファイル） → syake-client → syake-protocol
 #                         → syake-backend → syake-protocol、syake-buffer、syake-grammar、syake-term、syake-vt、syake-pty
 #   syake-term（ターミナルアダプタ） → syake-protocol
+#   syake-i18n（画面のメッセージの訳）は、どのクレートからも使える（docs/internals/messages.adoc）
 #   syake-vt（libghostty-vt の FFI）、syake-pty（PTY）は comint（M-x shell）で使う（§5-6。EmbTerm から取り込んだ）
 #   xtask は開発用のタスク（cargo xtask ghostty-vt で libghostty-vt をビルドする）
 # syake-client は syake-buffer と syake-backend に依存しない（クライアントを軽く保つため。§4-2）。
@@ -37,6 +38,7 @@ syake-client = { path = "crates/syake-client" }
 syake-term = { path = "crates/syake-term" }
 syake-vt = { path = "crates/syake-vt" }
 syake-pty = { path = "crates/syake-pty" }
+syake-i18n = { path = "crates/syake-i18n" }
 syake-grammar = { path = "grammars/abi" }
 syake-grammar-rust = { path = "grammars/rust" }
 
@@ -69,6 +71,8 @@ png = "0.18"
 gix = { version = "0.91", default-features = false, features = ["sha1", "blame"] }
 # 設定（TOML。コメントを保ったまま書き換えられる。§4-6）
 toml_edit = "0.25"
+# 画面の言語（docs/internals/messages.adoc）。環境変数に無いときに、OS の設定を調べる
+sys-locale = "0.3"
 # 拡張言語（§4-5）。sync: Engine を裏のスレッドで作り、編集スレッドに渡すため（2026-12-20 に決めた）
 steel-core = { version = "=0.8.3", features = ["sync"] }
 # 拡張の search-forward などの正規表現

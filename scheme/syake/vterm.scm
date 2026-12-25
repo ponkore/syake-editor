@@ -52,7 +52,7 @@
     (if b (switch-to-buffer! b) (start-terminal! name command dir 'default))))
 
 ;;;###autoload
-(define-command! "vterm" "端末でシェルを動かす（動いていれば表示する。C-u なら、シェルを選んで新しく開く）"
+(define-command! "vterm" "Run a shell in a terminal (showing it if it is running; C-u chooses a shell and opens a new one)"
   (lambda () (vterm-open "*vterm*" #f (prefix-arg))))
 
 ;; `w` の次のウィンドウ（最後なら最初の）
@@ -63,21 +63,21 @@
           [else (loop (cdr ws))])))
 
 ;;;###autoload
-(define-command! "vterm-other-window" "vterm と同じことを、ほかのウィンドウで（C-u なら、シェルを選ぶ）"
+(define-command! "vterm-other-window" "Same as vterm, in another window (C-u chooses a shell)"
   (lambda ()
     (let ([dir (default-directory)] [select (prefix-arg)] [here (selected-window)])
       (select-window! (if (= (length (window-list)) 1) (split-window! here 'below) (vterm-next-window here)))
       (vterm-open "*vterm*" dir select))))
 
 ;;;###autoload
-(define-command! "vterm-project" "プロジェクトのルートで端末を開く（C-u なら、シェルを選んで新しく開く）"
+(define-command! "vterm-project" "Open a terminal at the project root (C-u chooses a shell and opens a new one)"
   (lambda ()
     (let ([root (project-root)])
       (unless root (error "プロジェクトの中ではない"))
       (vterm-open (string-append "*vterm(" (file-name-nondirectory root) ")*") root (prefix-arg)))))
 
 ;;;###autoload
-(define-command! "vterm-run" "コマンドを端末で動かす（終わっても、出力を残す）"
+(define-command! "vterm-run" "Run a command in a terminal (its output stays after it exits)"
   (lambda ()
     (read-string "端末で動かすコマンド: "
                  (lambda (s)

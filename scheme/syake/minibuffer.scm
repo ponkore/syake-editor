@@ -59,10 +59,10 @@
 
 (define-mode minibuffer-mode ""
   (doc "ミニバッファに、いまのバッファのものを入れるキー（M-x minibuffer-setup-keys で付ける）。")
-  (cmd minibuffer-insert-word "M-i" "ポイントの所の単語を、ミニバッファに入れる" (minibuffer-insert-word!))
-  (cmd minibuffer-insert-file-name "C-c C-f" "いまのバッファのファイルの名前を、ミニバッファに入れる"
+  (cmd minibuffer-insert-word "M-i" "Insert the word at point into the minibuffer" (minibuffer-insert-word!))
+  (cmd minibuffer-insert-file-name "C-c C-f" "Insert the current buffer's file name into the minibuffer"
     (minibuffer-insert-file-name!))
-  (cmd minibuffer-insert-buffer-name "C-c C-w" "いまのバッファの名前を、ミニバッファに入れる"
+  (cmd minibuffer-insert-buffer-name "C-c C-w" "Insert the current buffer's name into the minibuffer"
     (minibuffer-insert-buffer-name!)))
 
 ;; どのミニバッファでも、上のキーを使えるようにする
@@ -70,7 +70,7 @@
   (set-minibuffer-keymap! #f "minibuffer-mode"))
 
 ;;;###autoload
-(define-command! "minibuffer-setup-keys" "ミニバッファに、syake/minibuffer の既定のキーを付ける"
+(define-command! "minibuffer-setup-keys" "Set up the default syake/minibuffer keys in the minibuffer"
   (lambda ()
     (minibuffer-setup-keys!)
     (message "ミニバッファのキー（M-i、C-c C-f、C-c C-w）を付けた")))
@@ -88,7 +88,7 @@
        (if b (or (buffer-file-name b) "") "")))))
 
 ;;;###autoload
-(define-command! "minibuffer-annotate-buffers" "C-x b の候補に、ファイルのパスを出す"
+(define-command! "minibuffer-annotate-buffers" "Show file paths next to the C-x b candidates"
   (lambda ()
     (minibuffer-annotate-buffers!)
     (message "バッファの候補に、ファイルのパスを出すようにした")))

@@ -367,7 +367,7 @@
 ;; ---------------------------------------------------------------------------
 
 ;;;###autoload
-(define-command! "calendar" "カレンダーを出す（前の月、今月、次の月。日本の祝日に色を付ける）"
+(define-command! "calendar" "Show a calendar (last month, this month, next month; Japanese holidays are colored)"
   (lambda () (calendar-show (cal-today))))
 
 ;; 選んでいる日から動く。f は、日と数引数から移る先の日を作る
@@ -403,44 +403,44 @@
 動くキーには、数引数（C-u 3 C-f など）も使える。")
 
   ;; 動く
-  (cmd calendar-forward-day ("C-f" "<right>") "1 日進む"
+  (cmd calendar-forward-day ("C-f" "<right>") "Move forward one day"
     (cal-move! (lambda (date n) (cal-add-days date n))))
-  (cmd calendar-backward-day ("C-b" "<left>") "1 日戻る"
+  (cmd calendar-backward-day ("C-b" "<left>") "Move backward one day"
     (cal-move! (lambda (date n) (cal-add-days date (- n)))))
-  (cmd calendar-forward-week ("C-n" "<down>") "1 週進む"
+  (cmd calendar-forward-week ("C-n" "<down>") "Move forward one week"
     (cal-move! (lambda (date n) (cal-add-days date (* 7 n)))))
-  (cmd calendar-backward-week ("C-p" "<up>") "1 週戻る"
+  (cmd calendar-backward-week ("C-p" "<up>") "Move backward one week"
     (cal-move! (lambda (date n) (cal-add-days date (* -7 n)))))
-  (cmd calendar-beginning-of-week "C-a" "週の始めへ"
+  (cmd calendar-beginning-of-week "C-a" "Go to the beginning of the week"
     (cal-move! (lambda (date n) (cal-add-days date (- (cal-week-column date))))))
-  (cmd calendar-end-of-week "C-e" "週の終わりへ"
+  (cmd calendar-end-of-week "C-e" "Go to the end of the week"
     (cal-move! (lambda (date n) (cal-add-days date (- 6 (cal-week-column date))))))
-  (cmd calendar-beginning-of-month "M-a" "月の始めへ"
+  (cmd calendar-beginning-of-month "M-a" "Go to the beginning of the month"
     (cal-move! (lambda (date n) (list (car date) (cadr date) 1))))
-  (cmd calendar-end-of-month "M-e" "月の終わりへ"
+  (cmd calendar-end-of-month "M-e" "Go to the end of the month"
     (cal-move! (lambda (date n) (list (car date) (cadr date) (cal-days-in-month (car date) (cadr date))))))
-  (cmd calendar-beginning-of-year "M-<" "年の始めへ"
+  (cmd calendar-beginning-of-year "M-<" "Go to the beginning of the year"
     (cal-move! (lambda (date n) (list (car date) 1 1))))
-  (cmd calendar-end-of-year "M->" "年の終わりへ"
+  (cmd calendar-end-of-year "M->" "Go to the end of the year"
     (cal-move! (lambda (date n) (list (car date) 12 31))))
-  (cmd calendar-forward-month "M-}" "1 か月進む"
+  (cmd calendar-forward-month "M-}" "Move forward one month"
     (cal-move! (lambda (date n) (cal-add-months date n))))
-  (cmd calendar-backward-month "M-{" "1 か月戻る"
+  (cmd calendar-backward-month "M-{" "Move backward one month"
     (cal-move! (lambda (date n) (cal-add-months date (- n)))))
-  (cmd calendar-forward-year "C-x ]" "1 年進む"
+  (cmd calendar-forward-year "C-x ]" "Move forward one year"
     (cal-move! (lambda (date n) (cal-add-months date (* 12 n)))))
-  (cmd calendar-backward-year "C-x [" "1 年戻る"
+  (cmd calendar-backward-year "C-x [" "Move backward one year"
     (cal-move! (lambda (date n) (cal-add-months date (* -12 n)))))
 
   ;; 表示をずらす
-  (cmd calendar-scroll-left ">" "表示を 1 か月先へ" (cal-scroll! (cal-count)))
-  (cmd calendar-scroll-right "<" "表示を 1 か月前へ" (cal-scroll! (- (cal-count))))
-  (cmd calendar-scroll-left-three-months ("C-v" "<next>") "表示を 3 か月先へ" (cal-scroll! (* 3 (cal-count))))
-  (cmd calendar-scroll-right-three-months ("M-v" "<prior>") "表示を 3 か月前へ" (cal-scroll! (* -3 (cal-count))))
+  (cmd calendar-scroll-left ">" "Scroll the calendar forward one month" (cal-scroll! (cal-count)))
+  (cmd calendar-scroll-right "<" "Scroll the calendar backward one month" (cal-scroll! (- (cal-count))))
+  (cmd calendar-scroll-left-three-months ("C-v" "<next>") "Scroll the calendar forward three months" (cal-scroll! (* 3 (cal-count))))
+  (cmd calendar-scroll-right-three-months ("M-v" "<prior>") "Scroll the calendar backward three months" (cal-scroll! (* -3 (cal-count))))
 
   ;; 日を決めて移る
-  (cmd calendar-goto-today "." "今日へ" (cal-check!) (cal-goto! (cal-today)))
-  (cmd calendar-goto-date "g d" "日付を入れて移る（2027-1-5 など）"
+  (cmd calendar-goto-today "." "Go to today" (cal-check!) (cal-goto! (cal-today)))
+  (cmd calendar-goto-date "g d" "Go to a date you enter (such as 2027-1-5)"
     (cal-check!)
     (read-string "日付（年-月-日）: "
                  (lambda (s)
@@ -448,7 +448,7 @@
                      (if (and (= (length ns) 3) (cal-valid? (car ns) (cadr ns) (list-ref ns 2)))
                          (cal-goto! ns)
                          (message (string-append s " は日付ではない（2027-1-5 のように入れる）")))))))
-  (cmd calendar-other-month "o" "年と月を入れて、その月を真ん中に見せる（2027-1 など）"
+  (cmd calendar-other-month "o" "Show a month you enter (such as 2027-1) in the middle"
     (cal-check!)
     (read-string "年-月: "
                  (lambda (s)
@@ -460,7 +460,7 @@
                          (message (string-append s " は年と月ではない（2027-1 のように入れる）")))))))
 
   ;; 調べる、閉じる
-  (cmd calendar-print-day-of-year "p d" "選んでいる日が 1 年の何日目か"
+  (cmd calendar-print-day-of-year "p d" "Show the day of the year of the selected date"
     (cal-check!)
     (let* ([d (cal-cursor-date)]
            [z (cal-key d)]
@@ -468,11 +468,11 @@
            [rest (- (calendar-date->days (car d) 12 31) z)])
       (message (string-append (cal-format d) "は 1 年の " (number->string n) " 日目（残り "
                               (number->string rest) " 日）"))))
-  (cmd calendar-cursor-holidays "h" "選んでいる日の祝日"
+  (cmd calendar-cursor-holidays "h" "Show the holidays on the selected date"
     (cal-check!)
     (let* ([d (cal-cursor-date)] [h (calendar-holiday-name (car d) (cadr d) (list-ref d 2))])
       (message (string-append (cal-format d) (if h (string-append " は " h) " は祝日ではない")))))
-  (cmd calendar-exit "q" "カレンダーを閉じる"
+  (cmd calendar-exit "q" "Close the calendar"
     (let ([b (get-buffer cal-buffer-name)])
       (set! cal-shown #f)
       (when b (kill-buffer! b)))))

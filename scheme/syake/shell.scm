@@ -100,13 +100,13 @@
             (comint-send-input))))))
 
 ;;;###autoload
-(define-command! "shell-cd-here" "いまのバッファのフォルダへ、シェルで cd する"
+(define-command! "shell-cd-here" "Change the shell's directory to that of the current buffer"
   (lambda () (shell-cd-here!)))
 
 ;;;###autoload
 (define-minor-mode shell-mode ""
-  (doc "シェルのバッファ（M-x shell）で、入力の履歴を選ぶキーを足す。")
-  (cmd shell-insert-history "C-c C-l" "入力の履歴を選んで、シェルの入力にする"
+  (doc "Add keys to shell buffers (M-x shell) to choose an input from the history")
+  (cmd shell-insert-history "C-c C-l" "Choose an input from the history and use it as the shell input"
     (shell-insert-history!)))
 
 ;; シェルを起動したら shell-mode を付ける（起動し直したときも）
@@ -114,7 +114,7 @@
   (add-hook! 'comint-start (lambda (b program) (set-minor-mode! b 'shell-mode #t))))
 
 ;;;###autoload
-(define-command! "shell-setup-keys" "シェルのバッファに、syake/shell の shell-mode を付ける"
+(define-command! "shell-setup-keys" "Turn on shell-mode from syake/shell in shell buffers"
   (lambda ()
     (shell-setup-keys!)
     (message "これから起動するシェルに shell-mode を付ける（C-c C-l で履歴を選ぶ）")))

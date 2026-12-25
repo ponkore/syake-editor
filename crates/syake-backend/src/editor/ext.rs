@@ -32,6 +32,7 @@ use steel::rvals::{Custom, IntoSteelVal};
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use syake_buffer::{AnchorId, AnchorSetId, Bias, Sticky};
+use syake_i18n::tr;
 
 use syake_term::detect;
 
@@ -171,10 +172,25 @@ impl Custom for AnchorRef {
 }
 
 struct ExtCmd {
+    /// 説明の原文（`toggle` なら、付け外しするモードの説明の 1 行目）。見せるときに訳す（[`ExtCmd::doc`]）
     doc: String,
+    /// 重ねて付けるモードの、付け外しのコマンド
+    toggle: bool,
     /// 関数。無ければ autoload（初めて呼ばれたときに `module` を require する）
     func: Option<SteelVal>,
     module: Option<&'static str>,
+}
+
+impl ExtCmd {
+    /// 説明（画面の言語で）
+    fn doc(&self) -> String {
+        let doc = syake_i18n::text(&self.doc);
+        match (self.toggle, doc.is_empty()) {
+            (false, _) => doc,
+            (true, true) => tr!("Toggle the mode"),
+            (true, false) => tr!("Toggle the mode: {doc}", doc),
+        }
+    }
 }
 
 /// ミニバッファの差し込み口（いまの Engine のもの。§5-1）
@@ -398,16 +414,16 @@ fn face_named(name: &str) -> Option<(u8, u8)> {
 
 pub(super) const FACE_NAMES: &str = "comment、string、keyword、function、type、constant、attribute、error、warning、info、added、removed、heading、bold、italic、link、strike、markup、underline、highlight、region、dim";
 
-/// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明）。emacs の autoload の印と同じ書き方。
+/// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明、付け外しのコマンドか）。emacs の autoload の印と同じ書き方。
 /// `define-minor-mode` なら付け外しのコマンド（名前のすぐ後に、表示名と `(doc "…")` を書く）
-fn autoloads(src: &str) -> Vec<(String, String)> {
+fn autoloads(src: &str) -> Vec<(String, String, bool)> {
     let mark = r";;;###autoload[ \t]*\r?\n[ \t]*";
     let cmd = Regex::new(&format!(r#"{mark}\(define-command![ \t]+"([^"]+)"[ \t]+"([^"]*)""#)).expect("正しい正規表現");
     let minor =
         Regex::new(&format!(r#"{mark}\(define-minor-mode[ \t]+"?([^\s"]+)"?[ \t]+"[^"]*"\s+\(doc "([^"\r\n]*)"#))
             .expect("正しい正規表現");
-    let cmds = cmd.captures_iter(src).map(|c| (c[1].to_string(), c[2].to_string()));
-    cmds.chain(minor.captures_iter(src).map(|c| (c[1].to_string(), toggle_doc(&c[2])))).collect()
+    let cmds = cmd.captures_iter(src).map(|c| (c[1].to_string(), c[2].to_string(), false));
+    cmds.chain(minor.captures_iter(src).map(|c| (c[1].to_string(), c[2].to_string(), true))).collect()
 }
 
 /// 拡張のファイルが作るモードの名前（行の頭にあるもの）
@@ -816,8 +832,8 @@ impl Editor {
             for m in mode_names(&src) {
                 self.ext.bundled_modes.insert(m, name);
             }
-            for (cmd, doc) in autoloads(&src) {
-                self.ext.cmds.insert(cmd, ExtCmd { doc, func: None, module: Some(name) });
+            for (cmd, doc, toggle) in autoloads(&src) {
+                self.ext.cmds.insert(cmd, ExtCmd { doc, toggle, func: None, module: Some(name) });
             }
             if let Some(e) = self.ext.engine.as_mut() {
                 e.register_steel_module(name.to_string(), src);
@@ -1138,7 +1154,7 @@ impl Editor {
 
     /// 拡張のコマンドがあるか（準備ができる前は、あるかもしれない）
     pub(super) fn ext_command_names(&self) -> Vec<(String, String)> {
-        self.ext.cmds.iter().map(|(n, c)| (n.clone(), c.doc.clone())).collect()
+        self.ext.cmds.iter().map(|(n, c)| (n.clone(), c.doc())).collect()
     }
 
     /// 一度でも読み込んだ（それまでは、名前の分からないコマンドも待たせる）
@@ -1150,8 +1166,8 @@ impl Editor {
         self.ext.cmds.contains_key(name)
     }
 
-    pub(super) fn ext_doc(&self, name: &str) -> Option<&str> {
-        self.ext.cmds.get(name).map(|c| c.doc.as_str())
+    pub(super) fn ext_doc(&self, name: &str) -> Option<String> {
+        self.ext.cmds.get(name).map(ExtCmd::doc)
     }
 
     /// 拡張のコマンドを実行する（Cmd::ExtCommand から）
@@ -1501,6 +1517,9 @@ const PRELUDE: &str = r#"
 (define (start-process argv filter sentinel . env)
   (start-process* argv filter sentinel (if (null? env) #f (car env))))
 
+;; 文を画面の言語に訳し、{名前} に値を入れる: (tr "Copied {n} lines" 'n (length lines))
+(define (tr source . args) (tr* source args))
+
 ;; ポイントの桁（表示の幅）
 (define (current-column) (column-at (point)))
 
@@ -1547,7 +1566,7 @@ fn install(e: &mut Engine) -> Result<(), String> {
             if Cmd::by_name(&name).is_some() {
                 return Err(format!("{name} は組み込みのコマンドの名前"));
             }
-            ed.ext.cmds.insert(name, ExtCmd { doc, func: Some(func), module: None });
+            ed.ext.cmds.insert(name, ExtCmd { doc, toggle: false, func: Some(func), module: None });
             Ok(())
         })
     });
@@ -1593,6 +1612,24 @@ fn install(e: &mut Engine) -> Result<(), String> {
             }
             Ok(())
         })
+    });
+
+    // --- 画面の言語（docs/internals/messages.adoc）
+    e.register_fn("ui-language", || syake_i18n::lang().code().to_string());
+    // 原文と、名前と値を交互に並べたリスト（値は、見せる形にしてから入れる）
+    e.register_fn("tr*", |source: String, args: Vec<SteelVal>| -> Result<String, SteelErr> {
+        let bad = || SteelErr::new(ErrorKind::Generic, "tr: write the arguments as 'name value 'name value ...".into());
+        let pairs = args
+            .chunks(2)
+            .map(|c| match c {
+                [k, v] => Some((name_of(k)?, display(v))),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(bad)?;
+        let refs: Vec<(&str, &dyn std::fmt::Display)> =
+            pairs.iter().map(|(k, v)| (k.as_str(), v as &dyn std::fmt::Display)).collect();
+        Ok(syake_i18n::format(&source, &refs))
     });
 
     // --- バッファ
@@ -2874,7 +2911,7 @@ impl Editor {
             }
             // 説明の 1 行目を、M-x で見せる説明にする
             let what = decl.doc.as_deref().and_then(|s| s.lines().next()).unwrap_or_default();
-            cmds.push((name.to_string(), ExtCmd { doc: toggle_doc(what), func: Some(f), module: None }));
+            cmds.push((name.to_string(), ExtCmd { doc: what.to_string(), toggle: true, func: Some(f), module: None }));
         }
         self.ext.cmds.extend(cmds);
         self.ext.options.insert(name.to_string(), options);
@@ -2978,7 +3015,7 @@ fn mode_items(form: ModeForm, clauses: &[SteelVal]) -> Result<ModeItems, String>
                 };
                 keys.extend(specs.into_iter().map(|s| (s, Some(cmd.clone()))));
                 d.commands.push(cmd.clone());
-                cmds.push((cmd, ExtCmd { doc: doc.to_string(), func: Some(f.clone()), module: None }));
+                cmds.push((cmd, ExtCmd { doc: doc.to_string(), toggle: false, func: Some(f.clone()), module: None }));
             }
             ("bad", [v, args @ ..]) => {
                 let k = name_of(v).unwrap_or_else(|| v.to_string());
@@ -3007,15 +3044,6 @@ fn mode_items(form: ModeForm, clauses: &[SteelVal]) -> Result<ModeItems, String>
         *spec = keymap::keys_name(&keymap::parse_keys(spec)?);
     }
     Ok(ModeItems { decl: d, keys, cmds, options })
-}
-
-/// 重ねて付けるモードの、付け外しのコマンドの説明
-fn toggle_doc(what: &str) -> String {
-    if what.is_empty() {
-        "モードを付け外しする".into()
-    } else {
-        format!("モードを付け外しする: {what}")
-    }
 }
 
 /// リストの中身
@@ -3297,7 +3325,7 @@ fn install_modes(e: &mut Engine) {
             let Some(m) = ed.ext.modes.get(&name) else { return Ok(none) };
             Ok(match what.as_str() {
                 "label" => s(&m.label),
-                "doc" => m.decl.doc.as_deref().map_or(none, s),
+                "doc" => m.decl.doc.as_deref().map_or(none, |d| s(&syake_i18n::text(d))),
                 "files" => list(m.decl.files.iter().map(|(g, _)| s(g)).collect()),
                 "languages" => {
                     let mut ls: Vec<&str> = if m.decl.minor {
@@ -3315,7 +3343,7 @@ fn install_modes(e: &mut Engine) {
                 // (名前 値 説明) のリスト
                 "options" => {
                     let os = ed.ext.options.get(&name).map(Vec::as_slice).unwrap_or_default();
-                    list(os.iter().map(|o| list(vec![s(&o.name), o.value.clone(), s(&o.doc)])).collect())
+                    list(os.iter().map(|o| list(vec![s(&o.name), o.value.clone(), s(&syake_i18n::text(&o.doc))])).collect())
                 }
                 "minor?" => SteelVal::BoolV(m.decl.minor),
                 "global" => SteelVal::BoolV(m.decl.global == Some(true)),
@@ -4263,9 +4291,7 @@ fn install_more(e: &mut Engine) {
     });
     // コマンドの説明（組み込みも拡張も。無ければ #f）
     e.register_fn("command-doc", |name: String| {
-        with_ed(|ed, _| {
-            Ok(Cmd::by_name(&name).map(|c| c.doc().to_string()).or_else(|| ed.ext_doc(&name).map(str::to_string)))
-        })
+        with_ed(|ed, _| Ok(Cmd::by_name(&name).map(Cmd::doc).or_else(|| ed.ext_doc(&name))))
     });
     // --- CSV / TSV（syake/csv。§5-22）
     e.register_fn("csv-align?", |b: BufRef| {

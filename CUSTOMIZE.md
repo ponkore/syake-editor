@@ -28,7 +28,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 ```
 
 - 写したものは、syake を新しくしてもそのまま使われる（同梱のものの改良は入らない）。更新で動かなくなったら、新しい同梱のものと見比べるか、写したものを消して同梱のものに戻す
-- テーマ（`themes/`）とアイコン（`icons.toml`）は、変えたい項目だけを書けば足りる（下の各節）
+- テーマ（`themes/`）、アイコン（`icons.toml`）、メッセージの訳（`messages/`）は、変えたい項目だけを書けば足りる（下の各節）
 
 以下の説明に出てくる `docs/` と `crates/` は、リポジトリの中のパス（配布物には入っていない）。
 
@@ -100,3 +100,15 @@ New-Item -ItemType Junction -Path "$env:APPDATA\syake\scheme\syake" -Target "$PW
 ## icons.toml（ファイルの種類ごとのアイコン）
 
 設定の `display.nerd_font_available` が true の端末で出す、Nerd Font のアイコンと色の表（§5-20）。実行ファイルに埋め込む。`<設定のフォルダ>/icons.toml` に変えたい項目だけを同じ形で書くと、この表に重なる（保存するとすぐに反映する）。
+
+## messages/（画面のメッセージの訳）
+
+原文は英語で、syake の中にある。`messages/ja.toml` が日本語の訳。`<設定のフォルダ>/messages/ja.toml` に、変えたい行だけを同じ形で書くと、この訳に重なる（保存するとすぐに反映する）。英語の文を変えたいときは、同じように `messages/en.toml` に書く。
+
+```toml
+[commands]                       # 組み込みのコマンドの説明。左はコマンドの名前
+kill-line = "行の残りを切り取る"
+
+[text]                           # ほかの文。左は英語の原文
+"Close the calendar" = "カレンダーをしまう"
+```

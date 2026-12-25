@@ -149,7 +149,7 @@
     (pop-to-buffer! out)))
 
 ;;;###autoload
-(define-command! "describe-mode" "いまのモードの説明と、キーとコマンドの一覧を出す"
+(define-command! "describe-mode" "Describe the current mode and list its keys and commands"
   (lambda () (help-describe-mode (current-buffer))))
 
 (define-mode help-mode "Help"

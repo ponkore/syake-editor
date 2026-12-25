@@ -1,4 +1,4 @@
-<!-- cargo xtask licenses で作った。Cargo.lock 2c43a663c73f60e240d2ee986735e723032a59a2c30ba77003c91c90baaf0e67 / third-party/manual.md b23565a95070470d7a217025ed34f2d2dfb8cb7b338161ff80a77848c96b4a76 -->
+<!-- cargo xtask licenses で作った。Cargo.lock 7d25fea3565691e9a000a91ab9ae04b21df20cdc72b6fb7faadcb07ec67a7112 / third-party/manual.md b23565a95070470d7a217025ed34f2d2dfb8cb7b338161ff80a77848c96b4a76 -->
 
 # 第三者のライセンス（Cargo の依存）
 
@@ -8,7 +8,7 @@ syake-editor は次のクレートを含みます。ライセンスごとに、�
 
 | ライセンス | クレートの数 |
 |---|---|
-| MIT License | 352 |
+| MIT License | 353 |
 | ISC License | 26 |
 | Unicode License v3 | 20 |
 | Apache License 2.0 | 11 |
@@ -4977,6 +4977,36 @@ MIT License
 
 Copyright (c) 2019 Yoshua Wuyts
 Copyright (c) Tokio Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+## MIT License（MIT）
+
+使っているクレート:
+- sys-locale 0.3.2（https://github.com/1Password/sys-locale）
+
+```text
+MIT License
+
+Copyright (c) 2021 1Password
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

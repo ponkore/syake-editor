@@ -418,6 +418,8 @@ pub struct Editor {
     themes_reported: HashSet<String>,
     /// ファイルの種類ごとのアイコン（同梱の表に、設定のフォルダの icons.toml を重ねたもの）
     icons: crate::icons::Icons,
+    /// 使っている画面の言語と、設定のフォルダの訳のファイルの中身（ハッシュ）
+    language_seen: Option<(syake_i18n::Lang, Option<u64>)>,
     /// 設定のフォルダの icons.toml の中身のハッシュ（変わったら読み直す）
     icons_seen: Option<u64>,
     /// 起動のときの設定のエラー（最初につないだクライアントに知らせる）
@@ -527,6 +529,7 @@ impl Editor {
             themes_seen: Vec::new(),
             icons: crate::icons::Icons::load(None).0,
             icons_seen: None,
+            language_seen: None,
             themes_reported: HashSet::new(),
             config_error: None,
             global: Settings::default(),
@@ -555,6 +558,7 @@ impl Editor {
             lsp_foreign: None,
             trust: Default::default(),
         };
+        ed.language_check();
         ed.create_buffer(SCRATCH, Buffer::from_text(WELCOME));
         ed
     }
@@ -832,6 +836,7 @@ impl Editor {
         // テーマ（設定のフォルダの themes/）と、アイコンの表
         self.themes_check();
         self.icons_check();
+        self.language_check();
         // 拡張（init.scm。設定と同じフォルダにある）
         self.ext_check();
     }
@@ -909,6 +914,39 @@ impl Editor {
         let (icons, err) = crate::icons::Icons::load(file.as_deref());
         self.icons = icons;
         if let Some(msg) = err {
+            self.log_message(&msg);
+            if self.views.is_empty() {
+                self.config_error.get_or_insert(msg);
+            } else {
+                self.echo_all(msg);
+            }
+        }
+    }
+
+    /// 設定のフォルダの訳のフォルダ（`messages/`）
+    pub(super) fn messages_dir(&self) -> Option<PathBuf> {
+        Some(self.config_paths.first()?.parent()?.join("messages"))
+    }
+
+    /// 画面の言語（設定の display.language）か、設定のフォルダの訳が変わっていれば、読み直す
+    pub(super) fn language_check(&mut self) {
+        // テストは、動かす環境の言語によらず日本語にする
+        let setting = if cfg!(test) && self.global.language == "auto" { "ja" } else { &self.global.language };
+        let lang = syake_i18n::Lang::from_setting(setting);
+        let file = self.config_paths.first().and_then(|p| p.parent()).map(|d| syake_i18n::user_file(d, lang));
+        let now = file.as_ref().and_then(|p| std::fs::read(p).ok()).map(|b| crate::file::hash(&b));
+        if self.language_seen == Some((lang, now)) {
+            return;
+        }
+        self.language_seen = Some((lang, now));
+        let (catalog, err) = syake_i18n::Catalog::load(lang, file.as_deref());
+        if cfg!(test) {
+            syake_i18n::set_in_thread(catalog)
+        } else {
+            syake_i18n::set(catalog)
+        }
+        if let Some(e) = err {
+            let msg = syake_i18n::tr!("Cannot read the translations: {error}", error = e);
             self.log_message(&msg);
             if self.views.is_empty() {
                 self.config_error.get_or_insert(msg);
@@ -1145,6 +1183,7 @@ impl Editor {
     /// 設定を、全体とそれぞれのビューに当てはめる
     fn apply_settings(&mut self) {
         self.global = self.config.resolve(&Ctx::global()).0;
+        self.language_check();
         for v in self.views.values_mut() {
             v.settings = self.config.resolve(&Ctx::for_term(v.term.term_program.as_deref())).0;
             // タブの幅などが変われば、画面全体を描き直す
@@ -1424,13 +1463,13 @@ impl Editor {
                 let keys = std::mem::take(&mut v.keys);
                 let name = keymap::keys_name(&keys);
                 let cmd = match found {
-                    Lookup::Command(c) => Some((c.name().to_string(), c.doc().to_string())),
+                    Lookup::Command(c) => Some((c.name().to_string(), c.doc())),
                     Lookup::Ext(n) => {
-                        let doc = self.ext_doc(&n).unwrap_or("（拡張のコマンド。init.scm に無い）").to_string();
+                        let doc = self.ext_doc(&n).unwrap_or_else(|| "（拡張のコマンド。init.scm に無い）".into());
                         Some((n.to_string(), doc))
                     }
                     _ if matches!(ev, KeyEv { key: Key::Char(_), ctrl: false, alt: false }) => {
-                        Some((Cmd::SelfInsert.name().into(), Cmd::SelfInsert.doc().into()))
+                        Some((Cmd::SelfInsert.name().into(), Cmd::SelfInsert.doc()))
                     }
                     _ => None,
                 };

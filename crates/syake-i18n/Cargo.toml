@@ -1,0 +1,12 @@
+[package]
+name = "syake-i18n"
+description = "Message translation for syake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sys-locale.workspace = true
+toml_edit.workspace = true

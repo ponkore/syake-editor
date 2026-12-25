@@ -139,7 +139,7 @@
   (rect-for-each! (lambda (l s e) (when (< s e) (delete-region! s e)))))
 
 ;;;###autoload
-(define-command! "kill-rectangle" "矩形を消して覚える（C-x r y で貼る。kill ring にも入れる）"
+(define-command! "kill-rectangle" "Kill the rectangle (C-x r y yanks it; it also goes to the kill ring)"
   (lambda ()
     (let ([b (rect-bounds)]
           [lines (rect-extract)])
@@ -150,7 +150,7 @@
       (message (string-append "矩形を消して覚えた（" (number->string (length lines)) " 行）")))))
 
 ;;;###autoload
-(define-command! "copy-rectangle-as-kill" "矩形を覚える（消さない。kill ring にも入れる）"
+(define-command! "copy-rectangle-as-kill" "Copy the rectangle (it also goes to the kill ring)"
   (lambda ()
     (let ([lines (rect-extract)])
       (rect-remember! lines)
@@ -158,7 +158,7 @@
       (message (string-append "矩形を覚えた（" (number->string (length lines)) " 行）")))))
 
 ;;;###autoload
-(define-command! "delete-rectangle" "矩形を消す（覚えない）"
+(define-command! "delete-rectangle" "Delete the rectangle (without copying it)"
   (lambda ()
     (let ([b (rect-bounds)])
       (rect-delete!)
@@ -166,7 +166,7 @@
       (deactivate-mark!))))
 
 ;;;###autoload
-(define-command! "yank-rectangle" "覚えた矩形を、ポイントを左上の角にして入れる"
+(define-command! "yank-rectangle" "Yank the last killed rectangle with its top left corner at point"
   (lambda ()
     (when (null? rect-killed)
       (error "覚えた矩形が無い（C-x r k か C-x r M-w で覚える）"))
@@ -175,7 +175,7 @@
       (set-mark! p))))
 
 ;;;###autoload
-(define-command! "open-rectangle" "矩形の所に空白を入れ、文字を右へずらす（矩形の左に届かない行はそのまま）"
+(define-command! "open-rectangle" "Insert blank space in the rectangle, shifting text right (lines that end before the rectangle are left alone)"
   (lambda ()
     (let* ([b (rect-bounds)]
            [w (- (list-ref b 3) (list-ref b 2))])
@@ -188,7 +188,7 @@
       (deactivate-mark!))))
 
 ;;;###autoload
-(define-command! "clear-rectangle" "矩形を空白にする（矩形の中で終わる行は、矩形の左で切る）"
+(define-command! "clear-rectangle" "Blank out the rectangle (lines that end inside it are cut at its left edge)"
   (lambda ()
     (let* ([b (rect-bounds)]
            [right (list-ref b 3)])
@@ -202,7 +202,7 @@
       (deactivate-mark!))))
 
 ;;;###autoload
-(define-command! "string-rectangle" "矩形の各行を、入れた文字列で置き換える（空なら矩形を消す）"
+(define-command! "string-rectangle" "Replace each line of the rectangle with a string (empty deletes the rectangle)"
   (lambda ()
     (let ([b (rect-bounds)])
       (read-string "矩形を置き換える文字列: "
@@ -218,7 +218,7 @@
                    '(history . "string-rectangle")))))
 
 ;;;###autoload
-(define-command! "rectangle-number-lines" "矩形の左に、行の番号（1 から）を入れる。数引数があれば、その番号から"
+(define-command! "rectangle-number-lines" "Insert line numbers along the left edge of the rectangle, starting from 1 or the prefix argument"
   (lambda ()
     (let* ([b (rect-bounds)]
            [first (or (prefix-arg) 1)]

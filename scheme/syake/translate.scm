@@ -242,7 +242,7 @@
 (define tr-token 0)
 
 ;;;###autoload
-(define-command! "translate-dwim" "リージョンかポイントのある段落を訳して、別のバッファに出す（C-u なら丁寧なモデルで）"
+(define-command! "translate-dwim" "Translate the region or the paragraph at point into another buffer (C-u uses the careful model)"
   (lambda ()
     (let ([segments (translate-segments (tr-source-text))]
           [name (translate-get 'provider)]
@@ -312,7 +312,7 @@
               (tr-finish "コメント" done total errors "。C-c T x で消す"))))))))
 
 ;;;###autoload
-(define-command! "translate-comments" "リージョンかバッファのコメントを訳し、それぞれのコメントの下に出す（C-u なら丁寧なモデルで）"
+(define-command! "translate-comments" "Translate the comments in the region or buffer and show each translation below it (C-u uses the careful model)"
   (lambda ()
     (let* ([b (current-buffer)]
            [region (region-active?)]
@@ -331,7 +331,7 @@
           (tr-comments-run! b units name opts s t)))))
 
 ;;;###autoload
-(define-command! "translate-clear" "コメントの下に出した訳を消す（リージョンがあれば、その中だけ）"
+(define-command! "translate-clear" "Remove the translations shown below comments (only in the region if there is one)"
   (lambda ()
     (let ([n (if (region-active?)
                  (remove-annotations! (region-beginning) (region-end))
@@ -520,7 +520,7 @@
   (with-handler (lambda (e) "") (buffer-substring s t)))
 
 ;;;###autoload
-(define-command! "translate-markdown" "Markdown のバッファかリージョンを、構造を保って訳し、別のバッファに出す（C-u なら丁寧なモデルで）"
+(define-command! "translate-markdown" "Translate the Markdown buffer or region into another buffer, keeping its structure (C-u uses the careful model)"
   (lambda ()
     (let* ([src-buf (current-buffer)]
            [text (if (region-active?) (buffer-substring (region-beginning) (region-end)) (buffer-string))]
@@ -566,12 +566,12 @@
 ;; ---------------------------------------------------------------------------
 
 ;;;###autoload
-(define-command! "translate-cancel" "動いている翻訳をやめる"
+(define-command! "translate-cancel" "Cancel the translation in progress"
   (lambda ()
     (message (if (> (ai-cancel!) 0) "翻訳をやめた" "動いている翻訳は無い"))))
 
 ;;;###autoload
-(define-command! "translate-select-provider" "翻訳に使う AI プロバイダを選ぶ（このバックエンドが動いている間）"
+(define-command! "translate-select-provider" "Choose the AI provider for translation (while this backend is running)"
   (lambda ()
     (completing-read "翻訳に使うもの: "
                      (map (lambda (n) (cons n (ai-provider-label n))) (ai-provider-names))
@@ -581,7 +581,7 @@
                      (cons 'default (translate-get 'provider)))))
 
 ;;;###autoload
-(define-command! "translate-status" "翻訳に使うプロバイダの状態を見る"
+(define-command! "translate-status" "Show the state of the translation provider"
   (lambda ()
     (let* ([name (translate-get 'provider)] [status (ai-provider-call name 'status)] [n (ai-running)])
       (message (string-append "翻訳: " (ai-provider-label name) " → " (translate-get 'target)
@@ -589,7 +589,7 @@
                               (if status (string-append "。" status) ""))))))
 
 ;;;###autoload
-(define-command! "translate-stop-server" "翻訳のために起動したサーバーを止める"
+(define-command! "translate-stop-server" "Stop the server started for translation"
   (lambda ()
     (ai-cancel!)
     (let ([n (or (ai-provider-call (translate-get 'provider) 'stop) 0)])
