@@ -285,6 +285,9 @@ pub struct View {
     meta: bool,
     /// C-q を押した（次のキーをそのまま入れる）
     quoted: bool,
+    /// 次に打つ文字を受け取る、拡張のコマンド（`read-key!`）と、受け取った文字（`typed-key`）
+    reading: Option<String>,
+    typed: Option<char>,
     /// キーボードマクロの記録
     kmacro: kmacro::KmacroRec,
     /// C-h k を押した（次のキーのコマンドを見せる）
@@ -797,6 +800,8 @@ impl Editor {
             keys: Vec::new(),
             meta: false,
             quoted: false,
+            reading: None,
+            typed: None,
             kmacro: Default::default(),
             describing: false,
             arg: None,
@@ -1211,7 +1216,7 @@ impl Editor {
                 config::Check::Guarded => {
                     tr!("It affects safety, so a value in the project configuration is used only when you trust it. ")
                 }
-                config::Check::Any => String::new(),
+                config::Check::Any | config::Check::Pairs => String::new(),
             };
             let mut scope = if spec.scope == config::Scope::View {
                 tr!("Terminal profiles can change it. ")
@@ -1476,6 +1481,17 @@ impl Editor {
             };
             if let Some(c) = c {
                 self.run_with(id, Cmd::SelfInsert, Some(c));
+            }
+            return;
+        }
+        if let Some(cmd) = v.reading.take() {
+            match ev {
+                KeyEv { key: Key::Char(c), ctrl: false, alt: false } => {
+                    v.typed = Some(c);
+                    self.ext.next = Some(cmd);
+                    self.run_with(id, Cmd::ExtCommand, None);
+                }
+                _ => self.echo(id, "Quit"),
             }
             return;
         }
@@ -1791,6 +1807,7 @@ impl Editor {
         v.arg = None;
         v.meta = false;
         v.quoted = false;
+        v.reading = None;
         v.describing = false;
         v.isearch = None;
         v.last_cmd = Some(Cmd::KeyboardQuit);
@@ -1821,7 +1838,7 @@ impl Editor {
     /// 打ちかけのもの（キー、数引数、検索、ミニバッファ）が無いか
     fn nothing_to_quit(&self, id: u32) -> bool {
         let v = &self.views[&id];
-        let typing = !v.keys.is_empty() || v.arg.is_some() || v.meta || v.quoted || v.describing;
+        let typing = !v.keys.is_empty() || v.arg.is_some() || v.meta || v.quoted || v.describing || v.reading.is_some();
         !(typing || v.isearch.is_some() || v.mini.is_some())
     }
 

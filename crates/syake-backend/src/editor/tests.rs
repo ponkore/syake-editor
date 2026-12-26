@@ -9617,6 +9617,175 @@ fn 折り返さなくても差分と注記を出す() {
     assert_eq!(cursor(&mut e), (0, 3));
 }
 
+/// `|` の所にポイントを置いて、`k` を打った後（`|` がポイント）
+fn press_at(e: &mut Editor, text: &str, k: &str) -> String {
+    let p = text.find('|').expect("位置の印がある");
+    let len = e.cur(1).buf.len_bytes();
+    e.cur_mut(1).buf.edit(0..len, &text.replacen('|', "", 1));
+    e.set_point(1, p);
+    e.cur_mut(1).mark_active = false;
+    e.cur_mut(1).buf.undo_boundary();
+    keys(e, k);
+    let (mut t, p) = (e.cur(1).buf.text(), e.point(1));
+    t.insert(p, '|');
+    t
+}
+
+/// 言語 `name` の空のバッファ（拡張つき）
+fn lang_ed(name: &str) -> (Editor, Tmp) {
+    let (mut e, t) = ext_ed("", "");
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new(name));
+    let b = e.views[&1].buf;
+    e.forget_local(b);
+    (e, t)
+}
+
+#[test]
+fn 括弧に入れる_出す() {
+    let (mut e, _t) = lang_ed("a.rs");
+    for (k, from, to) in [
+        ("C-x j s", "f(a|), b", "f(a|, b)"),
+        ("C-M-<right>", "f(a|), b.c(d)?; e", "f(a|, b.c(d)?); e"),
+        ("C-u 2 C-x j s", "[|a] b c", "[|a b c]"),
+        ("C-x j s", "f(|) a", "f(|a)"),
+        ("C-x j s", "f(|), a", "f(|a)"),
+        ("C-x j s", "g(f(a|)) b", "g(f(a|) b)"),
+        ("C-x j s", "(\"x|\") b", "(\"x|\" b)"),
+        ("C-x j s", "(a|)b", "(a| b)"),
+        ("C-x j b", "f(a|, b)", "f(a|), b"),
+        ("C-M-<left>", "f(a, b.c(1)|)", "f(a), b.c(1)|"),
+        ("C-x j b", "f(|a)", "f(|) a"),
+        ("C-x j S", "a (b|)", "(a b|)"),
+        ("C-x j S", "a (|)", "(a|)"),
+        ("C-x j B", "(a b|)", "a (b|)"),
+        ("C-x j B", "(a|)", "a| ()"),
+    ] {
+        assert_eq!(press_at(&mut e, from, k), to, "{k}: {from}");
+    }
+    let (mut l, _t2) = lang_ed("a.scm");
+    assert_eq!(press_at(&mut l, "(f |a) '(b c) d", "C-x j s"), "(f |a '(b c)) d");
+    assert_eq!(press_at(&mut l, "(f a ,b|)", "C-x j b"), "(f a) ,b|");
+    // できないとき
+    for (k, from, msg) in [
+        ("C-x j s", "a| b", "対の中ではない"),
+        ("C-x j s", "(a|)", "括弧の後ろに、入れるものが無い"),
+        ("C-x j S", "(a|)", "括弧の前に、入れるものが無い"),
+        ("C-x j b", "(|)", "括弧の中に、出すものが無い"),
+    ] {
+        assert_eq!(press_at(&mut e, from, k), from);
+        assert_eq!(echo(&e), msg, "{k}: {from}");
+    }
+    // 1 回の undo で戻る
+    press_at(&mut e, "f(a|), b, c", "C-u 2 C-x j s");
+    assert_eq!(text(&e), "f(a, b, c)");
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "f(a), b, c");
+}
+
+#[test]
+fn 括弧を外す_替える_囲む() {
+    let (mut e, _t) = lang_ed("a.rs");
+    set(&mut e, "editor.pairs = [\"「」\", \"$$\"]");
+    for (k, from, to) in [
+        ("C-x j u", "f((a|))", "f(a|)"),
+        ("C-u 2 C-x j u", "f((a|))", "fa|"),
+        ("C-x j u", "f(\"a|(\")", "f(a|()"),
+        ("C-x j r [", "(a|)", "[a|]"),
+        ("C-x j r }", "f(|a, b)", "f{|a, b}"),
+        ("C-x j r $", "f(\"|a\")", "f($|a$)"),
+        ("C-x j r 「", "(a|)", "「a|」"),
+        ("C-x j w (", "|a b", "(|a) b"),
+        ("C-x j w \"", "fo|o.x(1) b", "\"|foo.x(1)\" b"),
+        ("C-SPC C-e C-x j w {", "x |a b", "x {|a b}"),
+        ("C-x j x", "y + f.g(|a, b)", "y + |a"),
+        ("C-x j x", "if x { |foo(1) }", "if x |foo(1)"),
+        ("C-SPC C-e C-b C-x j x", "f(|a, b)", "a, b|"),
+    ] {
+        assert_eq!(press_at(&mut e, from, k), to, "{k}: {from}");
+    }
+    for (k, from, msg) in [
+        ("C-x j r z", "(a|)", "z は、対の文字ではない"),
+        ("C-x j r RET", "(a|)", "Quit"),
+        ("C-x j w", "a|", "ポイントの後ろに何も無い"),
+        ("C-x j x", "|a", "対の中ではない"),
+    ] {
+        assert_eq!(press_at(&mut e, from, k), from);
+        assert_eq!(echo(&e), msg, "{k}: {from}");
+    }
+    // 文字を待っている間の C-g（クライアントは優先の経路で送る）
+    press_at(&mut e, "(a|)", "C-x j r");
+    assert_eq!(echo(&e), "対を次のものに替える: ");
+    e.keyboard_quit(1);
+    typing(&mut e, 1, "z");
+    assert_eq!(text(&e), "(az)");
+    // カーソルごとに
+    press_at(&mut e, "|x(a)\nx(b)\n", "C-x m a C-f C-f C-x j r [");
+    assert_eq!((text(&e).as_str(), e.cursor_count(1)), ("x[a]\nx[b]\n", 2));
+}
+
+#[test]
+fn 括弧の釣り合いを保って消す() {
+    let (mut e, _t) = lang_ed("a.scm");
+    set(&mut e, "[mode.scheme.editor]\nstrict_pairs = true");
+    for (k, from, to) in [
+        ("DEL", "(a)|", "(a|)"),
+        ("DEL", "(|a)", "|(a)"),
+        ("DEL", "x(|)", "x|"),
+        ("DEL", "(ab|)", "(a|)"),
+        ("DEL", "\"a\"|", "\"a|\""),
+        ("DEL", "a)|", "a|"),
+        ("C-d", "|(a)", "(|a)"),
+        ("C-d", "(|)x", "|x"),
+        ("C-d", "(a|)", "(a)|"),
+        ("C-d", "(f #\\(|)", "(f #\\()|"),
+        ("C-k", "(a |b c) d", "(a |) d"),
+        ("C-k", "|(a\n b) c\nd", "|\nd"),
+        ("C-k", "(\"a| b)\" c)", "(\"a|\" c)"),
+        ("C-k", "(a|\nb)", "(a|b)"),
+        ("C-k", "(a|)", "(a|)"),
+        ("M-d", "|foo (a)", "| (a)"),
+        ("M-d", "(a|) b", "(a|) b"),
+        ("M-DEL", "(a) (|b)", "(a) (|b)"),
+        ("C-SPC C-e C-w", "a |(b) c", "a |"),
+        ("C-SPC C-f C-f C-f C-w", "(a |b) c", "(a b) |c"),
+        ("C-SPC C-f C-f C-f C-u C-w", "(a |b) c", "(a |c"),
+    ] {
+        assert_eq!(press_at(&mut e, from, k), to, "{k}: {from}");
+    }
+    press_at(&mut e, "(a|) b", "M-d");
+    assert_eq!(echo(&e), "括弧の片方だけが残るので消さない: )（C-u C-w なら、それでも消す）");
+    // ほかの言語では、ふつうに消す
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.rs"));
+    let b = e.views[&1].buf;
+    e.forget_local(b);
+    assert_eq!(press_at(&mut e, "(a)|", "DEL"), "(a|");
+}
+
+#[test]
+fn 対にする文字を設定で足す() {
+    let (mut e, _t) = ext_ed("", "");
+    set(&mut e, "editor.pairs = [\"「」\", \"$$\"]");
+    let type_in = |e: &mut Editor, from: &str, s: &str| {
+        press_at(e, from, "C-f C-b");
+        e.set_point(1, from.find('|').unwrap());
+        typing(e, 1, s);
+        let (mut t, p) = (text(e), e.point(1));
+        t.insert(p, '|');
+        t
+    };
+    assert_eq!(type_in(&mut e, "| ", "「"), "「|」 ");
+    assert_eq!(type_in(&mut e, "| ", "「あ」"), "「あ」| ", "閉じは飛び越える");
+    assert_eq!(type_in(&mut e, "| ", "$x$"), "$x$| ");
+    assert_eq!(press_at(&mut e, "「|」", "DEL"), "|");
+    assert_eq!(press_at(&mut e, "a |「b「c」」 d", "C-M-f"), "a 「b「c」」| d", "S 式の移動でも数える");
+    // 書き方の誤り
+    let v = |s: &str| crate::config::Settings::default().set("editor.pairs", &s.parse().unwrap());
+    assert!(v("[\"<>\"]").is_ok());
+    for bad in ["[\"ab\"]", "[\"(\"]", "[\"「」」\"]", "[\"\\\\\\\\\"]", "[1]"] {
+        assert!(v(bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn バッファの端まで範囲を伸ばす() {
     let mut e = ed("abc\ndef\nghi\n");

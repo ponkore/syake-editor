@@ -1051,7 +1051,7 @@
 |バッファの中の同じ文字列を、前から順に `(始め 終わり)` のリストで返します。2 つ目に `+#t+` を渡すと、語の途中のものを除きます。
 
 |`+(each-cursor-command! コマンドの名前 on)+`
-|拡張のコマンドを、カーソルごとに動かすか（`+#t+`）、1 回だけ動かすか（`+#f+`。始めはこちら）を決めます。
+|拡張のコマンドを、カーソルごとに動かすか（`+#t+`）、1 回だけ動かすか（`+#f+`）を決めます。始めは、`C-x j` のコマンドのほかは 1 回だけです。
 |===
 
 たとえば、すべての `TODO` の前にカーソルを置くコマンドは、次のように書けます。
@@ -1065,6 +1065,47 @@
       (clear-cursors!)
       (goto-char! (car (car ms)))
       (for-each (lambda (m) (add-cursor! (car m))) (cdr ms)))))
+----
+
+[#structure]
+=== 括弧の構造を読む
+
+`C-x j` のコマンドは、同梱の拡張 `syake/structural-edit`（link:../../scheme/syake/structural-edit.scm[structural-edit.scm]）が、次の関数で作っています。どれも、選んでいるウィンドウのバッファで使えます。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(enclosing-pair pos)+`
+|位置を囲んでいる、いちばん内側の対です。`(開きの始め 開きの終わり 閉じの始め 閉じの終わり)` を返します。文字列の中なら、その引用符です。無ければ `+#f+` です。
+
+|`+(next-item pos)+` +
+`+(previous-item pos)+`
+|次、前の項目を `(始め 終わり)` で返します。項目は、空白か区切りまでの、つながったもの（`a.b(c)` など）です。囲んでいる括弧の外は見ません。無ければ `+#f+` です。
+
+|`+(forward-sexp-end pos)+` +
+`+(backward-sexp-start pos)+`
+|`C-M-f`、`C-M-b` で移る位置です。無ければ `+#f+` です。
+
+|`+(pair-of 文字)+`
+|文字を開きか閉じに持つ対を `(開き 閉じ)` で返します。設定の `+editor.pairs+` で足したものも含みます。無ければ `+#f+` です。
+
+|`+(read-key! プロンプト コマンドの名前)+`
+|次に打つ文字を待ちます。打つと、拡張のコマンドを動かします。`C-g` や、文字でないキーを打つと、やめます。
+
+|`+(typed-key)+`
+|`read-key!` で待っていた文字です。
+|===
+
+たとえば、囲んでいる対の中身を消すコマンドは、次のように書けます。
+
+[source,scheme]
+----
+(define-command! "delete-inside-pair" "囲んでいる対の中身を消す"
+  (lambda ()
+    (let ([e (or (enclosing-pair (point)) (user-error "対の中ではない"))])
+      (delete-region! (list-ref e 1) (list-ref e 2)))))
+(each-cursor-command! "delete-inside-pair" #t)
 ----
 
 [#undo]

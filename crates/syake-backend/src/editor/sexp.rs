@@ -12,8 +12,9 @@
 //! コメントはまだ数えない。
 
 use super::keymap::Cmd;
-use super::pair::{closer_of, is_closer, is_word, quotes};
+use super::pair::{Pairs, is_word, quotes};
 use super::{Editor, indent::line_comment};
+use std::ops::Range;
 use syake_i18n::tr;
 
 /// 走査する範囲（ポイントの前後それぞれのバイト）
@@ -24,16 +25,28 @@ const SCAN_LIMIT: usize = 64 * 1024;
 enum Tok {
     Code,
     Str,
+    /// 1 文字を表すもの（Rust の `'('`、Scheme の `#\(`、emacs-lisp の `?\(`）。中の括弧は数えない
+    Char,
     Comment,
 }
 
 /// 走査する窓（バッファの `lo` から始まるテキストと、その区分）
-struct Scan {
+pub(super) struct Scan {
     text: String,
     toks: Vec<Tok>,
     lo: usize,
     /// 語の文字のほかに、記号に使う文字（Lisp の `-` など）
     extra: &'static str,
+    pairs: Pairs,
+    /// Lisp（区切りは空白だけ）
+    lisp: bool,
+}
+
+/// 囲んでいる対（開きと閉じの範囲）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Enclosing {
+    pub open: Range<usize>,
+    pub close: Range<usize>,
 }
 
 /// 言語ごとの、語の文字のほかに記号に使う文字
@@ -46,7 +59,7 @@ fn symbol_extra(lang: &str) -> &'static str {
 }
 
 /// テキストの区分を決める（文字列は区切りの引用符も含める。コメントは行末まで）
-fn tokenize(text: &str, comments: &[&str], quotes: &[char]) -> Vec<Tok> {
+fn tokenize(text: &str, lang: &str, comments: &[&str], quotes: &[char]) -> Vec<Tok> {
     /// 1 文字ぶんの区分を決める
     fn mark(toks: &mut [Tok], i: usize, c: char, t: Tok) {
         toks[i..i + c.len_utf8()].fill(t);
@@ -81,7 +94,12 @@ fn tokenize(text: &str, comments: &[&str], quotes: &[char]) -> Vec<Tok> {
             }
             continue;
         }
-        if comments.iter().any(|m| text[i..].starts_with(m)) {
+        if let Some(n) = char_literal(&text[i..], lang) {
+            toks[i..i + n].fill(Tok::Char);
+            while it.clone().next().is_some_and(|(j, _)| j < i + n) {
+                it.next();
+            }
+        } else if comments.iter().any(|m| text[i..].starts_with(m)) {
             comment = true;
             mark(&mut toks, i, c, Tok::Comment);
         } else if quotes.contains(&c) {
@@ -90,6 +108,22 @@ fn tokenize(text: &str, comments: &[&str], quotes: &[char]) -> Vec<Tok> {
         }
     }
     toks
+}
+
+/// `s` が 1 文字を表すもので始まっていれば、その長さ
+fn char_literal(s: &str, lang: &str) -> Option<usize> {
+    match lang {
+        "rust" => {
+            let rest = s.strip_prefix('\'')?;
+            let mut cs = rest.chars();
+            let c = cs.next().filter(|c| *c != '\'')?;
+            let n = c.len_utf8() + if c == '\\' { cs.next()?.len_utf8() } else { 0 };
+            rest[n..].starts_with('\'').then_some(n + 2)
+        }
+        "scheme" => s.strip_prefix("#\\")?.chars().next().map(|c| 2 + c.len_utf8()),
+        "emacs-lisp" => s.strip_prefix("?\\")?.chars().next().map(|c| 2 + c.len_utf8()),
+        _ => None,
+    }
 }
 
 impl Scan {
@@ -107,17 +141,184 @@ impl Scan {
         is_word(c) || self.extra.contains(c)
     }
 
-    /// 文字列の範囲（`i` はその中のどこか）
+    /// 文字列の範囲（`i` はその中のどこか）。続いている文字列は、引用符で分ける
     fn str_range(&self, i: usize) -> (usize, usize) {
         let mut start = i;
         while start > 0 && self.toks[start - 1] == Tok::Str {
             start -= 1;
         }
-        let mut end = i;
-        while end < self.text.len() && self.toks[end] == Tok::Str {
-            end += 1;
+        loop {
+            let end = self.str_end(start);
+            if i < end || end == start {
+                return (start, end);
+            }
+            start = end;
         }
+    }
+
+    /// 1 文字を表すものの範囲（続いていれば、つないで 1 つとみなす）
+    fn char_range(&self, i: usize) -> (usize, usize) {
+        let start = self.toks[..i].iter().rposition(|t| *t != Tok::Char).map_or(0, |k| k + 1);
+        let end = self.toks[i..].iter().position(|t| *t != Tok::Char).map_or(self.text.len(), |k| i + k);
         (start, end)
+    }
+
+    /// `start` から始まる文字列の終わり
+    fn str_end(&self, start: usize) -> usize {
+        let quote = self.ch(start);
+        let mut it = self.text[start..].char_indices().skip(1);
+        while let Some((k, c)) = it.next() {
+            if self.toks[start + k] != Tok::Str {
+                return start + k;
+            }
+            if c == '\\' {
+                it.next();
+            } else if Some(c) == quote {
+                return start + k + c.len_utf8();
+            }
+        }
+        self.text.len()
+    }
+
+    /// `at` が文字列の中（引用符の間）なら、その引用符。閉じていなければ None
+    fn quotes_around(&self, at: usize) -> Option<Enclosing> {
+        if self.toks.get(at) != Some(&Tok::Str) {
+            return None;
+        }
+        let (start, end) = self.str_range(at);
+        let n = self.ch(start)?.len_utf8();
+        let closed = end >= start + 2 * n && self.text[start..start + n] == self.text[end - n..end];
+        (closed && at > start).then(|| Enclosing { open: start..start + n, close: end - n..end })
+    }
+
+    /// `at` を囲んでいる、いちばん内側の対（文字列の中なら、その引用符）
+    fn enclosing(&self, at: usize) -> Option<Enclosing> {
+        if let Some(q) = self.quotes_around(at) {
+            return Some(q);
+        }
+        let open = self.up_backward(at).ok()?;
+        let end = self.close_forward(open)?;
+        let (close, _) = self.prev(end)?;
+        Some(Enclosing { open: open..open + self.ch(open)?.len_utf8(), close: close..end })
+    }
+
+    /// 式の間の区切り（空白と、Lisp のほかでは `,` と `;`）
+    fn is_separator(&self, c: char) -> bool {
+        c.is_whitespace() || (!self.lisp && matches!(c, ',' | ';'))
+    }
+
+    /// `at` から後ろの、次の項目（空白か区切りまでの、つながったもの。`a.b(c)`、`'(x y)`）。記号の途中なら、
+    /// その記号の始めから。閉じ括弧に当たれば None
+    fn next_item(&self, at: usize) -> Option<Range<usize>> {
+        let mut i = at;
+        loop {
+            let c = self.ch(i)?;
+            match self.toks[i] {
+                Tok::Comment => i += c.len_utf8(),
+                Tok::Code if self.is_separator(c) => i += c.len_utf8(),
+                Tok::Code if self.pairs.is_closer(c) => return None,
+                _ => break,
+            }
+        }
+        let mut start = i;
+        if i == at && self.toks[i] == Tok::Code && self.ch(i).is_some_and(|c| self.is_symbol(c)) {
+            while let Some((k, c)) = self.prev(start).filter(|(k, c)| self.toks[*k] == Tok::Code && self.is_symbol(*c))
+            {
+                debug_assert!(self.is_symbol(c));
+                start = k;
+            }
+        }
+        while let Some(c) = self.ch(i) {
+            match self.toks[i] {
+                Tok::Comment => break,
+                Tok::Str => i = self.str_range(i).1,
+                Tok::Code if self.is_separator(c) || self.pairs.is_closer(c) => break,
+                Tok::Code if self.pairs.closer_of(c).is_some() => i = self.close_forward(i)?,
+                _ => i += c.len_utf8(),
+            }
+        }
+        Some(start..i)
+    }
+
+    /// `at` から前の、前の項目。開き括弧に当たれば None
+    fn previous_item(&self, at: usize) -> Option<Range<usize>> {
+        let mut i = at;
+        loop {
+            let (k, c) = self.prev(i)?;
+            match self.toks[k] {
+                Tok::Comment => i = k,
+                Tok::Code if self.is_separator(c) => i = k,
+                Tok::Code if self.pairs.closer_of(c).is_some() => return None,
+                _ => break,
+            }
+        }
+        let end = i;
+        while let Some((k, c)) = self.prev(i) {
+            match self.toks[k] {
+                Tok::Comment => break,
+                Tok::Str => i = self.str_range(k).0,
+                Tok::Code if self.is_separator(c) || self.pairs.closer_of(c).is_some() => break,
+                Tok::Code if self.pairs.is_closer(c) => i = self.open_backward(k)?,
+                _ => i = k,
+            }
+        }
+        Some(i..end)
+    }
+
+    /// `at` の文字（括弧か引用符）と対になるものの範囲。対が無ければ None
+    fn partner(&self, at: usize) -> Option<Enclosing> {
+        let c = self.ch(at)?;
+        let n = c.len_utf8();
+        match self.toks[at] {
+            Tok::Str => {
+                let (start, end) = self.str_range(at);
+                let q = self.quotes_around(start + self.ch(start)?.len_utf8())?;
+                (at == start || at + n == end).then_some(q)
+            }
+            Tok::Code if self.pairs.closer_of(c).is_some() => {
+                let end = self.close_forward(at)?;
+                Some(Enclosing { open: at..at + n, close: self.prev(end)?.0..end })
+            }
+            Tok::Code if self.pairs.is_closer(c) => {
+                let open = self.open_backward(at)?;
+                Some(Enclosing { open: open..open + self.ch(open)?.len_utf8(), close: at..at + n })
+            }
+            _ => None,
+        }
+    }
+
+    /// `r` を消すと、対の片方だけが残るか（残るなら、その対の文字）
+    fn breaks(&self, r: &Range<usize>) -> Option<char> {
+        let mut i = r.start;
+        while i < r.end {
+            let c = self.ch(i)?;
+            if let Some(p) = self.partner(i) {
+                let inside = |q: &Range<usize>| r.start <= q.start && q.end <= r.end;
+                if !(inside(&p.open) && inside(&p.close)) {
+                    return Some(c);
+                }
+                // 対がまるごと入っていれば、中も釣り合っている
+                i = p.close.end;
+                continue;
+            }
+            i += c.len_utf8();
+        }
+        None
+    }
+
+    /// 釣り合いを保って、行の残りを消す範囲の終わり: 囲んでいる対の手前か、行末。行をまたぐ括弧は、まるごと含める
+    fn kill_line_end(&self, at: usize) -> usize {
+        let limit = self.quotes_around(at).map(|q| q.close.start);
+        let mut i = at;
+        while let Some(c) = self.ch(i).filter(|c| *c != '\n' && Some(i) != limit) {
+            i = match self.toks[i] {
+                Tok::Str if limit.is_none() => self.str_range(i).1,
+                Tok::Code if self.pairs.is_closer(c) => break,
+                Tok::Code if self.pairs.closer_of(c).is_some() => self.close_forward(i).unwrap_or(i + c.len_utf8()),
+                _ => i + c.len_utf8(),
+            };
+        }
+        i
     }
 
     /// `i` の開き括弧と対になる閉じ括弧の、後ろの位置
@@ -130,9 +331,9 @@ impl Scan {
                 continue;
             }
             let c = self.ch(j)?;
-            if let Some(cl) = closer_of(c) {
+            if let Some(cl) = self.pairs.closer_of(c) {
                 stack.push(cl);
-            } else if is_closer(c) {
+            } else if self.pairs.is_closer(c) {
                 if stack.pop() != Some(c) {
                     return None;
                 }
@@ -154,9 +355,9 @@ impl Scan {
             if self.toks[k] != Tok::Code {
                 continue;
             }
-            if is_closer(c) {
+            if self.pairs.is_closer(c) {
                 stack.push(c);
-            } else if let Some(cl) = closer_of(c) {
+            } else if let Some(cl) = self.pairs.closer_of(c) {
                 if stack.pop() != Some(cl) {
                     return None;
                 }
@@ -178,14 +379,15 @@ impl Scan {
                     continue;
                 }
                 Tok::Str => return Ok(self.str_range(i).1),
+                Tok::Char => return Ok(self.char_range(i).1),
                 Tok::Code => {}
             }
             let Some(c) = self.ch(i) else { break };
             if c.is_whitespace() {
                 i += c.len_utf8();
-            } else if closer_of(c).is_some() {
+            } else if self.pairs.closer_of(c).is_some() {
                 return self.close_forward(i).ok_or_else(|| tr!("Unbalanced parentheses"));
-            } else if is_closer(c) {
+            } else if self.pairs.is_closer(c) {
                 return Err(tr!("The expression ends here"));
             } else if self.is_symbol(c) {
                 let mut j = i;
@@ -214,13 +416,14 @@ impl Scan {
                     continue;
                 }
                 Tok::Str => return Ok(self.str_range(j).0),
+                Tok::Char => return Ok(self.char_range(j).0),
                 Tok::Code => {}
             }
             if c.is_whitespace() {
                 i = j;
-            } else if is_closer(c) {
+            } else if self.pairs.is_closer(c) {
                 return self.open_backward(j).ok_or_else(|| tr!("Unbalanced parentheses"));
-            } else if closer_of(c).is_some() {
+            } else if self.pairs.closer_of(c).is_some() {
                 return Err(tr!("The expression starts here"));
             } else if self.is_symbol(c) {
                 let mut k = j;
@@ -247,10 +450,10 @@ impl Scan {
                 continue;
             }
             let Some(c) = self.ch(i) else { break };
-            if closer_of(c).is_some() {
+            if self.pairs.closer_of(c).is_some() {
                 return self.close_forward(i).ok_or_else(|| tr!("Unbalanced parentheses"));
             }
-            if is_closer(c) {
+            if self.pairs.is_closer(c) {
                 return Err(tr!("The expression ends here"));
             }
             i += c.len_utf8();
@@ -266,10 +469,10 @@ impl Scan {
             if self.toks[j] != Tok::Code {
                 continue;
             }
-            if is_closer(c) {
+            if self.pairs.is_closer(c) {
                 return self.open_backward(j).ok_or_else(|| tr!("Unbalanced parentheses"));
             }
-            if closer_of(c).is_some() {
+            if self.pairs.closer_of(c).is_some() {
                 return Err(tr!("The expression starts here"));
             }
         }
@@ -285,10 +488,10 @@ impl Scan {
                 continue;
             }
             let Some(c) = self.ch(i) else { break };
-            if closer_of(c).is_some() {
+            if self.pairs.closer_of(c).is_some() {
                 return Ok(i + c.len_utf8());
             }
-            if is_closer(c) {
+            if self.pairs.is_closer(c) {
                 return Err(tr!("The expression ends here"));
             }
             i += c.len_utf8();
@@ -304,10 +507,10 @@ impl Scan {
             if self.toks[j] != Tok::Code {
                 continue;
             }
-            if is_closer(c) {
+            if self.pairs.is_closer(c) {
                 return Ok(j);
             }
-            if closer_of(c).is_some() {
+            if self.pairs.closer_of(c).is_some() {
                 return Err(tr!("The expression starts here"));
             }
         }
@@ -323,9 +526,9 @@ impl Scan {
             if self.toks[j] != Tok::Code {
                 continue;
             }
-            if is_closer(c) {
+            if self.pairs.is_closer(c) {
                 depth += 1;
-            } else if closer_of(c).is_some() {
+            } else if self.pairs.closer_of(c).is_some() {
                 if depth == 0 {
                     return Ok(j);
                 }
@@ -345,9 +548,9 @@ impl Scan {
                 continue;
             }
             let Some(c) = self.ch(i) else { break };
-            if closer_of(c).is_some() {
+            if self.pairs.closer_of(c).is_some() {
                 depth += 1;
-            } else if is_closer(c) {
+            } else if self.pairs.is_closer(c) {
                 if depth == 0 {
                     return Ok(i + c.len_utf8());
                 }
@@ -362,16 +565,96 @@ impl Scan {
 impl Editor {
     /// ポイントの前後を走査する窓（行の先頭から、前後 64 KiB まで）
     fn sexp_scan(&self, id: u32) -> Scan {
-        let b = self.buf(id);
         let p = self.point(id);
+        self.scan_around(id, p..p)
+    }
+
+    /// `r` とその前後を走査する窓
+    pub(super) fn scan_around(&self, id: u32, r: Range<usize>) -> Scan {
+        let b = self.buf(id);
         let len = b.len_bytes();
-        let lo = b.line_start(b.line_of(p.saturating_sub(SCAN_LIMIT)));
-        let hi = (p + SCAN_LIMIT).min(len);
+        let lo = b.line_start(b.line_of(r.start.saturating_sub(SCAN_LIMIT)));
+        let hi = (r.end + SCAN_LIMIT).min(len);
         let hi = (hi..=len).find(|&i| b.is_char_boundary(i)).unwrap_or(len);
         let lang = self.lang_name(id);
         let text = b.slice(lo..hi);
-        let toks = tokenize(&text, line_comment(lang), quotes(lang));
-        Scan { text, toks, lo, extra: symbol_extra(lang) }
+        // 文字列の区切りは、対にしない引用符も含める（言語が無ければ、設定で足したものだけ）
+        let pairs = Pairs::new(quotes(lang), &self.local(id).pairs);
+        let toks = tokenize(&text, lang, line_comment(lang), &pairs.quotes);
+        Scan { text, toks, lo, extra: symbol_extra(lang), pairs, lisp: matches!(lang, "scheme" | "emacs-lisp") }
+    }
+
+    // --- 括弧の構造編集（同梱の syake/structural-edit）のための、式の範囲
+
+    /// `at` を囲んでいる、いちばん内側の対
+    pub(super) fn enclosing_pair(&self, id: u32, at: usize) -> Option<Enclosing> {
+        let s = self.scan_around(id, at..at);
+        let e = s.enclosing(at - s.lo)?;
+        let up = |r: Range<usize>| r.start + s.lo..r.end + s.lo;
+        Some(Enclosing { open: up(e.open), close: up(e.close) })
+    }
+
+    /// `at` から後ろ（`fwd` でなければ前）の項目
+    pub(super) fn item(&self, id: u32, at: usize, fwd: bool) -> Option<Range<usize>> {
+        let s = self.scan_around(id, at..at);
+        let r = if fwd { s.next_item(at - s.lo) } else { s.previous_item(at - s.lo) }?;
+        Some(r.start + s.lo..r.end + s.lo)
+    }
+
+    /// `at` から次の S 式の後ろ（`fwd` でなければ、前の S 式の始め）
+    pub(super) fn sexp_edge(&self, id: u32, at: usize, fwd: bool) -> Option<usize> {
+        let s = self.scan_around(id, at..at);
+        let r = if fwd { s.forward_sexp(at - s.lo) } else { s.backward_sexp(at - s.lo) };
+        r.ok().map(|i| i + s.lo)
+    }
+
+    // --- 釣り合いを保つ編集（設定の editor.strict_pairs。emacs の smartparens-strict-mode）
+
+    /// 1 文字消す（`fwd` なら後ろの文字）。中身のある対の括弧なら、消さずに飛び越え、空の対なら両方を消す
+    pub(super) fn strict_delete_char(&mut self, id: u32, fwd: bool) -> Result<(), String> {
+        let p = self.point(id);
+        let q = if fwd { self.buf(id).next_char(p) } else { self.buf(id).prev_char(p) };
+        if p == q {
+            return Err(if fwd { tr!("End of buffer") } else { tr!("Beginning of buffer") });
+        }
+        let r = p.min(q)..p.max(q);
+        let s = self.scan_around(id, r.clone());
+        match s.partner(r.start - s.lo) {
+            None => {
+                self.edit(id, r.clone(), "");
+                self.set_point(id, r.start);
+            }
+            Some(e) if e.open.end == e.close.start && p == e.open.end + s.lo => {
+                self.edit(id, e.open.start + s.lo..e.close.end + s.lo, "");
+                self.set_point(id, e.open.start + s.lo);
+            }
+            Some(_) => self.set_point(id, q),
+        }
+        Ok(())
+    }
+
+    /// `r` を消すと釣り合いが崩れるなら、その理由
+    pub(super) fn strict_check(&self, id: u32, r: &Range<usize>) -> Result<(), String> {
+        let s = self.scan_around(id, r.clone());
+        match s.breaks(&(r.start - s.lo..r.end - s.lo)) {
+            Some(c) => Err(tr!("Not killed, because {c} would lose its match (C-u C-w kills the region anyway)", c)),
+            None => Ok(()),
+        }
+    }
+
+    /// 釣り合いを保って、行の残りを消す範囲の終わり
+    pub(super) fn strict_line_end(&self, id: u32) -> Result<usize, String> {
+        let p = self.point(id);
+        let s = self.sexp_scan(id);
+        let end = s.kill_line_end(p - s.lo) + s.lo;
+        let b = self.buf(id);
+        if end < b.len_bytes() && b.slice(end..b.next_char(end)) == "\n" && b.slice(p..end).trim().is_empty() {
+            return Ok(b.next_char(end));
+        }
+        if end == p {
+            return Err(if p == b.len_bytes() { tr!("End of buffer") } else { tr!("The expression ends here") });
+        }
+        Ok(end)
     }
 
     /// S 式のコマンド（C-M-f、C-M-b、C-M-n、C-M-p、C-M-d、C-M-u、C-M-k、C-M-SPC、C-M-t）
@@ -497,8 +780,81 @@ mod tests {
     use super::*;
 
     fn scan(text: &str) -> Scan {
-        let toks = tokenize(text, &["//"], &['"']);
-        Scan { text: text.to_string(), toks, lo: 0, extra: "" }
+        scan_as("", text)
+    }
+
+    fn scan_as(lang: &str, text: &str) -> Scan {
+        let pairs = Pairs::new(&['"'], &["「」".into(), "$$".into()]);
+        let toks = tokenize(text, lang, &["//"], &pairs.quotes);
+        let lisp = lang == "scheme";
+        Scan { text: text.to_string(), toks, lo: 0, extra: symbol_extra(lang), pairs, lisp }
+    }
+
+    /// `|` の所での結果を、文字で見せる
+    fn at<T>(lang: &str, text: &str, f: impl FnOnce(&Scan, usize) -> Option<T>) -> Option<T> {
+        let i = text.find('|').expect("位置の印がある");
+        f(&scan_as(lang, &text.replacen('|', "", 1)), i)
+    }
+
+    #[test]
+    fn 囲んでいる対を探す() {
+        let get = |t: &str| at("rust", t, |s, i| s.enclosing(i).map(|e| s.text[e.open.start..e.close.end].to_string()));
+        assert_eq!(get("f(a, [b|])").as_deref(), Some("[b]"));
+        assert_eq!(get("f(a, |[b])").as_deref(), Some("(a, [b])"));
+        assert_eq!(get("f(\"a|(\")").as_deref(), Some("\"a(\""), "文字列の中なら引用符");
+        assert_eq!(get("f(|\"a\"\"b\")").as_deref(), Some("(\"a\"\"b\")"));
+        assert_eq!(get("\"a\"\"b|\"").as_deref(), Some("\"b\""), "続いている文字列を分ける");
+        assert_eq!(get("(「あ|」)").as_deref(), Some("「あ」"), "設定で足した対");
+        assert_eq!(get("($x|$)").as_deref(), Some("$x$"));
+        assert_eq!(get("(a == '(' |)").as_deref(), Some("(a == '(' )"), "1 文字を表すものの中は数えない");
+        assert_eq!(get("a|"), None);
+        assert_eq!(at("scheme", "(f #\\) |x)", |s, i| s.enclosing(i)).map(|e| e.close), Some(8..9));
+    }
+
+    #[test]
+    fn 一文字を表すものを見分ける() {
+        assert_eq!(char_literal("'(' x", "rust"), Some(3));
+        assert_eq!(char_literal("'\\'' x", "rust"), Some(4));
+        assert_eq!(char_literal("'あ'", "rust"), Some(5));
+        assert_eq!(char_literal("'a, 'b", "rust"), None, "ライフタイム");
+        assert_eq!(char_literal("'", "rust"), None);
+        assert_eq!(char_literal("#\\) x", "scheme"), Some(3));
+        assert_eq!(char_literal("#(", "scheme"), None);
+        assert_eq!(char_literal("?\\( x", "emacs-lisp"), Some(3));
+        assert_eq!(char_literal("'('", "python"), None);
+    }
+
+    #[test]
+    fn 項目の範囲を探す() {
+        let next = |l, t: &str| at(l, t, |s, i| s.next_item(i).map(|r| s.text[r].to_string()));
+        let prev = |l, t: &str| at(l, t, |s, i| s.previous_item(i).map(|r| s.text[r].to_string()));
+        assert_eq!(next("rust", "f(a)|, b.c(d, e)?; g").as_deref(), Some("b.c(d, e)?"));
+        assert_eq!(next("rust", "fo|o.bar x").as_deref(), Some("foo.bar"), "記号の途中なら、始めから");
+        assert_eq!(next("rust", "(a| )"), None);
+        assert_eq!(next("scheme", "(a)| '(b c) d").as_deref(), Some("'(b c)"));
+        assert_eq!(prev("rust", "f(a, x.y(1, 2)|)").as_deref(), Some("x.y(1, 2)"));
+        assert_eq!(prev("rust", "f(a, 1.5 |)").as_deref(), Some("1.5"));
+        assert_eq!(prev("rust", "f(|a)"), None);
+        assert_eq!(prev("scheme", "(a ,b|)").as_deref(), Some(",b"));
+    }
+
+    #[test]
+    fn 消すと釣り合いが崩れるかを調べる() {
+        let get = |t: &str| {
+            let (a, b) = (t.find('<').unwrap(), t.find('>').unwrap() - 1);
+            scan_as("rust", &t.replace(['<', '>'], "")).breaks(&(a..b))
+        };
+        assert_eq!(get("f(<a, (b)>)"), None);
+        assert_eq!(get("f(<a)> b"), Some(')'));
+        assert_eq!(get("<f(a>)"), Some('('));
+        assert_eq!(get("x <\"a> b\""), Some('"'));
+        assert_eq!(get("\"a <(b> c\""), None, "文字列の中の括弧は数えない");
+        assert_eq!(get("<a)> b"), None, "もともと対が無い");
+        let end = |t: &str| at("rust", t, |s, i| Some(s.text[i..s.kill_line_end(i)].to_string())).unwrap();
+        assert_eq!(end("f(|a, b) c\n"), "a, b");
+        assert_eq!(end("|f(a,\n  b) c\nd"), "f(a,\n  b) c", "行をまたぐ括弧は、まるごと");
+        assert_eq!(end("(\"a| b (\" c)"), " b (");
+        assert_eq!(end("|a // x)\n"), "a // x)");
     }
 
     #[test]

@@ -104,6 +104,20 @@ fn each_cursor(c: Cmd) -> bool {
     )
 }
 
+/// 同梱の拡張のコマンドのうち、カーソルごとに動かすもの（`each-cursor-command!` で変えられる）
+const EACH_CURSOR_EXT: &[&str] = &[
+    "sp-forward-slurp-sexp",
+    "sp-forward-barf-sexp",
+    "sp-backward-slurp-sexp",
+    "sp-backward-barf-sexp",
+    "sp-unwrap-sexp",
+    "sp-rewrap-sexp",
+    "sp-rewrap-sexp-with",
+    "sp-wrap-sexp",
+    "sp-wrap-sexp-with",
+    "sp-raise-sexp",
+];
+
 /// カーソルごとに kill したものをつなぐ（行の終わりまで kill したものには、改行を足さない）
 fn join(kills: &[String]) -> String {
     let mut out = String::new();
@@ -133,6 +147,11 @@ pub(super) fn matches(text: &str, pat: &str, word: bool) -> Vec<Range<usize>> {
 }
 
 impl Editor {
+    /// 拡張のコマンド `name` を、カーソルごとに動かすか
+    fn ext_each_cursor(&self, name: &str) -> bool {
+        self.ext.each_cursor.get(name).copied().unwrap_or_else(|| EACH_CURSOR_EXT.contains(&name))
+    }
+
     /// ほかのカーソルが、いまのウィンドウにあるか
     pub(super) fn has_cursors(&self, id: u32) -> bool {
         let v = &self.views[&id];
@@ -242,7 +261,7 @@ impl Editor {
             return self.exec(id, cmd, arg, ch);
         }
         let ext = self.ext.next.clone().filter(|_| cmd == Cmd::ExtCommand);
-        if ext.as_ref().map_or(each_cursor(cmd), |n| self.ext.each_cursor.contains(n)) {
+        if ext.as_ref().map_or(each_cursor(cmd), |n| self.ext_each_cursor(n)) {
             return self.exec_each(id, cmd, ext, arg, ch);
         }
         match cmd {

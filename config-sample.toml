@@ -59,6 +59,14 @@
 # 対にならなければ別の色（colors.paren_match_bg と colors.paren_mismatch_bg）。端末ごと、モードごと
 # show_paren = true
 
+# smartparens で対にする文字を足す。対ごとに 2 文字で書く（例: ["「」", "『』", "$$"]）。端末ごと、モードごと
+# pairs = []
+
+# 消すときに、括弧と引用符の釣り合いを保つ（emacs の smartparens-strict-mode）。DEL と C-d は、中身のある括弧を
+# 消さずに飛び越える。C-k は、閉じ括弧の手前まで消す。C-w、M-d、M-DEL は、片方だけが残るなら消さない
+# （C-u C-w なら、それでも消す）。端末ごと、モードごと
+# strict_pairs = false
+
 # ポイントの直後（カーソルの下）が括弧（( ) [ ] { }）のときに % を打つと、対になる括弧へ飛ぶ（vim の %）。
 # 飛ぶ前にマークを置くので、C-u C-SPC で戻れる。括弧の上でなければ、ふつうに % を入れる。
 # 数引数を付けた % （C-u %）と C-q % は、いつも % を入れる。M-x goto-matching-paren でも飛べる。端末ごと、モードごと

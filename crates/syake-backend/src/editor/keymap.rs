@@ -727,6 +727,17 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-x m u", "mc/unmark-last"),
     ("C-x m a", "mc/mark-all-like-this"),
     ("C-x m l", "mc/edit-lines"),
+    // 括弧の構造編集（syake/structural-edit。emacs の smartparens の C-<right> は、単語の移動に使っている）
+    ("C-x j s", "sp-forward-slurp-sexp"),
+    ("C-x j b", "sp-forward-barf-sexp"),
+    ("C-x j S", "sp-backward-slurp-sexp"),
+    ("C-x j B", "sp-backward-barf-sexp"),
+    ("C-x j u", "sp-unwrap-sexp"),
+    ("C-x j r", "sp-rewrap-sexp"),
+    ("C-x j w", "sp-wrap-sexp"),
+    ("C-x j x", "sp-raise-sexp"),
+    ("C-M-<right>", "sp-forward-slurp-sexp"),
+    ("C-M-<left>", "sp-forward-barf-sexp"),
     // 長い行の折り返しと、横送り（syake/truncate）
     ("C-x x t", "toggle-truncate-lines"),
     ("C-x <", "scroll-left"),

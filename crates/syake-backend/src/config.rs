@@ -47,6 +47,8 @@ pub enum Check {
     Color,
     /// テーマの名前（英数字と `-`、`_`。あるかどうかは、使うときに確かめる。§5-13）
     Theme,
+    /// 対にする 2 文字（`"「」"`、`"$$"`）の配列
+    Pairs,
     /// プログラムを動かす設定（実行ファイルの名前か、コマンドと引数の配列）。プロジェクトの設定に書いたものは、
     /// 信頼したときだけ使う（docs/concept-r4.md §5-10）
     Program,
@@ -137,13 +139,21 @@ impl SettingValue for String {
 }
 
 impl SettingValue for Vec<String> {
-    fn from_value(v: &Value, _check: Check) -> Result<Self, String> {
+    fn from_value(v: &Value, check: Check) -> Result<Self, String> {
         let a = v.as_array().ok_or_else(|| tr!("Write an array of strings (found: {found})", found = v.type_name()))?;
         a.iter()
             .map(|x| {
-                x.as_str()
-                    .map(str::to_string)
-                    .ok_or_else(|| tr!("The array must have only strings (found: {found})", found = x.type_name()))
+                let s = x
+                    .as_str()
+                    .ok_or_else(|| tr!("The array must have only strings (found: {found})", found = x.type_name()))?;
+                let ok = |c: char| !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control() && c != '\\';
+                if matches!(check, Check::Pairs) && (s.chars().count() != 2 || !s.chars().all(ok)) {
+                    return Err(tr!(
+                        "Write each pair as two symbols, such as \"<>\" or \"$$\" (found: \"{found}\")",
+                        found = s
+                    ));
+                }
+                Ok(s.to_string())
             })
             .collect()
     }
@@ -240,6 +250,10 @@ settings! {
         "In buffers with a language (except Markdown), RET indents the new line and TAB indents the current line (like electric-indent-mode and indent-for-tab-command in emacs). Typing a closing bracket indents the line again. The width of one level is editor.indent_width";
     smartparens: bool = true, "editor.smartparens", View, Check::Any,
         "Typing an opening bracket or a quotation mark inserts the closing one, typing a closing one skips over it, DEL in an empty pair deletes both, and with a region the pair surrounds it (like electric-pair-mode and smartparens in emacs). RET in a pair opens a line between. In buffers without a language (such as .txt), only brackets are paired";
+    pairs: Vec<String> = Vec::new(), "editor.pairs", View, Check::Pairs,
+        "More pairs for smartparens, each written as its two characters (such as \"<>\" or \"$$\"), besides the brackets and the quotation marks of the language";
+    strict_pairs: bool = false, "editor.strict_pairs", View, Check::Any,
+        "Keep brackets and quotation marks balanced when deleting (like smartparens-strict-mode in emacs). DEL and C-d move over a bracket that is not empty, C-k stops before the closing bracket, and C-w, M-d and M-DEL do nothing if they would leave one without its match. C-u C-w kills anyway";
     show_paren: bool = true, "editor.show_paren", View, Check::Any,
         "Highlight the bracket at point (the opening one after point, or the closing one before it) and the matching one (like show-paren-mode in emacs). Unmatched brackets get another color";
     percent_match: bool = true, "editor.percent_match", View, Check::Any,
@@ -436,6 +450,8 @@ pub const PER_MODE: &[&str] = &[
     "editor.indent_tabs",
     "editor.electric_indent",
     "editor.smartparens",
+    "editor.pairs",
+    "editor.strict_pairs",
     "editor.show_paren",
     "editor.percent_match",
     "editor.fill_column",

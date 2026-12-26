@@ -11,6 +11,8 @@
 //! 対を入れないのは: 直後が語の文字（`(foo` の前）、直後が同じ文字、エスケープ（`\`）の直後。引用符では
 //! さらに、直前が語の文字（`don't`、Rust の `'a`）か、文字列やコメントの中のとき
 //!
+//! 設定の `editor.pairs` で、対を足せる（`「」`、`$$` など。開きと閉じが同じなら、引用符と同じ扱い）。
+//!
 //! 言語の無いバッファ（.txt など）では、括弧だけを対にする（引用符は、ふつうの文章の記号なので。emacs の
 //! text-mode と同じ）。対にする引用符は言語ごと（Rust と Lisp の `'`、Lisp の `` ` `` は quote なので対にしない）。文字列や
 //! コメントの中かは、構文木があればそれで、無ければ行の先頭からの軽い走査で見分ける（`sexp` と同じ）。
@@ -47,11 +49,6 @@ pub(super) fn closer_of(c: char) -> Option<char> {
     BRACKETS.iter().find(|p| p.0 == c).map(|p| p.1)
 }
 
-/// `c` が閉じ括弧か
-pub(super) fn is_closer(c: char) -> bool {
-    BRACKETS.iter().any(|p| p.1 == c)
-}
-
 /// 語の文字（記号の中の文字。`_` も語として扱う）
 pub(super) fn is_word(c: char) -> bool {
     word_class(c) != 0 || c == '_'
@@ -86,6 +83,45 @@ fn in_string_in_line(line: &str, upto: usize, comments: &[&str], quotes: &[char]
     quote.is_some()
 }
 
+/// バッファで対にする文字（括弧、言語の引用符、設定の `editor.pairs`）
+#[derive(Clone, Debug)]
+pub(super) struct Pairs {
+    /// 開きと閉じが違うもの
+    pub brackets: Vec<(char, char)>,
+    /// 開きと閉じが同じもの
+    pub quotes: Vec<char>,
+}
+
+impl Pairs {
+    pub fn new(quotes: &[char], more: &[String]) -> Self {
+        let mut p = Self { brackets: BRACKETS.to_vec(), quotes: quotes.to_vec() };
+        for m in more {
+            let mut cs = m.chars();
+            match (cs.next(), cs.next()) {
+                (Some(a), Some(b)) if a == b => p.quotes.push(a),
+                (Some(a), Some(b)) => p.brackets.push((a, b)),
+                _ => {}
+            }
+        }
+        p
+    }
+
+    /// `c` が開き括弧なら、その閉じ括弧
+    pub fn closer_of(&self, c: char) -> Option<char> {
+        self.brackets.iter().find(|p| p.0 == c).map(|p| p.1)
+    }
+
+    pub fn is_closer(&self, c: char) -> bool {
+        self.brackets.iter().any(|p| p.1 == c)
+    }
+
+    /// `c` を開きか閉じに持つ対
+    pub fn with(&self, c: char) -> Option<(char, char)> {
+        let q = self.quotes.contains(&c).then_some((c, c));
+        self.brackets.iter().find(|p| p.0 == c || p.1 == c).copied().or(q)
+    }
+}
+
 impl Editor {
     /// このバッファで括弧を自動で閉じるか
     pub(super) fn smartparens(&self, id: u32) -> bool {
@@ -95,9 +131,9 @@ impl Editor {
         self.local(id).smartparens && e.comint.is_none() && !e.read_only && !special
     }
 
-    /// このバッファで対にする引用符（言語が無ければ、対にしない）
-    fn pair_quotes(&self, id: u32) -> &'static [char] {
-        self.cur(id).lang.map_or(&[], |l| quotes(l.name))
+    /// このバッファの対（設定で足したものを含む）
+    pub(super) fn pairs(&self, id: u32) -> Pairs {
+        Pairs::new(self.cur(id).lang.map_or(&[], |l| quotes(l.name)), &self.local(id).pairs)
     }
 
     /// このバッファの言語の名前（決まっていなければ空）
@@ -133,8 +169,9 @@ impl Editor {
         if !self.smartparens(id) {
             return false;
         }
-        let quote = self.pair_quotes(id).contains(&c);
-        let close = closer_of(c);
+        let pairs = self.pairs(id);
+        let quote = pairs.quotes.contains(&c);
+        let close = pairs.closer_of(c);
         // リージョンがあれば囲む
         if (close.is_some() || quote)
             && self.cur(id).mark_active
@@ -146,7 +183,7 @@ impl Editor {
         }
         let (before, after) = self.around(id);
         // 直後が同じ閉じ括弧（引用符）なら、入れずに飛び越える
-        if (is_closer(c) || quote) && after == Some(c) {
+        if (pairs.is_closer(c) || quote) && after == Some(c) {
             let q = self.buf(id).next_char(self.point(id));
             self.set_point(id, q);
             return true;
@@ -184,7 +221,8 @@ impl Editor {
         }
         let (before, after) = self.around(id);
         let (Some(b), Some(a)) = (before, after) else { return false };
-        let pair = closer_of(b) == Some(a) || (b == a && self.pair_quotes(id).contains(&b));
+        let pairs = self.pairs(id);
+        let pair = pairs.closer_of(b) == Some(a) || (b == a && pairs.quotes.contains(&b));
         if !pair {
             return false;
         }

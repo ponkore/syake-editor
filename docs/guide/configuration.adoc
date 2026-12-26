@@ -133,7 +133,7 @@ indent_width = 4
 
 変えられるのは、次の設定です。
 
-* `editor` の `tab_width`、`indent_width`、`indent_tabs`、`fill_column`、`truncate_lines`、`electric_indent`、`smartparens`、`show_paren`、`percent_match`
+* `editor` の `tab_width`、`indent_width`、`indent_tabs`、`fill_column`、`truncate_lines`、`electric_indent`、`smartparens`、`pairs`、`strict_pairs`、`show_paren`、`percent_match`
 * `gutter` の `line_numbers`、`git`
 * `completion` の `auto`、`auto_delay_ms`、`auto_prefix`
 * `hover` の `auto`、`auto_delay_ms` と、`signature` の `auto`

@@ -276,6 +276,15 @@ impl Editor {
         self.set_point(id, range.start);
     }
 
+    /// kill する。設定の editor.strict_pairs なら、括弧の釣り合いが崩れるときは断る
+    fn kill_checked(&mut self, id: u32, range: Range<usize>, before: bool) -> R {
+        if self.local(id).strict_pairs {
+            self.strict_check(id, &range)?;
+        }
+        self.kill(id, range, before);
+        Ok(())
+    }
+
     fn yank_text(&mut self, id: u32, idx: usize) -> R {
         let t = self.kill_ring.get(idx).cloned().ok_or_else(|| tr!("The kill ring is empty"))?;
         let p = self.point(id);
@@ -460,6 +469,9 @@ impl Editor {
             }
             // 空の対（`()` の間）の DEL は、両方を消す
             DeleteBackwardChar if !raw && self.sp_delete_pair(id) => {}
+            DeleteChar | DeleteBackwardChar if !raw && self.local(id).strict_pairs => {
+                self.strict_delete_char(id, cmd == DeleteChar)?;
+            }
             DeleteChar | DeleteBackwardChar => {
                 let fwd = (cmd == DeleteChar) == (n >= 0);
                 let mut q = p;
@@ -472,7 +484,7 @@ impl Editor {
                 let range = p.min(q)..p.max(q);
                 // 数引数を付けたときは kill ring に入れる（emacs と同じ）
                 if raw {
-                    self.kill(id, range, !fwd);
+                    self.kill_checked(id, range, !fwd)?;
                 } else {
                     self.edit(id, range.clone(), "");
                     self.set_point(id, range.start);
@@ -545,6 +557,8 @@ impl Editor {
                 let end = if raw {
                     let target = (line as i64 + n).clamp(0, b.line_count() as i64) as usize;
                     b.line_start(target)
+                } else if self.local(id).strict_pairs {
+                    self.strict_line_end(id)?
                 } else {
                     let le = b.line_end(line);
                     // 行の残りが空白だけなら、改行まで kill する（emacs と同じ）
@@ -553,7 +567,7 @@ impl Editor {
                 if end == p {
                     return Err(tr!("End of buffer"));
                 }
-                self.kill(id, p.min(end)..p.max(end), end < p);
+                self.kill_checked(id, p.min(end)..p.max(end), end < p)?;
             }
             KillWord | BackwardKillWord => {
                 let fwd = (cmd == KillWord) == (n >= 0);
@@ -561,11 +575,16 @@ impl Editor {
                 for _ in 0..times {
                     q = if fwd { self.forward_word_from(id, q) } else { self.backward_word_from(id, q) };
                 }
-                self.kill(id, p.min(q)..p.max(q), !fwd);
+                self.kill_checked(id, p.min(q)..p.max(q), !fwd)?;
             }
             KillRegion => {
                 let r = self.region(id)?;
-                self.kill(id, r, false);
+                // C-u C-w は、釣り合いが崩れても消す
+                if raw {
+                    self.kill(id, r, false);
+                } else {
+                    self.kill_checked(id, r, false)?;
+                }
             }
             KillRingSave => {
                 let r = self.region(id)?;

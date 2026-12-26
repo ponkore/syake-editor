@@ -544,7 +544,7 @@ pub struct Ext {
     /// 色（`define-face!`。名前 → 色と飾り。いまの Engine のもの）
     ui_faces: HashMap<String, Attr>,
     /// カーソルごとに動かす拡張のコマンド（`each-cursor-command!`）
-    pub(super) each_cursor: std::collections::HashSet<String>,
+    pub(super) each_cursor: HashMap<String, bool>,
     /// モードラインを作る関数（`set-mode-line!`。無ければ組み込みのモードライン）
     mode_line: Option<SteelVal>,
     /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す。§5-8）
@@ -5060,6 +5060,54 @@ fn install_more(e: &mut Engine) {
     });
     e.register_fn("browse-url-command*", super::links::open_command);
 
+    // --- 括弧の構造編集（組み替え方とキーは、同梱の syake/structural-edit）
+    let range = |r: std::ops::Range<usize>| vec![int(r.start), int(r.end)];
+    // pos を囲んでいる、いちばん内側の対の (開きの始め 終わり 閉じの始め 終わり)（無ければ #f）
+    e.register_fn("enclosing-pair", move |at: isize| {
+        with_ed(|ed, ctx| {
+            let (id, at) = (cursor_view(ed, ctx)?, pos(ed, ctx.buf, at)?);
+            Ok(ed.enclosing_pair(id, at).map(|e| [range(e.open), range(e.close)].concat()))
+        })
+    });
+    // 次（前）の項目の (始め 終わり)（空白か区切りまでの、つながったもの。無ければ #f）
+    for (name, fwd) in [("next-item", true), ("previous-item", false)] {
+        e.register_fn(name, move |at: isize| {
+            with_ed(|ed, ctx| {
+                let (id, at) = (cursor_view(ed, ctx)?, pos(ed, ctx.buf, at)?);
+                Ok(ed.item(id, at, fwd).map(range))
+            })
+        });
+    }
+    // 次の S 式の後ろ、前の S 式の始め（C-M-f と C-M-b の行き先。無ければ #f）
+    for (name, fwd) in [("forward-sexp-end", true), ("backward-sexp-start", false)] {
+        e.register_fn(name, move |at: isize| {
+            with_ed(|ed, ctx| {
+                let (id, at) = (cursor_view(ed, ctx)?, pos(ed, ctx.buf, at)?);
+                Ok(ed.sexp_edge(id, at, fwd).map(int))
+            })
+        });
+    }
+    // 文字を開きか閉じに持つ対の (開き 閉じ)（無ければ #f）
+    e.register_fn("pair-of", |c: String| {
+        with_ed(|ed, ctx| {
+            let pairs = ed.pairs(cursor_view(ed, ctx)?);
+            let mut cs = c.chars();
+            let c = cs.next().filter(|_| cs.next().is_none());
+            Ok(c.and_then(|c| pairs.with(c)).map(|(a, b)| vec![a.to_string(), b.to_string()]))
+        })
+    });
+    // 次に打つ文字を待ち、打ったらコマンドを動かす。文字は typed-key で読む
+    e.register_fn("read-key!", |prompt: String, command: String| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = ed.views.get_mut(&view_of(ed, ctx)?).expect("確かめた");
+            v.reading = Some(command);
+            v.echo = prompt;
+            Ok(())
+        })
+    });
+    e.register_fn("typed-key", || with_ed(|ed, ctx| Ok(ed.views[&view_of(ed, ctx)?].typed.map(|c| c.to_string()))));
+
     // --- undo の履歴（見せ方とキーは、同梱の syake/undo-tree）
     // 時点のハッシュのリスト（古い順）
     e.register_fn("undo-states", |b: BufRef| {
@@ -5174,11 +5222,7 @@ fn install_more(e: &mut Engine) {
     // 拡張のコマンドを、カーソルごとに動かすか
     e.register_fn("each-cursor-command!", |name: String, on: bool| {
         with_ed(|ed, _| {
-            if on {
-                ed.ext.each_cursor.insert(name);
-            } else {
-                ed.ext.each_cursor.remove(&name);
-            }
+            ed.ext.each_cursor.insert(name, on);
             Ok(())
         })
     });
