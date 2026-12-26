@@ -109,6 +109,20 @@ pub(super) fn cells(line: &str, m: Metrics) -> Vec<Cell> {
     out
 }
 
+/// Org の見出しの行なら、頭の `*` の並びを、空白と段の記号（`marks` の文字。足りなければ繰り返す）に見せる。
+/// `*` 1 つが 1 つの単位のままなので、ポイントの動きと編集は変わらない
+pub(super) fn draw_bullet(cells: &mut [Cell], line: &str, marks: &str, m: Metrics) {
+    let Some(level) = crate::orgdoc::heading_level(line) else { return };
+    let marks: Vec<char> = marks.chars().filter(|c| c.width().unwrap_or(0) > 0).collect();
+    let Some(mark) = marks.get((level - 1) % marks.len().max(1)) else { return };
+    for c in &mut cells[..level - 1] {
+        c.text = " ".into();
+    }
+    let text = mark.to_string();
+    cells[level - 1].width = width_of(&text, m);
+    cells[level - 1].text = text;
+}
+
 fn is_private(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
 }
@@ -180,6 +194,8 @@ struct How<'a> {
     cut: bool,
     /// 単語の切れ目で折り返す（印の `\` は出さない）
     word: bool,
+    /// Org の見出しの記号（空なら、`*` のまま）
+    bullets: &'a str,
     /// 右端の桁まで使い、折り返しの `\` を出さない（埋め込みの端末のバッファ。端末と同じ所で折り返す）
     full: bool,
 }
@@ -188,6 +204,13 @@ impl How<'_> {
     /// [`Layout::new`] に渡す幅（右端の 1 桁を `\` のために空ける分を足す）。折り返さないなら、限りなく
     fn wrap_cols(&self) -> usize {
         if self.cut { usize::MAX } else { self.cols + usize::from(self.full) }
+    }
+
+    /// バッファの行の表示（列をそろえた CSV のほか）
+    fn lay(&self, text: &str) -> Layout {
+        let mut cells = cells(text, self.m);
+        draw_bullet(&mut cells, text, self.bullets, self.m);
+        Layout::of(cells, self.wrap_cols(), self.word)
     }
 }
 
@@ -200,7 +223,10 @@ impl Layout {
     }
 
     fn new(line: &str, cols: usize, m: Metrics, word: bool) -> Self {
-        let cells = cells(line, m);
+        Self::of(cells(line, m), cols, word)
+    }
+
+    fn of(cells: Vec<Cell>, cols: usize, word: bool) -> Self {
         let rows = if word { wrap_words(&cells, cols.saturating_sub(1)) } else { wrap(&cells, cols.saturating_sub(1)) };
         Self { cells, rows, words: Vec::new(), mark: !word }
     }
@@ -275,7 +301,7 @@ impl Disp {
         let lay = |l: &OldLine| {
             let lay = match how.csv {
                 Some(f) => Layout::aligned(&l.text, usize::MAX - 1, f, None),
-                None => Layout::new(&l.text, how.wrap_cols(), how.m, how.word),
+                None => how.lay(&l.text),
             };
             Layout { words: l.words.clone(), ..lay }
         };
@@ -283,7 +309,7 @@ impl Disp {
         let post = virt.filter(|_| last).map_or_else(Vec::new, |v| v.after_last.iter().map(lay).collect());
         let main = match how.csv {
             Some(f) => Layout::aligned(text, line, f, point),
-            None => Layout::new(text, how.wrap_cols(), how.m, how.word),
+            None => how.lay(text),
         };
         // CSV は 1 行に 1 つの画面の行と決めているので、注記は出さない
         let notes = notes.filter(|_| how.csv.is_none()).and_then(|n| n.get(&line)).map_or_else(Vec::new, |ns| {
@@ -506,12 +532,19 @@ impl Editor {
             csv: csv.as_ref(),
             cut: self.truncates(id),
             word: self.wraps_words(id),
+            bullets: self.bullets(v.buf),
             full: self.is_vterm(v.buf),
         };
         let p = self.point(id);
         let point = (b.line_of(p) == line).then(|| p - b.line_start(line));
         let notes = self.notes(v.buf);
         Disp::new(&b.line(line), line, last, how, (virt.as_deref(), notes.as_deref()), point)
+    }
+
+    /// バッファの見出しに見せる記号（Org でなければ、空）
+    pub(super) fn bullets(&self, b: u32) -> &str {
+        let org = self.bufs.get(&b).is_some_and(|e| e.lang.is_some_and(|l| l.name == "org"));
+        if org { &self.global.org_bullets } else { "" }
     }
 
     /// バッファの、行の下に挟む注記
@@ -911,6 +944,7 @@ impl Editor {
             csv: csv.as_ref(),
             cut: self.truncates(id),
             word: self.wraps_words(id),
+            bullets: self.bullets(v.buf),
             full: self.is_vterm(v.buf),
         };
         let hs = v.hscroll;

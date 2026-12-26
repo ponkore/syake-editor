@@ -437,7 +437,11 @@ impl Editor {
         let text = self.bufs[&b].buf.line(line);
         match self.csv_fmt(b, m) {
             Some(f) => f.cells(&text, line, None),
-            None => cells(&text, m),
+            None => {
+                let mut cs = cells(&text, m);
+                super::render::draw_bullet(&mut cs, &text, self.bullets(b), m);
+                cs
+            }
         }
     }
 

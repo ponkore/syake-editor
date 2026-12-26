@@ -394,6 +394,8 @@ settings! {
         "Maximum width of a column, in columns of the screen. Longer text is cut with … and shown when point enters it. The last column is never cut";
     csv_separator: String = " │ ".into(), "csv.separator", Global, Check::Any,
         "What is drawn instead of the delimiter while the columns are aligned. \"  \" draws only spaces";
+    org_bullets: String = "◉○✸✿".into(), "org.bullets", Global, Check::Any,
+        "Characters drawn instead of the stars of headings in Org files, one for each level (after the last one, the first is used again; only the display, the contents do not change; like org-bullets in emacs). Empty: the stars are shown as they are";
     shell_program: Vec<String> = Vec::new(), "shell.program", Global, Check::Program,
         "Shell for M-! and so on, with the arguments before the command (such as [\"pwsh\", \"-NoProfile\", \"-Command\"]). Empty: $SHELL -c on Unix (/bin/sh -c if it is not set), and cmd.exe /d /s /c on Windows";
     shell_interactive: String = String::new(), "shell.interactive", Global, Check::Program,

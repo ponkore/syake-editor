@@ -8246,6 +8246,7 @@ fn 続くキーの一覧を出す() {
 /// Org のバッファ（拡張つき）
 fn org_ed(text: &str) -> (Editor, Tmp) {
     let (mut e, t) = lang_ed("a.org");
+    e.global.org_bullets.clear();
     e.resize(1, 60, 24);
     e.cur_mut(1).buf.edit(0..0, text);
     keys(&mut e, "M-<");
@@ -8303,6 +8304,25 @@ fn org_の見出しを畳む() {
 
 fn text_of(e: &Editor) -> String {
     e.cur(1).buf.text()
+}
+
+#[test]
+fn org_の見出しを記号で見せる() {
+    let (mut e, _t) = org_ed("* A\n** B\n***** E\n*太字*\n");
+    e.global.org_bullets = "◉○✸✿".into();
+    let rows = screen_trim(&mut e);
+    assert_eq!(rows[..4], ["◉ A", " ○ B", "    ◉ E", "*太字*"], "足りない段は、始めに戻る");
+    // 中身とポイントの動きは変わらない
+    keys(&mut e, "C-n C-f C-f C-f x");
+    assert_eq!(text_of(&e), "* A\n** xB\n***** E\n*太字*\n");
+    // 幅が曖昧な文字を 2 桁にするときも、桁が合う
+    set(&mut e, "[display]\nambiguous_width = 2\n");
+    screen_trim(&mut e);
+    assert_eq!(cursor(&mut e), (5, 1));
+    keys(&mut e, "C-p");
+    assert_eq!(lc(&e), (0, 3), "◉ が 2 桁なので、行の終わりの手前まで");
+    e.global.org_bullets.clear();
+    assert_eq!(screen_trim(&mut e)[1], "** xB");
 }
 
 #[test]
