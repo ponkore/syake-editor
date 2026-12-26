@@ -411,7 +411,7 @@ impl Editor {
                 row
             })
             .collect();
-        Some(PopupView { rows, width, query_width: 0 })
+        Some(PopupView { rows, width, query_width: 0, top: 0 })
     }
 }
 

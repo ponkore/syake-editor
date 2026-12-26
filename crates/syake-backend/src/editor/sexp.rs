@@ -594,6 +594,13 @@ impl Editor {
         Some(Enclosing { open: up(e.open), close: up(e.close) })
     }
 
+    /// `at` の文字（括弧か引用符）から、対になるものまで（両端を含む）
+    pub(super) fn pair_at(&self, id: u32, at: usize) -> Option<Range<usize>> {
+        let s = self.scan_around(id, at..at);
+        let e = s.partner(at - s.lo)?;
+        Some(e.open.start + s.lo..e.close.end + s.lo)
+    }
+
     /// `at` から後ろ（`fwd` でなければ前）の項目
     pub(super) fn item(&self, id: u32, at: usize, fwd: bool) -> Option<Range<usize>> {
         let s = self.scan_around(id, at..at);

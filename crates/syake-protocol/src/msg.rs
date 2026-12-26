@@ -27,6 +27,23 @@ pub enum Key {
     Insert,
     /// F1〜F24（1 から）
     F(u8),
+    /// マウスのボタン（1 が左、2 が中、3 が右）を続けて押した回数（1〜3）。クライアントは [`MouseEv`] で送り、
+    /// バックエンドがキーの割り当てを引くのに使う
+    Mouse {
+        button: u8,
+        clicks: u8,
+    },
+    /// マウスのホイール
+    Wheel(Wheel),
+}
+
+/// ホイールの向き
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Wheel {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,8 +74,7 @@ pub enum MouseKind {
     Down,
     Drag,
     Up,
-    WheelUp,
-    WheelDown,
+    Wheel(Wheel),
 }
 
 /// マウスの操作。`x`、`y` は端末の桁と行（0 から）。`button` は 0 が左、1 が中、2 が右（ホイールは 0）
@@ -68,6 +84,8 @@ pub struct MouseEv {
     pub button: u8,
     pub x: u16,
     pub y: u16,
+    pub ctrl: bool,
+    pub alt: bool,
 }
 
 /// クライアントが検出した端末の情報（§4-3-1）。描画はバックエンドで行うので、ビューごとに持つ。

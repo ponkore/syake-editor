@@ -125,7 +125,7 @@ fn special(key: syake_protocol::msg::Key) -> Option<syake_vt::Key> {
     use syake_protocol::msg::Key as K;
     use syake_vt::Key as V;
     Some(match key {
-        K::Char(_) => return None,
+        K::Char(_) | K::Mouse { .. } | K::Wheel(_) => return None,
         K::Enter => V::Enter,
         K::Backspace => V::Backspace,
         K::Tab | K::BackTab => V::Tab,
@@ -663,7 +663,7 @@ impl Session {
     }
 
     /// マウスの操作を送る。`at` は端末の中の (桁, 行)
-    pub fn mouse(&self, action: MouseAction, button: MouseButton, at: (u16, u16)) {
+    pub fn mouse(&self, action: MouseAction, button: MouseButton, at: (u16, u16), ctrl: bool, alt: bool) {
         let bytes = {
             let mut vt = self.vt.lock().expect("毒されない");
             let (cw, ch) = vt.term.cell_px();
@@ -676,7 +676,15 @@ impl Session {
             };
             let pos = ((at.0 as u32 * cw + cw / 2) as f32, (at.1 as u32 * ch + ch / 2) as f32);
             let Vt { mouse, term, .. } = &mut *vt;
-            mouse.encode(term, g, action, Some(button), action != MouseAction::Release, pos, Mods::default())
+            mouse.encode(
+                term,
+                g,
+                action,
+                Some(button),
+                action != MouseAction::Release,
+                pos,
+                Mods { ctrl, alt, ..Mods::default() },
+            )
         };
         self.write(&bytes);
     }
@@ -1058,7 +1066,7 @@ mod tests {
         assert_eq!(sent(), "\x1b[200~a\rbc\x1b[201~");
         // 端末への問い合わせの答えは、PTY に返る（ここでは繋いでいないので溜まるだけ）
         s.feed(b"\x1b[?1000h\x1b[?1006h");
-        s.mouse(MouseAction::Press, MouseButton::Left, (3, 1));
+        s.mouse(MouseAction::Press, MouseButton::Left, (3, 1), false, false);
         assert_eq!(sent(), "\x1b[<0;4;2M");
     }
 

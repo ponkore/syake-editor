@@ -104,6 +104,8 @@ pub(super) struct PopupView {
     pub rows: Vec<Row>,
     pub width: usize,
     pub query_width: usize,
+    /// いちばん上の候補の番号
+    pub top: usize,
 }
 
 /// LSP の CompletionItemKind の短い名前
@@ -237,6 +239,18 @@ fn parse_items(result: &Value, snap: &Snapshot, utf8: bool) -> (Vec<Item>, bool)
         });
     }
     (items, incomplete)
+}
+
+impl Popup {
+    #[cfg(test)]
+    pub(super) fn selected(&self) -> usize {
+        self.sel
+    }
+
+    /// `i` 番目の候補を選ぶ
+    pub(super) fn select(&mut self, i: usize) {
+        self.sel = i.min(self.shown.len().saturating_sub(1));
+    }
 }
 
 impl Editor {
@@ -556,7 +570,7 @@ impl Editor {
     }
 
     /// 小窓の行の数（候補の数と設定の上限の小さい方）
-    fn capf_rows(&self, id: u32) -> usize {
+    pub(super) fn capf_rows(&self, id: u32) -> usize {
         let v = &self.views[&id];
         v.popup.as_ref().map_or(0, |p| p.shown.len().min(v.settings.completion_rows).max(1))
     }
@@ -719,7 +733,7 @@ impl Editor {
             row.retain(|s| !s.text.is_empty());
             out.push(row);
         }
-        Some(PopupView { rows: out, width, query_width: width_of(&query, mt) })
+        Some(PopupView { rows: out, width, query_width: width_of(&query, mt), top })
     }
 }
 

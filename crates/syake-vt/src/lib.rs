@@ -1271,6 +1271,9 @@ pub enum MouseButton {
     WheelUp,
     /// ホイールを下へ
     WheelDown,
+    /// ホイールを左へ、右へ
+    WheelLeft,
+    WheelRight,
 }
 
 /// エンコーダに渡す大きさの情報（画素）
@@ -1371,6 +1374,8 @@ impl MouseEncoder {
                             MouseButton::Middle => ffi::GHOSTTY_MOUSE_BUTTON_MIDDLE,
                             MouseButton::WheelUp => ffi::GHOSTTY_MOUSE_BUTTON_FOUR,
                             MouseButton::WheelDown => ffi::GHOSTTY_MOUSE_BUTTON_FIVE,
+                            MouseButton::WheelLeft => ffi::GHOSTTY_MOUSE_BUTTON_SIX,
+                            MouseButton::WheelRight => ffi::GHOSTTY_MOUSE_BUTTON_SEVEN,
                         },
                     );
                 }

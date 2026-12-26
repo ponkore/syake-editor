@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use syake_i18n::tr;
 
-use syake_protocol::msg::{Key, KeyEv};
+use syake_protocol::msg::{Key, KeyEv, Wheel};
 
 macro_rules! commands {
     ($($id:ident = $name:literal, $doc:literal;)*) => {
@@ -196,6 +196,11 @@ commands! {
     SetMark = "set-mark-command", "Set the mark";
     ExchangePointAndMark = "exchange-point-and-mark", "Exchange point and mark";
     MarkWholeBuffer = "mark-whole-buffer", "Put the whole buffer in the region";
+    MouseSelectWord = "mouse-select-word",
+        "Select the word (or the brackets and what is in them) where the mouse was pressed; dragging extends it by words. In a list, the same as RET";
+    MouseSelectLine = "mouse-select-line", "Select the line where the mouse was pressed; dragging extends it by lines";
+    MouseYank = "mouse-yank-at-click", "Yank the latest kill where the mouse was pressed";
+    MwheelScroll = "mwheel-scroll", "Scroll the window under the mouse with the wheel";
     MouseSetPoint = "mouse-set-point", "Put point where the mouse was pressed (selecting that window)";
     MouseDragRegion = "mouse-drag-region", "Set the region from where the mouse was pressed to where it was dragged";
     // undo
@@ -438,6 +443,14 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("M-<next>", Cmd::ScrollOtherWindow),
     ("M-<prior>", Cmd::ScrollOtherWindowDown),
     ("C-x SPC", Cmd::RectangleMarkMode),
+    ("<mouse-1>", Cmd::MouseSetPoint),
+    ("<double-mouse-1>", Cmd::MouseSelectWord),
+    ("<triple-mouse-1>", Cmd::MouseSelectLine),
+    ("<mouse-2>", Cmd::MouseYank),
+    ("<wheel-up>", Cmd::MwheelScroll),
+    ("<wheel-down>", Cmd::MwheelScroll),
+    ("<wheel-left>", Cmd::MwheelScroll),
+    ("<wheel-right>", Cmd::MwheelScroll),
     ("C-x (", Cmd::KmacroStartMacro),
     ("C-x )", Cmd::KmacroEndMacro),
     ("C-x e", Cmd::KmacroEndAndCallMacro),
@@ -609,6 +622,20 @@ pub fn key_name(ev: &KeyEv) -> String {
         Key::BackTab => "<backtab>".into(),
         Key::Insert => "<insert>".into(),
         Key::F(n) => format!("<f{n}>"),
+        // 修飾は、emacs と同じく括弧の中に書く（`<C-mouse-1>`）
+        Key::Mouse { .. } | Key::Wheel(_) => {
+            let name = match ev.key {
+                Key::Mouse { button, clicks } => {
+                    let n = ["", "double-", "triple-"][clicks.clamp(1, 3) as usize - 1];
+                    format!("{n}mouse-{button}")
+                }
+                Key::Wheel(Wheel::Up) => "wheel-up".into(),
+                Key::Wheel(Wheel::Down) => "wheel-down".into(),
+                Key::Wheel(Wheel::Left) => "wheel-left".into(),
+                _ => "wheel-right".into(),
+            };
+            return format!("<{}{}{name}>", if ev.ctrl { "C-" } else { "" }, if ev.alt { "M-" } else { "" });
+        }
     };
     format!("{}{}{base}", if ev.ctrl { "C-" } else { "" }, if ev.alt { "M-" } else { "" })
 }
@@ -633,6 +660,9 @@ pub fn parse_keys(spec: &str) -> Result<Vec<KeyEv>, String> {
 
 /// キーの表記を読む（`C-x C-f` の 1 つ分）
 fn try_parse_key(s: &str) -> Option<KeyEv> {
+    if let Some(ev) = parse_mouse(s) {
+        return Some(ev);
+    }
     let (mut ctrl, mut alt, mut rest) = (false, false, s);
     loop {
         if let Some(r) = rest.strip_prefix("C-").filter(|r| !r.is_empty()) {
@@ -671,6 +701,33 @@ fn try_parse_key(s: &str) -> Option<KeyEv> {
                 _ => return None,
             }
         }
+    };
+    Some(KeyEv { key, ctrl, alt })
+}
+
+/// マウスの操作の表記（`<mouse-1>`、`<C-double-mouse-1>`、`<wheel-left>`）を読む
+fn parse_mouse(s: &str) -> Option<KeyEv> {
+    let mut rest = s.strip_prefix('<')?.strip_suffix('>')?;
+    let (mut ctrl, mut alt) = (false, false);
+    loop {
+        if let Some(r) = rest.strip_prefix("C-") {
+            (ctrl, rest) = (true, r);
+        } else if let Some(r) = rest.strip_prefix("M-") {
+            (alt, rest) = (true, r);
+        } else {
+            break;
+        }
+    }
+    let wheel = [("up", Wheel::Up), ("down", Wheel::Down), ("left", Wheel::Left), ("right", Wheel::Right)];
+    let key = if let Some(w) = rest.strip_prefix("wheel-") {
+        Key::Wheel(wheel.iter().find(|x| x.0 == w)?.1)
+    } else {
+        let (clicks, rest) = [("double-", 2), ("triple-", 3)]
+            .iter()
+            .find_map(|(p, n)| Some((*n, rest.strip_prefix(p)?)))
+            .unwrap_or((1, rest));
+        let button = rest.strip_prefix("mouse-")?.parse().ok().filter(|b| (1..=3).contains(b))?;
+        Key::Mouse { button, clicks }
     };
     Some(KeyEv { key, ctrl, alt })
 }
@@ -738,6 +795,10 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-x j x", "sp-raise-sexp"),
     ("C-M-<right>", "sp-forward-slurp-sexp"),
     ("C-M-<left>", "sp-forward-barf-sexp"),
+    // マウス（syake/mouse）
+    ("<mouse-3>", "mouse-context-menu"),
+    ("<M-mouse-1>", "mouse-add-cursor"),
+    ("<C-mouse-1>", "mouse-follow-link-or-definition"),
     // 長い行の折り返しと、横送り（syake/truncate）
     ("C-x x t", "toggle-truncate-lines"),
     ("C-x <", "scroll-left"),
@@ -877,9 +938,10 @@ impl Keymap {
         self.keys_for_bound(&Bound::Ext(name.into()))
     }
 
-    fn keys_for_bound(&self, b: &Bound) -> Option<String> {
+    pub(super) fn keys_for_bound(&self, b: &Bound) -> Option<String> {
         let mut v: Vec<_> = self.bindings.iter().filter(|(_, c)| *c == b).map(|(k, _)| keys_name(k)).collect();
-        v.sort_by_key(|s| s.len());
+        // マウスの操作より、キーを先に
+        v.sort_by_key(|s| (s.contains("mouse-"), s.len()));
         v.into_iter().next()
     }
 

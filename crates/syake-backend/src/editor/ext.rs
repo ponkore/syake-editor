@@ -1634,6 +1634,10 @@ const PRELUDE: &str = r#"
   (let ([url (open-link* l)])
     (when url (browse-url url))))
 
+;; 右クリックのメニューに並べるもの（((見せる文字 コマンドの名前) …) を返す関数。#f なら元に戻す）
+(define context-menu-function* #f)
+(define (set-context-menu! f) (set! context-menu-function* f))
+
 ;; カーソルを足す（マークを渡せば、そこまでを選んだ状態で）
 (define (add-cursor! pos . mark) (add-cursor* pos (if (null? mark) #f (car mark))))
 
@@ -5107,6 +5111,49 @@ fn install_more(e: &mut Engine) {
         })
     });
     e.register_fn("typed-key", || with_ed(|ed, ctx| Ok(ed.views[&view_of(ed, ctx)?].typed.map(|c| c.to_string()))));
+
+    // --- マウス（同梱の syake/mouse）
+    // 押した所のウィンドウと位置（マウスで動かしたコマンドの中でなければ #f）
+    e.register_fn("mouse-window", || {
+        with_ed(|ed, ctx| {
+            let view = view_of(ed, ctx)?;
+            Ok(ed.mouse_position(view).map(|(win, _)| WinRef { view, win }))
+        })
+    });
+    e.register_fn("mouse-position", || {
+        with_ed(|ed, ctx| {
+            let v = view_of(ed, ctx)?;
+            Ok(ed.mouse_position(v).map(|(_, p)| int(p)))
+        })
+    });
+    // 押した所のウィンドウを選び、ポイントをそこへ動かす
+    e.register_fn("mouse-set-point!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = view_of(ed, ctx)?;
+            let at = ed.views[&id].mouse_at;
+            ed.mouse_set_point(id).map_err(|e| user_err(ctx, e))?;
+            let v = ed.views.get_mut(&id).expect("確かめた");
+            // 続けて mouse-position を読めるように
+            (v.mouse_at, v.drag) = (at, None);
+            ctx.buf = v.buf;
+            Ok(())
+        })
+    });
+    // ((見せる文字 コマンドの名前) …) のメニューを出す
+    e.register_fn("popup-menu!", |items: Vec<Vec<String>>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = view_of(ed, ctx)?;
+            let items: Option<Vec<(String, String)>> =
+                items.into_iter().map(|i| <[String; 2]>::try_from(i).ok().map(|[a, b]| (a, b))).collect();
+            let items = items.ok_or_else(|| tr!("popup-menu! needs a list of (label command)"))?;
+            ed.popup_menu(id, items);
+            Ok(())
+        })
+    });
+    // LSP につながっているか
+    e.register_fn("lsp-connected?", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].lsp.is_some())));
 
     // --- undo の履歴（見せ方とキーは、同梱の syake/undo-tree）
     // 時点のハッシュのリスト（古い順）

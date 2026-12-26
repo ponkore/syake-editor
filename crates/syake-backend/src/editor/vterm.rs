@@ -18,7 +18,7 @@ use syake_i18n::tr;
 use steel::SteelVal;
 use syake_buffer::{AnchorId, Buffer};
 use syake_protocol::msg::{
-    Attr, CursorLook, Key, KeyEv, KeyMode, MouseEv, MouseKind, Row as SpanRow, Span, face, style,
+    Attr, CursorLook, Key, KeyEv, KeyMode, MouseEv, MouseKind, Row as SpanRow, Span, Wheel, face, style,
 };
 use syake_vt::{MouseAction, MouseButton};
 
@@ -942,20 +942,21 @@ impl Editor {
             1 => MouseButton::Middle,
             _ => MouseButton::Right,
         };
-        let wheel = matches!(ev.kind, MouseKind::WheelUp | MouseKind::WheelDown);
         if t.snap.mouse {
             let (action, button) = match ev.kind {
                 MouseKind::Down => (MouseAction::Press, button),
                 MouseKind::Drag => (MouseAction::Motion, button),
                 MouseKind::Up => (MouseAction::Release, button),
-                MouseKind::WheelUp => (MouseAction::Press, MouseButton::WheelUp),
-                MouseKind::WheelDown => (MouseAction::Press, MouseButton::WheelDown),
+                MouseKind::Wheel(Wheel::Up) => (MouseAction::Press, MouseButton::WheelUp),
+                MouseKind::Wheel(Wheel::Down) => (MouseAction::Press, MouseButton::WheelDown),
+                MouseKind::Wheel(Wheel::Left) => (MouseAction::Press, MouseButton::WheelLeft),
+                MouseKind::Wheel(Wheel::Right) => (MouseAction::Press, MouseButton::WheelRight),
             };
-            s.mouse(action, button, cell);
-        } else if wheel && t.snap.alternate {
+            s.mouse(action, button, cell, ev.ctrl, ev.alt);
+        } else if let (MouseKind::Wheel(w), true) = (ev.kind, t.snap.alternate) {
             // 全画面のアプリには、スクロールバックが無い。ホイールは矢印のキーにする（DEC 1007 を切っていなければ）
-            if t.snap.alt_scroll {
-                let key = if ev.kind == MouseKind::WheelUp { Key::Up } else { Key::Down };
+            if t.snap.alt_scroll && matches!(w, Wheel::Up | Wheel::Down) {
+                let key = if w == Wheel::Up { Key::Up } else { Key::Down };
                 for _ in 0..3 {
                     s.key(KeyEv::plain(key), false);
                 }

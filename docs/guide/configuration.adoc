@@ -39,6 +39,7 @@ theme = "nord"
 `messages/ja.toml`:: 画面のメッセージの訳（<<language,画面の言語>>）
 `scheme/`:: 同梱の拡張の代わりに使うもの（link:../../CUSTOMIZE.md[CUSTOMIZE.md]）
 
+[#keys]
 == キーの割り当て
 
 `[keys]` に、キーとコマンドの名前を書きます。`""` と書くと、そのキーの割り当てを外します。
@@ -50,6 +51,19 @@ theme = "nord"
 "C-c d" = "diff-since-reviewed"
 "C-x C-d" = ""
 ----
+
+マウスの操作にも割り当てられます。
+
+[source,toml]
+----
+[keys]
+"<mouse-2>" = ""                          # 中ボタンの貼り付けをやめます
+"<C-mouse-1>" = "xref-find-references"    # Ctrl + クリックで参照を探します
+----
+
+* ボタンは、`<mouse-1>` が左、`<mouse-2>` が中、`<mouse-3>` が右です。ダブルクリックは `<double-mouse-1>`、トリプルクリックは `<triple-mouse-1>`、ホイールは `<wheel-up>`、`<wheel-down>`、`<wheel-left>`、`<wheel-right>` です。
+* `Ctrl` と `Alt` は、`<C-mouse-1>`、`<M-mouse-1>` のように括弧の中に書きます。
+* 名前が `mouse-` で始まらないコマンドは、押した所へカーソルを移してから動きます。
 
 コマンドの名前は、`M-x` の候補か、`C-h k` で調べられます。`init.scm` で作ったコマンドにも割り当てられます。
 

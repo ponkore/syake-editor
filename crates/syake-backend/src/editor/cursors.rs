@@ -266,7 +266,11 @@ impl Editor {
         }
         match cmd {
             // クリックした所の 1 つだけにする
-            Cmd::MouseSetPoint | Cmd::MouseDragRegion => self.clear_cursors(id),
+            Cmd::MouseSetPoint
+            | Cmd::MouseDragRegion
+            | Cmd::MouseSelectWord
+            | Cmd::MouseSelectLine
+            | Cmd::MouseYank => self.clear_cursors(id),
             Cmd::Undo | Cmd::UndoRedo => {
                 let r = self.exec(id, cmd, arg, ch);
                 let state = self.cur_mut(id).buf.undo_current();

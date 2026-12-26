@@ -20,7 +20,8 @@ use syake_protocol::APP_VERSION;
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
 use syake_protocol::msg::{
-    C2S, CursorLook, Frame, Key, KeyEv, KeyMode, Look, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, attr, style,
+    C2S, CursorLook, Frame, Key, KeyEv, KeyMode, Look, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, Wheel, attr,
+    style,
 };
 
 use crate::conn::{Conn, ConnectError, connect_or_spawn, mismatch_text, shutdown_mismatched};
@@ -49,7 +50,7 @@ enum Input {
     Quit,
 }
 
-/// マウスの操作（ボタンを押さずに動かしたのと、横のホイールは送らない）
+/// マウスの操作（ボタンを押さずに動かしたのは送らない）
 fn map_mouse(m: event::MouseEvent) -> Option<MouseEv> {
     let button = |b: MouseButton| match b {
         MouseButton::Left => 0,
@@ -60,11 +61,14 @@ fn map_mouse(m: event::MouseEvent) -> Option<MouseEv> {
         MouseEventKind::Down(b) => (MouseKind::Down, button(b)),
         MouseEventKind::Drag(b) => (MouseKind::Drag, button(b)),
         MouseEventKind::Up(b) => (MouseKind::Up, button(b)),
-        MouseEventKind::ScrollUp => (MouseKind::WheelUp, 0),
-        MouseEventKind::ScrollDown => (MouseKind::WheelDown, 0),
-        _ => return None,
+        MouseEventKind::ScrollUp => (MouseKind::Wheel(Wheel::Up), 0),
+        MouseEventKind::ScrollDown => (MouseKind::Wheel(Wheel::Down), 0),
+        MouseEventKind::ScrollLeft => (MouseKind::Wheel(Wheel::Left), 0),
+        MouseEventKind::ScrollRight => (MouseKind::Wheel(Wheel::Right), 0),
+        MouseEventKind::Moved => return None,
     };
-    Some(MouseEv { kind, button, x: m.column, y: m.row })
+    let (ctrl, alt) = (m.modifiers.contains(KeyModifiers::CONTROL), m.modifiers.contains(KeyModifiers::ALT));
+    Some(MouseEv { kind, button, x: m.column, y: m.row, ctrl, alt })
 }
 
 /// クライアントで処理する C-x C-c の、打ちかけの状態

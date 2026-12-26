@@ -870,7 +870,24 @@ fn ウィンドウの大きさを変え_そろえる() {
 }
 
 fn click(e: &mut Editor, kind: syake_protocol::msg::MouseKind, x: u16, y: u16) {
-    e.mouse(1, 0, &syake_protocol::msg::MouseEv { kind, button: 0, x, y });
+    press(e, kind, 0, (x, y), "");
+}
+
+/// ボタン `button` の操作。`mods` は `C`、`M`、`CM`
+fn press(e: &mut Editor, kind: syake_protocol::msg::MouseKind, button: u8, (x, y): (u16, u16), mods: &str) {
+    let (ctrl, alt) = (mods.contains('C'), mods.contains('M'));
+    e.mouse(1, 0, &syake_protocol::msg::MouseEv { kind, button, x, y, ctrl, alt });
+}
+
+/// `n` 回続けて押す（押したままにする）
+fn clicks(e: &mut Editor, n: usize, x: u16, y: u16) {
+    e.views.get_mut(&1).unwrap().clicks = None;
+    for i in 0..n {
+        click(e, syake_protocol::msg::MouseKind::Down, x, y);
+        if i + 1 < n {
+            click(e, syake_protocol::msg::MouseKind::Up, x, y);
+        }
+    }
 }
 
 #[test]
@@ -927,9 +944,9 @@ fn マウスでポイントを置き_リージョンを作り_ウィンドウを
     let t = e.bufs.get_mut(&b).unwrap();
     let n = t.buf.len_bytes();
     t.buf.edit(n..n, &"x\n".repeat(30));
-    click(&mut e, WheelDown, 3, 2);
+    click(&mut e, Wheel(syake_protocol::msg::Wheel::Down), 3, 2);
     assert_eq!(e.views[&1].top.line, 3);
-    click(&mut e, WheelUp, 3, 2);
+    click(&mut e, Wheel(syake_protocol::msg::Wheel::Up), 3, 2);
     assert_eq!(e.views[&1].top.line, 0);
     // 左右の区切りの線をドラッグする
     let mut e = ed("x\n");
@@ -4821,6 +4838,32 @@ fn 区切りの文字の後に補完の小窓を出し_絞り込んで入れる(
     // 1 つの undo で戻る
     keys(&mut e, "C-/");
     assert_eq!(text(&e), "fn main() {\n    v.pr\n}\n");
+}
+
+#[test]
+fn 補完の小窓の候補をクリックで入れる() {
+    use syake_protocol::msg::{MouseKind::*, Wheel};
+    let t = Tmp::new("capf-mouse");
+    let (mut e, _sh) = lsp_opened(&t, "fn main() {\n    v\n}\n", true);
+    e.resize(1, 60, 30);
+    keys(&mut e, "C-x 2 C-x o C-n C-e");
+    typing(&mut e, 1, ".");
+    assert!(lsp_wait(&mut e, popup_open));
+    let row = |e: &mut Editor, s: &str| screen_trim(e).iter().position(|l| l.contains(s)).unwrap() as u16;
+    let at = |e: &Editor| e.views[&1].popup.as_ref().unwrap().selected();
+    let y = row(&mut e, " pop ");
+    press(&mut e, Wheel(Wheel::Down), 0, (10, y), "");
+    assert_eq!(at(&e), 3, "ホイールで候補を送る");
+    let y = row(&mut e, " print_all ");
+    click(&mut e, Down, 10, y);
+    assert!(!popup_open(&mut e));
+    assert_eq!(text(&e), "use fake::print_all;\nfn main() {\n    v.print_all\n}\n");
+    // 小窓の外のクリックは、ふつうのクリック（小窓は閉じる）
+    typing(&mut e, 1, ".");
+    assert!(lsp_wait(&mut e, popup_open));
+    screen(&mut e);
+    click(&mut e, Down, 0, 0);
+    assert!(!popup_open(&mut e));
 }
 
 #[test]
@@ -9617,6 +9660,181 @@ fn 折り返さなくても差分と注記を出す() {
     assert_eq!(cursor(&mut e), (0, 3));
 }
 
+#[test]
+fn 続けて押すと語や行を選ぶ() {
+    use syake_protocol::msg::MouseKind::*;
+    let mut e = ed("foo_bar(baz, 日本語の本)  x\nline two\nline three\n");
+    e.resize(1, 60, 10);
+    let region = |e: &Editor| {
+        let r = e.region(1).unwrap();
+        assert!(e.cur(1).mark_active);
+        e.cur(1).buf.slice(r)
+    };
+    for (n, x, want) in [
+        (2, 1, "foo_bar"),
+        (2, 7, "(baz, 日本語の本)"),
+        (2, 8, "baz"),
+        (2, 13, "日本語"),
+        (2, 11, ","),
+        (2, 25, "  "),
+        (3, 1, "foo_bar(baz, 日本語の本)  x\n"),
+    ] {
+        clicks(&mut e, n, x, 0);
+        assert_eq!(region(&e), want, "{n} 回、{x} 桁");
+    }
+    // 4 回目は 1 回目に戻る
+    clicks(&mut e, 4, 1, 0);
+    assert!(!e.cur(1).mark_active);
+    // 押したまま引くと、その単位で伸ばす
+    clicks(&mut e, 2, 1, 1);
+    click(&mut e, Drag, 6, 1);
+    assert_eq!((region(&e).as_str(), e.point(1) == e.region(1).unwrap().end), ("line two", true));
+    click(&mut e, Drag, 9, 0);
+    assert_eq!((region(&e).as_str(), lc(&e)), ("baz, 日本語の本)  x\nline", (0, 8)), "前へ引けば、始めの語も含める");
+    clicks(&mut e, 3, 2, 1);
+    click(&mut e, Drag, 2, 2);
+    assert_eq!(region(&e), "line two\nline three\n");
+    click(&mut e, Up, 2, 2);
+    // 1 回だけなら、これまでどおり文字の単位
+    clicks(&mut e, 1, 1, 1);
+    click(&mut e, Drag, 6, 1);
+    assert_eq!(region(&e), "ine t");
+}
+
+#[test]
+fn 一覧のダブルクリックは_ret_と同じ() {
+    let t = Tmp::new("mouse-list");
+    let mut e = link_ed(&t, "a.md", "# T\n\n[site](https://example.com/a) text\n");
+    let r = e.views[&1].win_rect();
+    let row = screen(&mut e).iter().position(|l| l.contains("  site text")).unwrap();
+    clicks(&mut e, 1, r.x as u16 + 3, row as u16);
+    assert_eq!(e.cur(1).name, "*Preview: a.md*");
+    clicks(&mut e, 2, r.x as u16 + 3, row as u16);
+    assert_eq!(echo(&e), "OPEN https://example.com/a");
+}
+
+#[test]
+fn 中ボタンと修飾キーと割り当て() {
+    use syake_protocol::msg::MouseKind::*;
+    let (mut e, _t) = ext_ed(
+        "one two\nsee https://example.com/x here\n",
+        "(define-command! \"where\" \"\" (lambda () (message (number->string (point)))))",
+    );
+    e.resize(1, 60, 10);
+    eval(&mut e, "(kill-new \"K\")");
+    press(&mut e, Down, 1, (3, 0), "");
+    assert_eq!((text(&e).lines().next().unwrap(), e.point(1)), ("oneK two", 4));
+    // Alt でカーソルを足す
+    press(&mut e, Down, 0, (0, 0), "M");
+    assert_eq!((e.point(1), e.other_cursors(1)), (0, vec![(4, None)]));
+    clicks(&mut e, 1, 2, 0);
+    assert_eq!(e.cursor_count(1), 1, "ふつうのクリックで 1 つに戻る");
+    // Ctrl でリンク
+    eval(&mut e, r#"(set-browse-url-function! (lambda (url) (message (string-append "OPEN " url))))"#);
+    press(&mut e, Down, 0, (8, 1), "C");
+    assert_eq!((echo(&e).as_str(), lc(&e)), ("OPEN https://example.com/x", (1, 8)));
+    press(&mut e, Down, 0, (1, 0), "C");
+    assert_eq!(echo(&e), "ここにリンクは無い");
+    // 割り当てを変える。mouse- で始まらないコマンドは、押した所へ移ってから
+    let k = |s: &str| keymap::parse_keys(s).unwrap();
+    e.keymap.set(&k("<C-mouse-1>"), Some(keymap::Bound::from_name("where"))).unwrap();
+    e.keymap.set(&k("<mouse-2>"), None).unwrap();
+    e.keymap.set(&k("<double-mouse-1>"), None).unwrap();
+    press(&mut e, Down, 0, (5, 0), "C");
+    assert_eq!(echo(&e), "5");
+    let before = text(&e);
+    press(&mut e, Down, 1, (3, 0), "");
+    assert_eq!(text(&e), before);
+    clicks(&mut e, 2, 2, 0);
+    assert_eq!((e.point(1), e.cur(1).mark_active), (2, false), "無ければ、1 回の割り当て");
+    mx(&mut e, "mouse-add-cursor");
+    assert_eq!(echo(&e), "マウスで使うコマンド");
+    // 名前の読み書き
+    for s in ["<mouse-1>", "<C-M-double-mouse-3>", "<triple-mouse-2>", "<wheel-left>", "<C-wheel-up>"] {
+        assert_eq!(keymap::keys_name(&k(s)), s);
+    }
+    for bad in ["<mouse-4>", "<mouse->", "<wheel-x>", "<quad-mouse-1>"] {
+        assert!(keymap::parse_keys(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn 右クリックのメニュー() {
+    use syake_protocol::msg::MouseKind::*;
+    let (mut e, _t) = ext_ed("one two\nthree\n", "");
+    e.resize(1, 40, 12);
+    press(&mut e, Down, 2, (5, 0), "");
+    press(&mut e, Up, 2, (5, 0), "");
+    let rows = screen_trim(&mut e);
+    assert_eq!(
+        &rows[..4],
+        ["one two", "three 貼り付け       C-y", "      すべて選択   C-x h", "      元に戻す       C-/"],
+        "{rows:?}"
+    );
+    // キーで選ぶ。ほかのキーと C-g で閉じる
+    keys(&mut e, "n RET");
+    assert_eq!((e.region(1).unwrap(), e.views[&1].menu.is_none()), (0..14, true));
+    // 選んでいる範囲の中なら、範囲を残す。引いて離しても選べる
+    clicks(&mut e, 2, 1, 0);
+    press(&mut e, Down, 2, (1, 0), "");
+    let rows = screen_trim(&mut e);
+    assert!(rows[1].contains("切り取り") && rows[2].contains("コピー"), "{rows:?}");
+    press(&mut e, Drag, 2, (4, 1), "");
+    press(&mut e, Up, 2, (4, 1), "");
+    assert_eq!(text(&e), " two\nthree\n");
+    // 範囲の外なら、そこへ移る。外のクリックで閉じる
+    clicks(&mut e, 2, 2, 0);
+    press(&mut e, Down, 2, (0, 1), "");
+    assert_eq!((e.cur(1).mark_active, lc(&e)), (false, (1, 0)));
+    click(&mut e, Down, 39, 9);
+    assert!(e.views[&1].menu.is_none());
+    assert_eq!(lc(&e), (1, 0), "閉じるだけ");
+    press(&mut e, Down, 2, (0, 0), "");
+    e.keyboard_quit(1);
+    assert!(e.views[&1].menu.is_none());
+    // クリックで選ぶ。下の端では上に出す
+    press(&mut e, Down, 2, (38, 9), "");
+    press(&mut e, Up, 2, (38, 9), "");
+    let rows = screen_trim(&mut e);
+    let y = rows.iter().position(|l| l.contains("貼り付け")).unwrap();
+    assert!(y < 9 && rows[y].trim_end().ends_with("C-y"), "{rows:?}");
+    click(&mut e, Down, 30, y as u16);
+    click(&mut e, Up, 30, y as u16);
+    assert_eq!(text(&e), " two\nthree\none");
+    // 中身を変える
+    eval(&mut e, "(require \"syake/mouse\")");
+    eval(&mut e, "(set-context-menu! (lambda () (append (context-menu-items) (list (list \"追加\" \"goto-line\")))))");
+    mx(&mut e, "mouse-context-menu");
+    assert!(screen_trim(&mut e).iter().any(|l| l.contains("追加")));
+    keys(&mut e, "p RET");
+    assert!(e.views[&1].mini.is_some());
+}
+
+#[test]
+fn 候補をマウスで選ぶ_横に送る() {
+    use syake_protocol::msg::{MouseKind::*, Wheel};
+    let (mut e, _t) = ext_ed(&format!("{}\n", "0123456789".repeat(10)), "");
+    e.resize(1, 40, 16);
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "toggle-truncate");
+    let rows = screen_trim(&mut e);
+    let y = rows.iter().rposition(|l| l.contains("toggle-truncate-lines")).unwrap();
+    click(&mut e, Down, 3, y as u16);
+    assert!(e.views[&1].mini.is_none() && e.truncates(1), "{}", echo(&e));
+    let h = |e: &Editor| e.views[&1].hscroll;
+    press(&mut e, Wheel(Wheel::Right), 0, (3, 0), "");
+    assert_eq!(h(&e), 6);
+    press(&mut e, Wheel(Wheel::Left), 0, (3, 0), "");
+    assert_eq!(h(&e), 0);
+    // ホイールで候補を送る
+    keys(&mut e, "M-x");
+    let sel = |e: &Editor| e.views[&1].mini.as_ref().unwrap().comp.as_ref().unwrap().sel;
+    let s0 = sel(&e).unwrap_or(0);
+    screen(&mut e);
+    press(&mut e, Wheel(Wheel::Down), 0, (3, 14), "");
+    assert_eq!(sel(&e), Some(s0 + 3));
+}
+
 /// `|` の所にポイントを置いて、`k` を打った後（`|` がポイント）
 fn press_at(e: &mut Editor, text: &str, k: &str) -> String {
     let p = text.find('|').expect("位置の印がある");
@@ -10474,10 +10692,10 @@ fn vterm_のスクロールとマウス() {
     vterm_feed(&mut e, b, &lines.join("\r\n"));
     assert_eq!(screen_trim(&mut e)[0], "l16");
     // ホイールで前へ: 止まって、先へ戻りきると端末に戻る
-    click(&mut e, WheelUp, 0, 0);
+    click(&mut e, Wheel(syake_protocol::msg::Wheel::Up), 0, 0);
     assert!(!e.vterm_live(b));
     assert_eq!(screen_trim(&mut e)[0], "l13");
-    click(&mut e, WheelDown, 0, 0);
+    click(&mut e, Wheel(syake_protocol::msg::Wheel::Down), 0, 0);
     assert!(e.vterm_live(b));
     assert_eq!(screen_trim(&mut e)[0], "l16");
     e.key_shift(1, 0, &KeyEv::plain(Key::PageUp), true);
@@ -10499,11 +10717,11 @@ fn vterm_のスクロールとマウス() {
     click(&mut e, Down, 1, 1);
     click(&mut e, Drag, 2, 2);
     click(&mut e, Up, 2, 2);
-    click(&mut e, WheelUp, 0, 0);
+    click(&mut e, Wheel(syake_protocol::msg::Wheel::Up), 0, 0);
     assert_eq!(vterm_sent(&e, b), "\x1b[<0;2;2M\x1b[<32;3;3M\x1b[<0;3;3m\x1b[<64;1;1M");
     // 全画面のアプリのホイールは、矢印
     vterm_feed(&mut e, b, "\x1b[?1002l\x1b[?1049h");
-    click(&mut e, WheelDown, 0, 0);
+    click(&mut e, Wheel(syake_protocol::msg::Wheel::Down), 0, 0);
     assert_eq!(vterm_sent(&e, b), "\x1b[B\x1b[B\x1b[B");
 }
 

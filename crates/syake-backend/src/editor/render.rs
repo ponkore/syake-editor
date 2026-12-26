@@ -18,6 +18,7 @@ use super::Editor;
 use super::annot::{ByLine, Note};
 use super::overlay::{OldLine, Virt};
 use super::vc::{self, BLAME_WIDTH};
+use super::window::Rect;
 use crate::config::Settings;
 use crate::git::MarkKind;
 use crate::icons::Icon;
@@ -817,6 +818,7 @@ impl Editor {
             },
         }
         out.truncate(v.term.rows as usize);
+        self.menu_overlay(id, &mut out, mt);
         Some((out, cursor))
     }
 
@@ -1203,24 +1205,33 @@ impl Editor {
             line += 1;
             row = 0;
         }
+        let mut popup_at = None;
         // 補完の小窓。ポイントの下（余地が無ければ上）に、候補の文字を絞り込む文字の始まりにそろえて重ねる
         // （小窓の左端の 1 桁は空けるので、その分だけ左から）
         if active {
             let (cx, cy) = (cursor.0 as usize, cursor.1 as usize);
             let (below, above) = (h.saturating_sub(cy + 1), cy - v.header_rows().min(cy));
             let pv = self.capf_view(id, tcols.saturating_sub(gw), below.max(above), mt);
+            let is_capf = pv.is_some();
             // 説明の小窓（C-h .）はポイントの桁から
             let pv = pv.or_else(|| self.hover_view(id, tcols.saturating_sub(gw), below.max(above), mt));
             if let Some(pv) = pv {
                 let n = pv.rows.len();
                 let y0 = if n <= below { cy + 1 } else { cy - n };
                 let x0 = cx.saturating_sub(pv.query_width + 1).max(gw).min(tcols.saturating_sub(pv.width));
+                if is_capf {
+                    let r = v.win_rect();
+                    popup_at = Some((Rect { x: r.x + x0, y: r.y + y0, w: pv.width, h: n }, pv.top));
+                }
                 for (i, r) in pv.rows.into_iter().enumerate() {
                     if let Some(row) = out.get_mut(y0 + i) {
                         splice(row, x0, r, pv.width, mt);
                     }
                 }
             }
+        }
+        if active {
+            self.views.get_mut(&id).expect("ある").popup_at = popup_at;
         }
         // モードライン
         let project = self.project_name(id);

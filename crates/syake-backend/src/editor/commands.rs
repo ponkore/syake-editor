@@ -375,6 +375,15 @@ impl Editor {
             }
             MouseSetPoint => self.mouse_set_point(id)?,
             MouseDragRegion => self.mouse_drag_region(id)?,
+            MouseSelectWord | MouseSelectLine => self.mouse_select_unit(id, cmd == MouseSelectLine)?,
+            MouseYank => {
+                self.mouse_set_point(id)?;
+                self.views.get_mut(&id).expect("ある").drag = None;
+                let live = self.vterm_live(self.views[&id].buf);
+                return self.exec(id, if live { VtermYank } else { Yank }, None, None);
+            }
+            // ふだんは、マウスの下のウィンドウを動かす（[`Editor::mouse`] から）
+            MwheelScroll => return Err(tr!("This command is for the mouse")),
             ScrollUp | ScrollDown => {
                 let v = &self.views[&id];
                 let page = v.text_rows().saturating_sub(v.settings.next_screen_context_lines).max(1) as isize;

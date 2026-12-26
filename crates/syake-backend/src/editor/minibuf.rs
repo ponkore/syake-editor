@@ -766,7 +766,7 @@ impl Editor {
     }
 
     /// RET: 入力を決める。候補を選んでいれば、その候補で決める（`as_input` なら入力そのもので決める）
-    fn mini_accept(&mut self, id: u32, as_input: bool) {
+    pub(super) fn mini_accept(&mut self, id: u32, as_input: bool) {
         let sep = self.path_sep();
         let v = self.views.get_mut(&id).expect("ある");
         let m = v.mini.as_mut().expect("ある");

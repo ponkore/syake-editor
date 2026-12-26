@@ -61,6 +61,7 @@ mod loclist;
 mod lsp;
 mod marks;
 mod mcp;
+mod menu;
 mod minibuf;
 mod mouse;
 mod overlay;
@@ -270,6 +271,14 @@ pub struct View {
     drag: Option<mouse::Drag>,
     /// マウスで指した所（ウィンドウ、ウィンドウの中の行と桁）。mouse-set-point などのコマンドが読む
     mouse_at: Option<(usize, usize, usize)>,
+    /// 続けて押した回数を数えるための、前に押した時刻、所とボタン、回数
+    clicks: Option<mouse::Clicks>,
+    /// 最後にマウスで押した所（画面の桁と行。メニューを出す所）
+    menu_at: Option<(usize, usize)>,
+    /// 右クリックのメニュー
+    menu: Option<menu::Menu>,
+    /// 補完の小窓を描いた所（画面の四角と、いちばん上の候補の番号）
+    popup_at: Option<(window::Rect, usize)>,
     /// クライアントに送った「マウスを使うか」（送る前は None）
     mouse_sent: Option<bool>,
     /// 端末に送った画像（Markdown のプレビュー）
@@ -789,6 +798,10 @@ impl Editor {
             last: None,
             drag: None,
             mouse_at: None,
+            clicks: None,
+            menu_at: None,
+            menu: None,
+            popup_at: None,
             mouse_sent: None,
             imgs: preview::ImageSlots::default(),
             ack: 0,
@@ -1463,6 +1476,10 @@ impl Editor {
         if self.kmacro_key(id, ev) {
             return;
         }
+        // メニューを出していれば、そのキー
+        if self.menu_key(id, ev) {
+            return;
+        }
         // 埋め込みの端末に送るキー
         if self.vterm_key(id, raw, ev) {
             return;
@@ -1762,6 +1779,11 @@ impl Editor {
     pub fn keyboard_quit(&mut self, id: u32) {
         // 端末のペインのファイラーを出していれば、閉じる
         if self.filer_cancel(id) {
+            return;
+        }
+        // メニューを出していれば、閉じる
+        if self.views.get_mut(&id).is_some_and(|v| v.menu.take().is_some()) {
+            self.echo(id, "Quit");
             return;
         }
         // シェルのコマンド（M-! と M-|）を待っていれば、止める
