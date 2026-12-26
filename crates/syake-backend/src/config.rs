@@ -264,6 +264,8 @@ settings! {
         "Line width, in columns, when M-q fills a paragraph";
     truncate_lines: Truncate = Truncate::Never, "editor.truncate_lines", View, Check::Any,
         "Show each long line on one screen line instead of folding it (truncate-lines in emacs). The view scrolls sideways to keep point visible, and $ marks the side with more text. With \"split\", only in windows narrower than the terminal (split side by side). C-x x t changes it for one buffer";
+    word_wrap: bool = false, "editor.word_wrap", View, Check::Any,
+        "Fold long lines at word boundaries (word-wrap in emacs) instead of at the edge of the window. Japanese text can be folded between any characters, except where a line must not start or end";
     next_screen_context_lines: usize = 2, "editor.next_screen_context_lines", View, Check::Range(0, 100),
         "Number of lines kept from the previous screen when C-v / M-v turns a page (next-screen-context-lines in emacs)";
     scroll_error_top_bottom: bool = false, "editor.scroll_error_top_bottom", View, Check::Any,
@@ -342,6 +344,8 @@ settings! {
         "Coding system to try when opening a file, before guessing from the contents (the BOM and editorconfig come first; a line ending in it is ignored). Empty: only guess";
     new_file_coding: String = "utf-8-unix".into(), "files.new_file_coding", Global, Check::Coding { allow_empty: false },
         "Coding system and line endings of new files (editorconfig comes first). utf-8-dos means CRLF";
+    trim_trailing_whitespace: bool = false, "files.trim_trailing_whitespace", View, Check::Any,
+        "Delete the spaces and tabs at the ends of lines when saving (trim_trailing_whitespace in .editorconfig comes first). In Markdown they can mean a line break, so set it for each language with [mode]";
     large_file_mib: u64 = file::LARGE_FILE >> 20, "files.large_file_mib", Global, Check::Range(1, 1 << 20),
         "Ask before opening a file larger than this (MiB)";
     autosave: bool = true, "autosave.enabled", Global, Check::Any,
@@ -456,6 +460,8 @@ pub const PER_MODE: &[&str] = &[
     "editor.percent_match",
     "editor.fill_column",
     "editor.truncate_lines",
+    "editor.word_wrap",
+    "files.trim_trailing_whitespace",
     "gutter.git",
     "gutter.line_numbers",
     "completion.auto",

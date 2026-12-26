@@ -182,6 +182,26 @@ impl Editor {
         }
     }
 
+    /// 行 `line` の、いまの字下げの桁と、字下げするなら何桁か（字下げで意味の変わる言語と、字下げしないバッファでは
+    /// None）
+    pub(super) fn indentation(&self, id: u32, line: usize) -> (usize, Option<usize>) {
+        let b = &self.cur(id).buf;
+        let now = indent_cols(&b.line(line), self.local(id).tab_width);
+        let safe = self.electric_indent(id) && !matches!(self.lang_name(id), "python" | "yaml");
+        (now, safe.then(|| self.calc_indent(id, line)))
+    }
+
+    /// 行 `first` から `last` までの字下げを、`by` 桁ずらす（空の行は除く）
+    pub(super) fn shift_lines(&mut self, id: u32, first: usize, last: usize, by: isize) {
+        for l in first..=last.min(self.cur(id).buf.line_count() - 1) {
+            let text = self.cur(id).buf.line(l);
+            if !text.trim().is_empty() {
+                let col = indent_cols(&text, self.local(id).tab_width).saturating_add_signed(by);
+                self.indent_line_to(id, l, col);
+            }
+        }
+    }
+
     /// RET（electric-indent）: ポイントの前の空白を消して改行し、次の行を字下げする
     pub(super) fn newline_and_indent(&mut self, id: u32) {
         let p = self.point(id);

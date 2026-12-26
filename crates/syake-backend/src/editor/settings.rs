@@ -14,22 +14,27 @@ use crate::file::EditorConfig;
 use syake_i18n::tr;
 use toml_edit::Value;
 
-/// editorconfig の字下げ
+/// editorconfig の字下げと、行末の空白
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct IndentEc {
     tabs: Option<bool>,
     width: Option<usize>,
     tab_width: Option<usize>,
+    trim: Option<bool>,
 }
 
 impl IndentEc {
     pub(super) fn new(ec: &EditorConfig) -> Self {
-        Self { tabs: ec.indent_tabs, width: ec.indent_size, tab_width: ec.tab_width }
+        Self { tabs: ec.indent_tabs, width: ec.indent_size, tab_width: ec.tab_width, trim: ec.trim_trailing }
     }
 
     /// 設定に重ねる。変えた設定の名前を返す
     fn apply(&self, s: &mut Settings) -> Vec<&'static str> {
         let mut keys = Vec::new();
+        if let Some(t) = self.trim {
+            s.trim_trailing_whitespace = t;
+            keys.push("files.trim_trailing_whitespace");
+        }
         if let Some(n) = self.tab_width {
             s.tab_width = n.clamp(1, 16);
             keys.push("editor.tab_width");

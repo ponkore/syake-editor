@@ -27,6 +27,8 @@ use super::{Editor, lookup_in};
 /// ホイールの 1 回でスクロールする行と、横に送る桁
 const WHEEL_LINES: isize = 3;
 const WHEEL_COLS: isize = 6;
+/// ウィンドウの外まで引いている間に、続けてスクロールする間隔
+const DRAG_SCROLL: Duration = Duration::from_millis(60);
 /// 続けて押したとみなす間（emacs の double-click-time と同じ）
 const MULTI_CLICK: Duration = Duration::from_millis(500);
 
@@ -136,6 +138,7 @@ impl Editor {
         let v = self.views.get_mut(&id).expect("ある");
         v.keys.clear();
         v.drag = None;
+        v.drag_scroll = None;
         let area = v.win_area();
         let hit = self.window_at(id, x, y);
         let v = &self.views[&id];
@@ -286,6 +289,10 @@ impl Editor {
                 // 選んでいるウィンドウの中に収める（外へ出たら、端の行と桁）
                 let v = self.views.get_mut(&id).expect("ある");
                 let r = v.win_rect();
+                // 上か下に出ていれば、動かさなくても続けてスクロールする（[`Editor::mouse_tick`]）
+                v.drag_scroll = (y < r.y || (y == 0 && r.y == 0) || y + 1 >= r.y + r.h)
+                    .then(|| v.drag_scroll.map_or(Instant::now() + DRAG_SCROLL, |d| d.0))
+                    .map(|at| (at, x, y));
                 let row = y.saturating_sub(r.y).min((v.header_rows() + v.text_rows()).saturating_sub(1));
                 let col = x.saturating_sub(r.x).min(r.w.saturating_sub(1));
                 v.mouse_at = Some((v.wins.sel, row, col));
@@ -295,8 +302,34 @@ impl Editor {
         }
     }
 
+    /// ウィンドウの外まで引いたままなら、その向きへスクロールして、範囲を伸ばす。次に動かす時刻を返す
+    pub fn mouse_tick(&mut self, now: Instant) -> Option<Instant> {
+        let due: Vec<(u32, usize, usize)> = self
+            .views
+            .iter()
+            .filter_map(|(id, v)| v.drag_scroll.filter(|(at, ..)| *at <= now).map(|(_, x, y)| (*id, x, y)))
+            .collect();
+        for (id, x, y) in due {
+            let v = &self.views[&id];
+            let r = v.win_rect();
+            let dragging = matches!(v.drag, Some(Drag::Text { .. } | Drag::Unit { .. }));
+            let up = y <= r.y;
+            // 離れているほど速く
+            let n = if up { r.y - y } else { (y + 1).saturating_sub(r.y + r.h) }.clamp(1, 5) as isize;
+            // 端まで来たら止める
+            let moved = dragging && !self.mouse_busy(id) && self.scroll(id, if up { -n } else { n }).is_ok();
+            if moved {
+                self.mouse_drag(id, x, y);
+            }
+            let v = self.views.get_mut(&id).expect("ある");
+            v.drag_scroll = moved.then_some((now + DRAG_SCROLL, x, y));
+        }
+        self.views.values().filter_map(|v| v.drag_scroll.map(|d| d.0)).min()
+    }
+
     fn mouse_up(&mut self, id: u32) {
         let v = self.views.get_mut(&id).expect("ある");
+        v.drag_scroll = None;
         if let Some(Drag::Border { win: Some(w), moved: false, .. }) = v.drag.take() {
             self.mouse_select(id, w);
         }

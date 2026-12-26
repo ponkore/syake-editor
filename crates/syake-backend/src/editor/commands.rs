@@ -44,6 +44,7 @@ fn modifies(c: Cmd) -> bool {
             | DeleteChar
             | DeleteBackwardChar
             | DeleteHorizontalSpace
+            | DeleteTrailingWhitespace
             | JustOneSpace
             | DeleteIndentation
             | TransposeChars
@@ -498,6 +499,11 @@ impl Editor {
                     self.edit(id, range.clone(), "");
                     self.set_point(id, range.start);
                 }
+            }
+            DeleteTrailingWhitespace => {
+                let r = if self.cur(id).mark_active { Some(self.region(id)?) } else { None };
+                let n = self.trim_trailing(self.views[&id].buf, r);
+                self.echo(id, tr!("Deleted trailing whitespace on {n} lines", n));
             }
             DeleteHorizontalSpace | JustOneSpace => {
                 let b = self.buf(id);

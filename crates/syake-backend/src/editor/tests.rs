@@ -4867,6 +4867,31 @@ fn 補完の小窓の候補をクリックで入れる() {
 }
 
 #[test]
+fn 補完の候補をすべてのカーソルに入れる() {
+    let t = Tmp::new("capf-cursors");
+    let (mut e, _sh) = lsp_opened(&t, "v\nv\nw\n", true);
+    e.ext_start_now(vec![]);
+    keys(&mut e, "M-< C-SPC C-n C-n C-e C-x m l");
+    assert_eq!(e.cursor_count(1), 3);
+    typing(&mut e, 1, ".p");
+    lsp_settle(&mut e);
+    assert!(!popup_open(&mut e), "自動では出さない");
+    keys(&mut e, "C-M-i");
+    assert!(lsp_wait(&mut e, popup_open));
+    typing(&mut e, 1, "r");
+    assert!(popup_open(&mut e), "打てば絞り込む");
+    keys(&mut e, "RET");
+    let want = "use fake::print_all;\nv.print_all\nv.print_all\nw.print_all\n";
+    assert_eq!(text(&e), want);
+    typing(&mut e, 1, "!");
+    assert_eq!(text(&e), want.replace("all\n", "all!\n"), "カーソルは、入れた文字の後ろ");
+    keys(&mut e, "C-/ C-/");
+    assert_eq!(text(&e), "v.pr\nv.pr\nw.pr\n");
+    typing(&mut e, 1, "?");
+    assert_eq!(text(&e), "v.pr?\nv.pr?\nw.pr?\n");
+}
+
+#[test]
 fn スニペットの欄を_tab_で順に移る() {
     let t = Tmp::new("capf-snippet");
     let (mut e, _sh) = lsp_opened(&t, "x\n", true);
@@ -9542,6 +9567,64 @@ fn long_ed(cols: u16) -> (Editor, Tmp) {
 }
 
 #[test]
+fn 単語の切れ目で折り返す() {
+    let (mut e, _t) = ext_ed("the quick brown fox jumps over\n日本語の文章をここに書いて、続けます。\n", "");
+    e.resize(1, 21, 10);
+    keys(&mut e, "M-<");
+    assert_eq!(screen_trim(&mut e)[0], "the quick brown fox \\");
+    mx(&mut e, "toggle-word-wrap");
+    assert_eq!(echo(&e), "単語の切れ目で折り返す");
+    let rows = screen_trim(&mut e);
+    assert_eq!(
+        &rows[..5],
+        ["the quick brown fox", "jumps over", "日本語の文章をここに", "書いて、続けます。", ""],
+        "{rows:?}"
+    );
+    // カーソルとクリックの位置も合う
+    keys(&mut e, "C-u 2 0 C-f");
+    assert_eq!(cursor(&mut e), (0, 1));
+    clicks(&mut e, 1, 6, 1);
+    assert_eq!(e.point(1), 26);
+    mx(&mut e, "toggle-word-wrap");
+    assert_eq!(echo(&e), "ウィンドウの右端で折り返す");
+    keys(&mut e, "C-x x t");
+    mx(&mut e, "toggle-word-wrap");
+    assert!(echo(&e).contains("ここでは折り返していない"));
+}
+
+#[test]
+fn 保存のときに行末の空白を消す() {
+    let t = Tmp::new("trim");
+    let dirty = "a  \n\t\nb\t c \nd　\n";
+    let (mut e, p) = opened(&t, "a.txt", dirty);
+    keys(&mut e, "C-x C-s");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), dirty, "変えていなければ触らない");
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-x C-s");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("x{dirty}"), "既定では消さない");
+    set(&mut e, "files.trim_trailing_whitespace = true");
+    typing(&mut e, 1, "y ");
+    keys(&mut e, "C-e C-x C-s");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "xy a\n\nb\t c\nd　\n", "全角の空白は残す");
+    assert_eq!((e.point(1), e.cur(1).buf.is_modified()), (4, false));
+    // 1 回の undo で戻る
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), format!("xy {dirty}"));
+    // .editorconfig が優先する
+    std::fs::write(t.path(".editorconfig"), "root = true\n[*.md]\ntrim_trailing_whitespace = false\n").unwrap();
+    let (mut e, p) = opened(&t, "b.md", "a  \n");
+    set(&mut e, "files.trim_trailing_whitespace = true");
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-x C-s");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "xa  \n");
+    // コマンド（リージョンの中だけ）
+    let mut e = ed("a \nb \nc \n");
+    keys(&mut e, "C-n C-SPC C-n");
+    mx(&mut e, "delete-trailing-whitespace");
+    assert_eq!((text(&e).as_str(), echo(&e).as_str()), ("a \nb\nc \n", "1 行の行末の空白を消した"));
+}
+
+#[test]
 fn 折り返すかどうかを切り替える() {
     let (mut e, _t) = long_ed(40);
     assert!(screen_trim(&mut e)[0].ends_with('\\'), "始めは折り返す");
@@ -9699,6 +9782,41 @@ fn 続けて押すと語や行を選ぶ() {
     clicks(&mut e, 1, 1, 1);
     click(&mut e, Drag, 6, 1);
     assert_eq!(region(&e), "ine t");
+}
+
+#[test]
+fn ウィンドウの外まで引くと続けてスクロールする() {
+    use syake_protocol::msg::MouseKind::*;
+    let mut e = ed(&(0..100).map(|i| format!("line {i}\n")).collect::<String>());
+    e.resize(1, 40, 12);
+    let later = |e: &mut Editor, n: u32| {
+        let mut now = std::time::Instant::now();
+        for _ in 0..n {
+            now += std::time::Duration::from_millis(100);
+            if e.mouse_tick(now).is_none() {
+                return false;
+            }
+        }
+        true
+    };
+    clicks(&mut e, 1, 2, 3);
+    click(&mut e, Drag, 4, 5);
+    assert!(!later(&mut e, 1), "中にいる間は動かない");
+    // 下へ（モードラインの上。10 行のウィンドウ）
+    click(&mut e, Drag, 4, 10);
+    assert!(later(&mut e, 5));
+    let r = e.region(1).unwrap();
+    assert_eq!((e.views[&1].top.line, r.start, lc(&e)), (5, 3 * 7 + 2, (14, 4)));
+    assert!(e.cur(1).mark_active);
+    // 上へ。端まで来たら止まる
+    click(&mut e, Drag, 0, 0);
+    assert!(!later(&mut e, 20));
+    assert_eq!((e.views[&1].top.line, lc(&e)), (0, (0, 0)));
+    // 離したら止める
+    click(&mut e, Drag, 4, 11);
+    assert!(later(&mut e, 1));
+    click(&mut e, Up, 4, 11);
+    assert!(!later(&mut e, 1));
 }
 
 #[test]
@@ -9898,6 +10016,32 @@ fn 括弧に入れる_出す() {
     assert_eq!(text(&e), "f(a, b, c)");
     keys(&mut e, "C-/");
     assert_eq!(text(&e), "f(a), b, c");
+}
+
+#[test]
+fn 組み替えた行の字下げを直す() {
+    let (mut e, _t) = lang_ed("a.rs");
+    for (k, from, to) in [
+        // 閉じだけの行は、行のまま動かす
+        (
+            "C-x j s",
+            "if x {\n    a;|\n}\nfoo(\n    b,\n);\nc\n",
+            "if x {\n    a;|\n    foo(\n        b,\n    );\n}\nc\n",
+        ),
+        ("C-x j b", "if x {\n    a|;\n    b;\n}\nc", "if x {\n    a|;\n}\nb;\nc"),
+        ("C-x j b", "if x {\n    a|;\n    b;\n}", "if x {\n    a|;\n}\nb;"),
+        ("C-x j s", "f(a|)\n    b\n", "f(a|\n    b)\n"),
+        ("C-x j u", "if x {\n    a|;\n    if y {\n        b;\n    }\n}\n", "if x \na|;\nif y {\n    b;\n}\n\n"),
+        ("C-x j x", "if x {\n    |foo(\n        1,\n    )\n}\n", "if x |foo(\n    1,\n)\n"),
+    ] {
+        assert_eq!(press_at(&mut e, from, k), to, "{k}: {from}");
+    }
+    // 行の中の形は保つ（Lisp の引数のそろえなど）
+    let (mut l, _t2) = lang_ed("a.scm");
+    assert_eq!(press_at(&mut l, "(foo a|)\n(list 1\n      2)\n", "C-x j s"), "(foo a|\n  (list 1\n        2))\n");
+    // 字下げで意味の変わる言語では、触らない
+    let (mut p, _t3) = lang_ed("a.py");
+    assert_eq!(press_at(&mut p, "f(a|,\n  b)\n", "C-x j b"), "f(a|),\n  b\n");
 }
 
 #[test]

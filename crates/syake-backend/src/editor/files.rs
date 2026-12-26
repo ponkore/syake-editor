@@ -390,6 +390,9 @@ impl Editor {
         }
         // 拡張の保存の前のフック（ここでの編集も保存する）
         self.ext_before_save(id, b);
+        if self.bufs.contains_key(&b) && self.settings_of(Some(id), b).trim_trailing_whitespace {
+            self.trim_trailing(b, None);
+        }
         let Some(e) = self.bufs.get_mut(&b) else { return };
         let Some(f) = e.file.as_ref() else { return };
         // 末尾に改行が無ければ加える（元のファイルか editorconfig に従う）。undo できる 1 つの編集にする
@@ -784,6 +787,36 @@ impl Editor {
         };
         log!("{}: {msg}", path.display());
         self.echo(id, msg);
+    }
+}
+
+impl Editor {
+    /// 行末の空白とタブを消す（`range` があれば、その中の行だけ。読み取り専用の範囲は残す）。1 つの undo のまとまりにし、
+    /// 消した行の数を返す
+    pub(super) fn trim_trailing(&mut self, b: u32, range: Option<std::ops::Range<usize>>) -> usize {
+        let buf = &mut self.bufs.get_mut(&b).expect("ある").buf;
+        let range = range.unwrap_or(0..buf.len_bytes());
+        let mut cuts = Vec::new();
+        for l in buf.line_of(range.start)..=buf.line_of(range.end) {
+            let text = buf.line(l);
+            let keep = text.trim_end_matches([' ', '\t']).len();
+            let start = buf.line_start(l);
+            let r = (start + keep).max(range.start)..(start + text.len()).min(range.end);
+            if r.start < r.end && !buf.blocks(&r, "") {
+                cuts.push(r);
+            }
+        }
+        if cuts.is_empty() {
+            return 0;
+        }
+        self.typing = None;
+        let buf = &mut self.bufs.get_mut(&b).expect("ある").buf;
+        buf.undo_boundary();
+        for r in cuts.iter().rev() {
+            buf.edit(r.clone(), "");
+        }
+        buf.undo_boundary();
+        cuts.len()
     }
 }
 

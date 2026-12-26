@@ -6,6 +6,8 @@
 ;;;   C-x <    右側の続きを見る（emacs の scroll-left。数引数なら、その桁だけ）
 ;;;   C-x >    左へ戻る（scroll-right）
 ;;;
+;;;   M-x toggle-word-wrap  折り返すときに、単語の切れ目で折り返すかを切り替える（このバッファだけ）
+;;;
 ;;; いつも折り返さないようにするには、設定 editor.truncate_lines に書く（言語やモードごとにも書ける）。
 ;;;
 ;;; ホスト API: (window-truncates? w) (window-hscroll w) (set-window-hscroll! w 桁)
@@ -33,6 +35,17 @@
       (message (if on
                    (tr "Long lines are cut at the edge (C-x < and C-x > scroll sideways)")
                    (tr "Long lines are folded"))))))
+
+;;;###autoload
+(define-command! "toggle-word-wrap" "Toggle whether long lines of this buffer are folded at word boundaries (a positive prefix argument turns it on)"
+  (lambda ()
+    (let* ([b (current-buffer)]
+           [n (prefix-arg)]
+           [on (if n (> n 0) (not (buffer-setting b "editor.word_wrap")))])
+      (when (window-truncates? (selected-window))
+        (user-error (tr "Lines are not folded here (C-x x t folds them)")))
+      (set-buffer-setting! b "editor.word_wrap" on)
+      (message (if on (tr "Folding at word boundaries") (tr "Folding at the edge of the window"))))))
 
 ;; 右へ `dir`（1 か -1）の向きに送る。量は、数引数か、ウィンドウの幅より 2 桁少ない数（emacs と同じ）
 (define (tl-scroll! dir)

@@ -88,6 +88,10 @@
 # C-x x t で、いまのバッファだけ切り替えられる
 # truncate_lines = false
 
+# 長い行を、ウィンドウの右端ではなく、単語の切れ目で折り返す（emacs の word-wrap）。日本語は、禁則に当たる所の
+# ほかは、どの文字の間でも折り返す。M-x toggle-word-wrap で、いまのバッファだけ切り替えられる。端末ごと、モードごと
+# word_wrap = false
+
 # C-v / M-v（PageDown / PageUp）でページをめくったときに、前の画面から残す行の数
 # （emacs の next-screen-context-lines）。0〜100。端末ごと
 # next_screen_context_lines = 2
@@ -272,6 +276,10 @@
 
 # 新しいファイルの文字コードと改行コード（.editorconfig の方が先）。"utf-8-dos" なら CRLF
 # new_file_coding = "utf-8-unix"
+
+# 保存のときに、行末の空白とタブを消す。.editorconfig の trim_trailing_whitespace があれば、そちらが優先する。
+# Markdown では改行の意味があることがあるので、[mode.<名前>.files] で言語ごとに決めるとよい。端末ごと、モードごと
+# trim_trailing_whitespace = false
 
 # これより大きいファイル（MiB）は、開く前に尋ねる。1 以上
 # large_file_mib = 64

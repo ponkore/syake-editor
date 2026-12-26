@@ -271,6 +271,8 @@ impl Editor {
             | Cmd::MouseSelectWord
             | Cmd::MouseSelectLine
             | Cmd::MouseYank => self.clear_cursors(id),
+            // 候補は、すべてのカーソルに入れる（[`Editor::capf_accept`]）
+            Cmd::CompletionAccept => self.remember_cursors(id),
             Cmd::Undo | Cmd::UndoRedo => {
                 let r = self.exec(id, cmd, arg, ch);
                 let state = self.cur_mut(id).buf.undo_current();
@@ -321,6 +323,21 @@ impl Editor {
         }
     }
 
+    /// undo で戻ったときのために、この時点の位置を覚える（続けて打っている間は、まとまりの始めだけ）
+    fn remember_cursors(&mut self, id: u32) {
+        if self.typing.is_some_and(|(_, _, n)| n != 1) {
+            return;
+        }
+        let state = self.cur_mut(id).buf.undo_current();
+        let at = self.other_cursors(id).into_iter().map(|c| c.0).collect();
+        let places = &mut self.views.get_mut(&id).expect("ある").cursors.places;
+        places.retain(|(s, _)| *s != state);
+        places.push_back((state, at));
+        if places.len() > MAX_PLACES {
+            places.pop_front();
+        }
+    }
+
     /// コマンドを、カーソルごとに実行する（`ext` は拡張のコマンドの名前）。どれか 1 つでもできれば成功とする
     fn exec_each(
         &mut self,
@@ -331,17 +348,7 @@ impl Editor {
         ch: Option<char>,
     ) -> Result<(), String> {
         let b = self.views[&id].buf;
-        // undo で戻ったときのために、この時点の位置を覚える（続けて打っている間は、まとまりの始めだけ）
-        if self.typing.is_none_or(|(_, _, n)| n == 1) {
-            let state = self.cur_mut(id).buf.undo_current();
-            let at = self.other_cursors(id).into_iter().map(|c| c.0).collect();
-            let places = &mut self.views.get_mut(&id).expect("ある").cursors.places;
-            places.retain(|(s, _)| *s != state);
-            places.push_back((state, at));
-            if places.len() > MAX_PLACES {
-                places.pop_front();
-            }
-        }
+        self.remember_cursors(id);
         if cmd == Cmd::Yank {
             self.clipboard_in();
         }

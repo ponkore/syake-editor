@@ -25,6 +25,11 @@ impl Editor {
         set || self.csv_fmt(v.buf, self.metrics(id)).is_some()
     }
 
+    /// 長い行を、単語の切れ目で折り返すか
+    pub(super) fn wraps_words(&self, id: u32) -> bool {
+        self.local(id).word_wrap && !self.is_vterm(self.views[&id].buf) && !self.truncates(id)
+    }
+
     /// 描く前に、横のスクロールを、ポイント `p` が見える所に合わせる
     pub(super) fn hscroll_sync(&mut self, id: u32, p: usize) {
         let to = if self.truncates(id) {

@@ -2928,6 +2928,16 @@ fn win_of(ed: &Editor, ctx: &Ctx, w: WinRef) -> Result<u32, String> {
     Ok(v)
 }
 
+/// 拡張の行の番号（1 から）を、0 からのものに
+fn line_arg(ed: &Editor, b: u32, line: isize) -> Result<usize, String> {
+    let max = ed.bufs[&b].buf.line_count();
+    usize::try_from(line)
+        .ok()
+        .filter(|l| (1..=max).contains(l))
+        .map(|l| l - 1)
+        .ok_or_else(|| tr!("There is no line {line} (1 to {max})", line, max))
+}
+
 /// マルチカーソルを扱うビュー（いまのバッファを、選んでいるウィンドウに出していること）
 fn cursor_view(ed: &Editor, ctx: &Ctx) -> Result<u32, String> {
     let v = view_of(ed, ctx)?;
@@ -5091,6 +5101,32 @@ fn install_more(e: &mut Engine) {
             })
         });
     }
+    // 行の字下げの桁と、TAB を押したときの桁（字下げしない言語と、字下げで意味の変わる言語では #f）
+    e.register_fn("line-indentation", |l: isize| {
+        with_ed(|ed, ctx| {
+            let (id, l) = (cursor_view(ed, ctx)?, line_arg(ed, ctx.buf, l)?);
+            Ok(int(ed.indentation(id, l).0))
+        })
+    });
+    e.register_fn("wanted-indentation", |l: isize| {
+        with_ed(|ed, ctx| {
+            let (id, l) = (cursor_view(ed, ctx)?, line_arg(ed, ctx.buf, l)?);
+            Ok(ed.indentation(id, l).1.map(int))
+        })
+    });
+    // 行 from から to までの字下げを、by 桁ずらす
+    e.register_fn("shift-lines!", |from: isize, to: isize, by: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = cursor_view(ed, ctx)?;
+            let (from, to) = (line_arg(ed, ctx.buf, from)?, line_arg(ed, ctx.buf, to)?);
+            if ed.bufs[&ctx.buf].read_only {
+                return Err(tr!("{name} is read-only", name = ed.bufs[&ctx.buf].name));
+            }
+            ed.shift_lines(id, from, to, by);
+            Ok(())
+        })
+    });
     // 文字を開きか閉じに持つ対の (開き 閉じ)（無ければ #f）
     e.register_fn("pair-of", |c: String| {
         with_ed(|ed, ctx| {

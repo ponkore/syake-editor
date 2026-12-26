@@ -472,24 +472,54 @@ impl Editor {
             }
         }
         let parsed = item.snippet.then(|| super::snippet::parse(&item.new_text));
+        // マルチカーソル: ほかのカーソルの前にも同じ文字があれば、同じように置き換える（欄を移るのは、1 つのときだけ）
+        let others: Vec<usize> = self.other_cursors(id).into_iter().map(|c| c.0).collect();
+        let (typed, rest) = (buf.slice(s..p.max(s)), buf.slice(p.max(s)..e.max(p)));
+        let same = |q: usize| {
+            let a = q.checked_sub(typed.len()).filter(|a| buf.is_char_boundary(*a) && buf.slice(*a..q) == typed)?;
+            let z = q + rest.len();
+            let z = if z <= buf.len_bytes() && buf.is_char_boundary(z) && buf.slice(q..z) == rest { z } else { q };
+            Some(a..z)
+        };
+        let spots: Vec<Option<Range<usize>>> = others.iter().map(|q| same(*q)).collect();
         let text = parsed.as_ref().map_or(item.new_text.clone(), |p| p.text.clone());
+        for r in spots.iter().flatten() {
+            if edits.iter().all(|(o, ..)| r.end <= o.start || r.start >= o.end) && (r.end <= s || r.start >= e) {
+                edits.push((r.clone(), text.clone(), false));
+            }
+        }
         edits.push((s..e, text.clone(), true));
         edits.sort_by_key(|(r, _, main)| (std::cmp::Reverse(r.start), !main));
         // 入れる所より前の編集の分だけ、入れる所がずれる
+        let moved = |o: usize| -> usize {
+            let ds = edits.iter().filter(|(r, ..)| r.end <= o && r.start < o.max(1) && *r != (o..o));
+            let by: isize = ds.map(|(r, t, _)| t.len() as isize - r.len() as isize).sum();
+            (o as isize + by) as usize
+        };
         let shift: isize = edits
             .iter()
             .filter(|(r, _, main)| !main && r.end <= s)
             .map(|(r, t, _)| t.len() as isize - r.len() as isize)
             .sum();
+        // ほかのカーソルは、入れた文字の後ろへ（置き換えなかったものは、ずれた分だけ動かす）
+        let places: Vec<usize> = others
+            .iter()
+            .zip(&spots)
+            .map(|(q, r)| match r {
+                Some(r) => moved(r.start) + text.len(),
+                None => moved(*q),
+            })
+            .collect();
         let e = &mut self.bufs.get_mut(&b).expect("ある").buf;
         for (r, t, _) in &edits {
             e.edit(r.clone(), t);
         }
         let at = (s as isize + shift) as usize;
         match &parsed {
-            Some(sn) => self.snippet_start(id, at, sn),
-            None => self.set_point(id, at + text.len()),
+            Some(sn) if others.is_empty() => self.snippet_start(id, at, sn),
+            _ => self.set_point(id, at + text.len()),
         }
+        self.move_cursors(id, &places);
         Ok(())
     }
 

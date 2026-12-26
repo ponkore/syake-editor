@@ -273,6 +273,8 @@ pub struct View {
     mouse_at: Option<(usize, usize, usize)>,
     /// 続けて押した回数を数えるための、前に押した時刻、所とボタン、回数
     clicks: Option<mouse::Clicks>,
+    /// ウィンドウの外まで引いている間、続けてスクロールするための、次の時刻とマウスの所
+    drag_scroll: Option<(Instant, usize, usize)>,
     /// 最後にマウスで押した所（画面の桁と行。メニューを出す所）
     menu_at: Option<(usize, usize)>,
     /// 右クリックのメニュー
@@ -799,6 +801,7 @@ impl Editor {
             drag: None,
             mouse_at: None,
             clicks: None,
+            drag_scroll: None,
             menu_at: None,
             menu: None,
             popup_at: None,
@@ -1739,9 +1742,15 @@ impl Editor {
         let changed = self.bufs.get(&b).is_some_and(|e| e.buf.version() != version);
         self.snippet_after(id);
         self.check_cursors(id);
-        // 補完と引数のヒントは、カーソルが 1 つのときだけ
+        // 自動の補完と引数のヒントは、カーソルが 1 つのときだけ
         if self.has_cursors(id) {
-            self.capf_close(id);
+            // 自動では出さない。C-M-i で出したものは、打った文字で絞り込む
+            if self.views[&id].popup.is_some() {
+                self.capf_after_command(id, cmd, ch, changed);
+            }
+            if cmd != Cmd::CompletionAtPoint && self.views[&id].popup.is_none() {
+                self.capf_close(id);
+            }
         } else {
             self.capf_after_command(id, cmd, ch, changed);
             self.signature_after_command(id, cmd, ch);

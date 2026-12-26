@@ -129,12 +129,45 @@ fn wrap(cells: &[Cell], width: usize) -> Vec<std::ops::Range<usize>> {
     rows
 }
 
+/// 単語の切れ目で折り返した画面の行。幅に収まらない語は、右端の文字の所で切る。区切りの空白 1 つは、右端の
+/// 1 桁（ふだんは `\` の所）にはみ出してよい
+fn wrap_words(cells: &[Cell], width: usize) -> Vec<std::ops::Range<usize>> {
+    use super::fill::{NO_END, NO_START, is_wide};
+    let width = width.max(2);
+    let first = |i: usize| cells[i].text.chars().next().unwrap_or(' ');
+    let blank = |i: usize| cells[i].text.starts_with(' ');
+    // `i` の前で折り返せるか
+    let can = |i: usize| {
+        let (a, b) = (first(i - 1), first(i));
+        !blank(i) && (blank(i - 1) || ((is_wide(a) || is_wide(b)) && !NO_START.contains(b) && !NO_END.contains(a)))
+    };
+    let sum = |r: std::ops::Range<usize>| cells[r].iter().map(|c| c.width).sum::<usize>();
+    let mut rows = Vec::new();
+    let (mut start, mut w, mut at) = (0, 0, None);
+    for (i, cell) in cells.iter().enumerate() {
+        if i > start && can(i) {
+            at = Some(i);
+        }
+        let cw = cell.width;
+        while w + cw > width && i > start && !(blank(i) && cw == 1 && w == width) {
+            let b = at.take().unwrap_or(i);
+            rows.push(start..b);
+            (start, w) = (b, sum(b..i));
+        }
+        w += cw;
+    }
+    rows.push(start..cells.len());
+    rows
+}
+
 /// 1 行の表示の情報
 struct Layout {
     cells: Vec<Cell>,
     rows: Vec<std::ops::Range<usize>>,
     /// 挟んだ行の、変わった所（行の先頭からのバイトの範囲）
     words: Vec<std::ops::Range<usize>>,
+    /// 折り返しの印の `\` を出す
+    mark: bool,
 }
 
 /// 行の描き方: 幅で折り返すか、1 行に描く（はみ出しは横のスクロールで見る）か
@@ -145,6 +178,8 @@ struct How<'a> {
     csv: Option<&'a super::csv::Fmt<'a>>,
     /// 折り返さず、1 行に描く（CSV の列をそろえているときも）
     cut: bool,
+    /// 単語の切れ目で折り返す（印の `\` は出さない）
+    word: bool,
     /// 右端の桁まで使い、折り返しの `\` を出さない（埋め込みの端末のバッファ。端末と同じ所で折り返す）
     full: bool,
 }
@@ -161,13 +196,13 @@ impl Layout {
     fn aligned(text: &str, line: usize, f: &super::csv::Fmt, point: Option<usize>) -> Self {
         let cells = f.cells(text, line, point);
         let rows = std::iter::once(0..cells.len()).collect();
-        Self { cells, rows, words: Vec::new() }
+        Self { cells, rows, words: Vec::new(), mark: false }
     }
 
-    fn new(line: &str, cols: usize, m: Metrics) -> Self {
+    fn new(line: &str, cols: usize, m: Metrics, word: bool) -> Self {
         let cells = cells(line, m);
-        let rows = wrap(&cells, cols.saturating_sub(1));
-        Self { cells, rows, words: Vec::new() }
+        let rows = if word { wrap_words(&cells, cols.saturating_sub(1)) } else { wrap(&cells, cols.saturating_sub(1)) };
+        Self { cells, rows, words: Vec::new(), mark: !word }
     }
 
     /// 行の中のバイトのオフセットの、(画面の行, 桁)
@@ -240,7 +275,7 @@ impl Disp {
         let lay = |l: &OldLine| {
             let lay = match how.csv {
                 Some(f) => Layout::aligned(&l.text, usize::MAX - 1, f, None),
-                None => Layout::new(&l.text, how.wrap_cols(), how.m),
+                None => Layout::new(&l.text, how.wrap_cols(), how.m, how.word),
             };
             Layout { words: l.words.clone(), ..lay }
         };
@@ -248,12 +283,12 @@ impl Disp {
         let post = virt.filter(|_| last).map_or_else(Vec::new, |v| v.after_last.iter().map(lay).collect());
         let main = match how.csv {
             Some(f) => Layout::aligned(text, line, f, point),
-            None => Layout::new(text, how.wrap_cols(), how.m),
+            None => Layout::new(text, how.wrap_cols(), how.m, how.word),
         };
         // CSV は 1 行に 1 つの画面の行と決めているので、注記は出さない
         let notes = notes.filter(|_| how.csv.is_none()).and_then(|n| n.get(&line)).map_or_else(Vec::new, |ns| {
             let lay = |n: &Rc<Note>| {
-                (Layout::new(&n.text, how.cols.saturating_sub(note_indent(n, how.cols)), how.m), n.clone())
+                (Layout::new(&n.text, how.cols.saturating_sub(note_indent(n, how.cols)), how.m, how.word), n.clone())
             };
             ns.iter().map(lay).collect()
         });
@@ -465,8 +500,14 @@ impl Editor {
         let last = line + 1 == b.line_count();
         let m = self.metrics(id);
         let csv = self.csv_fmt(v.buf, m);
-        let how =
-            How { cols: self.cols(id), m, csv: csv.as_ref(), cut: self.truncates(id), full: self.is_vterm(v.buf) };
+        let how = How {
+            cols: self.cols(id),
+            m,
+            csv: csv.as_ref(),
+            cut: self.truncates(id),
+            word: self.wraps_words(id),
+            full: self.is_vterm(v.buf),
+        };
         let p = self.point(id);
         let point = (b.line_of(p) == line).then(|| p - b.line_start(line));
         let notes = self.notes(v.buf);
@@ -854,7 +895,14 @@ impl Editor {
         let h = v.text_rows();
         // CSV の列をそろえる
         let csv = self.csv_fmt(v.buf, mt);
-        let how = How { cols, m: mt, csv: csv.as_ref(), cut: self.truncates(id), full: self.is_vterm(v.buf) };
+        let how = How {
+            cols,
+            m: mt,
+            csv: csv.as_ref(),
+            cut: self.truncates(id),
+            word: self.wraps_words(id),
+            full: self.is_vterm(v.buf),
+        };
         let hs = v.hscroll;
         // ガター。画面に入りうる行（折り返しが無ければ h 行）の印と blame を先に決める
         let gut = self.gutter(id);
@@ -1172,8 +1220,11 @@ impl Editor {
                     push(" ", style::CURSOR, face::NONE);
                     w += 1;
                 }
-                if r + 1 < lay.rows.len() && how.full {
-                    // 続きは次の行（端末と同じく、印は出さない）
+                if r + 1 < lay.rows.len() && (how.full || how.word) {
+                    // 続きは次の行（端末と、単語の切れ目での折り返しでは、印は出さない）
+                    if added {
+                        push(&" ".repeat(cols.saturating_sub(w)), plain, face::NONE);
+                    }
                 } else if r + 1 < lay.rows.len() {
                     push(&" ".repeat(cols - 1 - w.min(cols - 1)), plain, face::NONE);
                     push("\\", style::DIM, face::NONE);
@@ -1408,7 +1459,7 @@ fn virt_row(
         let text: String = part.iter().map(|c| c.text.as_str()).collect();
         spans.push(Span::with_face(text, st, face::DIFF_REMOVED));
     }
-    if r + 1 < lay.rows.len() {
+    if r + 1 < lay.rows.len() && lay.mark {
         spans.push(Span::new(" ".repeat(cols - 1 - w.min(cols - 1)), style::REMOVED_LINE));
         spans.push(Span::new("\\", style::DIM));
     } else {
@@ -1566,16 +1617,31 @@ mod tests {
     #[test]
     fn 折り返し() {
         // 10 桁の端末では、テキストに 9 桁を使う
-        let l = Layout::new("0123456789abcdefghij", 10, M);
+        let l = Layout::new("0123456789abcdefghij", 10, M, false);
         assert_eq!(l.rows, vec![0..9, 9..18, 18..20]);
         assert_eq!(l.pos_of(9), (1, 0));
         assert_eq!(l.pos_of(20), (2, 2));
         assert_eq!(l.byte_at(1, 3, 20), 12);
         // 全角が右端に入らなければ、次の行へ
-        let l = Layout::new("12345678日", 10, M);
+        let l = Layout::new("12345678日", 10, M, false);
         assert_eq!(l.rows, vec![0..8, 8..9]);
         // ちょうど収まる行は折り返さない
-        assert_eq!(Layout::new("123456789", 10, M).rows.len(), 1);
-        assert_eq!(Layout::new("", 10, M).rows, vec![0..0]);
+        assert_eq!(Layout::new("123456789", 10, M, false).rows.len(), 1);
+        assert_eq!(Layout::new("", 10, M, false).rows, vec![0..0]);
+        // 単語の切れ目で
+        let rows = |s: &str| {
+            let l = Layout::new(s, 11, M, true);
+            let text =
+                |r: &std::ops::Range<usize>| l.cells[r.clone()].iter().map(|c| c.text.as_str()).collect::<String>();
+            l.rows.iter().map(text).collect::<Vec<_>>()
+        };
+        assert_eq!(rows("the quick brown fox"), ["the quick ", "brown fox"]);
+        assert_eq!(rows("0123456789 abc"), ["0123456789 ", "abc"], "区切りの空白は、右端の 1 桁に出てよい");
+        assert_eq!(rows("ab 0123456789xyz"), ["ab ", "0123456789", "xyz"], "幅に収まらない語は、文字で切る");
+        assert_eq!(rows("日本語の文章、です"), ["日本語の文", "章、です"]);
+        assert_eq!(rows("日本語の文、です"), ["日本語の", "文、です"], "禁則");
+        assert_eq!(rows("ab 日本語のab"), ["ab 日本語", "のab"]);
+        assert_eq!(rows("a          b"), ["a          ", "b"]);
+        assert_eq!(rows(""), [""]);
     }
 }

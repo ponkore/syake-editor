@@ -165,6 +165,8 @@ commands! {
     QuotedInsert = "quoted-insert", "Insert the next character you type as is";
     DeleteChar = "delete-char", "Delete the character at point";
     DeleteBackwardChar = "delete-backward-char", "Delete the character before point";
+    DeleteTrailingWhitespace = "delete-trailing-whitespace",
+        "Delete the spaces and tabs at the ends of lines (in the region, or in the whole buffer)";
     DeleteHorizontalSpace = "delete-horizontal-space", "Delete the spaces and tabs around point";
     JustOneSpace = "just-one-space", "Leave just one space around point";
     DeleteIndentation = "delete-indentation", "Join this line to the previous one";

@@ -13,7 +13,7 @@
 ;;;   C-x j x   囲んでいる対ごと、次の項目（リージョンがあれば、それ）だけに置き換える   f(|a, b)  →  |a
 ;;;
 ;;; 「項目」は、空白か区切り（, と ;）までの、つながったもの（a.b(c) など）。Lisp では空白だけで区切る。
-;;; 数引数の数だけ繰り返す。u と r は、文字列の中では引用符に効く。
+;;; 数引数の数だけ繰り返す。u と r は、文字列の中では引用符に効く。何行かの項目を動かしたら、字下げも合わせる。
 ;;;
 ;;; 組み替え方を作れる。たとえば、囲んでいる対の中身を消す:
 ;;;
@@ -49,9 +49,38 @@
   (and (> pos (point-min)) (< pos (point-max))
        (regex-match "^\\w\\w$" (buffer-substring (forward-chars pos -1) (forward-chars pos 1)))))
 
+;; 行 from から to までを、from 行の望ましい字下げに合わせてずらす（行の中の形は保つ）。字下げで意味の変わる言語
+;; （Python など）では何もしない
+(define (se-reindent! from to)
+  (when (<= from to)
+    (let ([want (wanted-indentation from)])
+      (when want (shift-lines! from to (- want (line-indentation from)))))))
+
+;; 項目 r が行の頭から始まっていれば、その最初と最後の行（でなければ #f）
+(define (se-lines-of r)
+  (let ([from (line-number-at-pos (car r))])
+    (and (se-blank? (line-start from) (car r)) (cons from (line-number-at-pos (cadr r))))))
+(define (se-reindent-lines! ls) (when ls (se-reindent! (car ls) (cdr ls))))
+
 ;; ---------------------------------------------------------------------------
 ;; 入れる、出す
 ;; ---------------------------------------------------------------------------
+
+;; 閉じだけの行（`}` だけの行など。後ろにも何も無い）なら、その行の番号（でなければ #f）
+(define (se-own-line e)
+  (let ([line (line-number-at-pos (se-close e))])
+    (and (> line (line-number-at-pos (se-open e)))
+         (se-blank? (line-start line) (se-close e))
+         (se-blank? (se-close-end e) (line-end line))
+         line)))
+;; 行 line の頭から、次の行の頭まで（最後の行なら、前の改行から）を消す
+(define (se-delete-line! line)
+  (if (< line (line-count))
+      (delete-region! (line-start line) (line-start (+ line 1)))
+      (delete-region! (line-end (- line 1)) (line-end line))))
+;; 項目の後ろに続く区切り（; と ,）の後ろ
+(define (se-after-separator pos)
+  (if (and (< pos (point-max)) (member (char-after pos) (list #\; #\,))) (forward-chars pos 1) pos))
 
 ;; 括弧 e の後ろの項目を中へ入れる。無ければ、その外の括弧で試す
 (define (se-slurp-forward! e)
@@ -59,11 +88,22 @@
   (let ([item (next-item (se-close-end e))])
     (if (not item)
         (se-slurp-forward! (se-bracket (se-open e)))
-        (let ([close (se-close-text e)] [empty (se-blank? (se-open-end e) (se-close e))])
-          (se-insert! (cadr item) close)
-          ;; 空の括弧に入れるなら、間の空白と区切りは要らない
-          (delete-region! (se-close e) (if empty (car item) (se-close-end e)))
-          (when (se-touching? (se-close e)) (se-insert! (se-close e) " "))))))
+        (let ([close (se-close-text e)]
+              [empty (se-blank? (se-open-end e) (se-close e))]
+              [lines (se-lines-of item)]
+              [own (se-own-line e)])
+          (if (and own lines (not empty))
+              ;; 閉じだけの行を、項目の次の行へ動かす
+              (let ([prefix (buffer-substring (line-start own) (se-close e))])
+                (se-insert! (se-after-separator (cadr item)) (string-append "\n" prefix close))
+                (se-delete-line! own)
+                (se-reindent! (- (car lines) 1) (- (cdr lines) 1)))
+              (begin
+                (se-insert! (cadr item) close)
+                ;; 空の括弧に入れるなら、間の空白と区切りは要らない
+                (delete-region! (se-close e) (if empty (car item) (se-close-end e)))
+                (when (se-touching? (se-close e)) (se-insert! (se-close e) " "))
+                (unless empty (se-reindent-lines! lines))))))))
 
 ;; 括弧 e の最後の項目を外へ出す
 (define (se-barf-forward! e)
@@ -72,9 +112,19 @@
     (unless last (user-error (tr "Nothing in the brackets to move out")))
     (let* ([before (previous-item (car last))]
            [to (if before (cadr before) (se-open-end e))]
-           [close (se-close-text e)])
-      (delete-region! (se-close e) (se-close-end e))
-      (se-insert! to (if (= to (car last)) (string-append close " ") close)))))
+           [close (se-close-text e)]
+           [lines (se-lines-of last)]
+           [own (se-own-line e)])
+      (if (and own lines (> (car lines) (line-number-at-pos (se-open e))))
+          ;; 閉じだけの行を、項目の前の行へ動かす
+          (let ([prefix (buffer-substring (line-start own) (se-close e))])
+            (se-delete-line! own)
+            (se-insert! (line-start (car lines)) (string-append prefix close "\n"))
+            (se-reindent! (+ (car lines) 1) (+ (cdr lines) 1)))
+          (begin
+            (delete-region! (se-close e) (se-close-end e))
+            (se-insert! to (if (= to (car last)) (string-append close " ") close))
+            (se-reindent-lines! lines))))))
 
 (define (se-slurp-backward! e)
   (unless e (user-error (tr "Nothing before the brackets to take in")))
@@ -121,9 +171,13 @@
   (lambda ()
     (se-times
      (lambda ()
-       (let ([e (or (enclosing-pair (point)) (se-no-pair))])
+       (let* ([e (or (enclosing-pair (point)) (se-no-pair))]
+              [first (next-item (se-open-end e))]
+              ;; 中身が次の行から始まっていれば、その行から閉じ括弧の前まで
+              [lines (and first (se-lines-of first) (cons (line-number-at-pos (car first)) (line-number-at-pos (cadr (or (previous-item (se-close e)) first)))))])
          (delete-region! (se-close e) (se-close-end e))
-         (delete-region! (se-open e) (se-open-end e)))))))
+         (delete-region! (se-open e) (se-open-end e))
+         (se-reindent-lines! lines))))))
 
 ;; 打った文字の対
 (define (se-typed-pair)
@@ -184,7 +238,14 @@
            ;; f( や 'の f と ' も、囲みのうち
            [name (previous-item (se-open e))]
            [from (if (and name (= (cadr name) (se-open e))) (car name) (se-open e))]
-           [at (max 0 (min (- (point) (car r)) (- (cadr r) (car r))))])
+           [at (max 0 (min (- (point) (car r)) (- (cadr r) (car r))))]
+           ;; 何行かにまたがるなら、始めの行の字下げが変わった分だけ、残りの行もずらす
+           [old (line-indentation (line-number-at-pos (car r)))]
+           [rows (- (line-number-at-pos (cadr r)) (line-number-at-pos (car r)))]
+           [safe (wanted-indentation (line-number-at-pos (car r)))])
       (replace-region! from (se-close-end e) text)
       (goto-char! (+ from at))
+      (when (and safe (> rows 0))
+        (let ([l (line-number-at-pos from)])
+          (shift-lines! (+ l 1) (+ l rows) (- (line-indentation l) old))))
       (deactivate-mark!))))

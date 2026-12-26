@@ -92,11 +92,14 @@ pub struct EditorConfig {
     pub indent_size: Option<usize>,
     /// タブの幅（tab_width。無ければ indent_size と同じ）
     pub tab_width: Option<usize>,
+    pub trim_trailing: Option<bool>,
 }
 
 impl EditorConfig {
     pub fn for_path(path: &Path) -> Self {
-        use ec4rs::property::{Charset as C, EndOfLine, FinalNewline, IndentSize, IndentStyle, TabWidth};
+        use ec4rs::property::{
+            Charset as C, EndOfLine, FinalNewline, IndentSize, IndentStyle, TabWidth, TrimTrailingWs,
+        };
         let Ok(mut props) = ec4rs::properties_of(path) else { return Self::default() };
         // tab_width と indent_size の片方だけなら、もう片方を仕様のとおりに補う
         props.use_fallbacks();
@@ -118,6 +121,7 @@ impl EditorConfig {
                 None => None,
             },
             tab_width: props.get::<TabWidth>().ok().map(|TabWidth::Value(n)| n),
+            trim_trailing: props.get::<TrimTrailingWs>().ok().map(|TrimTrailingWs::Value(b)| b),
         }
     }
 
