@@ -56,6 +56,14 @@ impl Words {
         Self { seqs: seqs.collect() }
     }
 
+    /// 切り替える順の並び（`#+TODO:` が無ければ、org の既定の TODO と DONE）
+    pub fn cycle(&self) -> Vec<Sequence> {
+        if self.seqs.is_empty() {
+            return Sequence::parse("TODO | DONE").into_iter().collect();
+        }
+        self.seqs.clone()
+    }
+
     /// 語 `w` が済んだものなら `Some(true)`、済んでいないものなら `Some(false)`
     pub fn state(&self, w: &str) -> Option<bool> {
         if self.seqs.is_empty() {

@@ -577,6 +577,31 @@ pub const PREVIEW_EXT_KEYS: &[(&str, &str)] = &[
 /// markdown-mode に合わせる）
 pub const DOCUMENT_KEYS: &[(&str, &str)] = &[("C-c C-o", "open-link-at-point")];
 
+/// Org のバッファのキー（コマンドは同梱の拡張 `syake/org`。emacs の org に合わせる）
+pub const ORG_KEYS: &[(&str, &str)] = &[
+    ("TAB", "org-cycle"),
+    ("S-TAB", "org-shifttab"),
+    ("C-c C-n", "org-next-visible-heading"),
+    ("C-c C-p", "org-previous-visible-heading"),
+    ("C-c C-f", "org-forward-heading-same-level"),
+    ("C-c C-b", "org-backward-heading-same-level"),
+    ("C-c C-u", "org-up-heading"),
+    ("M-RET", "org-meta-return"),
+    ("M-<left>", "org-metaleft"),
+    ("M-<right>", "org-metaright"),
+    ("M-<up>", "org-metaup"),
+    ("M-<down>", "org-metadown"),
+    ("C-c C-t", "org-todo"),
+    ("C-c ,", "org-priority"),
+    ("C-c C-q", "org-set-tags-command"),
+    ("C-c C-s", "org-schedule"),
+    ("C-c C-d", "org-deadline"),
+    ("C-c .", "org-time-stamp"),
+    ("C-c !", "org-time-stamp-inactive"),
+    ("C-c C-c", "org-ctrl-c-ctrl-c"),
+    ("C-c -", "org-cycle-list-bullet"),
+];
+
 /// Scheme のバッファのキー（コマンドは同梱の拡張 `syake/interaction`。emacs の lisp のモードに合わせる）
 pub const SCHEME_KEYS: &[(&str, &str)] = &[("C-x C-e", "eval-last-sexp"), ("C-M-x", "eval-defun")];
 

@@ -8243,6 +8243,150 @@ fn 続くキーの一覧を出す() {
     assert!(rows[7].contains("個（C-h b）") || rows[8].contains("個（C-h b）"), "{rows:#?}");
 }
 
+/// Org のバッファ（拡張つき）
+fn org_ed(text: &str) -> (Editor, Tmp) {
+    let (mut e, t) = lang_ed("a.org");
+    e.resize(1, 60, 24);
+    e.cur_mut(1).buf.edit(0..0, text);
+    keys(&mut e, "M-<");
+    (e, t)
+}
+
+#[test]
+fn org_の見出しを畳む() {
+    let text = "前\n* A\na1\n** A1\nx\n** A2\n*** A2a\ny\n* B\nb\n";
+    let (mut e, _t) = org_ed(text);
+    let shown = |e: &mut Editor| {
+        let rows = screen_trim(e);
+        rows[..22].iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>()
+    };
+    keys(&mut e, "C-n TAB");
+    assert_eq!(shown(&mut e), ["前", "* A…", "* B", "b"]);
+    keys(&mut e, "TAB");
+    assert_eq!(shown(&mut e), ["前", "* A", "a1", "** A1…", "** A2…", "* B", "b"]);
+    keys(&mut e, "TAB");
+    assert_eq!(shown(&mut e).len(), 10);
+    // 全体
+    keys(&mut e, "S-TAB");
+    assert_eq!(shown(&mut e), ["前", "* A…", "* B…"]);
+    keys(&mut e, "S-TAB");
+    assert_eq!(shown(&mut e), ["前", "* A…", "** A1…", "** A2", "*** A2a…", "* B…"]);
+    keys(&mut e, "S-TAB");
+    assert_eq!((shown(&mut e).len(), echo(&e).as_str()), (10, "すべて見せる"));
+    // 移動
+    let at = |e: &Editor| e.cur(1).buf.line(lc(e).0);
+    keys(&mut e, "M-< C-c C-n C-c C-n C-c C-n");
+    assert_eq!(at(&e), "** A2");
+    keys(&mut e, "C-c C-b");
+    assert_eq!(at(&e), "** A1");
+    keys(&mut e, "C-c C-b");
+    assert!(echo(&e).contains("この段の見出し"), "{}", echo(&e));
+    keys(&mut e, "C-c C-u C-c C-f");
+    assert_eq!(at(&e), "* B");
+    keys(&mut e, "C-c C-p C-c C-u");
+    assert_eq!(at(&e), "** A2");
+    // 畳んだまま動かす。段を変える
+    keys(&mut e, "TAB M-<up>");
+    assert_eq!(shown(&mut e), ["前", "* A", "a1", "** A2…", "** A1", "x", "* B", "b"]);
+    assert_eq!(at(&e), "** A2");
+    keys(&mut e, "M-<right>");
+    assert!(text_of(&e).contains("*** A2\n**** A2a\ny\n** A1"), "畳んでいれば、下の段も: {}", text_of(&e));
+    keys(&mut e, "C-/ C-c C-n M-<left>");
+    assert!(text_of(&e).contains("\n* A1\nx\n"), "{}", text_of(&e));
+    keys(&mut e, "M-<left>");
+    assert_eq!(echo(&e), "これより上の段は無い");
+    // 加える
+    keys(&mut e, "M-RET");
+    typing(&mut e, 1, "新しい");
+    assert!(text_of(&e).contains("* A1\nx\n* 新しい\n* B"), "{}", text_of(&e));
+}
+
+fn text_of(e: &Editor) -> String {
+    e.cur(1).buf.text()
+}
+
+#[test]
+fn org_の_todo_と日付() {
+    let (mut e, _t) = org_ed("* 仕事 [0/2]\n** TODO a\n** b :x:\n");
+    keys(&mut e, "C-n C-c C-t");
+    assert_eq!(text_of(&e), "* 仕事 [1/1]\n** DONE a\n** b :x:\n");
+    keys(&mut e, "C-c C-t C-n C-c C-t C-c , a");
+    assert_eq!(text_of(&e), "* 仕事 [0/1]\n** a\n** TODO [#A] b :x:\n");
+    keys(&mut e, "C-c , SPC C-c C-q C-a C-k");
+    typing(&mut e, 1, "home:shop");
+    keys(&mut e, "RET");
+    assert!(text_of(&e).ends_with("** TODO b :home:shop:\n"), "{}", text_of(&e));
+    // 予定と締め切り
+    keys(&mut e, "C-c C-s");
+    typing(&mut e, 1, "2027-01-08 9:00");
+    keys(&mut e, "RET C-c C-d");
+    typing(&mut e, 1, "2027/01/10");
+    keys(&mut e, "RET");
+    assert!(
+        text_of(&e).ends_with("\nDEADLINE: <2027-01-10 Sun> SCHEDULED: <2027-01-08 Fri 9:00>\n"),
+        "{}",
+        text_of(&e)
+    );
+    keys(&mut e, "C-u C-c C-d");
+    assert!(text_of(&e).ends_with(":\nSCHEDULED: <2027-01-08 Fri 9:00>\n"), "{}", text_of(&e));
+    keys(&mut e, "C-u C-c C-s");
+    assert!(text_of(&e).ends_with(":home:shop:\n"));
+    keys(&mut e, "C-c C-s x y z RET");
+    assert_eq!(echo(&e), "日付として読めない: xyz");
+    keys(&mut e, "M-> C-c !");
+    typing(&mut e, 1, "2027-01-08");
+    keys(&mut e, "RET");
+    assert!(text_of(&e).ends_with("[2027-01-08 Fri]"));
+    // 繰り返す予定は、済ませると次の日になる
+    let (mut e, _t) = org_ed("#+TODO: 未 | 済\n* 未 掃除\n  SCHEDULED: <2026-01-05 Mon +1w>\n");
+    keys(&mut e, "C-n C-c C-t");
+    assert_eq!(text_of(&e), "#+TODO: 未 | 済\n* 未 掃除\n  SCHEDULED: <2026-01-12 Mon +1w>\n");
+    // 語を選ぶ
+    keys(&mut e, "C-u C-c C-t");
+    typing(&mut e, 1, "-");
+    keys(&mut e, "RET");
+    assert!(text_of(&e).contains("\n* 掃除\n"), "{}", text_of(&e));
+}
+
+#[test]
+fn org_のリストと表() {
+    let (mut e, _t) = org_ed("* 買う [/]\n- [ ] 牛乳\n  低脂肪\n- [ ] 卵\n");
+    keys(&mut e, "C-n C-c C-c");
+    assert_eq!(text_of(&e), "* 買う [1/2]\n- [X] 牛乳\n  低脂肪\n- [ ] 卵\n");
+    keys(&mut e, "M-RET");
+    typing(&mut e, 1, "パン");
+    assert_eq!(text_of(&e), "* 買う [1/3]\n- [X] 牛乳\n  低脂肪\n- [ ] パン\n- [ ] 卵\n");
+    keys(&mut e, "M-<up>");
+    assert_eq!(text_of(&e), "* 買う [1/3]\n- [ ] パン\n- [X] 牛乳\n  低脂肪\n- [ ] 卵\n");
+    keys(&mut e, "C-n M-<right>");
+    assert!(text_of(&e).contains("\n  - [X] 牛乳\n    低脂肪\n"), "{}", text_of(&e));
+    keys(&mut e, "M-<left> C-c - C-c -");
+    assert_eq!(
+        text_of(&e),
+        "* 買う [1/3]\n1. [ ] パン\n2. [X] 牛乳\n   低脂肪\n3. [ ] 卵\n".replace("   低脂肪", "  低脂肪")
+    );
+    keys(&mut e, "M-RET");
+    assert!(text_of(&e).contains("低脂肪\n3. [ ] \n4. [ ] 卵"), "{}", text_of(&e));
+    // 表
+    let (mut e, _t) = org_ed("|名前|数|\n|-\n|りんご|3\n");
+    typing(&mut e, 1, "");
+    keys(&mut e, "C-f TAB");
+    assert_eq!(text_of(&e), "| 名前   | 数 |\n|--------+----|\n| りんご |  3 |\n");
+    assert_eq!(e.cur(1).buf.line(0)[e.point(1)..].chars().next(), Some('数'));
+    keys(&mut e, "TAB");
+    assert_eq!(lc(&e), (2, 2), "横線は飛ばす");
+    keys(&mut e, "TAB TAB");
+    assert_eq!(text_of(&e).lines().count(), 4, "最後のセルの次は、新しい行");
+    typing(&mut e, 1, "梨");
+    keys(&mut e, "TAB 1 0 S-TAB");
+    assert!(text_of(&e).ends_with("| 梨     | 10 |\n"), "{}", text_of(&e));
+    assert_eq!(lc(&e), (3, 2));
+    keys(&mut e, "M-<up> M-<right>");
+    assert_eq!(text_of(&e), "| 数 | 名前   |\n|----+--------|\n| 10 | 梨     |\n|  3 | りんご |\n");
+    keys(&mut e, "C-c -");
+    assert_eq!(text_of(&e).lines().nth(3), Some("|----+--------|"));
+}
+
 #[test]
 fn 行を畳む() {
     let (mut e, _t) = ext_ed(&(1..=30).map(|i| format!("l{i}\n")).collect::<String>(), "");
@@ -11540,7 +11684,7 @@ fn 日本語を含む文字列を探す() {
 #[test]
 fn コードに日本語の文を書いていない() {
     // 文ではないもの: 行の始めと終わりに置かない文字の表、Steel のコード（注記が日本語）
-    const DATA: &[&str] = &["NO_START", "NO_END", "PRELUDE"];
+    const DATA: &[&str] = &["NO_START", "NO_END", "PRELUDE", "WEEKDAYS_JA", "WEEKDAY_ENDS", "DAY_WORDS_JA"];
     // ログにだけ出すもの
     const LOG_ONLY: &[&str] = &["common.rs", "conpty.rs"];
     let test_mod = regex::Regex::new(r"\n#\[cfg\(test\)\]\n(?:#\[.*\]\n)?(?:pub\(crate\) )?mod ").unwrap();

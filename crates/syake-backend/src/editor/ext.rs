@@ -2937,6 +2937,21 @@ fn win_of(ed: &Editor, ctx: &Ctx, w: WinRef) -> Result<u32, String> {
     Ok(v)
 }
 
+/// Org の見出しのハッシュ
+fn org_headline(h: crate::orgdoc::Headline) -> SteelVal {
+    let text = |s: Option<String>| s.map_or(SteelVal::BoolV(false), |s| SteelVal::StringV(s.into()));
+    symbol_hash(vec![
+        ("line", SteelVal::IntV(int(h.line + 1))),
+        ("last", SteelVal::IntV(int(h.last + 1))),
+        ("level", SteelVal::IntV(int(h.level))),
+        ("todo", text(h.todo)),
+        ("done", SteelVal::BoolV(h.done)),
+        ("priority", text(h.priority.map(|c| c.to_string()))),
+        ("title", SteelVal::StringV(h.title.into())),
+        ("tags", SteelVal::ListV(h.tags.into_iter().map(|t| SteelVal::StringV(t.into())).collect())),
+    ])
+}
+
 /// 拡張の行の番号（1 から）を、0 からのものに
 fn line_arg(ed: &Editor, b: u32, line: isize) -> Result<usize, String> {
     let max = ed.bufs[&b].buf.line_count();
@@ -5611,6 +5626,37 @@ fn install_more(e: &mut Engine) {
         with_ed(|ed, ctx| {
             let l = line_arg(ed, ctx.buf, line)?;
             Ok(ed.hidden(ctx.buf).is_some_and(|h| h.is_header(l)))
+        })
+    });
+    // --- Org（操作は、同梱の syake/org）
+    // 見出しのハッシュのリスト（前から）。行は 1 から
+    e.register_fn("org-headlines", |b: BufRef| {
+        with_ed(|ed, _| {
+            let text = ed.bufs[&ed.ext_buffer(b)?].buf.text();
+            let words = crate::org::Words::of(text.lines());
+            Ok(crate::orgdoc::outline(&text, &words).into_iter().map(org_headline).collect::<Vec<_>>())
+        })
+    });
+    // TODO の語の並び（(済んでいないもの 済んだもの) のリスト）
+    e.register_fn("org-todo-keywords", |b: BufRef| {
+        with_ed(|ed, _| {
+            let text = ed.bufs[&ed.ext_buffer(b)?].buf.text();
+            let seqs = crate::org::Words::of(text.lines()).cycle();
+            Ok(seqs.into_iter().map(|s| vec![s.todo, s.done]).collect::<Vec<_>>())
+        })
+    });
+    // 打った日付を `2026-12-30 Wed 15:00` の形に（読めなければ #f）
+    e.register_fn("org-read-date", |text: String| {
+        crate::orgdoc::read_date(&text, crate::orgdoc::Date::today())
+            .map(|(d, t)| t.map_or(d.stamp(), |t| format!("{} {t}", d.stamp())))
+    });
+    // 日付の印の繰り返し（+1w など）を 1 つ進める（繰り返しが無ければ #f）
+    e.register_fn("org-shift-stamp", |text: String| crate::orgdoc::shift_stamp(&text, crate::orgdoc::Date::today()));
+    // 表の行を桁でそろえる（表でなければ #f）
+    e.register_fn("org-format-table", |text: String| {
+        with_ed(|ed, ctx| {
+            let m = ctx.view.filter(|v| ed.views.contains_key(v)).map(|v| ed.metrics(v)).unwrap_or_default();
+            Ok(crate::orgdoc::format_table(&text, |s| super::render::width_of(s, m)))
         })
     });
     // XML を読む（読めなければ #f）

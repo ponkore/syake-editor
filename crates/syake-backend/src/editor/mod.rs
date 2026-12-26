@@ -408,6 +408,7 @@ pub struct Editor {
     csv_keymap: Keymap,
     document_keymap: Keymap,
     scheme_keymap: Keymap,
+    org_keymap: Keymap,
     /// 矩形の選択の間のキー
     rect_keymap: Keymap,
     /// 拡張（Steel。§4-5）
@@ -548,6 +549,7 @@ impl Editor {
             csv_keymap: Keymap::from_ext_table(keymap::CSV_KEYS),
             document_keymap: Keymap::from_ext_table(keymap::DOCUMENT_KEYS),
             scheme_keymap: Keymap::from_ext_table(keymap::SCHEME_KEYS),
+            org_keymap: Keymap::from_ext_table(keymap::ORG_KEYS),
             rect_keymap: Keymap::from_ext_table(keymap::RECT_MARK_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
             vterm_keymaps: [keymap::VTERM_KEYS, keymap::VTERM_COPY_KEYS, keymap::VTERM_EXITED_KEYS]
@@ -1679,6 +1681,8 @@ impl Editor {
             maps.push(("csv-mode".into(), &self.csv_keymap));
         } else if e.lang.is_some_and(|l| preview::Doc::of_lang(l.name).is_some()) {
             maps.push(("document".into(), &self.document_keymap));
+        } else if e.lang.is_some_and(|l| l.name == "org") {
+            maps.push(("org-mode".into(), &self.org_keymap));
         } else if e.lang.is_some_and(|l| l.name == "scheme") {
             maps.push(("scheme-mode".into(), &self.scheme_keymap));
         }
