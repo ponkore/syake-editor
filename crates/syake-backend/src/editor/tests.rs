@@ -8118,6 +8118,131 @@ fn markdown_preview_は隣に出し_編集が止まってから描き直す() {
     assert_eq!(e.cur(1).name, "t");
 }
 
+/// `name` を開き、プレビューを出して、プレビューのウィンドウを選んだ状態（URL は開かずに記録する）
+fn link_ed(t: &Tmp, name: &str, text: &str) -> Editor {
+    let (mut e, _) = opened(t, name, text);
+    e.resize(1, 60, 24);
+    e.ext_start_now(vec![]);
+    mx(&mut e, "preview");
+    let p = e.preview_of(e.views[&1].buf).unwrap();
+    let w = e.views[&1].other_window_showing(p).unwrap();
+    e.select_window(1, w);
+    eval(&mut e, r#"(set-browse-url-function! (lambda (url) (message (string-append "OPEN " url))))"#);
+    e
+}
+
+#[test]
+fn プレビューのリンクをたどって開く() {
+    let t = Tmp::new("preview-links");
+    std::fs::write(t.path("b.md"), "# B\n\ntext\n\n## 設定 1\n\nend\n").unwrap();
+    std::fs::write(t.path("c.rs"), "// 1\n// 2\n// 3\n").unwrap();
+    let md = "# Top\n\n[the *site* here](https://example.com/a) and http://x.y/z.\n\n| a |\n|---|\n| [cell](#bottom) |\n\n\
+              [b](b.md#設定-1) [c](c.rs#L3) [bad](javascript:x) [none](no.md) [away](#nope)\n\n## Bottom\n\nlast\n";
+    let mut e = link_ed(&t, "a.md", md);
+    let at = |e: &Editor| {
+        let p = e.point(1);
+        let b = e.buf(1);
+        b.slice(p..b.line_end(b.line_of(p))).trim_start().chars().take(4).collect::<String>()
+    };
+    keys(&mut e, "M-< TAB");
+    assert_eq!((at(&e).as_str(), echo(&e).as_str()), ("the ", "https://example.com/a"));
+    // 途中で書き方が変わるリンクも 1 つ
+    keys(&mut e, "TAB");
+    assert_eq!((at(&e).as_str(), echo(&e).as_str()), ("http", "http://x.y/z"), "そのまま書いた URL");
+    keys(&mut e, "TAB");
+    assert_eq!((at(&e).as_str(), echo(&e).as_str()), ("cell", "#bottom"), "表の中");
+    // 端まで行ったら、反対の端から
+    keys(&mut e, "S-TAB S-TAB S-TAB");
+    assert_eq!(at(&e), "away");
+    keys(&mut e, "TAB");
+    assert_eq!(at(&e), "the ");
+    // リンクの中の空白の上でも
+    keys(&mut e, "C-f C-f C-f RET");
+    assert_eq!(echo(&e), "OPEN https://example.com/a");
+    keys(&mut e, "w");
+    assert_eq!(echo(&e), "https://example.com/a をコピーした");
+    assert_eq!(e.kill_ring.first().map(String::as_str), Some("https://example.com/a"));
+    // 見出しへ（プレビューの中で）。M-, で戻る
+    keys(&mut e, "TAB TAB RET");
+    assert_eq!(at(&e), "Bott");
+    keys(&mut e, "M-,");
+    assert_eq!(at(&e), "cell");
+    // 開かないもの
+    for (name, want) in [
+        ("bad", "http、https、mailto のリンクだけ"),
+        ("none", "no.md というファイルは無い"),
+        ("away", "nope という見出しは無い"),
+    ] {
+        while !at(&e).starts_with(&name[..3]) {
+            keys(&mut e, "TAB");
+        }
+        keys(&mut e, "RET");
+        assert!(echo(&e).contains(want), "{name}: {}", echo(&e));
+    }
+    // 手元の文書は、元の文書のウィンドウに開き、プレビューも替える
+    while at(&e) != "b c " {
+        keys(&mut e, "TAB");
+    }
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "*Preview: b.md*");
+    assert_eq!(at(&e), "設定 1");
+    assert_eq!(e.views[&1].wins.others.len(), 1, "ウィンドウは増やさない");
+    let b = e.buffer_by_name("b.md").unwrap();
+    assert!(e.views[&1].other_window_showing(b).is_some());
+    keys(&mut e, "M-,");
+    assert_eq!((e.cur(1).name.as_str(), at(&e).as_str()), ("*Preview: a.md*", "b c "));
+    // リンクの無い所の RET と、o は、元の文書へ
+    keys(&mut e, "o");
+    assert_eq!(e.cur(1).name, "a.md");
+}
+
+#[test]
+fn プレビューから文書でないファイルを開く() {
+    let t = Tmp::new("preview-links-rs");
+    std::fs::write(t.path("c.rs"), "// 1\n// 2\n// 3\n").unwrap();
+    let mut e = link_ed(&t, "a.md", "[c](c.rs#L3)\n");
+    keys(&mut e, "M-< TAB RET");
+    assert_eq!((e.cur(1).name.as_str(), e.cur(1).buf.line_of(e.point(1))), ("c.rs", 2));
+    assert!(e.buffer_by_name("*Preview: a.md*").is_some_and(|p| e.views[&1].shows(p)), "プレビューは残す");
+    // 元の文書のウィンドウが無ければ、その場で開く
+    let mut e = link_ed(&t, "a.md", "[a](a.md) [c](c.rs)\n");
+    keys(&mut e, "C-x 1 M-< TAB RET");
+    assert_eq!((e.cur(1).name.as_str(), e.views[&1].wins.others.len()), ("a.md", 0));
+}
+
+#[test]
+fn 元の文書のリンクを開く() {
+    let t = Tmp::new("source-links");
+    let mut e = link_ed(&t, "a.adoc", "= T\n\nsee <<two,x>> and https://example.com/b[B].\n\n[#two]\n== Second\n");
+    keys(&mut e, "TAB");
+    assert_eq!(echo(&e), "#two");
+    keys(&mut e, "o M-< C-n C-n");
+    // 行の先頭はリンクではない
+    keys(&mut e, "C-c C-o");
+    assert_eq!(echo(&e), "ここにリンクは無い");
+    keys(&mut e, "C-s");
+    typing(&mut e, 1, "<<two");
+    keys(&mut e, "RET C-c C-o");
+    assert_eq!(e.cur(1).buf.line_of(e.point(1)), 4);
+    keys(&mut e, "M-, C-s");
+    typing(&mut e, 1, "https");
+    keys(&mut e, "RET C-c C-o");
+    assert_eq!(echo(&e), "OPEN https://example.com/b");
+    // 文書でないバッファの URL（直後でもよい）
+    std::fs::write(t.path("d.rs"), "// http://x.y/z\n").unwrap();
+    e.find_file(1, &t.path("d.rs"), false);
+    keys(&mut e, "C-e");
+    mx(&mut e, "browse-url-at-point");
+    assert_eq!(echo(&e), "OPEN http://x.y/z");
+    // LaTeX の参照
+    let mut e = link_ed(&t, "a.tex", "\\section{A}\\label{s:a}\n\nx\n\n\\section{B}\n\nsee \\ref{s:a}\n");
+    keys(&mut e, "TAB RET");
+    assert_eq!(e.cur(1).buf.line_of(e.point(1)), 0);
+    // Scheme から
+    assert_eq!(eval(&mut e, "(map link-url (links (current-buffer)))"), "(\"#s:a\")");
+    assert!(eval(&mut e, r#"(browse-url "file:///etc/hosts")"#).contains("http、https、mailto のリンクだけ"));
+}
+
 #[test]
 fn preview_は_asciidoc_と_latex_も出し_言語ごとのコマンドはほかの言語を断る() {
     // AsciiDoc を M-x preview で
@@ -8197,6 +8322,7 @@ fn markdown_preview_は元のポイントに追従し_切り替えられる() {
     mx(&mut e, "markdown-preview-toggle-follow");
     assert_eq!(echo(&e), "プレビューの追従: 入");
     assert_eq!(preview_top(&mut e), 0);
+    e.ext_start_now(vec![]);
     // プレビューの RET で、元のその所へ
     keys(&mut e, "C-x o");
     // H0、下線、空、para 0、空、H1、下線、空、para 1

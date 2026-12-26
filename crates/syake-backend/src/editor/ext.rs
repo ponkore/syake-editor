@@ -39,6 +39,7 @@ use syake_term::detect;
 use super::changes::Change;
 use super::diff::DiffKind;
 use super::keymap::{self, Bound, Cmd, Keymap};
+use super::links::Link;
 use super::psearch::{Attention, Match, Query, Results};
 use super::{Arg, BufEntry, Buffer, Editor, SCRATCH, read_only_text};
 use crate::ext::Ctl;
@@ -180,6 +181,13 @@ impl Custom for AnchorRef {
 impl Custom for Match {
     fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
         Some(Ok(format!("#<grep-match {}:{}>", self.label(), self.line() + 1)))
+    }
+}
+
+/// リンク（Steel の値）。中身は `link-…` で読む
+impl Custom for Link {
+    fn fmt(&self) -> Option<Result<String, std::fmt::Error>> {
+        Some(Ok(format!("#<link {}>", self.url)))
     }
 }
 
@@ -1604,6 +1612,23 @@ const PRELUDE: &str = r#"
 
 ;; 文を画面の言語に訳し、{名前} に値を入れる: (tr "Copied {n} lines" 'n (length lines))
 (define (tr source . args) (tr* source args))
+
+;; URL を外のアプリで開く（http、https、mailto だけ）。開き方は set-browse-url-function! で変えられる
+(define browse-url-function* #f)
+(define (set-browse-url-function! f) (set! browse-url-function* f))
+(define (browse-url url)
+  (let ([u (browse-url-check* url)])
+    (if browse-url-function*
+        (browse-url-function* u)
+        (run-process (browse-url-command* u)
+                     (lambda (out code)
+                       (unless (equal? code 0)
+                         (message (tr "Cannot open {url}: {error}" 'url u 'error (trim out)))))))))
+
+;; リンクを開く: 手元のファイルと見出しは syake の中で、ほかは browse-url で
+(define (open-link! l)
+  (let ([url (open-link* l)])
+    (when url (browse-url url))))
 
 ;; ポイントの桁（表示の幅）
 (define (current-column) (column-at (point)))
@@ -4953,6 +4978,34 @@ fn install_more(e: &mut Engine) {
     });
     // バックエンドを起動したプロジェクトのルート（プロジェクトの外なら #f）
     e.register_fn("backend-project-root", || with_ed(|ed, _| Ok(ed.project.as_ref().map(|p| p.display().to_string()))));
+
+    // --- リンク（キーと動きは、同梱の syake/browse-url）
+    e.register_type::<Link>("link?");
+    e.register_fn("links", |b: BufRef| with_ed(|ed, _| Ok(ed.buffer_links(ed.ext_buffer(b)?))));
+    e.register_fn("link-at", |b: BufRef, at: isize| {
+        with_ed(|ed, _| {
+            let b = ed.ext_buffer(b)?;
+            Ok(ed.link_at(b, pos(ed, b, at)?))
+        })
+    });
+    e.register_fn("link-url", |l: Link| l.url.clone());
+    e.register_fn("link-start", |l: Link| int(l.start()));
+    e.register_fn("link-end", |l: Link| int(l.end()));
+    // open-link!（PRELUDE）の中身。外のアプリで開くものなら URL を返す
+    e.register_fn("open-link*", |l: Link| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = ctx.view.ok_or_else(|| tr!("open-link! can be called only from a command"))?;
+            let r = ed.open_link(id, &l).map_err(|e| user_err(ctx, e))?;
+            ctx.buf = ed.views[&id].buf;
+            Ok(r)
+        })
+    });
+    // browse-url（PRELUDE）の中身。URL を確かめる（開いてよいものだけ）
+    e.register_fn("browse-url-check*", |url: String| {
+        with_ed(|_, ctx| super::links::check_url(&url).map_err(|e| user_err(ctx, e)))
+    });
+    e.register_fn("browse-url-command*", super::links::open_command);
 
     // --- 変更の塊（どれを戻すかとキーは、同梱の syake/changes）
     e.register_type::<Change>("change?");

@@ -19,6 +19,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Alignment, BlockQuoteKind, CowStr, Event, Tag};
 
+use super::super::links::xref_dest;
 use super::latex::math_text;
 use super::sink::{Ev, Sink, heading, image, link};
 
@@ -184,7 +185,7 @@ fn delim(s: &str) -> Option<Delim> {
 }
 
 /// 見出し（`==` か `##` の数と、題）
-fn heading_of(s: &str) -> Option<(usize, &str)> {
+pub(in crate::editor) fn heading_of(s: &str) -> Option<(usize, &str)> {
     let c = s.chars().next().filter(|c| *c == '=' || *c == '#')?;
     let n = s.chars().take_while(|x| *x == c).count();
     let rest = &s[n..];
@@ -998,7 +999,7 @@ impl<'a> Adoc<'a> {
                 let inner = &rest[2..e];
                 let (id, text) = inner.split_once(',').map_or((inner, None), |(a, b)| (a, Some(b.trim())));
                 flush(&mut self.out, &mut buf);
-                self.out.start(link(format!("#{id}")), r.clone());
+                self.out.start(link(xref_dest(id, false)), r.clone());
                 match text {
                     Some(t) if !t.is_empty() => self.inline(t, r.clone()),
                     _ => self.out.text(format!("[{}]", id.trim()), r.clone()),
@@ -1099,7 +1100,8 @@ impl<'a> Adoc<'a> {
         flush(&mut self.out, buf);
         match name {
             "link" | "xref" => {
-                self.out.start(link(target), r.clone());
+                let dest = if name == "xref" { xref_dest(target, true) } else { target.to_string() };
+                self.out.start(link(dest), r.clone());
                 let t = Attrs::parse(inner).pos.first().cloned().unwrap_or_default();
                 if t.is_empty() {
                     self.out.text(target, r.clone());

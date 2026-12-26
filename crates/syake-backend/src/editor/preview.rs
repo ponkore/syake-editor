@@ -41,6 +41,7 @@ use super::render::{Metrics, Top, width_of};
 use super::{BufEntry, Editor};
 use crate::image::Png;
 use crate::syntax::{Highlighter, injection_grammar};
+pub(super) use asciidoc::heading_of as asciidoc_heading;
 
 /// プレビューのバッファの状態
 pub(super) struct PreviewBuf {
@@ -109,8 +110,13 @@ impl PreviewBuf {
         faces
     }
 
+    /// リンク（前から）
+    pub(super) fn links(&self) -> &[LinkText] {
+        &self.out.links
+    }
+
     /// 元の位置 `src` の所の、プレビューの行
-    fn line_for(&self, src: usize) -> usize {
+    pub(super) fn line_for(&self, src: usize) -> usize {
         let i = self.out.map.partition_point(|(s, _)| *s <= src);
         i.checked_sub(1).map_or(0, |i| self.out.map[i].1)
     }
@@ -133,6 +139,25 @@ pub(super) struct Rendered {
     pub code: Vec<CodeBlock>,
     /// 画像（前から順）
     pub images: Vec<PreviewImage>,
+    /// リンク（前から順）: 行き先と、文字の範囲（折り返していれば、行ごと）
+    pub links: Vec<LinkText>,
+}
+
+/// リンクの行き先と、文字の範囲
+type LinkText = (String, Vec<Range<usize>>);
+
+/// 段落の中の文字の見た目（色と、リンクの番号）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Look {
+    face: u8,
+    /// `Writer::dests` の番号
+    link: Option<usize>,
+}
+
+impl From<u8> for Look {
+    fn from(face: u8) -> Self {
+        Look { face, link: None }
+    }
 }
 
 /// プレビューの中の画像。`line` 行目から `png.rows` 行を取る（その行の文字の後ろに置き場の文字を置く）
@@ -192,9 +217,9 @@ pub(super) struct CodeBlock {
 
 /// 段落の中の 1 片
 enum Piece {
-    Text(String, u8),
+    Text(String, Look),
     /// 途中で折り返さないもの（インラインのコード）
-    Word(String, u8),
+    Word(String, Look),
     /// 元の改行（空白にする。全角の文字どうしの間なら何も入れない）
     Soft,
     /// 強制の改行
@@ -212,7 +237,7 @@ enum Sp {
 /// 折り返しの単位（語か全角の 1 文字）
 struct Atom {
     text: String,
-    face: u8,
+    look: Look,
     sp: Sp,
     /// 強制の改行（text は空）
     hard: bool,
@@ -243,14 +268,14 @@ fn atoms_of(pieces: &[Piece]) -> Vec<Atom> {
                 open = false;
             }
             Piece::Hard => {
-                out.push(Atom { text: String::new(), face: face::NONE, sp: Sp::None, hard: true });
+                out.push(Atom { text: String::new(), look: face::NONE.into(), sp: Sp::None, hard: true });
                 sp = Sp::None;
                 open = false;
             }
             Piece::Word(s, f) => {
                 let at_start = out.is_empty() || out.last().is_some_and(|a| a.hard);
                 let sp_here = if at_start { Sp::None } else { sp };
-                out.push(Atom { text: s.clone(), face: *f, sp: sp_here, hard: false });
+                out.push(Atom { text: s.clone(), look: *f, sp: sp_here, hard: false });
                 sp = Sp::None;
                 open = false;
             }
@@ -263,13 +288,13 @@ fn atoms_of(pieces: &[Piece]) -> Vec<Atom> {
                     }
                     // 全角の文字は 1 文字ずつ。続きの語なら、同じ片の同じ色のうちは同じ単位に足す
                     let glue =
-                        open && !is_wide(c) && out.last().is_some_and(|a| a.face == *f && !a.hard && !a.ends_wide());
+                        open && !is_wide(c) && out.last().is_some_and(|a| a.look == *f && !a.hard && !a.ends_wide());
                     if glue {
                         out.last_mut().expect("上で確かめた").text.push(c);
                     } else {
                         let at_start = out.is_empty() || out.last().is_some_and(|a| a.hard);
                         let sp_here = if at_start { Sp::None } else { sp };
-                        out.push(Atom { text: c.to_string(), face: *f, sp: sp_here, hard: false });
+                        out.push(Atom { text: c.to_string(), look: *f, sp: sp_here, hard: false });
                     }
                     sp = Sp::None;
                     open = true;
@@ -337,24 +362,29 @@ fn break_lines(atoms: &[Atom], m: Metrics, avail: impl Fn(usize) -> usize) -> Ve
     lines
 }
 
+/// 単位 `a` の前の空白の見た目（リンクの中の空白は、リンクのうち）
+fn space_look(prev: &Atom, a: &Atom) -> Look {
+    Look { face: face::NONE, link: a.look.link.filter(|_| prev.look.link == a.look.link) }
+}
+
 /// 1 行の単位を、色の付いた文字の並びにする（間の空白も）
-fn line_runs(atoms: &[Atom], r: Range<usize>) -> Vec<(String, u8)> {
-    let mut out: Vec<(String, u8)> = Vec::new();
-    let mut add = |s: &str, f: u8| match out.last_mut() {
+fn line_runs(atoms: &[Atom], r: Range<usize>) -> Vec<(String, Look)> {
+    let mut out: Vec<(String, Look)> = Vec::new();
+    let mut add = |s: &str, f: Look| match out.last_mut() {
         Some((t, g)) if *g == f => t.push_str(s),
         _ => out.push((s.to_string(), f)),
     };
     for k in r.clone() {
         let a = &atoms[k];
         if k > r.start && space_before(Some(&atoms[k - 1]), a) {
-            add(" ", face::NONE);
+            add(" ", space_look(&atoms[k - 1], a));
         }
-        add(&a.text, a.face);
+        add(&a.text, a.look);
     }
     out
 }
 
-fn runs_width(runs: &[(String, u8)], m: Metrics) -> usize {
+fn runs_width(runs: &[(String, Look)], m: Metrics) -> usize {
     runs.iter().map(|(s, _)| width_of(s, m)).sum()
 }
 
@@ -454,6 +484,10 @@ struct Writer<'a> {
     images: Option<ImageOpts>,
     cache: &'a mut ImageCache,
     image: Option<PendingImage>,
+    /// 見つけたリンク（描いた順ではないことがある）
+    dests: Vec<LinkText>,
+    /// いま読んでいるリンク（`dests` の番号）
+    link: Option<usize>,
 }
 
 /// 元の文書の種類
@@ -526,14 +560,8 @@ impl Default for Opts {
     }
 }
 
-/// Markdown の `text` を、幅 `width` で描く
-#[cfg(test)]
-pub(super) fn render(text: &str, width: usize, m: Metrics, how: Opts) -> Rendered {
-    render_with(text, width, m, how, &mut ImageCache::default())
-}
-
-/// [`render`] の、作った画像を覚えておくもの
-pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache: &mut ImageCache) -> Rendered {
+/// Markdown の、CommonMark に足す書き方
+pub(super) fn markdown_options() -> Options {
     let mut opts = Options::empty();
     for o in [
         Options::ENABLE_TABLES,
@@ -548,6 +576,17 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
     ] {
         opts.insert(o);
     }
+    opts
+}
+
+/// Markdown の `text` を、幅 `width` で描く
+#[cfg(test)]
+pub(super) fn render(text: &str, width: usize, m: Metrics, how: Opts) -> Rendered {
+    render_with(text, width, m, how, &mut ImageCache::default())
+}
+
+/// [`render`] の、作った画像を覚えておくもの
+pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache: &mut ImageCache) -> Rendered {
     let line_starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     // 左の余白は、いちばん外の入れ物の印（空白）にする（折り返し、図、画像、表のどれにも効く）。
     // 狭いウィンドウでは、本文の幅が残るように余白を詰める
@@ -577,10 +616,12 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
         images: how.images,
         cache,
         image: None,
+        dests: Vec::new(),
+        link: None,
     };
     match how.doc {
         Doc::Markdown => {
-            for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
+            for (ev, range) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
                 w.event(ev, range);
             }
         }
@@ -593,6 +634,9 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
     }
     w.flush();
     w.cache.sweep();
+    w.out.links = std::mem::take(&mut w.dests);
+    w.out.links.retain(|(_, parts)| !parts.is_empty());
+    w.out.links.sort_by_key(|(_, parts)| parts[0].start);
     w.out
 }
 
@@ -715,7 +759,7 @@ fn local_image_path(dest: &str, base: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// `%XX` を戻す（UTF-8 として読めなければ元のまま）
-fn percent_decode(s: &str) -> String {
+pub(super) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -795,15 +839,61 @@ impl Writer<'_> {
     }
 
     fn text(&mut self, s: &str) {
-        let f = self.face();
+        let f = self.look(self.face());
         self.pieces.push(Piece::Text(s.to_string(), f));
     }
 
+    /// 色 `face` の文字の見た目（リンクの中なら、そのリンクのもの）
+    fn look(&self, face: u8) -> Look {
+        Look { face, link: self.link }
+    }
+
+    /// 段落の中身を取り出す。そのまま書いてある URL はリンクにする
+    fn take_pieces(&mut self) -> Vec<Piece> {
+        let mut out: Vec<Piece> = Vec::new();
+        for p in std::mem::take(&mut self.pieces) {
+            // 文字は記号の所で分かれて届くので、つないでから探す
+            match (out.last_mut(), p) {
+                (Some(Piece::Text(s, f)), Piece::Text(t, g)) if *f == g => s.push_str(&t),
+                (_, p) => out.push(p),
+            }
+        }
+        let mut split = Vec::with_capacity(out.len());
+        for p in out {
+            match p {
+                Piece::Text(s, f) if f.link.is_none() && ![face::COMMENT, face::CONSTANT].contains(&f.face) => {
+                    let mut at = 0;
+                    for r in super::links::bare_urls(&s) {
+                        if at < r.start {
+                            split.push(Piece::Text(s[at..r.start].to_string(), f));
+                        }
+                        self.dests.push((s[r.clone()].to_string(), Vec::new()));
+                        let look = Look { face: face::LINK, link: Some(self.dests.len() - 1) };
+                        split.push(Piece::Text(s[r.clone()].to_string(), look));
+                        at = r.end;
+                    }
+                    if at < s.len() {
+                        split.push(Piece::Text(s[at..].to_string(), f));
+                    }
+                }
+                p => split.push(p),
+            }
+        }
+        split
+    }
+
     /// 文字を足す（色があれば、色の範囲も）
-    fn push(&mut self, s: &str, f: u8) {
+    fn push(&mut self, s: &str, look: impl Into<Look>) {
+        let Look { face: f, link } = look.into();
         let a = self.out.text.len();
         self.out.text.push_str(s);
         let b = self.out.text.len();
+        if let Some(parts) = link.and_then(|l| self.dests.get_mut(l)).map(|d| &mut d.1).filter(|_| a < b) {
+            match parts.last_mut() {
+                Some(r) if r.end == a => r.end = b,
+                _ => parts.push(a..b),
+            }
+        }
         if f == face::NONE || a == b {
             return;
         }
@@ -878,8 +968,7 @@ impl Writer<'_> {
         if self.pieces.is_empty() {
             return;
         }
-        let pieces = std::mem::take(&mut self.pieces);
-        let atoms = atoms_of(&pieces);
+        let atoms = atoms_of(&self.take_pieces());
         if atoms.is_empty() {
             return;
         }
@@ -892,9 +981,9 @@ impl Writer<'_> {
             for k in r.clone() {
                 let a = &atoms[k];
                 if k > r.start && space_before(Some(&atoms[k - 1]), a) {
-                    self.push(" ", face::NONE);
+                    self.push(" ", space_look(&atoms[k - 1], a));
                 }
-                self.push(&a.text, a.face);
+                self.push(&a.text, a.look);
             }
             self.newline();
         }
@@ -942,19 +1031,19 @@ impl Writer<'_> {
             Event::Start(tag) => self.start(tag, range),
             Event::End(tag) => self.end(tag),
             Event::Text(t) => self.text(&t),
-            Event::Code(t) => self.pieces.push(Piece::Word(t.to_string(), face::CONSTANT)),
+            Event::Code(t) => self.pieces.push(Piece::Word(t.to_string(), self.look(face::CONSTANT))),
             Event::InlineMath(t) | Event::DisplayMath(t) => {
-                self.pieces.push(Piece::Text(t.to_string(), face::CONSTANT))
+                self.pieces.push(Piece::Text(t.to_string(), self.look(face::CONSTANT)))
             }
             Event::Html(t) | Event::InlineHtml(t) => {
                 let tag = t.trim().to_ascii_lowercase().replace(' ', "");
                 if matches!(tag.as_str(), "<br>" | "<br/>") {
                     self.pieces.push(Piece::Hard);
                 } else {
-                    self.pieces.push(Piece::Text(t.to_string(), face::COMMENT));
+                    self.pieces.push(Piece::Text(t.to_string(), self.look(face::COMMENT)));
                 }
             }
-            Event::FootnoteReference(l) => self.pieces.push(Piece::Text(format!("[{l}]"), face::LINK)),
+            Event::FootnoteReference(l) => self.pieces.push(Piece::Text(format!("[{l}]"), self.look(face::LINK))),
             Event::SoftBreak => self.pieces.push(Piece::Soft),
             Event::HardBreak => self.pieces.push(Piece::Hard),
             Event::Rule => {
@@ -1082,13 +1171,17 @@ impl Writer<'_> {
             Tag::Emphasis => self.faces.push(face::EMPHASIS),
             Tag::Strong => self.faces.push(face::STRONG),
             Tag::Strikethrough => self.faces.push(face::STRIKE),
-            Tag::Link { .. } => self.faces.push(face::LINK),
+            Tag::Link { link_type, dest_url, .. } => {
+                self.faces.push(face::LINK);
+                self.dests.push((super::links::link_url(link_type, &dest_url), Vec::new()));
+                self.link = Some(self.dests.len() - 1);
+            }
             Tag::Image { dest_url, .. } => {
                 // 画像を出せれば、終わったときに作ってみる（表と見出しの中は文字のまま）
                 if self.images.is_some() && self.table.is_none() && self.heading.is_none() {
                     self.image = Some(PendingImage { dest: dest_url.to_string(), at: self.pieces.len() });
                 }
-                self.pieces.push(Piece::Text(tr!("[Image: "), face::MARKUP));
+                self.pieces.push(Piece::Text(tr!("[Image: "), self.look(face::MARKUP)));
                 self.faces.push(face::COMMENT);
             }
             Tag::MetadataBlock(_) => self.skip = true,
@@ -1158,8 +1251,7 @@ impl Writer<'_> {
                 }
             }
             TagEnd::TableCell => {
-                let pieces = std::mem::take(&mut self.pieces);
-                let cell: Cell = atoms_of(&pieces);
+                let cell: Cell = atoms_of(&self.take_pieces());
                 if let Some(t) = &mut self.table
                     && let Some(row) = t.rows.last_mut()
                 {
@@ -1168,6 +1260,9 @@ impl Writer<'_> {
             }
             TagEnd::Table => self.end_table(),
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {
+                if tag == TagEnd::Link {
+                    self.link = None;
+                }
                 self.faces.pop();
             }
             TagEnd::Superscript | TagEnd::Subscript => {
@@ -1175,7 +1270,7 @@ impl Writer<'_> {
             }
             TagEnd::Image => {
                 self.faces.pop();
-                self.pieces.push(Piece::Text("]".into(), face::MARKUP));
+                self.pieces.push(Piece::Text("]".into(), self.look(face::MARKUP)));
                 if let Some(pi) = self.image.take()
                     && let Some(png) = self.image_file(&pi.dest)
                 {
@@ -1323,7 +1418,7 @@ impl Writer<'_> {
         let n = t.rows.len();
         for (ri, (src, head, cells)) in t.rows.iter().enumerate() {
             // セルごとに、列の幅で折り返した行
-            let wrapped: Vec<Vec<Vec<(String, u8)>>> = (0..ncol)
+            let wrapped: Vec<Vec<Vec<(String, Look)>>> = (0..ncol)
                 .map(|i| match cells.get(i) {
                     Some(c) if !c.is_empty() => {
                         break_lines(c, m, |_| widths[i]).into_iter().map(|l| line_runs(c, l)).collect()
@@ -1350,8 +1445,8 @@ impl Writer<'_> {
                     };
                     self.push(&" ".repeat(l), face::NONE);
                     for (s, f) in c {
-                        let f = if *head && *f == face::NONE && !s.trim().is_empty() { face::STRONG } else { *f };
-                        self.push(s, f);
+                        let bold = *head && f.face == face::NONE && !s.trim().is_empty();
+                        self.push(s, if bold { Look { face: face::STRONG, ..*f } } else { *f });
                     }
                     self.push(&" ".repeat(r + 1), face::NONE);
                 }
@@ -1403,18 +1498,7 @@ impl Editor {
             };
             return Err(tr!("{name} is not a {what} buffer", name = src.name, what));
         }
-        let p = match self.preview_of(source) {
-            Some(p) => p,
-            None => {
-                let name = preview_name(&self.bufs[&source].name);
-                let p = self.create_buffer(&name, Buffer::new());
-                let follow = self.global.markdown_preview_follow;
-                let e = self.bufs.get_mut(&p).expect("作った");
-                e.read_only = true;
-                e.preview = Some(PreviewBuf::new(source, follow));
-                p
-            }
-        };
+        let p = self.preview_buffer(source);
         if !self.views[&id].shows(p) {
             if self.views[&id].wins.others.is_empty() {
                 let side = self.preview_side(id);
@@ -1430,6 +1514,29 @@ impl Editor {
         }
         self.preview_tick(Instant::now());
         Ok(())
+    }
+
+    /// 元のバッファ `source` のプレビューのバッファ（無ければ作る。描くのは、出してから）
+    fn preview_buffer(&mut self, source: u32) -> u32 {
+        match self.preview_of(source) {
+            Some(p) => p,
+            None => {
+                let name = preview_name(&self.bufs[&source].name);
+                let p = self.create_buffer(&name, Buffer::new());
+                let follow = self.global.markdown_preview_follow;
+                let e = self.bufs.get_mut(&p).expect("作った");
+                e.read_only = true;
+                e.preview = Some(PreviewBuf::new(source, follow));
+                p
+            }
+        }
+    }
+
+    /// 選んでいるウィンドウに、`source` のプレビューを出す
+    pub(super) fn show_preview_here(&mut self, id: u32, source: u32) {
+        let p = self.preview_buffer(source);
+        self.switch_to(id, p);
+        self.preview_tick(Instant::now());
     }
 
     /// プレビューを右に出すか（false なら下に）。設定の `markdown.preview_split` が `"auto"` なら、端末の画面全体が

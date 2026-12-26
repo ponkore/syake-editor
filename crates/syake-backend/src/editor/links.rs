@@ -1,0 +1,574 @@
+//! 文書のリンク（プレビューの `TAB` と `RET`、元の文書の `C-c C-o`。docs/concept-r4.md §5-9）。
+//!
+//! - ここでするのは、リンクの場所と行き先を読むこと、行き先の種類を決めること、手元のファイルと見出しを開くこと、
+//!   外のアプリに渡してよい URL かを確かめること。キーと動き（どのリンクへ移るか、いつ開くか）は、同梱の拡張
+//!   `scheme/syake/browse-url.scm`
+//! - 文書はほかの人が書いたものかもしれないので、外のアプリに渡すのは http、https、mailto だけにする。
+//!   手元のファイルは、あるもの（ふつうのファイル）だけを syake の中で開く。シェルは通さない
+//! - 見出しの名前（`#設定`）は、Markdown は GitHub の付け方、AsciiDoc は Asciidoctor の付け方と、書いてある ID、
+//!   LaTeX は `\label` で探す
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use syake_i18n::tr;
+
+use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+use regex::Regex;
+
+use super::Editor;
+use super::files::same_file;
+use super::preview::{Doc, markdown_options, percent_decode};
+use super::render::Top;
+
+/// バッファの中のリンク（拡張に渡す値）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    buf: u32,
+    pub(super) url: String,
+    /// 文字の範囲（折り返していれば、行ごと）
+    pub(super) parts: Vec<Range<usize>>,
+}
+
+impl Link {
+    pub(super) fn start(&self) -> usize {
+        self.parts.first().map_or(0, |r| r.start)
+    }
+
+    pub(super) fn end(&self) -> usize {
+        self.parts.last().map_or(0, |r| r.end)
+    }
+}
+
+/// リンクの行き先
+#[derive(Debug, PartialEq, Eq)]
+enum Target {
+    /// 外のアプリに渡す URL（確かめたもの）
+    External(String),
+    /// 手元のファイルと、その中の場所
+    File(PathBuf, Option<String>),
+    /// 同じ文書の中の場所（空なら先頭）
+    Anchor(String),
+}
+
+macro_rules! re {
+    ($s:expr) => {{
+        static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new($s).expect("正しい正規表現"));
+        &*RE
+    }};
+}
+
+/// 文章の中にそのまま書いてある URL の範囲。日本語の文に続けて書けるように、ASCII の文字までにする
+pub(super) fn bare_urls(text: &str) -> Vec<Range<usize>> {
+    let re = re!(r"(?:https?://|mailto:)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+");
+    re.find_iter(text)
+        .filter(|m| !text[..m.start()].ends_with(|c: char| c.is_ascii_alphanumeric()))
+        .filter_map(|m| {
+            let mut s = m.as_str();
+            // 文の区切りと、対になっていない閉じ括弧は含めない
+            while let Some(c) = s.chars().last() {
+                let cut = match c {
+                    '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~' => true,
+                    ')' => s.matches(')').count() > s.matches('(').count(),
+                    ']' => s.matches(']').count() > s.matches('[').count(),
+                    _ => false,
+                };
+                if !cut {
+                    break;
+                }
+                s = &s[..s.len() - 1];
+            }
+            let rest = s.split_once(':').map_or("", |(_, r)| r.trim_start_matches('/'));
+            (!rest.is_empty()).then(|| m.start()..m.start() + s.len())
+        })
+        .collect()
+}
+
+/// 行き先の `scheme:`（Windows のドライブの名前 `C:` は除く）
+fn scheme_of(url: &str) -> Option<&str> {
+    re!(r"^([A-Za-z][A-Za-z0-9+.\-]+):").captures(url).map(|c| c.get(1).expect("ある").as_str())
+}
+
+/// 外のアプリに渡してよい URL か確かめ、渡す形（URL に書けない文字は `%XX`）にする
+pub(super) fn check_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.chars().any(char::is_control) {
+        return Err(tr!("The URL has control characters, so it was not opened"));
+    }
+    match scheme_of(url) {
+        Some(s) if ["http", "https", "mailto"].iter().any(|x| s.eq_ignore_ascii_case(x)) => {}
+        _ => return Err(tr!("Only http, https and mailto links are opened: {url}", url)),
+    }
+    let mut out = String::with_capacity(url.len());
+    for b in url.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Ok(out)
+}
+
+/// URL を OS の既定のアプリで開くコマンド
+pub(super) fn open_command(url: String) -> Vec<String> {
+    let program: &[&str] = if cfg!(target_os = "macos") {
+        &["open"]
+    } else if cfg!(windows) {
+        // cmd の start は & などを特別に扱うので使わない
+        &["rundll32", "url.dll,FileProtocolHandler"]
+    } else {
+        &["xdg-open"]
+    };
+    program.iter().map(|s| s.to_string()).chain([url]).collect()
+}
+
+/// 行き先の種類を決める。`base` は相対パスの基準、`root` は `/` で始まるパスの基準（プロジェクトのルート）
+fn target(url: &str, base: Option<&Path>, root: Option<&Path>) -> Result<Target, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err(tr!("The link has no address"));
+    }
+    if let Some(a) = url.strip_prefix('#') {
+        return Ok(Target::Anchor(percent_decode(a)));
+    }
+    if url.starts_with("//") {
+        return Ok(Target::External(check_url(&format!("https:{url}"))?));
+    }
+    if scheme_of(url).is_some() {
+        return Ok(Target::External(check_url(url)?));
+    }
+    let (path, frag) = url.split_once('#').map_or((url, None), |(p, f)| (p, Some(percent_decode(f))));
+    let plain = path.split('?').next().unwrap_or(path);
+    for p in [path.to_string(), percent_decode(path), plain.to_string(), percent_decode(plain)] {
+        // 共有フォルダ（\\srv\share）には、つなぎに行かない
+        if p.starts_with("\\\\") || p.starts_with("//") {
+            break;
+        }
+        let q = Path::new(&p);
+        let from_root = p.strip_prefix('/').and_then(|r| Some(root?.join(r)));
+        let from_base = if q.is_absolute() { Some(q.to_path_buf()) } else { base.map(|b| b.join(q)) };
+        for q in [from_root, from_base].into_iter().flatten() {
+            if q.is_file() {
+                return Ok(Target::File(syake_protocol::project::canonical(&q), frag));
+            }
+        }
+    }
+    Err(tr!("There is no file named {path}", path))
+}
+
+/// 元の文書の中のリンク（範囲、行き先）。`doc` が無ければ、そのまま書いてある URL だけ
+fn source_links(doc: Option<Doc>, text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out: Vec<(Range<usize>, String)> = Vec::new();
+    match doc {
+        Some(Doc::Markdown) => {
+            for (ev, r) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
+                if let Event::Start(Tag::Link { link_type, dest_url, .. }) = ev {
+                    out.push((r, link_url(link_type, &dest_url)));
+                }
+            }
+        }
+        Some(Doc::Asciidoc) => {
+            for c in re!(r"<<([^<>,\n]+)(?:,[^<>]*)?>>").captures_iter(text) {
+                out.push((c.get(0).expect("ある").range(), xref_dest(&c[1], false)));
+            }
+            for c in re!(r"\b(link|xref):([^\s\[\]:][^\s\[\]]*)\[[^\]\n]*\]").captures_iter(text) {
+                let url = if &c[1] == "xref" { xref_dest(&c[2], true) } else { c[2].to_string() };
+                out.push((c.get(0).expect("ある").range(), url));
+            }
+            for c in re!(r#"((?:https?://|mailto:)[^\s\[\]<>"]+)\[[^\]\n]*\]"#).captures_iter(text) {
+                out.push((c.get(0).expect("ある").range(), c[1].to_string()));
+            }
+        }
+        Some(Doc::Latex) => {
+            for c in re!(r"\\(?:url|nolinkurl|href)\s*\{([^{}\n]*)\}(?:\{[^{}]*\})?").captures_iter(text) {
+                out.push((c.get(0).expect("ある").range(), latex_url(&c[1])));
+            }
+            for c in re!(r"\\(?:ref|pageref|autoref|cref|Cref|nameref|vref|eqref)\*?\{([^{}\n]*)\}").captures_iter(text)
+            {
+                out.push((c.get(0).expect("ある").range(), latex_ref(&c[1])));
+            }
+        }
+        None => {}
+    }
+    for r in bare_urls(text) {
+        if !out.iter().any(|(q, _)| q.start < r.end && r.start < q.end) {
+            out.push((r.clone(), text[r].to_string()));
+        }
+    }
+    out.sort_by_key(|(r, _)| r.start);
+    out
+}
+
+/// Markdown のリンクの行き先（`<foo@example.com>` は mailto: にする）
+pub(super) fn link_url(kind: LinkType, dest: &str) -> String {
+    if kind == LinkType::Email { format!("mailto:{dest}") } else { dest.to_string() }
+}
+
+/// AsciiDoc の相互参照の行き先（`<<id>>`、`xref:id[]`、`xref:other.adoc#id[]`）
+pub(super) fn xref_dest(id: &str, is_macro: bool) -> String {
+    let id = id.trim();
+    if id.contains('#') || (is_macro && id.contains('.')) { id.to_string() } else { format!("#{id}") }
+}
+
+/// LaTeX の URL の中の `\%` などを戻す
+pub(super) fn latex_url(s: &str) -> String {
+    re!(r"\\([%#&_~{}])").replace_all(s.trim(), "$1").into_owned()
+}
+
+/// LaTeX の `\ref{a}` の行き先（`\cref{a,b}` は最初のもの）
+pub(super) fn latex_ref(keys: &str) -> String {
+    format!("#{}", keys.split(',').next().unwrap_or("").trim())
+}
+
+/// 見出しの文字から GitHub が作る名前（小文字にし、記号を除き、空白を `-` に）
+fn github_slug(title: &str) -> String {
+    title
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 見出しの文字から Asciidoctor が作る名前（`_` で始め、空白と `.` と `-` を `_` に）
+fn asciidoc_slug(title: &str) -> String {
+    let mut out = String::from("_");
+    for c in title.trim().to_lowercase().chars() {
+        match c {
+            ' ' | '.' | '-' if !out.ends_with('_') => out.push('_'),
+            c if c.is_alphanumeric() || c == '_' => out.push(c),
+            _ => {}
+        }
+    }
+    let n = out.trim_end_matches('_').len().max(1);
+    out.truncate(n);
+    out
+}
+
+/// 文書の中の、名前 `id` の場所（見出しの行、`\label` など）。無ければ None
+fn anchor_pos(doc: Doc, text: &str, id: &str) -> Option<usize> {
+    match doc {
+        Doc::Markdown => {
+            let mut seen: HashMap<String, usize> = HashMap::new();
+            // 見出し（元の位置、文字、書いてある ID）
+            let mut head: Option<(usize, String, Option<String>)> = None;
+            // 大文字と小文字だけが違うもの（書いてあるとおりのものが無ければ使う）
+            let mut near = None;
+            for (ev, r) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
+                match ev {
+                    Event::Start(Tag::Heading { id, .. }) => {
+                        head = Some((r.start, String::new(), id.map(|i| i.to_string())));
+                    }
+                    Event::Text(t) | Event::Code(t) => {
+                        if let Some(h) = &mut head {
+                            h.1.push_str(&t);
+                        }
+                    }
+                    Event::End(TagEnd::Heading(_)) => {
+                        let Some((at, title, own)) = head.take() else { continue };
+                        let slug = github_slug(&title);
+                        // 同じ名前の 2 つ目からは -1、-2 が付く
+                        let n = seen.entry(slug.clone()).and_modify(|n| *n += 1).or_insert(0);
+                        let slug = if *n > 0 { format!("{slug}-{n}") } else { slug };
+                        for name in own.into_iter().chain([slug]) {
+                            if name == id {
+                                return Some(at);
+                            }
+                            if near.is_none() && name.to_lowercase() == id.to_lowercase() {
+                                near = Some(at);
+                            }
+                        }
+                    }
+                    Event::Html(t) | Event::InlineHtml(t) => {
+                        let mut ids = re!(r#"(?i)\b(?:id|name)\s*=\s*["']([^"']+)["']"#).captures_iter(&t);
+                        if ids.any(|c| &c[1] == id) {
+                            return Some(r.start);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            near
+        }
+        Doc::Asciidoc => {
+            let mut at = 0;
+            // コードなどのブロックの中（区切りの行）
+            let mut block: Option<&str> = None;
+            for raw in text.split_inclusive('\n') {
+                let (start, line) = (at, raw.trim_end());
+                at += raw.len();
+                if let Some(d) = block {
+                    if line == d {
+                        block = None;
+                    }
+                    continue;
+                }
+                if line.len() >= 4
+                    && ["-", ".", "+", "/"].iter().any(|c| line.trim_matches(|x| c.contains(x)).is_empty())
+                {
+                    block = Some(line);
+                    continue;
+                }
+                let own = re!(
+                    r"\[\[([^\],\s]+)(?:,[^\]]*)?\]\]|^\[#([^\],.%\s]+)|^\[(?:[^\]]*,)?\s*id=([^\],\s]+)|\banchor:([^\s\[\]]+)\["
+                );
+                if own
+                    .captures_iter(line)
+                    .any(|c| c.iter().skip(1).flatten().any(|m| m.as_str().trim_matches('"') == id))
+                {
+                    return Some(start);
+                }
+                if let Some((_, title)) = super::preview::asciidoc_heading(line)
+                    && (asciidoc_slug(title) == id || title == id)
+                {
+                    return Some(start);
+                }
+            }
+            None
+        }
+        Doc::Latex => re!(r"\\label\s*\{([^{}]*)\}").captures_iter(text).find(|c| c[1].trim() == id).map(|c| {
+            let at = c.get(0).expect("ある").start();
+            text[..at].rfind('\n').map_or(0, |i| i + 1)
+        }),
+    }
+}
+
+/// `L10`、`L10-L20`、`L10C5` の行（1 から）
+fn line_of_fragment(f: &str) -> Option<usize> {
+    re!(r"^L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$").captures(f)?[1].parse().ok().filter(|n| *n > 0)
+}
+
+impl Editor {
+    fn doc_of(&self, b: u32) -> Option<Doc> {
+        self.bufs.get(&b)?.lang.and_then(|l| Doc::of_lang(l.name))
+    }
+
+    /// バッファ `b` のリンク（前から）。プレビューなら描いたもの、文書ならその書き方、ほかは書いてある URL
+    pub(super) fn buffer_links(&self, b: u32) -> Vec<Link> {
+        let e = &self.bufs[&b];
+        let make = |url: String, parts| Link { buf: b, url, parts };
+        match &e.preview {
+            Some(p) => p.links().iter().map(|(u, ps)| make(u.clone(), ps.clone())).collect(),
+            None => source_links(self.doc_of(b), &e.buf.text()).into_iter().map(|(r, u)| make(u, vec![r])).collect(),
+        }
+    }
+
+    /// 位置 `at` の文字のリンク
+    pub(super) fn link_at(&self, b: u32, at: usize) -> Option<Link> {
+        let hit = |parts: &[Range<usize>]| parts.iter().any(|r| r.contains(&at));
+        // カーソルを動かすたびに呼ぶので、プレビューでは写さない
+        if let Some(p) = &self.bufs[&b].preview {
+            let (url, parts) = p.links().iter().find(|(_, ps)| hit(ps))?;
+            return Some(Link { buf: b, url: url.clone(), parts: parts.clone() });
+        }
+        self.buffer_links(b).into_iter().find(|l| hit(&l.parts))
+    }
+
+    /// プレビューのリンクの上なら、行き先をエコー領域に出す（コマンドの後で、エコー領域が空のとき）
+    pub(super) fn echo_link_at_point(&mut self, id: u32) {
+        let Some(v) = self.views.get(&id) else { return };
+        if !v.echo.is_empty() || v.mini.is_some() || v.isearch.is_some() || self.bufs[&v.buf].preview.is_none() {
+            return;
+        }
+        if let Some(l) = self.link_at(v.buf, self.point(id)).filter(|l| !l.url.is_empty()) {
+            let url: String = l.url.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
+            self.views.get_mut(&id).expect("ある").echo = url;
+        }
+    }
+
+    /// リンクを開く。手元のファイルと見出しは、ここで開く。外のアプリで開くものは、確かめた URL を返す
+    pub(super) fn open_link(&mut self, id: u32, link: &Link) -> Result<Option<String>, String> {
+        let e = self.bufs.get(&link.buf).ok_or_else(|| tr!("The original buffer was killed"))?;
+        // 相対パスと見出しは、プレビューなら元の文書で決める
+        let source = e.preview.as_ref().map_or(link.buf, |p| p.source);
+        let e = self.bufs.get(&source).ok_or_else(|| tr!("The original buffer does not exist"))?;
+        let base = e.file.as_ref().and_then(|f| f.path.parent().map(Path::to_path_buf));
+        let root = base.as_deref().and_then(|b| {
+            let p = syake_protocol::project::Project::detect(b);
+            p.root().map(Path::to_path_buf)
+        });
+        match target(&link.url, base.as_deref(), root.as_deref())? {
+            Target::External(url) => return Ok(Some(url)),
+            Target::Anchor(a) => self.goto_anchor(id, source, &a)?,
+            Target::File(path, frag) => self.open_linked_file(id, source, &path, frag)?,
+        }
+        Ok(None)
+    }
+
+    /// 文書 `source` の中の場所 `a`
+    fn find_anchor(&self, source: u32, a: &str) -> Result<usize, String> {
+        let e = &self.bufs[&source];
+        if a.is_empty() {
+            return Ok(0);
+        }
+        self.doc_of(source)
+            .and_then(|d| anchor_pos(d, &e.buf.text(), a))
+            .or_else(|| line_of_fragment(a).map(|n| e.buf.line_start((n - 1).min(e.buf.line_count() - 1))))
+            .ok_or_else(|| tr!("There is no heading named {anchor} in {name}", anchor = a, name = e.name))
+    }
+
+    /// 見出しへ移る（プレビューの中なら、プレビューの中で）
+    fn goto_anchor(&mut self, id: u32, source: u32, a: &str) -> Result<(), String> {
+        let at = self.find_anchor(source, a)?;
+        let (cur, p) = (self.views[&id].buf, self.point(id));
+        self.xref_push_at(id, cur, p);
+        if self.bufs[&cur].preview.is_some() {
+            self.preview_goto(id, at);
+        } else {
+            self.set_point(id, at);
+            self.recenter_if_needed(id, at);
+        }
+        Ok(())
+    }
+
+    /// 選んでいるウィンドウのプレビューで、元の位置 `at` の所を先頭にする
+    fn preview_goto(&mut self, id: u32, at: usize) {
+        let e = self.cur(id);
+        let Some(line) = e.preview.as_ref().map(|p| p.line_for(at)) else { return };
+        let line = line.min(e.buf.line_count().saturating_sub(1));
+        let off = e.buf.line_start(line);
+        self.set_point(id, off);
+        self.views.get_mut(&id).expect("ある").top = Top { line, row: 0 };
+        self.recenter_if_needed(id, off);
+    }
+
+    /// 手元のファイルを開く。プレビューから開いたときは、元の文書のウィンドウに開き、プレビューも開いた文書のものに
+    /// 替える（文書でなければ、ファイルを選ぶ）
+    fn open_linked_file(&mut self, id: u32, source: u32, path: &Path, frag: Option<String>) -> Result<(), String> {
+        let (cur, p) = (self.views[&id].buf, self.point(id));
+        let reading = self.bufs[&cur].preview.is_some();
+        let beside = if reading { self.views[&id].other_window_showing(source) } else { None };
+        let from = self.views[&id].wins.sel;
+        if let Some(w) = beside {
+            self.select_window(id, w);
+        }
+        self.find_file(id, path, false);
+        // 開けなかった（知らせは出ている）か、尋ねている
+        let b = self.views[&id].buf;
+        if !self.bufs[&b].file.as_ref().is_some_and(|f| same_file(&f.path, path)) {
+            return Ok(());
+        }
+        self.xref_push_at(id, cur, p);
+        let at = frag.as_deref().map(|f| self.find_anchor(b, f)).transpose();
+        if let Ok(Some(at)) = at {
+            self.set_point(id, at);
+            self.recenter_if_needed(id, at);
+        }
+        if beside.is_some() && self.doc_of(b).is_some() {
+            self.select_window(id, from);
+            self.show_preview_here(id, b);
+            if let Ok(at) = at {
+                self.preview_goto(id, at.unwrap_or(0));
+            }
+        }
+        at.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 文章の中の_url_を見つける() {
+        let get = |s: &str| bare_urls(s).into_iter().map(|r| s[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(get("見る https://example.com/a?b=1&c=2#d。"), ["https://example.com/a?b=1&c=2#d"]);
+        assert_eq!(get("https://example.com/を見る。"), ["https://example.com/"], "日本語は含めない");
+        assert_eq!(get("(see http://a.b/c_(d)), http://x.y."), ["http://a.b/c_(d)", "http://x.y"]);
+        assert_eq!(get("mailto:a@example.com, xhttp://no, http://"), ["mailto:a@example.com"]);
+    }
+
+    #[test]
+    fn 外のアプリに渡す_url_を確かめる() {
+        assert_eq!(check_url("https://example.com/a b\"c").unwrap(), "https://example.com/a%20b%22c");
+        assert_eq!(check_url("HTTP://example.com/日").unwrap(), "HTTP://example.com/%E6%97%A5");
+        for bad in ["javascript:alert(1)", "file:///etc/passwd", "vscode://x", "-a", "x", "https://a\u{7}b"] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 行き先の種類を決める() {
+        let d = std::env::temp_dir().join(format!("syake-links-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("docs")).unwrap();
+        for f in ["docs/a b.md", "docs/c.rs", "top.md"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        let get = |u: &str| target(u, Some(&d.join("docs")), Some(&d));
+        let file = |f: &str, a: Option<&str>| {
+            Ok(Target::File(syake_protocol::project::canonical(&d.join(f)), a.map(str::to_string)))
+        };
+        assert_eq!(get("a%20b.md#%E8%A8%AD%E5%AE%9A"), file("docs/a b.md", Some("設定")));
+        assert_eq!(get("c.rs#L10"), file("docs/c.rs", Some("L10")));
+        assert_eq!(get("../top.md?x=1"), file("top.md", None));
+        assert_eq!(get("/top.md"), file("top.md", None), "/ はプロジェクトのルートから");
+        assert_eq!(get("#x"), Ok(Target::Anchor("x".into())));
+        assert_eq!(get("//example.com/a"), Ok(Target::External("https://example.com/a".into())));
+        for bad in ["", "none.md", ".", "file:///etc/hosts", "\\\\srv\\share\\a", "%5C%5Csrv%5Ca", "javascript:x"] {
+            assert!(get(bad).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn 元の文書のリンクを読む() {
+        let get = |d, s: &str| source_links(d, s).into_iter().map(|(r, u)| (s[r].to_string(), u)).collect::<Vec<_>>();
+        let want = |xs: &[(&str, &str)]| xs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        assert_eq!(
+            get(Some(Doc::Markdown), "[a](b.md) <x@example.com> https://c.d/ [r][k]\n\n[k]: http://k\n"),
+            want(&[
+                ("[a](b.md)", "b.md"),
+                ("<x@example.com>", "mailto:x@example.com"),
+                ("https://c.d/", "https://c.d/"),
+                ("[r][k]", "http://k"),
+                ("http://k", "http://k"),
+            ])
+        );
+        assert_eq!(
+            get(Some(Doc::Asciidoc), "<<id,x>> xref:id[] xref:o.adoc#i[y] link:a.md[A] https://e.f/g[E] http://h"),
+            want(&[
+                ("<<id,x>>", "#id"),
+                ("xref:id[]", "#id"),
+                ("xref:o.adoc#i[y]", "o.adoc#i"),
+                ("link:a.md[A]", "a.md"),
+                ("https://e.f/g[E]", "https://e.f/g"),
+                ("http://h", "http://h"),
+            ])
+        );
+        assert_eq!(
+            get(Some(Doc::Latex), r"\href{http://a/\%20}{x} \url{http://b} \cref{s:a,s:b}"),
+            want(&[
+                (r"\href{http://a/\%20}{x}", "http://a/%20"),
+                (r"\url{http://b}", "http://b"),
+                (r"\cref{s:a,s:b}", "#s:a"),
+            ])
+        );
+        assert_eq!(get(None, "// see http://x.y/z"), want(&[("http://x.y/z", "http://x.y/z")]));
+    }
+
+    #[test]
+    fn 見出しの場所を探す() {
+        let line = |d, s: &str, id: &str| anchor_pos(d, s, id).map(|p| s[..p].matches('\n').count() + 1);
+        let md =
+            "# A b, `c`!\n\n## 設定 (その 1)\n\n```\n# no\n```\n\n## Same\n## Same\n## X {#own}\n\n<a id=\"h\"></a>\n";
+        let get = |id| line(Doc::Markdown, md, id);
+        assert_eq!((get("a-b-c"), get("設定-その-1"), get("no")), (Some(1), Some(3), None));
+        assert_eq!((get("same"), get("same-1"), get("own"), get("h")), (Some(9), Some(10), Some(11), Some(13)));
+        assert_eq!(get("A-B-C"), Some(1), "大文字と小文字だけの違いは許す");
+        let ad = "= T\n\n[#one]\n== 見出し 1\n\n----\n== no\n----\n\n[[two]]\n== First-step. Go\n\n[id=three]\n== Z\n";
+        let get = |id| line(Doc::Asciidoc, ad, id);
+        assert_eq!((get("one"), get("two"), get("three"), get("_no")), (Some(3), Some(10), Some(13), None));
+        assert_eq!((get("_見出し_1"), get("_first_step_go"), get("Z")), (Some(4), Some(11), Some(14)));
+        assert_eq!(line(Doc::Latex, "a\n\\section{B}\\label{s:b}\n", "s:b"), Some(2));
+        assert_eq!(
+            (line_of_fragment("L10-L20"), line_of_fragment("L3C1"), line_of_fragment("Lx")),
+            (Some(10), Some(3), None)
+        );
+    }
+}

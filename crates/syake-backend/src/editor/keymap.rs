@@ -542,7 +542,7 @@ pub const RECT_MARK_KEYS: &[(&str, &str)] = &[
 
 /// Markdown のプレビューのバッファのキー（special-mode に合わせる）
 pub const PREVIEW_KEYS: &[(&str, Cmd)] = &[
-    ("RET", Cmd::MarkdownPreviewGotoSource),
+    ("o", Cmd::MarkdownPreviewGotoSource),
     ("n", Cmd::NextLine),
     ("p", Cmd::PreviousLine),
     ("g", Cmd::RevertBuffer),
@@ -550,6 +550,18 @@ pub const PREVIEW_KEYS: &[(&str, Cmd)] = &[
     ("SPC", Cmd::ScrollUp),
     ("DEL", Cmd::ScrollDown),
 ];
+
+/// プレビューのキーのうち、拡張のコマンド（同梱の syake/browse-url）に割り当てるもの
+pub const PREVIEW_EXT_KEYS: &[(&str, &str)] = &[
+    ("TAB", "preview-next-link"),
+    ("S-TAB", "preview-previous-link"),
+    ("RET", "preview-open-link"),
+    ("w", "preview-copy-link"),
+];
+
+/// プレビューできる文書（Markdown、AsciiDoc、LaTeX）のキー（コマンドは同梱の拡張 `syake/browse-url`。emacs の
+/// markdown-mode に合わせる）
+pub const DOCUMENT_KEYS: &[(&str, &str)] = &[("C-c C-o", "open-link-at-point")];
 
 /// CSV / TSV のバッファのキー（コマンドは同梱の拡張 `syake/csv`。emacs の csv-mode に合わせる）
 pub const CSV_KEYS: &[(&str, &str)] = &[("TAB", "csv-forward-field"), ("S-TAB", "csv-backward-field")];

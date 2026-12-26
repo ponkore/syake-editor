@@ -1012,6 +1012,48 @@
   (lambda () (change-revert! (buffer-changes (current-buffer) 'head))))
 ----
 
+[#links]
+=== リンクを読んで、開く
+
+プレビューの `TAB` や `RET` と、文書の `C-c C-o` は、同梱の拡張 `syake/browse-url`（link:../../scheme/syake/browse-url.scm[browse-url.scm]）が、次の関数で作っています。
+
+[cols="2,3"]
+|===
+|関数 |働き
+
+|`+(links バッファ)+`
+|リンクのリストを、前から順に返します。プレビューと、Markdown、AsciiDoc、LaTeX の文書では、その書き方のリンクも読みます。ほかのバッファでは、そのまま書いてある URL だけです。
+
+|`+(link-at バッファ 位置)+`
+|位置にあるリンクです。無ければ `+#f+` です。
+
+|`+(link? 値)+`
+|リンクかどうかを調べます。
+
+|`+(link-url l)+`
+|行き先です。書いてあるとおりの文字列（`"guide.md#設定"` など）を返します。
+
+|`+(link-start l)+` +
+`+(link-end l)+`
+|リンクの範囲です。
+
+|`+(open-link! l)+`
+|リンクを開きます。手元のファイルと見出しは syake の中で、ほかは `browse-url` で開きます。開けないときは、`user-error` と同じ形で知らせて終わります。コマンドの中でだけ使えます。
+
+|`+(browse-url url)+`
+|URL を、OS の既定のアプリで開きます。`http`、`https`、`mailto` でなければ断ります。
+
+|`+(set-browse-url-function! f)+`
+|`browse-url` の開き方を変えます。`f` は、確かめた URL を受け取ります。`+#f+` を渡すと元に戻ります。
+|===
+
+[source,scheme]
+----
+;; Firefox で開く（macOS）
+(set-browse-url-function!
+  (lambda (url) (run-process (list "open" "-a" "Firefox" url) (lambda (out code) #f))))
+----
+
 [#strings]
 == 文字列
 

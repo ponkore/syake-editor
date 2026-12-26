@@ -41,6 +41,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 | `scheme/syake/buffer-list.scm` | `syake/buffer-list` | バッファの一覧（`C-x C-b`。§5-18） |
 | `scheme/syake/project-search.scm` | `syake/project-search` | プロジェクト全体の検索と置き換え（`C-x p g`、`C-x p r`）の一覧。探すことと、ファイルの置き換えは Rust |
 | `scheme/syake/changes.scm` | `syake/changes` | 変更の塊を元に戻す（`C-x v n` と、差分の画面の `u`。§5-7）。差分を作ることと、戻すことは Rust |
+| `scheme/syake/browse-url.scm` | `syake/browse-url` | 文書のリンクをたどる、開く、写す（プレビューの `TAB` と `RET`、文書の `C-c C-o`。§5-9）。リンクを読むことと、手元のファイルを開くことは Rust |
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
 | `scheme/syake/shell.scm` | `syake/shell` | シェルに重ねるモードと履歴（`M-x shell-mode`、`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |
 | `scheme/syake/vterm.scm` | `syake/vterm` | 埋め込みの端末を開くコマンド（`M-x vterm`、`vterm-other-window`、`vterm-project`、`vterm-run`）と、init.scm から使う `vterm-app`（§5-23） |

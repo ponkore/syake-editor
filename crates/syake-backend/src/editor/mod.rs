@@ -55,6 +55,7 @@ mod indent;
 mod isearch;
 pub mod keymap;
 mod kmacro;
+mod links;
 mod loclist;
 mod lsp;
 mod marks;
@@ -377,6 +378,7 @@ pub struct Editor {
     preview_keymap: Keymap,
     /// CSV / TSV のバッファのキー
     csv_keymap: Keymap,
+    document_keymap: Keymap,
     /// 矩形の選択の間のキー
     rect_keymap: Keymap,
     /// 拡張（Steel。§4-5）
@@ -511,8 +513,9 @@ impl Editor {
             diff_keymap: Keymap::from_table(keymap::DIFF_KEYS).with_ext_table(keymap::DIFF_EXT_KEYS),
             log_keymap: Keymap::from_table(keymap::LOG_KEYS),
             locs_keymap: Keymap::from_table(keymap::LOCS_KEYS),
-            preview_keymap: Keymap::from_table(keymap::PREVIEW_KEYS),
+            preview_keymap: Keymap::from_table(keymap::PREVIEW_KEYS).with_ext_table(keymap::PREVIEW_EXT_KEYS),
             csv_keymap: Keymap::from_ext_table(keymap::CSV_KEYS),
+            document_keymap: Keymap::from_ext_table(keymap::DOCUMENT_KEYS),
             rect_keymap: Keymap::from_ext_table(keymap::RECT_MARK_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
             vterm_keymaps: [keymap::VTERM_KEYS, keymap::VTERM_COPY_KEYS, keymap::VTERM_EXITED_KEYS]
@@ -1610,6 +1613,8 @@ impl Editor {
             maps.push(("preview-mode".into(), &self.preview_keymap));
         } else if e.csv.is_some() {
             maps.push(("csv-mode".into(), &self.csv_keymap));
+        } else if e.lang.is_some_and(|l| preview::Doc::of_lang(l.name).is_some()) {
+            maps.push(("document".into(), &self.document_keymap));
         }
         maps.push(("global".into(), &self.keymap));
         maps
@@ -1689,6 +1694,7 @@ impl Editor {
         self.hover_after_command(id, cmd);
         // ポイントの所に診断があれば、エコー領域に出す
         self.echo_diagnostic_at_point(id);
+        self.echo_link_at_point(id);
         // 拡張のフック（保存の後など）
         self.ext_flush();
         // 拡張から頼まれたキーボードマクロ

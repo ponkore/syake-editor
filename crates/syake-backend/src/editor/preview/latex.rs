@@ -16,6 +16,7 @@ use syake_i18n::tr;
 
 use pulldown_cmark::{Alignment, CowStr, Event, Tag};
 
+use super::super::links::{latex_ref, latex_url};
 use super::sink::{Ev, Sink, heading, image, link};
 
 /// LaTeX の文書を、描き方のイベントにする
@@ -514,29 +515,29 @@ impl<'a> Tex<'a> {
             }
             "url" | "nolinkurl" => {
                 let u = self.arg_str().to_string();
-                self.start_inline(link(u.clone()));
+                self.start_inline(link(latex_url(&u)));
                 let r = self.here();
                 self.out.text(u, r.clone());
                 self.out.end(r);
             }
             "href" => {
                 let u = self.arg_str().to_string();
-                self.wrapped_arg(link(u));
+                self.wrapped_arg(link(latex_url(&u)));
             }
             "cite" | "citep" | "citet" | "parencite" | "textcite" | "autocite" | "footcite" | "citeauthor"
             | "citeyear" => {
                 self.opt();
                 self.opt();
                 let k = self.arg_str().trim().to_string();
-                self.ref_text(format!("[{k}]"));
+                self.ref_text(format!("[{k}]"), "");
             }
             "ref" | "pageref" | "autoref" | "cref" | "Cref" | "nameref" | "vref" => {
                 let k = self.arg_str().trim().to_string();
-                self.ref_text(format!("[{k}]"));
+                self.ref_text(format!("[{k}]"), &latex_ref(&k));
             }
             "eqref" => {
                 let k = self.arg_str().trim().to_string();
-                self.ref_text(format!("({k})"));
+                self.ref_text(format!("({k})"), &latex_ref(&k));
             }
             "includegraphics" => {
                 self.opt();
@@ -656,11 +657,12 @@ impl<'a> Tex<'a> {
         false
     }
 
-    fn ref_text(&mut self, t: String) {
+    /// 参照（`dest` が空なら、行き先は無い）
+    fn ref_text(&mut self, t: String, dest: &str) {
         if self.quiet {
             return;
         }
-        self.start_inline(link(""));
+        self.start_inline(link(dest));
         let r = self.here();
         self.out.text(t, r.clone());
         self.out.end(r);
