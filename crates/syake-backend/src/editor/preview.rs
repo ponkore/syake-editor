@@ -32,6 +32,7 @@ use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLev
 use syake_buffer::{Buffer, Version};
 use syake_protocol::msg::face;
 
+mod adocpre;
 mod asciidoc;
 mod latex;
 mod org;
@@ -480,13 +481,121 @@ struct Container {
     item: bool,
 }
 
-/// 表の 1 つのセル（折り返しの単位）
-type Cell = Vec<Atom>;
+/// 表の 1 つのセル
+struct Cell {
+    /// 折り返しの単位
+    atoms: Vec<Atom>,
+    span: Span,
+}
+
+/// セルの結合と、そのセルだけのそろえ
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Span {
+    pub cols: usize,
+    pub rows: usize,
+    pub align: Option<Alignment>,
+}
+
+impl Default for Span {
+    fn default() -> Self {
+        Span { cols: 1, rows: 1, align: None }
+    }
+}
+
+impl Span {
+    /// 描き方のイベント（pulldown-cmark）には結合が無いので、セルの中の、文書には書けない文字で始まる HTML で渡す
+    const MARK: &str = "\u{1}span ";
+
+    pub(super) fn event(self) -> Event<'static> {
+        let a = match self.align {
+            Some(Alignment::Left) => 'l',
+            Some(Alignment::Center) => 'c',
+            Some(Alignment::Right) => 'r',
+            _ => '-',
+        };
+        Event::InlineHtml(format!("{}{} {} {a}", Self::MARK, self.cols, self.rows).into())
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        let mut w = s.strip_prefix(Self::MARK)?.split(' ');
+        let mut n = || Some(w.next()?.parse::<usize>().ok()?.clamp(1, 1000));
+        let (cols, rows) = (n()?, n()?);
+        let align = match w.next()? {
+            "l" => Some(Alignment::Left),
+            "c" => Some(Alignment::Center),
+            "r" => Some(Alignment::Right),
+            _ => None,
+        };
+        Some(Span { cols, rows, align })
+    }
+}
+
+/// 表の升目に置いたセル
+struct Placed {
+    row: usize,
+    col: usize,
+    span: Span,
+    head: bool,
+    atoms: Vec<Atom>,
+    /// 折り返した行
+    lines: Vec<Vec<(String, Look)>>,
+}
+
+/// 結合を考えて、セルを升目に置く。升目ごとの、置いたセルの番号を返す（空いた所には空のセルを置く）
+fn place(rows: Vec<(bool, Vec<Cell>)>, ncol: usize) -> (Vec<Placed>, Vec<Vec<usize>>) {
+    let nrow = rows.len();
+    let mut cells: Vec<Placed> = Vec::new();
+    let mut grid: Vec<Vec<Option<usize>>> = vec![vec![None; ncol]; nrow];
+    for (r, (head, row)) in rows.into_iter().enumerate() {
+        let empty = |row, col| Placed { row, col, span: Span::default(), head, atoms: Vec::new(), lines: Vec::new() };
+        let mut c = 0;
+        for cell in row {
+            while c < ncol && grid[r][c].is_some() {
+                c += 1;
+            }
+            if c >= ncol {
+                break;
+            }
+            // 右と下にはみ出す分と、上から延びたセルに当たる分は詰める
+            let cols = (c..ncol).take(cell.span.cols).take_while(|k| grid[r][*k].is_none()).count();
+            let span = Span { cols, rows: cell.span.rows.min(nrow - r), ..cell.span };
+            for line in &mut grid[r..r + span.rows] {
+                line[c..c + cols].fill(Some(cells.len()));
+            }
+            cells.push(Placed { span, atoms: cell.atoms, ..empty(r, c) });
+            c += cols;
+        }
+        for (c, slot) in grid[r].iter_mut().enumerate().filter(|(_, s)| s.is_none()) {
+            *slot = Some(cells.len());
+            cells.push(empty(r, c));
+        }
+    }
+    (cells, grid.into_iter().map(|r| r.into_iter().flatten().collect()).collect())
+}
+
+/// 罫線の交わる所の文字（上、下、左、右に線があるか）
+fn junction(up: bool, down: bool, left: bool, right: bool) -> char {
+    match (up, down, left, right) {
+        (true, true, true, true) => '┼',
+        (true, true, false, true) => '├',
+        (true, true, true, false) => '┤',
+        (false, true, true, true) => '┬',
+        (true, false, true, true) => '┴',
+        (false, true, false, true) => '┌',
+        (false, true, true, false) => '┐',
+        (true, false, false, true) => '└',
+        (true, false, true, false) => '┘',
+        (_, _, false, false) => '│',
+        _ => '─',
+    }
+}
 
 struct Table {
     aligns: Vec<Alignment>,
     /// 元の位置、見出しの行か、セル
     rows: Vec<(usize, bool, Vec<Cell>)>,
+    /// いま読んでいるセルの結合
+    span: Span,
 }
 
 struct Code {
@@ -577,6 +686,8 @@ pub(super) struct Opts {
     pub images: Option<ImageOpts>,
     /// 左右の余白（桁）
     pub margins: Margins,
+    /// ほかのファイルを読み込むとき（AsciiDoc の `include::` など）の、相対パスの基準（元のファイルのフォルダ）
+    pub base: Option<PathBuf>,
 }
 
 /// 左右の余白（桁。`markdown.preview_margin` と `markdown.preview_table_margin`）と、表の罫線
@@ -613,7 +724,13 @@ pub(super) struct ImageOpts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { doc: Doc::Markdown, mermaid: true, images: None, margins: Margins { body: 0, table: 2, rules: false } }
+        Self {
+            doc: Doc::Markdown,
+            mermaid: true,
+            images: None,
+            margins: Margins { body: 0, table: 2, rules: false },
+            base: None,
+        }
     }
 }
 
@@ -685,7 +802,7 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
         }
         Doc::Asciidoc | Doc::Latex | Doc::Org => {
             let evs = match how.doc {
-                Doc::Asciidoc => asciidoc::events(text),
+                Doc::Asciidoc => asciidoc::events(text, how.base.as_deref()),
                 Doc::Org => org::events(text),
                 _ => latex::events(text),
             };
@@ -1111,6 +1228,10 @@ impl Writer<'_> {
                 self.pieces.push(Piece::Text(t.to_string(), self.look(face::CONSTANT)))
             }
             Event::Html(t) | Event::InlineHtml(t) => {
+                if let (Some(table), Some(span)) = (&mut self.table, Span::parse(&t)) {
+                    table.span = span;
+                    return;
+                }
                 let tag = t.trim().to_ascii_lowercase().replace(' ', "");
                 if matches!(tag.as_str(), "<br>" | "<br/>") {
                     self.pieces.push(Piece::Hard);
@@ -1235,7 +1356,7 @@ impl Writer<'_> {
             }
             Tag::Table(aligns) => {
                 self.flush();
-                self.table = Some(Table { aligns, rows: Vec::new() });
+                self.table = Some(Table { aligns, rows: Vec::new(), span: Span::default() });
             }
             Tag::TableHead => {
                 if let Some(t) = &mut self.table {
@@ -1331,11 +1452,12 @@ impl Writer<'_> {
                 }
             }
             TagEnd::TableCell => {
-                let cell: Cell = atoms_of(&self.take_pieces());
-                if let Some(t) = &mut self.table
-                    && let Some(row) = t.rows.last_mut()
-                {
-                    row.2.push(cell);
+                let atoms = atoms_of(&self.take_pieces());
+                if let Some(t) = &mut self.table {
+                    let span = std::mem::take(&mut t.span);
+                    if let Some(row) = t.rows.last_mut() {
+                        row.2.push(Cell { atoms, span });
+                    }
                 }
             }
             TagEnd::Table => self.end_table(),
@@ -1453,102 +1575,164 @@ impl Writer<'_> {
     /// 表を書く（罫線で囲む）。表の幅は、中身に使える幅から左右の余白を除いた幅（ウィンドウの幅が変われば、
     /// 描き直して合わせる）。列の幅は中身の幅に比べて配り、収まらないセルは、セルの中で折り返す
     fn end_table(&mut self) {
-        let Some(mut t) = self.table.take() else { return };
-        let ncol = t.rows.iter().map(|r| r.2.len()).max().unwrap_or(0).max(t.aligns.len());
+        let Some(t) = self.table.take() else { return };
+        let width_in = |r: &Vec<Cell>| r.iter().map(|c| c.span.cols).sum::<usize>();
+        let first = t.rows.first().map_or(0, |r| width_in(&r.2));
+        let single = |r: &Vec<Cell>| r.iter().all(|c| c.span == Span::default());
+        // 列の数は、いちばん長い行（結合があれば、最初の行）
+        let ncol = if t.rows.iter().all(|r| single(&r.2)) {
+            t.rows.iter().map(|r| r.2.len()).max().unwrap_or(0)
+        } else {
+            first
+        };
+        let ncol = ncol.max(t.aligns.len());
         if ncol == 0 {
             return;
         }
         let m = self.m;
+        let srcs: Vec<usize> = t.rows.iter().map(|r| r.0).collect();
+        let heads: Vec<bool> = t.rows.iter().map(|r| r.1).collect();
+        let n = srcs.len();
+        let (mut cells, grid) = place(t.rows.into_iter().map(|r| (r.1, r.2)).collect(), ncol);
         // 列ごとの、中身の幅（折り返さないとき）と、長い語の幅
         let (mut nat, mut min) = (vec![1usize; ncol], vec![1usize; ncol]);
-        for r in &t.rows {
-            for (i, c) in r.2.iter().enumerate() {
-                let lines = break_lines(c, m, |_| usize::MAX);
-                let w = lines.into_iter().map(|l| runs_width(&line_runs(c, l), m)).max().unwrap_or(0);
-                nat[i] = nat[i].max(w);
-                let longest = c.iter().filter(|a| !a.hard).map(|a| width_of(&a.text, m)).max().unwrap_or(0);
-                min[i] = min[i].max(longest);
+        // 1 列のセルから先に決め、いくつもの列にまたがるセルは、足りない分を配る
+        let mut order: Vec<&Placed> = cells.iter().collect();
+        order.sort_by_key(|c| c.span.cols);
+        for c in order {
+            let lines = break_lines(&c.atoms, m, |_| usize::MAX);
+            let w = lines.into_iter().map(|l| runs_width(&line_runs(&c.atoms, l), m)).max().unwrap_or(0);
+            let longest = c.atoms.iter().filter(|a| !a.hard).map(|a| width_of(&a.text, m)).max().unwrap_or(0);
+            let k = c.span.cols;
+            for (cols, need) in [(&mut nat, w), (&mut min, longest)] {
+                let cols = &mut cols[c.col..c.col + k];
+                let lack = need.saturating_sub(cols.iter().sum::<usize>() + 3 * (k - 1));
+                for (i, x) in cols.iter_mut().enumerate() {
+                    *x += lack / k + usize::from(i < lack % k);
+                }
             }
+        }
+        for (a, b) in nat.iter_mut().zip(&min) {
+            *a = (*a).max(*b);
         }
         let avail = self.width.saturating_sub(self.prefix(true).1).max(10);
         // 狭ければ、表の余白も詰める
         let margin = self.table_margin.min(avail.saturating_sub(MIN_BODY - 4) / 2);
         let total = avail.saturating_sub(2 * margin);
         let widths = col_widths(&nat, &min, total.saturating_sub(1 + 3 * ncol));
-        for r in &mut t.rows {
-            for (i, c) in r.2.iter_mut().enumerate() {
-                *c = cut_long(std::mem::take(c), widths[i], m);
+        // セルの中身の幅（またぐ列の間の罫線も使う）
+        let inner = |c: &Placed| widths[c.col..c.col + c.span.cols].iter().sum::<usize>() + 3 * (c.span.cols - 1);
+        for c in &mut cells {
+            let w = inner(c);
+            c.atoms = cut_long(std::mem::take(&mut c.atoms), w, m);
+            if !c.atoms.is_empty() {
+                let lines = break_lines(&c.atoms, m, |_| w);
+                c.lines = lines.into_iter().map(|l| line_runs(&c.atoms, l)).collect();
             }
+        }
+        let rule_after = |r: usize| r + 1 < n && (heads[r] || self.table_rules);
+        // 行の高さ。いくつもの行にまたがるセルが収まらなければ、最後の行を伸ばす
+        let mut height = vec![1usize; n];
+        let mut order: Vec<&Placed> = cells.iter().collect();
+        order.sort_by_key(|c| c.span.rows);
+        for c in order {
+            let last = c.row + c.span.rows - 1;
+            let room = height[c.row..=last].iter().sum::<usize>() + (c.row..last).filter(|r| rule_after(*r)).count();
+            height[last] += c.lines.len().saturating_sub(room);
+        }
+        // 行の始まりの、表の中の行の番号（罫線の行も数える）
+        let mut at = vec![0usize; n];
+        for r in 1..n {
+            at[r] = at[r - 1] + height[r - 1] + usize::from(rule_after(r - 1));
         }
         let boxed = width_of("─", m) == 1 && width_of("│", m) == 1;
-        let (h, v, corners) = if boxed {
-            ('─', '│', [['┌', '┬', '┐'], ['├', '┼', '┤'], ['└', '┴', '┘']])
-        } else {
-            ('-', '|', [['+', '+', '+'], ['+', '+', '+'], ['+', '+', '+']])
-        };
-        let border = |k: usize| {
-            let [l, mid, r] = corners[k];
-            let mut s = String::from(l);
-            for (i, w) in widths.iter().enumerate() {
-                s.extend(std::iter::repeat_n(h, w + 2));
-                s.push(if i + 1 == ncol { r } else { mid });
+        let (h, v) = if boxed { ("─", "│") } else { ("-", "|") };
+        // セルの、表の中の行 `y` に出る分（左右の空白も）
+        let content = |c: &Placed, y: usize| -> Vec<(String, Look)> {
+            let empty = Vec::new();
+            let line = c.lines.get(y - at[c.row]).unwrap_or(&empty);
+            let pad = inner(c).saturating_sub(runs_width(line, m));
+            let (l, r) = match c.span.align.or(t.aligns.get(c.col).copied()) {
+                Some(Alignment::Right) => (pad, 0),
+                Some(Alignment::Center) => (pad / 2, pad - pad / 2),
+                _ => (0, pad),
+            };
+            let mut out = vec![(" ".repeat(l + 1), face::NONE.into())];
+            for (s, f) in line {
+                let bold = c.head && f.face == face::NONE && !s.trim().is_empty();
+                out.push((s.clone(), if bold { Look { face: face::STRONG, ..*f } } else { *f }));
             }
-            s
+            out.push((" ".repeat(r + 1), face::NONE.into()));
+            out
         };
-        let margin = " ".repeat(margin);
-        self.begin_line();
-        self.push(&margin, face::NONE);
-        self.push(&border(0), face::MARKUP);
-        self.newline();
-        let n = t.rows.len();
-        for (ri, (src, head, cells)) in t.rows.iter().enumerate() {
-            // セルごとに、列の幅で折り返した行
-            let wrapped: Vec<Vec<Vec<(String, Look)>>> = (0..ncol)
-                .map(|i| match cells.get(i) {
-                    Some(c) if !c.is_empty() => {
-                        break_lines(c, m, |_| widths[i]).into_iter().map(|l| line_runs(c, l)).collect()
-                    }
-                    _ => Vec::new(),
-                })
-                .collect();
-            let height = wrapped.iter().map(Vec::len).max().unwrap_or(0).max(1);
-            for k in 0..height {
-                if k == 0 {
-                    self.src = Some(*src);
-                }
-                self.begin_line();
-                self.push(&margin, face::NONE);
-                for (i, w) in widths.iter().enumerate() {
-                    self.push(&format!("{v} "), face::MARKUP);
-                    let empty = Vec::new();
-                    let c = wrapped[i].get(k).unwrap_or(&empty);
-                    let pad = w.saturating_sub(runs_width(c, m));
-                    let (l, r) = match t.aligns.get(i) {
-                        Some(Alignment::Right) => (pad, 0),
-                        Some(Alignment::Center) => (pad / 2, pad - pad / 2),
-                        _ => (0, pad),
+        // 行 `r` と次の行の間の罫線（None は表の上と下の端）。またがるセルの所には、その中身を出す
+        let rule = |above: Option<usize>, below: Option<usize>| -> Vec<(String, Look)> {
+            let edge =
+                |r: Option<usize>, c: usize| r.is_some_and(|r| c == 0 || c == ncol || grid[r][c - 1] != grid[r][c]);
+            let line_at = |c: usize| match (above, below) {
+                (Some(a), Some(b)) => grid[a][c] != grid[b][c],
+                _ => true,
+            };
+            let mut out = Vec::new();
+            let mut c = 0;
+            while c <= ncol {
+                let j = junction(edge(above, c), edge(below, c), c > 0 && line_at(c - 1), c < ncol && line_at(c));
+                let j = if boxed {
+                    j.to_string()
+                } else {
+                    let plain = match j {
+                        '─' => "-",
+                        '│' => "|",
+                        _ => "+",
                     };
-                    self.push(&" ".repeat(l), face::NONE);
-                    for (s, f) in c {
-                        let bold = *head && f.face == face::NONE && !s.trim().is_empty();
-                        self.push(s, if bold { Look { face: face::STRONG, ..*f } } else { *f });
-                    }
-                    self.push(&" ".repeat(r + 1), face::NONE);
+                    plain.to_string()
+                };
+                out.push((j, face::MARKUP.into()));
+                if c == ncol {
+                    break;
                 }
-                self.push(&v.to_string(), face::MARKUP);
-                self.newline();
+                if line_at(c) {
+                    out.push((h.repeat(widths[c] + 2), face::MARKUP.into()));
+                    c += 1;
+                } else {
+                    let a = above.expect("端ではない");
+                    let cell = &cells[grid[a][c]];
+                    out.extend(content(cell, at[a] + height[a]));
+                    c += cell.span.cols;
+                }
             }
-            if (*head || self.table_rules) && ri + 1 < n {
-                self.begin_line();
-                self.push(&margin, face::NONE);
-                self.push(&border(1), face::MARKUP);
-                self.newline();
+            out
+        };
+        let mut lines = vec![(None, rule(None, (n > 0).then_some(0)))];
+        for r in 0..n {
+            for k in 0..height[r] {
+                let mut out = Vec::new();
+                let mut c = 0;
+                while c < ncol {
+                    let cell = &cells[grid[r][c]];
+                    out.push((v.to_string(), face::MARKUP.into()));
+                    out.extend(content(cell, at[r] + k));
+                    c += cell.span.cols;
+                }
+                out.push((v.to_string(), face::MARKUP.into()));
+                lines.push(((k == 0).then_some(srcs[r]), out));
+            }
+            if rule_after(r) {
+                lines.push((None, rule(Some(r), Some(r + 1))));
             }
         }
-        self.begin_line();
-        self.push(&margin, face::NONE);
-        self.push(&border(2), face::MARKUP);
-        self.newline();
+        lines.push((None, rule(n.checked_sub(1), None)));
+        for (src, runs) in lines {
+            if src.is_some() {
+                self.src = src;
+            }
+            self.begin_line();
+            self.push(&" ".repeat(margin), face::NONE);
+            for (s, f) in runs {
+                self.push(&s, f);
+            }
+            self.newline();
+        }
         self.blank = true;
     }
 }
@@ -1836,8 +2020,9 @@ impl Editor {
         let how = Opts {
             doc,
             mermaid: self.global.markdown_preview_mermaid,
-            images: img.map(|cell| ImageOpts { cell, base }),
+            images: img.map(|cell| ImageOpts { cell, base: base.clone() }),
             margins,
+            base,
         };
         let e = self.bufs.get_mut(&p).expect("ある");
         let pv = e.preview.as_mut().expect("ある");
@@ -1913,6 +2098,21 @@ fn set_text(e: &mut BufEntry, ours: &str, target: &str) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn asciidoc_の目次() {
+        let how = Opts { doc: Doc::Asciidoc, ..Opts::default() };
+        let r = |t: &str| render(t, 40, Metrics::default(), how.clone());
+        let out = r(
+            "= 題\n:toc:\n:toc-title: もくじ\n\n前。\n\n== 一 *強*\n\n----\n== コード\n----\n\n=== 一の一\n\n==== 深い\n\n== 二\n",
+        );
+        assert!(out.text.starts_with("題\n══\n\nもくじ\n\n• 一 強\n  ◦ 一の一\n• 二\n\n前。\n"), "{}", out.text);
+        assert_eq!(out.links.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["#一 *強*", "#一の一", "#二"]);
+        // 置く所を決めたもの
+        let out = r("= 題\n:toc: macro\n:toclevels: 1\n:toc-title: T\n\n前。\n\ntoc::[]\n\n== 一\n\n=== 一の一\n");
+        assert!(out.text.contains("前。\n\nT\n\n• 一\n\n一\n"), "{}", out.text);
+        assert_eq!(r("= 題\n\n== 一\n").text, "題\n══\n\n一\n──\n");
+    }
+
     fn r(md: &str) -> Rendered {
         render(md, 40, Metrics::default(), Opts::default())
     }
@@ -1980,6 +2180,33 @@ mod tests {
         assert_eq!(out.code[0].grammar, "rust");
         assert_eq!(out.code[0].lines, vec![(2, 0, 12)]);
         assert_eq!(face_of(&out, "alt"), face::COMMENT);
+    }
+
+    #[test]
+    fn 表のセルを結合する() {
+        let doc = |t: &str| {
+            let how =
+                Opts { doc: Doc::Asciidoc, margins: Margins { body: 0, table: 0, rules: true }, ..Opts::default() };
+            render(t, 25, Metrics::default(), how).text
+        };
+        assert_eq!(
+            doc("|===\n|A |B |C\n\n2+^|横 .2+|縦に長い文章がここに入ります\n|x |y\n3+|全部\n|===\n"),
+            "\
+┌───┬───┬───────────────┐
+│ A │ B │ C             │
+├───┴───┼───────────────┤
+│  横   │ 縦に長い文章  │
+├───┬───┤ がここに入り  │
+│ x │ y │ ます          │
+├───┴───┴───────────────┤
+│ 全部                  │
+└───────────────────────┘
+"
+        );
+        // 列の数が合わない、書きかけの表でも落ちない
+        for t in ["|===\n5+|a .9+|b\n|===", "|===\n.3+|a\n|===", "|===\n|a|b\n3+|c\n|===", "|===\n2+|\n|==="] {
+            doc(t);
+        }
     }
 
     #[test]

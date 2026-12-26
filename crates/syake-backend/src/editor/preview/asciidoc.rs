@@ -12,28 +12,34 @@
 //!   リンク（URL、`link:`、`mailto:`、`<<id,文字>>`、`xref:`）、脚注（`footnote:[…]`）、`kbd:`、`btn:`、`menu:`、`stem:[…]`、
 //!   行末の ` +`（改行）、`...` などの置き換え
 //!
-//! `include::` は読み込まず、その旨を書く。
+//! - `include::`（手元のファイル）と `ifdef::` などの条件（[`super::adocpre`]）、目次（`:toc:`、`toc::[]`）、表のセルの結合
+//!   （`2+|`、`.3+|`）
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
+use std::sync::LazyLock;
 
 use pulldown_cmark::{Alignment, BlockQuoteKind, CowStr, Event, Tag};
+use syake_i18n::tr;
 
 use super::super::links::xref_dest;
+use super::Span;
+use super::adocpre::expand;
 use super::latex::math_text;
 use super::sink::{Ev, Sink, heading, image, link};
 
-/// AsciiDoc の文書を、描き方のイベントにする
-pub(in crate::editor) fn events(text: &str) -> Vec<Ev> {
-    let mut lines = Vec::new();
-    let mut at = 0;
-    for raw in text.split_inclusive('\n') {
-        let s = raw.trim_end_matches(['\n', '\r']);
-        lines.push(Line { s, at });
-        at += raw.len();
-    }
-    let mut p = Adoc { lines, attrs: HashMap::new(), notes: Vec::new(), out: Sink::default() };
+/// AsciiDoc の文書を、描き方のイベントにする。`base` は `include::` の相対パスの基準
+pub(in crate::editor) fn events(text: &str, base: Option<&Path>) -> Vec<Ev> {
+    let src = expand(text, base);
+    let lines = src.iter().map(|(s, at)| Line { s, at: *at }).collect();
+    let mut p = Adoc { lines, attrs: HashMap::new(), notes: Vec::new(), out: Sink::default(), toc: false };
     let start = p.header();
+    // :toc: の目次は、文書の見出しのすぐ下に出す（macro なら toc::[] の所、preamble なら最初の見出しの前）
+    p.toc = p.attrs.get("toc").is_some_and(|v| v != "macro");
+    if p.toc && p.attrs.get("toc").is_some_and(|v| v != "preamble") {
+        p.contents();
+    }
     let n = p.lines.len();
     p.blocks(start, n, false);
     p.footnotes();
@@ -97,7 +103,7 @@ impl Attrs {
 }
 
 /// `,` で分ける（引用符の中は分けない）
-fn split_attrs(s: &str) -> Vec<String> {
+pub(super) fn split_attrs(s: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut q: Option<char> = None;
     for c in s.chars() {
@@ -117,7 +123,7 @@ fn split_attrs(s: &str) -> Vec<String> {
     out
 }
 
-fn unquote(s: &str) -> String {
+pub(super) fn unquote(s: &str) -> String {
     let t = s.trim();
     for q in ['"', '\''] {
         if t.len() >= 2 && t.starts_with(q) && t.ends_with(q) {
@@ -251,7 +257,7 @@ fn dlist(s: &str) -> Option<(&str, &str)> {
 }
 
 /// 属性の行（`:名前: 値`、`:名前!:`）
-fn attr_entry(s: &str) -> Option<(String, Option<String>)> {
+pub(super) fn attr_entry(s: &str) -> Option<(String, Option<String>)> {
     let rest = s.strip_prefix(':')?;
     let e = rest.find(':')?;
     let name = &rest[..e];
@@ -268,6 +274,8 @@ struct Adoc<'a> {
     /// 脚注（id、中身）
     notes: Vec<(Option<String>, String)>,
     out: Sink,
+    /// 目次を、まだ出していない
+    toc: bool,
 }
 
 impl<'a> Adoc<'a> {
@@ -394,6 +402,9 @@ impl<'a> Adoc<'a> {
         let s = self.lines[i].s;
         let r = self.r(i);
         if let Some((level, t)) = heading_of(s) {
+            if level > 1 && self.toc {
+                self.contents();
+            }
             self.out.start(heading(level), r.clone());
             self.inline(t, r.clone());
             self.out.end(r);
@@ -420,7 +431,13 @@ impl<'a> Adoc<'a> {
             self.out.end(r);
             return i + 1;
         }
-        if t.starts_with("toc::[") || t.starts_with("video::") || t.starts_with("audio::") {
+        if t.starts_with("toc::[") {
+            if self.attrs.contains_key("toc") {
+                self.contents();
+            }
+            return i + 1;
+        }
+        if t.starts_with("video::") || t.starts_with("audio::") {
             return i + 1;
         }
         if list_marker(s).is_some() {
@@ -442,6 +459,51 @@ impl<'a> Adoc<'a> {
         let j = self.para_end(i, hi);
         self.paragraph(i, j, a);
         j
+    }
+
+    /// 目次（見出しの段は `:toclevels:`。既定は 2）
+    fn contents(&mut self) {
+        self.toc = false;
+        let depth = self.attrs.get("toclevels").and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(2);
+        let mut heads: Vec<(usize, &str, Range<usize>)> = Vec::new();
+        let mut i = 0;
+        while i < self.lines.len() {
+            let s = self.lines[i].s;
+            let verbatim = [Delim::Listing, Delim::Literal, Delim::Pass, Delim::Comment];
+            if delim(s).is_some_and(|d| verbatim.contains(&d)) {
+                i = self.close_of(i, self.lines.len());
+            } else if let Some((level, t)) = heading_of(s).filter(|(l, _)| (2..=depth + 1).contains(l)) {
+                heads.push((level - 2, t, self.r(i)));
+            }
+            i += 1;
+        }
+        let Some(r) = heads.first().map(|h| h.2.clone()) else { return };
+        // 位置は最初の見出しではなく、いまの所（追従で目次へ飛ばないように、印を付けない）
+        let title = self.attrs.get("toc-title").cloned().unwrap_or_else(|| tr!("Table of Contents"));
+        let at = self.out.evs.last().map_or(r.start, |e| e.1.end);
+        let r = at..at;
+        self.out.para_with(title, Some(Tag::Strong), r.clone());
+        let base = self.out.depth();
+        let mut open: Vec<usize> = Vec::new();
+        for (level, t, _) in heads {
+            while open.last().is_some_and(|l| *l > level) {
+                // 項目とリストを閉じる
+                self.out.end(r.clone());
+                self.out.end(r.clone());
+                open.pop();
+            }
+            if open.last() == Some(&level) {
+                self.out.end(r.clone());
+            } else {
+                self.out.start(Tag::List(None), r.clone());
+                open.push(level);
+            }
+            self.out.start(Tag::Item, r.clone());
+            self.out.start(link(format!("#{}", t.replace('%', "%25"))), r.clone());
+            self.inline(t, r.clone());
+            self.out.end(r.clone());
+        }
+        self.out.end_to(base, r);
     }
 
     /// 段落の終わり（空の行、区切りの行の前）
@@ -819,10 +881,11 @@ impl<'a> Adoc<'a> {
     /// 表
     fn table(&mut self, i: usize, j: usize, sep: char, a: &Attrs) {
         let r = self.r(i);
-        // セル（中身、行の番号）。表の最初の行の後ろに空の行があるか
-        let mut cells: Vec<(String, usize)> = Vec::new();
-        let mut first_line: Option<(usize, usize)> = None; // （行、セルの数）
+        // セル（中身、行の番号、書式）。表の最初の行の後ろに空の行があるか
+        let mut cells: Vec<(String, usize, CellSpec)> = Vec::new();
+        let mut first_line: Option<(usize, usize)> = None; // （行、列の数）
         let mut blank_after_first = false;
+        let width = |cs: &[(String, usize, CellSpec)]| cs.iter().map(|c| c.2.span.cols * c.2.times).sum::<usize>();
         let n = self.lines.len();
         for (k, line) in self.lines[..j.min(n)].iter().enumerate().skip(i + 1) {
             let s = line.s;
@@ -835,55 +898,88 @@ impl<'a> Adoc<'a> {
             let before = cells.len();
             if sep == '|' || sep == '!' {
                 let parts = split_unescaped(s, sep);
+                let mut next = CellSpec::default();
                 for (n, part) in parts.iter().enumerate() {
                     if n == 0 {
                         // 最初の区切りの前は、セルの書式か、前のセルの続き
-                        if (!is_cell_spec(part.trim()) || parts.len() == 1)
-                            && let Some(c) = cells.last_mut()
-                        {
-                            c.0.push('\n');
-                            c.0.push_str(part.trim());
+                        match CellSpec::parse(part.trim()).filter(|_| parts.len() > 1) {
+                            Some(sp) => next = sp,
+                            None => {
+                                if let Some(c) = cells.last_mut() {
+                                    c.0.push('\n');
+                                    c.0.push_str(part.trim());
+                                }
+                            }
                         }
                         continue;
                     }
                     let mut text = part.as_str();
+                    let mut after = CellSpec::default();
                     // 次のセルの書式（2+| など）を後ろから外す
                     if n + 1 < parts.len()
                         && let Some(sp) = text.rfind([' ', '\t'])
-                        && is_cell_spec(&text[sp + 1..])
                         && !text[sp + 1..].is_empty()
+                        && let Some(spec) = CellSpec::parse(&text[sp + 1..])
                     {
                         text = &text[..sp];
+                        after = spec;
                     }
-                    cells.push((text.trim().to_string(), k));
+                    cells.push((text.trim().to_string(), k, std::mem::replace(&mut next, after)));
                 }
             } else {
                 for part in split_csv(s, sep) {
-                    cells.push((part, k));
+                    cells.push((part, k, CellSpec::default()));
                 }
             }
             if first_line.is_none() && cells.len() > before {
-                first_line = Some((k, cells.len() - before));
+                first_line = Some((k, width(&cells[before..])));
             }
         }
         let (aligns, ncols) = match a.named.get("cols") {
             Some(c) => cols_spec(c),
             None => (Vec::new(), first_line.map_or(1, |f| f.1)),
         };
-        let ncols = ncols.max(1);
+        let ncols = ncols.clamp(1, 200);
         let aligns = if aligns.len() == ncols { aligns } else { vec![Alignment::None; ncols] };
         let header = a.has_opt("header")
             || (!a.has_opt("noheader") && blank_after_first && first_line.is_some_and(|f| f.1 == ncols));
         self.out.start(Tag::Table(aligns), r.clone());
-        for (n, row) in cells.chunks(ncols).enumerate() {
-            let rr = self.r(row[0].1);
-            let head = n == 0 && header;
+        // 上の行から延びたセルが、あと何行を占めるか（列ごと）
+        let mut taken = vec![0usize; ncols];
+        let mut cells = cells.into_iter().flat_map(|(t, k, sp)| std::iter::repeat_n((t, k, sp), sp.times)).peekable();
+        let mut nth = 0;
+        while let Some((_, line, _)) = cells.peek() {
+            let rr = self.r(*line);
+            let head = nth == 0 && header;
+            nth += 1;
             self.out.start(if head { Tag::TableHead } else { Tag::TableRow }, rr.clone());
-            for k in 0..ncols {
-                self.out.start(Tag::TableCell, rr.clone());
-                if let Some((t, _)) = row.get(k) {
-                    self.inline(t, rr.clone());
+            let mut c = 0;
+            while c < ncols {
+                if taken[c] > 0 {
+                    taken[c] -= 1;
+                    c += 1;
+                    continue;
                 }
+                let Some((t, _, sp)) = cells.next() else { break };
+                let cols = (c..ncols).take(sp.span.cols).take_while(|k| taken[*k] == 0).count();
+                taken[c..c + cols].fill(sp.span.rows - 1);
+                c += cols;
+                self.out.start(Tag::TableCell, rr.clone());
+                if sp.span != Span::default() {
+                    self.out.ev(Span { cols, ..sp.span }.event(), rr.clone());
+                }
+                let depth = self.out.depth();
+                match sp.style {
+                    's' | 'h' => self.out.start(Tag::Strong, rr.clone()),
+                    'e' => self.out.start(Tag::Emphasis, rr.clone()),
+                    _ => {}
+                }
+                if matches!(sp.style, 'm' | 'l') && !t.is_empty() {
+                    self.out.ev(Event::Code(CowStr::from(t)), rr.clone());
+                } else {
+                    self.inline(&t, rr.clone());
+                }
+                self.out.end_to(depth, rr.clone());
                 self.out.end(rr.clone());
             }
             self.out.end(rr);
@@ -1258,9 +1354,43 @@ fn split_csv(s: &str, sep: char) -> Vec<String> {
     out.into_iter().map(|x| x.trim().to_string()).collect()
 }
 
-/// セルの書式（`2+`、`.3+`、`^.^`、`a`、`3*` など）
-fn is_cell_spec(s: &str) -> bool {
-    s.len() <= 8 && s.chars().all(|c| c.is_ascii_digit() || ".+*<^>adehlmsv".contains(c))
+/// セルの書式（`2+`、`.3+`、`2.3+`、`3*`、`^.^`、`>s` など）
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CellSpec {
+    span: Span,
+    /// 同じセルを並べる数（`3*`）
+    times: usize,
+    /// 書き方（`s` は太字、`e` は強調、`m` は等幅、`h` は見出し。無ければ空白）
+    style: char,
+}
+
+impl Default for CellSpec {
+    fn default() -> Self {
+        CellSpec { span: Span::default(), times: 1, style: ' ' }
+    }
+}
+
+impl CellSpec {
+    fn parse(s: &str) -> Option<Self> {
+        static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"^(?:(\d{1,3})?(?:\.(\d{1,3}))?([+*]))?([<^>])?(?:\.[<^>])?([adehlmsv])?$")
+                .expect("正しい")
+        });
+        let c = RE.captures(s)?;
+        let num = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<usize>().ok()).unwrap_or(1).max(1);
+        let repeat = c.get(3).is_some_and(|m| m.as_str() == "*");
+        let align = c.get(4).map(|m| match m.as_str() {
+            "<" => Alignment::Left,
+            "^" => Alignment::Center,
+            _ => Alignment::Right,
+        });
+        let (cols, rows) = if repeat { (1, 1) } else { (num(1), num(2)) };
+        Some(CellSpec {
+            span: Span { cols, rows, align },
+            times: if repeat { num(1) } else { 1 },
+            style: c.get(5).and_then(|m| m.as_str().chars().next()).unwrap_or(' '),
+        })
+    }
 }
 
 /// `cols` の値（列のそろえと数）

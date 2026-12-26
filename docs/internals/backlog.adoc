@@ -112,7 +112,7 @@ toc::[]
 [[minor-preview]]プレビュー（§5-9）::
 * 端末の機能でのリンク（OSC 8。端末の側のクリックで開く）。クライアントとのやり取りを変える必要があります。いまは、ダブルクリックか `Ctrl` + クリックで開けます
 * LaTeX の文献の参照
-* AsciiDoc: `include::`、`ifdef::`、目次、表のセルの結合
+* AsciiDoc: `include::` で読み込んだファイルの見出しへ、目次から移ること
 * LaTeX: `\newcommand`、`\graphicspath`、目次、相互参照の番号、BibTeX
 
 テーマ（§5-13）::
