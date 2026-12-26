@@ -8,7 +8,7 @@ use syake_i18n::tr;
 pub const MAGIC: [u8; 4] = *b"SYKE";
 
 /// プロトコルの版。メッセージの形を変えたら上げる。
-pub const PROTO_VERSION: u32 = 26;
+pub const PROTO_VERSION: u32 = 27;
 
 /// 接続の最初に交換するバイト数。版が変わっても変えない。
 pub const HANDSHAKE_LEN: usize = 8;

@@ -252,8 +252,11 @@ pub mod style {
     /// 画像をその場に置く所（WezTerm）。中身は [`IMAGE`] と同じ置き場の文字（画像の行と桁を伝えるため）で、
     /// クライアントは空白を書いてから、画像のその行の帯を置く
     pub const IMAGE_DIRECT: u8 = 30;
+    /// 差分の、加えた行と消した行の中の変わった所（背景に色を付ける。差分の画面と、差分を重ねる表示）
+    pub const ADDED_WORD: u8 = 31;
+    pub const REMOVED_WORD: u8 = 32;
     /// スタイルの番号の数（[`super::Palette::styles`] の長さ）
-    pub const COUNT: usize = 31;
+    pub const COUNT: usize = 33;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
@@ -649,6 +652,9 @@ impl Palette {
             // 差分を重ねる表示。背景を暗い緑と赤にする
             (style::ADDED_LINE, Look::bg(h(0x1d3b24))),
             (style::REMOVED_LINE, Look::bg(h(0x4a1f24))),
+            // 行の中の変わった所は、同じ色を明るくする（256 色の端末でも、行の色と別の色になるもの）
+            (style::ADDED_WORD, Look::bg(h(0x2c6338))),
+            (style::REMOVED_WORD, Look::bg(h(0x7d2f38)).with_fg(i(15))),
             // 診断の範囲は下線を引き、下線の色を診断の色にする（文字の色は構文の色のまま）
             (style::UNDERLINE_ERROR, Look::default().with_flags(UNDERLINE)),
             (style::UNDERLINE_WARNING, Look::default().with_flags(UNDERLINE)),

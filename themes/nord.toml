@@ -55,6 +55,8 @@ completion_match = { fg = "nord13", bold = true }
 completion_selected_match = { fg = "nord13", bold = true }
 diff_added_line = { bg = "#3b4a3c" }
 diff_removed_line = { bg = "#4a3439" }
+diff_added_word = { fg = "nord6", bg = "#55704f" }
+diff_removed_word = { fg = "nord6", bg = "#7d4650" }
 popup = { fg = "nord4", bg = "nord1" }
 popup_selected = { fg = "nord6", bg = "nord3" }
 popup_annotation = { fg = "nord3_bright" }

@@ -319,7 +319,7 @@ impl Editor {
             let Job::Marks { buf, overlay, base, snap } = job else { unreachable!() };
             // git のスレッドが無ければ（git を使わないとき）、ここで作る（重ねる差分は git が無くても使う）
             if !self.git.enabled() {
-                let marks = git::marks(&base, &snap.text());
+                let marks = git::marks(&base, &snap.text(), overlay);
                 self.git_done(Done::Marks { buf, overlay, base, snap, marks });
                 continue;
             }

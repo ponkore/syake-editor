@@ -305,6 +305,8 @@ settings! {
         "Show a column at the left of lines for changes from HEAD of git (+ added, ~ changed, - removed), for files in a git repository";
     gutter_line_numbers: bool = false, "gutter.line_numbers", View, Check::Any,
         "Show line numbers at the left of lines (M-x display-line-numbers-mode switches them for each buffer)";
+    diff_refine: bool = true, "diff.refine", Global, Check::Any,
+        "In diffs, and in changes shown in the buffer (C-c C-d), emphasize the words that changed within the lines";
     filer_yazi_ctrl_g: bool = true, "filer.yazi_ctrl_g", Global, Check::Any,
         "C-g in yazi closes it without choosing a file (syake makes a settings directory that adds C-g to your yazi settings and passes it in YAZI_CONFIG_HOME; ~/.config/yazi is used as it is)";
     filer_program: String = "yazi".into(), "filer.program", Global, Check::Program,

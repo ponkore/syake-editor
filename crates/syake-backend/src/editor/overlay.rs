@@ -59,14 +59,30 @@ pub(super) struct Virt {
     version: Version,
     generation: u64,
     /// 行の前に挟む、消した行（行 → 消した行の中身）
-    pub before: BTreeMap<usize, Vec<String>>,
+    pub before: BTreeMap<usize, Vec<OldLine>>,
     /// 最後の行の後ろに挟む行（末尾に改行の無い最後の行の後ろを消した）
-    pub after_last: Vec<String>,
+    pub after_last: Vec<OldLine>,
     /// 加えた行（変えた行の新しい方）の範囲（前から順に）
     pub added: Vec<Range<usize>>,
+    /// 加えた行の中の変わった所（バイトの範囲。前から順に）
+    words: Vec<Range<usize>>,
+}
+
+/// 挟む、消した行（変えた行の古い方）
+pub(super) struct OldLine {
+    pub text: String,
+    /// 行の中の変わった所
+    pub words: Vec<Range<usize>>,
 }
 
 impl Virt {
+    /// 範囲 `r` にかかる、行の中の変わった所
+    pub fn words_in(&self, r: Range<usize>) -> &[Range<usize>] {
+        let s = self.words.partition_point(|w| w.end <= r.start);
+        let e = self.words.partition_point(|w| w.start < r.end);
+        &self.words[s..e.max(s)]
+    }
+
     /// 行 `line` を加えたか
     pub fn is_added(&self, line: usize) -> bool {
         let i = self.added.partition_point(|r| r.end <= line);
@@ -166,10 +182,22 @@ impl Editor {
         {
             return Some(c.clone());
         }
-        let mut v = Virt { version, generation, before: BTreeMap::new(), after_last: Vec::new(), added: Vec::new() };
+        let mut v = Virt {
+            version,
+            generation,
+            before: BTreeMap::new(),
+            after_last: Vec::new(),
+            added: Vec::new(),
+            words: o.marks.new_words(&e.buf),
+        };
+        let old_words = o.marks.old_words();
         for m in o.marks.lines(&e.buf) {
             if !m.old.is_empty() {
-                let lines: Vec<String> = m.old.clone().map(|i| o.base_line(i).to_string()).collect();
+                let line = |i: usize| OldLine {
+                    text: o.base_line(i).to_string(),
+                    words: old_words.get(&i).map_or_else(Vec::new, |w| w.to_vec()),
+                };
+                let lines: Vec<OldLine> = m.old.clone().map(line).collect();
                 if m.after_last {
                     v.after_last.extend(lines);
                 } else {

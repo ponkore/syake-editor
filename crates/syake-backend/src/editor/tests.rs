@@ -3680,6 +3680,49 @@ fn 前回見た時点からの差分を重ねる() {
     assert!(!mode_line(&mut e).contains("[差分:"));
 }
 
+/// 画面の行ごとの、`st` のスタイルの所の文字（つながっていないものは | で区切る）
+fn styled(e: &mut Editor, st: u8) -> Vec<String> {
+    let (rows, _) = e.render(1).unwrap();
+    let pick = |r: &Vec<syake_protocol::msg::Span>| {
+        r.iter().filter(|s| s.style == st).map(|s| s.text.clone()).collect::<Vec<_>>().join("|")
+    };
+    rows.iter().map(pick).filter(|s| !s.is_empty()).collect()
+}
+
+#[test]
+fn 変えた行の中の変わった語を濃くする() {
+    let t = Tmp::new("diff-refine");
+    let old = "let count = foo(a);\nsame\n変更の印を見せる\ntwo\n";
+    let (mut e, p) = opened(&t, "a.txt", old);
+    e.resize(1, 60, 24);
+    std::fs::write(&p, "let total = foo(a, b);\nsame\n変更の色を見せる\nXYZ\n").unwrap();
+    e.check_files();
+    let added = ["total|, b", "色"];
+    let removed = ["count", "印"];
+    // 重ねた差分。大半が変わった行（two）は濃くしない
+    keys(&mut e, "C-c C-d");
+    settle(&mut e);
+    assert_eq!(styled(&mut e, style::ADDED_WORD), added);
+    assert_eq!(styled(&mut e, style::REMOVED_WORD), removed);
+    assert_eq!(&screen_trim(&mut e)[..2], ["- let count = foo(a);", "+ let total = foo(a, b);"]);
+    // 作り直す前でも、前に打った分だけずれる
+    keys(&mut e, "M-<");
+    typing(&mut e, 1, "xx");
+    assert_eq!(styled(&mut e, style::ADDED_WORD), added);
+    keys(&mut e, "C-/");
+    settle(&mut e);
+    // 差分の画面
+    keys(&mut e, "C-x C-d");
+    assert_eq!(styled(&mut e, style::ADDED_WORD), added);
+    assert_eq!(styled(&mut e, style::REMOVED_WORD), removed);
+    // 止める
+    e.global.diff_refine = false;
+    assert_eq!(styled(&mut e, style::ADDED_WORD), [""; 0]);
+    keys(&mut e, "q");
+    assert_eq!(styled(&mut e, style::REMOVED_WORD), [""; 0]);
+    assert!(styled(&mut e, style::REMOVED_LINE)[0].starts_with("let count = foo(a);"));
+}
+
 #[test]
 fn 末尾と折り返しと_head_からの差分を重ねる() {
     let long = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";

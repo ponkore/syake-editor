@@ -36,6 +36,7 @@ mod log;
 mod lsp;
 mod merge;
 mod org;
+mod refine;
 mod shell;
 mod syntax;
 mod term;

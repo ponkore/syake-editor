@@ -16,7 +16,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::Editor;
 use super::annot::{ByLine, Note};
-use super::overlay::Virt;
+use super::overlay::{OldLine, Virt};
 use super::vc::{self, BLAME_WIDTH};
 use crate::git::MarkKind;
 use crate::icons::Icon;
@@ -125,6 +125,8 @@ fn wrap(cells: &[Cell], width: usize) -> Vec<std::ops::Range<usize>> {
 struct Layout {
     cells: Vec<Cell>,
     rows: Vec<std::ops::Range<usize>>,
+    /// 挟んだ行の、変わった所（行の先頭からのバイトの範囲）
+    words: Vec<std::ops::Range<usize>>,
 }
 
 /// 行の描き方: 幅で折り返すか、CSV の列をそろえて 1 行に描く（はみ出しは横のスクロールで見る）
@@ -149,13 +151,13 @@ impl Layout {
     fn aligned(text: &str, line: usize, f: &super::csv::Fmt, point: Option<usize>) -> Self {
         let cells = f.cells(text, line, point);
         let rows = std::iter::once(0..cells.len()).collect();
-        Self { cells, rows }
+        Self { cells, rows, words: Vec::new() }
     }
 
     fn new(line: &str, cols: usize, m: Metrics) -> Self {
         let cells = cells(line, m);
         let rows = wrap(&cells, cols.saturating_sub(1));
-        Self { cells, rows }
+        Self { cells, rows, words: Vec::new() }
     }
 
     /// 行の中のバイトのオフセットの、(画面の行, 桁)
@@ -225,9 +227,12 @@ impl Disp {
         (virt, notes): (Option<&Virt>, Option<&ByLine>),
         point: Option<usize>,
     ) -> Self {
-        let lay = |t: &String| match how.csv {
-            Some(f) => Layout::aligned(t, usize::MAX - 1, f, None),
-            None => Layout::new(t, how.wrap_cols(), how.m),
+        let lay = |l: &OldLine| {
+            let lay = match how.csv {
+                Some(f) => Layout::aligned(&l.text, usize::MAX - 1, f, None),
+                None => Layout::new(&l.text, how.wrap_cols(), how.m),
+            };
+            Layout { words: l.words.clone(), ..lay }
         };
         let pre = virt.and_then(|v| v.before.get(&line)).map_or_else(Vec::new, |ls| ls.iter().map(lay).collect());
         let post = virt.filter(|_| last).map_or_else(Vec::new, |v| v.after_last.iter().map(lay).collect());
@@ -963,6 +968,23 @@ impl Editor {
             let added = virt.as_ref().is_some_and(|v| v.is_added(line));
             // 加えた行は、背景に色を付ける（スタイルの番号を変える）
             let plain = if added { style::ADDED_LINE } else { style::TEXT };
+            // 行の中の変わった所（重ねた差分と、差分のバッファ）。バイトの範囲（行の先頭から）と、そのスタイル
+            let (words, word_style) = match (&virt, &e.diff) {
+                _ if !self.global.diff_refine => (Vec::new(), plain),
+                (Some(v), _) if added => {
+                    let ws = v.words_in(start..start + text.len()).iter();
+                    (ws.map(|r| r.start.saturating_sub(start)..r.end - start).collect(), style::ADDED_WORD)
+                }
+                (_, Some(d)) => (
+                    d.words.get(line).cloned().unwrap_or_default(),
+                    if d.faces.get(line) == Some(&face::DIFF_REMOVED) {
+                        style::REMOVED_WORD
+                    } else {
+                        style::ADDED_WORD
+                    },
+                ),
+                _ => (Vec::new(), plain),
+            };
             // 矩形の選択の行なら、文字ごとの桁（バイトの位置、始まりの桁）と、行の幅
             let rect_line = rect.as_ref().filter(|(ls, ..)| ls.contains(&line)).map(|(_, l, r)| {
                 let mut c = 0;
@@ -1022,7 +1044,7 @@ impl Editor {
                 let r = match ro {
                     RowOf::Main(r) => r,
                     RowOf::Virt(vl, vr) => {
-                        out.push(virt_row(vl, vr, gut, cols, how.csv.map(|_| hs), mt));
+                        out.push(virt_row(vl, vr, gut, cols, how.csv.map(|_| hs), mt, self.global.diff_refine));
                         continue;
                     }
                     RowOf::Note(nl, n, nr) => {
@@ -1089,6 +1111,8 @@ impl Editor {
                         }
                     } else if let Some(st) = ext_style_at(off) {
                         st
+                    } else if words.iter().any(|w| w.contains(&c.byte)) {
+                        word_style
                     } else {
                         plain
                     };
@@ -1101,7 +1125,11 @@ impl Editor {
                     };
                     // シェルの出力の色と、拡張が直に決めた色は、ふだんの文字の所にだけ付ける（リージョンや一致の
                     // 色を消さない）
-                    let a = if st == plain { ext_attr_at(off).or_else(|| term_color_at(off)) } else { None };
+                    let a = if st == plain || st == word_style {
+                        ext_attr_at(off).or_else(|| term_color_at(off))
+                    } else {
+                        None
+                    };
                     push_attr(&c.text, st, f, a);
                 }
                 let mut push = |text: &str, st: u8, f: u8| push_attr(text, st, f, None);
@@ -1303,7 +1331,15 @@ fn note_row(lay: &Layout, n: &Note, r: usize, gw: usize, cols: usize) -> Row {
 }
 
 /// 挟んだ行（消した行）の画面の行 `r`。ガターは印の列に `-` だけを出し、背景に色を付ける
-fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, hscroll: Option<usize>, mt: Metrics) -> Row {
+fn virt_row(
+    lay: &Layout,
+    r: usize,
+    gut: Gutter,
+    cols: usize,
+    hscroll: Option<usize>,
+    mt: Metrics,
+    refine: bool,
+) -> Row {
     let mut spans: Vec<Span> = Vec::new();
     let blank = gut.width() - if gut.mark { 2 } else { 0 };
     if blank > 0 {
@@ -1313,11 +1349,15 @@ fn virt_row(lay: &Layout, r: usize, gut: Gutter, cols: usize, hscroll: Option<us
         let g = if r == 0 { "- " } else { "  " };
         spans.push(Span::with_face(g, style::GUTTER, face::DIFF_REMOVED));
     }
+    let is_word = |c: &Cell| refine && lay.words.iter().any(|w| w.contains(&c.byte));
     let cut = hscroll.map(|hs| super::csv::window(&lay.cells, hs, cols, mt));
     let shown = cut.as_deref().unwrap_or(&lay.cells[lay.rows[r].clone()]);
-    let text: String = shown.iter().map(|c| c.text.as_str()).collect();
     let w: usize = shown.iter().map(|c| c.width).sum();
-    spans.push(Span::with_face(text, style::REMOVED_LINE, face::DIFF_REMOVED));
+    for part in shown.chunk_by(|a, b| is_word(a) == is_word(b)) {
+        let st = if is_word(&part[0]) { style::REMOVED_WORD } else { style::REMOVED_LINE };
+        let text: String = part.iter().map(|c| c.text.as_str()).collect();
+        spans.push(Span::with_face(text, st, face::DIFF_REMOVED));
+    }
     if r + 1 < lay.rows.len() {
         spans.push(Span::new(" ".repeat(cols - 1 - w.min(cols - 1)), style::REMOVED_LINE));
         spans.push(Span::new("\\", style::DIM));

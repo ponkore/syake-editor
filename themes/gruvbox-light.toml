@@ -57,6 +57,8 @@ completion_match = { fg = "orange", bold = true }
 completion_selected_match = { fg = "orange", bold = true }
 diff_added_line = { bg = "#e6e4b5" }
 diff_removed_line = { bg = "#f6d2c0" }
+diff_added_word = { fg = "fg1", bg = "#cdd08a" }
+diff_removed_word = { bg = "#efb09a" }
 popup = { fg = "fg1", bg = "bg1" }
 popup_selected = { fg = "fg0", bg = "bg3" }
 popup_annotation = { fg = "fg4" }

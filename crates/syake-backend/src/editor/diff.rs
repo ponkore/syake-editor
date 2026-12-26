@@ -18,6 +18,7 @@ use syake_protocol::msg::face;
 
 use super::Editor;
 use crate::merge;
+use crate::refine;
 
 /// 変更の前後に見せる行の数（diff -u と同じ）
 const CONTEXT: usize = 3;
@@ -47,6 +48,8 @@ pub(super) struct DiffBuf {
     /// 行ごとの、元のバッファでの行と、その行の先頭のオフセット（作ったときの版での）。
     /// 消した行は、その後ろに続く行を指す。`bool` は、行の中の桁をそのまま使えるか（文脈と加えた行）
     targets: Vec<Option<(usize, usize, bool)>>,
+    /// 行ごとの、行の中の変わった所（行の先頭の印も含めた、行の先頭から）
+    pub words: refine::Words,
     /// 変更の塊の見出し（`@@`）の行
     hunks: Vec<usize>,
     /// 行ごとの、変更の塊の番号（`@@` の行なら、その下のすべて。文脈の行なら空）
@@ -60,6 +63,8 @@ pub(super) struct Unified {
     pub faces: Vec<u8>,
     /// 行ごとの、新しい方の行と、桁をそのまま使えるか
     pub targets: Vec<Option<(usize, bool)>>,
+    /// 行ごとの、行の中の変わった所（[`DiffBuf::words`]）
+    pub words: refine::Words,
     /// `@@` の行
     pub hunks: Vec<usize>,
     /// 行ごとの、変更の塊の番号（[`DiffBuf::changes`]）
@@ -88,12 +93,14 @@ pub(super) fn unified(old: &str, new: &str, context: usize) -> Unified {
     let (ol, onl) = split_lines(old);
     let (nl, nnl) = split_lines(new);
     let hunks = merge::line_hunks(old, new);
+    let (old_starts, new_starts) = (merge::line_starts(old), merge::line_starts(new));
     let mut u = Unified::default();
     let push = |u: &mut Unified, text: String, f: u8, t: Option<(usize, bool)>, c: Range<usize>| {
         u.lines.push(text);
         u.faces.push(f);
         u.targets.push(t);
         u.changes.push(c);
+        u.words.push(Vec::new());
     };
     // 最後の行に改行が無いことを示す（diff と同じく、その行の直後に出す）
     let no_nl = |line: usize, lines: &[&str], ends_nl: bool| !ends_nl && line + 1 == lines.len();
@@ -126,14 +133,24 @@ pub(super) fn unified(old: &str, new: &str, context: usize) -> Unified {
                 context_line(&mut u, o, n);
                 (o, n) = (o + 1, n + 1);
             }
-            for k in h.0.clone() {
+            let (ow, nw) = refine::refine(
+                &old[old_starts[h.0.start]..old_starts[h.0.end]],
+                &new[new_starts[h.1.start]..new_starts[h.1.end]],
+            );
+            // 行の先頭の + と - の分だけ、後ろへ
+            let shift = |w: Option<&Vec<Range<usize>>>| -> Vec<Range<usize>> {
+                w.into_iter().flatten().map(|r| r.start + 1..r.end + 1).collect()
+            };
+            for (i, k) in h.0.clone().enumerate() {
                 push(&mut u, format!("-{}", ol[k]), face::DIFF_REMOVED, Some((h.1.start, false)), c..c + 1);
+                *u.words.last_mut().expect("足した") = shift(ow.get(i));
                 if no_nl(k, &ol, onl) {
                     push(&mut u, no_nl_text.clone(), face::COMMENT, None, c..c + 1);
                 }
             }
-            for k in h.1.clone() {
+            for (i, k) in h.1.clone().enumerate() {
                 push(&mut u, format!("+{}", nl[k]), face::DIFF_ADDED, Some((k, true)), c..c + 1);
+                *u.words.last_mut().expect("足した") = shift(nw.get(i));
                 if no_nl(k, &nl, nnl) {
                     push(&mut u, no_nl_text.clone(), face::COMMENT, None, c..c + 1);
                 }
@@ -272,6 +289,8 @@ impl Editor {
         let mut targets = vec![None; skip];
         let mut changes = vec![0..0; skip];
         changes.extend(u.changes.iter().cloned());
+        let mut words = vec![Vec::new(); skip];
+        words.extend(u.words.iter().cloned());
         if u.lines.is_empty() {
             text.push_str(&tr!("(no changes)\n"));
             faces.push(face::COMMENT);
@@ -288,7 +307,7 @@ impl Editor {
         }
         let hunks = u.hunks.iter().map(|h| h + skip).collect::<Vec<_>>();
         let basis = self.diff_basis(source, kind).expect("ある");
-        let info = DiffBuf { source, kind, basis, faces, targets, hunks, changes };
+        let info = DiffBuf { source, kind, basis, faces, words, targets, hunks, changes };
 
         let name = format!("*diff {}*", self.bufs[&source].name);
         let b = match self.bufs.values().find(|x| x.diff.as_ref().is_some_and(|d| d.source == source)) {

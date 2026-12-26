@@ -76,6 +76,16 @@ pub const UI: &[(&str, u8, &str)] = &[
     ("diff_added_line", style::ADDED_LINE, "Added lines when changes are shown in the buffer (background)"),
     ("diff_removed_line", style::REMOVED_LINE, "Removed lines when changes are shown in the buffer (background)"),
     (
+        "diff_added_word",
+        style::ADDED_WORD,
+        "The changed words within added lines, in diffs and in the buffer (background)",
+    ),
+    (
+        "diff_removed_word",
+        style::REMOVED_WORD,
+        "The changed words within removed lines, in diffs and in the buffer (background)",
+    ),
+    (
         "underline_error",
         style::UNDERLINE_ERROR,
         "The range of an error (underline; without a color, error in [syntax] is used)",

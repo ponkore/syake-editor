@@ -19,6 +19,7 @@ use syake_buffer::Snapshot;
 
 use crate::file::{self, Coding, EditorConfig};
 use crate::merge;
+use crate::refine;
 
 /// 履歴をたどるコミットの数の上限（大きいリポジトリで、いつまでも終わらないことがないように）
 const LOG_MAX_VISIT: usize = 200_000;
@@ -68,6 +69,9 @@ pub struct RawMark {
     /// 範囲の先頭の行の先頭と、最後の行の末尾（改行の前）のオフセット。消しただけなら、どちらも後ろの行の先頭
     pub start: usize,
     pub end: usize,
+    /// 行の中の変わった所: 基準の行ごとの範囲（行の先頭から）と、いまの内容での範囲（[`marks`] に頼んだときだけ）
+    pub old_words: refine::Words,
+    pub new_words: Vec<Range<usize>>,
 }
 
 /// コミットの情報
@@ -306,7 +310,7 @@ fn run(repos: &mut Repos, job: Job) -> Done {
             Done::Base { buf, path, result }
         }
         Job::Marks { buf, overlay, base, snap } => {
-            let marks = marks(&base, &snap.text());
+            let marks = marks(&base, &snap.text(), overlay);
             Done::Marks { buf, overlay, base, snap, marks }
         }
         Job::Log { view, buf, workdir, rel } => {
@@ -391,8 +395,9 @@ impl MarkKind {
     }
 }
 
-/// `base` から `text` への差分マーカー
-pub fn marks(base: &str, text: &str) -> Vec<RawMark> {
+/// `base` から `text` への差分マーカー。`words` なら、行の中の変わった所も調べる
+pub fn marks(base: &str, text: &str, words: bool) -> Vec<RawMark> {
+    let old_starts = if words { merge::line_starts(base) } else { Vec::new() };
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     // 行 `l` の先頭と、末尾（改行の前）
     let start_of = |l: usize| starts.get(l).copied().unwrap_or(text.len());
@@ -406,7 +411,19 @@ pub fn marks(base: &str, text: &str) -> Vec<RawMark> {
             } else {
                 (start_of(new.start), end_of(new.end - 1))
             };
-            RawMark { kind, old, new, start, end }
+            let (mut old_words, mut new_words) = Default::default();
+            if words && kind == MarkKind::Changed {
+                let (o, n) = refine::refine(&base[old_starts[old.start]..old_starts[old.end]], &text[start..end]);
+                old_words = o;
+                new_words = (new.start..)
+                    .zip(n)
+                    .flat_map(|(l, rs)| {
+                        let s = start_of(l);
+                        rs.into_iter().map(move |r| s + r.start..s + r.end)
+                    })
+                    .collect();
+            }
+            RawMark { kind, old, new, start, end, old_words, new_words }
         })
         .collect()
 }
@@ -569,18 +586,18 @@ mod tests {
     fn 差分マーカー() {
         let base = "a\nb\nc\nd\n";
         // b を変え、d の後ろに e を加え、a を消した
-        let m = marks(base, "B\nc\nd\ne\n");
+        let m = marks(base, "B\nc\nd\ne\n", false);
         let kinds: Vec<(MarkKind, Range<usize>, Range<usize>)> =
             m.iter().map(|m| (m.kind, m.old.clone(), m.new.clone())).collect();
         assert_eq!(kinds, [(MarkKind::Changed, 0..2, 0..1), (MarkKind::Added, 4..4, 3..4)]);
         assert_eq!((m[0].start, m[0].end), (0, 1));
         assert_eq!((m[1].start, m[1].end), (6, 7));
         // 消しただけなら、後ろの行の先頭
-        let m = marks(base, "a\nd\n");
+        let m = marks(base, "a\nd\n", false);
         assert_eq!((m[0].kind, m[0].new.clone(), m[0].start, m[0].end), (MarkKind::Removed, 1..1, 2, 2));
         // 末尾を消した
-        let m = marks(base, "a\nb\n");
+        let m = marks(base, "a\nb\n", false);
         assert_eq!((m[0].kind, m[0].start), (MarkKind::Removed, 4));
-        assert!(marks(base, base).is_empty());
+        assert!(marks(base, base, false).is_empty());
     }
 }

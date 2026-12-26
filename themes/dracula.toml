@@ -51,6 +51,8 @@ completion_match = { fg = "pink", bold = true }
 completion_selected_match = { fg = "pink", bold = true }
 diff_added_line = { bg = "#2f4a37" }
 diff_removed_line = { bg = "#4d2a33" }
+diff_added_word = { bg = "#3a6b48" }
+diff_removed_word = { fg = "fg", bg = "#7f3a48" }
 popup = { fg = "fg", bg = "darker" }
 popup_selected = { fg = "fg", bg = "line" }
 popup_annotation = { fg = "comment" }

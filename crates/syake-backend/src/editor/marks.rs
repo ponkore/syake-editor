@@ -6,6 +6,7 @@
 //! - 作っている間の編集は、結果を編集ログでいまの版に合わせる。印は Anchor の上に載せるので、作り直す前でも、
 //!   編集した所より後ろの印はずれない
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use syake_buffer::{AnchorId, AnchorSetId, Bias, Buffer, Snapshot, Version};
 
 use crate::git::{MarkKind, RawMark};
+use crate::refine::Words;
 
 /// 編集が止まってから、差分を作り直すまでの時間
 pub(super) const MARKS_DELAY: Duration = Duration::from_millis(200);
@@ -26,6 +28,9 @@ struct Mark {
     /// 消しただけなら、どちらも後ろの行の先頭
     start: AnchorId,
     end: AnchorId,
+    /// 行の中の変わった所（[`RawMark::old_words`]、[`RawMark::new_words`]）
+    old_words: Words,
+    new_words: Vec<(AnchorId, AnchorId)>,
 }
 
 /// 差分の塊の、いまの行
@@ -146,18 +151,50 @@ impl MarkSet {
             };
             items.push((s, Bias::Left));
             items.push((t.max(s), Bias::Right));
+            // 変わった所の両端に打った文字は、作り直すまで含めない
+            for r in &m.new_words {
+                let s = log.transform(r.start, Bias::Right, from).unwrap_or(s);
+                let t = log.transform(r.end, Bias::Left, from).unwrap_or(s);
+                items.push((s, Bias::Right));
+                items.push((t.max(s), Bias::Left));
+            }
         }
         self.release(buf);
         let set = buf.add_anchor_set();
         let ids = buf.create_anchors(set, &items);
         self.set = Some(set);
+        let mut ids = ids.chunks(2).map(|a| (a[0], a[1]));
+        let mut pair = || ids.next().expect("塊と語の数だけ作った");
         self.marks = marks
             .into_iter()
-            .zip(ids.chunks(2))
-            .map(|(m, a)| Mark { kind: m.kind, old: m.old, start: a[0], end: a[1] })
+            .map(|m| {
+                let (start, end) = pair();
+                let new_words = m.new_words.iter().map(|_| pair()).collect();
+                Mark { kind: m.kind, old: m.old, start, end, old_words: m.old_words, new_words }
+            })
             .collect();
         self.at = Some(from);
         drop(snap);
+    }
+
+    /// 行の中の変わった所（いまの内容での範囲。前から順に）
+    pub fn new_words(&self, buf: &Buffer) -> Vec<Range<usize>> {
+        let Some(set) = self.set else { return Vec::new() };
+        let mut out: Vec<Range<usize>> = self
+            .marks
+            .iter()
+            .flat_map(|m| &m.new_words)
+            .map(|(s, t)| buf.anchor(set, *s)..buf.anchor(set, *t))
+            .filter(|r| r.start < r.end)
+            .collect();
+        out.sort_by_key(|r| r.start);
+        out
+    }
+
+    /// 基準の行の中の変わった所（行 → 行の先頭からの範囲）
+    pub fn old_words(&self) -> HashMap<usize, &[Range<usize>]> {
+        let words = self.marks.iter().flat_map(|m| m.old.clone().zip(&m.old_words));
+        words.filter(|(_, w)| !w.is_empty()).map(|(l, w)| (l, w.as_slice())).collect()
     }
 
     /// 塊のいまの行（前から順に）

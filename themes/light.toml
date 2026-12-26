@@ -36,4 +36,6 @@ gutter_number = { fg = "#8c959f" }
 gutter_current = { fg = "#1f2328" }
 diff_added_line = { bg = "#dafbe1" }
 diff_removed_line = { bg = "#ffebe9" }
+diff_added_word = { bg = "#abf2bc" }
+diff_removed_word = { bg = "#ffc1bc" }
 mode_line_inactive = { fg = "#57606a", bg = "#d0d7de" }
