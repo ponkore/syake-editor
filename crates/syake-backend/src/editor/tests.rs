@@ -1154,7 +1154,7 @@ fn opened(t: &Tmp, name: &str, text: &str) -> (Editor, PathBuf) {
 /// 括弧の自動補完（smartparens）を切って開く（字下げだけを試すテスト用）
 fn opened_no_sp(t: &Tmp, name: &str, text: &str) -> (Editor, PathBuf) {
     let (mut e, p) = opened(t, name, text);
-    e.views.get_mut(&1).expect("ある").settings.smartparens = false;
+    set(&mut e, "editor.smartparens = false");
     (e, p)
 }
 
@@ -2075,7 +2075,7 @@ fn m_q_で段落を詰め直す() {
     assert_eq!(e.cur(1).buf.line_count(), 5, "1 回の undo で戻る");
     // 幅は設定で。2 行目の頭を付ける
     let mut e = ed("> one two three four five six\n> seven\n");
-    e.views.get_mut(&1).unwrap().settings.fill_column = 14;
+    set(&mut e, "editor.fill_column = 14");
     keys(&mut e, "M-q");
     assert_eq!(text(&e), "> one two\n> three four\n> five six\n> seven\n");
     // 変わらなければバッファを変えない
@@ -2084,12 +2084,12 @@ fn m_q_で段落を詰め直す() {
     assert_eq!(e.cur(1).buf.version(), before);
     // 箇条書きは項目ごと。続きの行は印と同じ幅の空白で
     let mut e = ed("- alpha beta gamma delta\n- one\n");
-    e.views.get_mut(&1).unwrap().settings.fill_column = 12;
+    set(&mut e, "editor.fill_column = 12");
     keys(&mut e, "M-q");
     assert_eq!(text(&e), "- alpha beta\n  gamma\n  delta\n- one\n");
     // 日本語は文字の間で折り返す（全角は 2 桁）
     let mut e = ed("これは日本語の文章です。\n続きの行。\n");
-    e.views.get_mut(&1).unwrap().settings.fill_column = 10;
+    set(&mut e, "editor.fill_column = 10");
     keys(&mut e, "M-q");
     assert_eq!(text(&e), "これは日本\n語の文章で\nす。続きの\n行。\n");
 }
@@ -2116,7 +2116,7 @@ fn m_q_は_latex_と_asciidoc_の区切りの行をまたがない() {
         "\\section{Intro}\none two\nthree\n\\begin{itemize}\n\\item alpha beta gamma delta\n\\item b\n\\end{itemize}\n% c1\n% c2\n",
     );
     e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.tex"));
-    e.views.get_mut(&1).unwrap().settings.fill_column = 18;
+    set(&mut e, "editor.fill_column = 18");
     keys(&mut e, "C-n M-q");
     assert_eq!(text(&e).lines().nth(1), Some("one two three"), "{}", text(&e));
     assert!(text(&e).starts_with("\\section{Intro}\none two three\n\\begin{itemize}\n"), "{}", text(&e));
@@ -2333,6 +2333,12 @@ fn home_short(e: &Editor, p: &Path) -> String {
         Some(rest) => e.show_path(&Path::new("~").join(rest)),
         None => e.show_path(p),
     }
+}
+
+/// 設定を足す（バッファごとに決まる設定。`editor.fill_column = 14` の形）
+fn set(e: &mut Editor, toml: &str) {
+    e.config.add(toml);
+    e.forget_all_local();
 }
 
 /// 設定のファイル `config.toml` を `text` にして読んだ状態
@@ -4399,10 +4405,10 @@ fn with_fake_lsp(e: &mut Editor, utf8: bool, sync: u64) -> fake_lsp::Shared {
     }));
     e.global.lsp_rust = vec!["fake-lsp".into()];
     // 補完を自動で頼むのは、止まるのを待たずに（テストを速くする）
-    e.global.completion_auto_delay_ms = 0;
+    set(e, "completion.auto_delay_ms = 0");
     // 説明を自動で頼むのは、テストで使うときだけ（エコー領域が変わらないように）
-    e.global.hover_auto = false;
-    e.global.hover_auto_delay_ms = 0;
+    set(e, "hover.auto = false");
+    set(e, "hover.auto_delay_ms = 0");
     sh
 }
 
@@ -4852,7 +4858,7 @@ fn キーで補完を出し_候補が_1_つならそのまま入れる() {
     let t = Tmp::new("capf-manual");
     // UTF-16 の位置で、日本語の後ろ
     let (mut e, sh) = lsp_opened(&t, "αβ 日\n", false);
-    e.global.completion_auto = false;
+    set(&mut e, "completion.auto = false");
     keys(&mut e, "C-e");
     typing(&mut e, 1, "本");
     lsp_settle(&mut e);
@@ -4906,7 +4912,7 @@ fn 単語を打って止まると小窓を出し_ほかのコマンドで閉じ�
     typing(&mut e, 1, "q");
     assert!(!popup_open(&mut e));
     // 自動をやめる
-    e.global.completion_auto = false;
+    set(&mut e, "completion.auto = false");
     keys(&mut e, "RET");
     typing(&mut e, 1, "pu");
     lsp_settle(&mut e);
@@ -5128,7 +5134,7 @@ fn 引数のヒントを出し_引数の位置を追う() {
     keys(&mut e, "C-g");
     assert!(e.views[&1].sig.is_none());
     // 設定で切れる
-    e.global.signature_auto = false;
+    set(&mut e, "signature.auto = false");
     typing(&mut e, 1, "1,");
     lsp_settle(&mut e);
     assert!(e.views[&1].sig.is_none());
@@ -5161,7 +5167,7 @@ fn ルートの外の定義は読み取り専用で開き_元のサーバーに�
 fn 説明を自動でエコー領域に出し_キーで小窓に出す() {
     let t = Tmp::new("hover");
     let (mut e, _sh) = lsp_opened(&t, NAV, true);
-    e.global.hover_auto = true;
+    set(&mut e, "hover.auto = true");
     e.resize(1, 60, 20);
     // 記号の上で止まると、関数の形をエコー領域に出す
     keys(&mut e, "C-n C-a M-f");
@@ -5722,10 +5728,156 @@ fn 字下げの幅は言語と_editorconfig_で決める() {
     assert_eq!(text(&e), "  {\n\t");
     // 設定で切る
     let (mut e, _) = opened_no_sp(&t, "b.rs", "");
-    e.views.get_mut(&1).unwrap().settings.electric_indent = false;
+    set(&mut e, "editor.electric_indent = false");
     typing(&mut e, 1, "{");
     keys(&mut e, "RET");
     assert_eq!(text(&e), "{\n");
+}
+
+/// `text` を config.toml にして、`name` を開いた状態
+fn mode_ed(t: &Tmp, conf: &str, name: &str, text: &str) -> Editor {
+    std::fs::write(t.path("config.toml"), conf).unwrap();
+    std::fs::write(t.path(name), text).unwrap();
+    let mut e = ed("");
+    e.set_config_paths(vec![t.path("config.toml")]);
+    e.find_file(1, &t.path(name), false);
+    e
+}
+
+#[test]
+fn 設定を言語ごとに変える() {
+    let t = Tmp::new("mode-conf");
+    let conf = "[editor]\nsmartparens = false\n[mode.javascript.editor]\nindent_width = 4\ntab_width = 3\n\
+                [mode.javascript.gutter]\nline_numbers = true\n[mode.python.editor]\nindent_tabs = true\nfill_column = 20\n";
+    let mut e = mode_ed(&t, conf, "a.js", "\tx\n");
+    e.resize(1, 40, 12);
+    let first = |e: &mut Editor| -> String { e.render(1).unwrap().0[0].iter().map(|s| s.text.as_str()).collect() };
+    assert!(first(&mut e).contains("1"), "行番号: {:?}", first(&mut e));
+    assert!(first(&mut e).trim_end().ends_with("1    x"), "行番号の後の空白 1 つと、タブの 3 桁: {:?}", first(&mut e));
+    keys(&mut e, "C-x h C-w");
+    typing(&mut e, 1, "{");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "{\n    ", "字下げは 4");
+    // ほかの言語には効かない
+    e.find_file(1, &t.path("b.css"), false);
+    assert!(!e.local(1).gutter_line_numbers);
+    typing(&mut e, 1, "{");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "{\n  ");
+    // タブで字下げするとき、幅を書いていなければ 1 段はタブ 1 つ
+    e.find_file(1, &t.path("c.py"), false);
+    typing(&mut e, 1, "if x:");
+    keys(&mut e, "RET");
+    assert_eq!(text(&e), "if x:\n\t");
+    keys(&mut e, "C-x h C-w");
+    typing(&mut e, 1, "# aaa bbb ccc ddd eee fff ggg");
+    keys(&mut e, "M-q");
+    assert_eq!(text(&e), "# aaa bbb ccc ddd\n# eee fff ggg", "M-q の桁");
+    // 画面の左右に違う言語を出しても、それぞれの設定で描く
+    e.find_file(1, &t.path("a.js"), false);
+    keys(&mut e, "C-x h C-w");
+    typing(&mut e, 1, "\tx");
+    keys(&mut e, "C-x 2 C-x o");
+    e.find_file(1, &t.path("b.css"), false);
+    keys(&mut e, "C-x h C-w");
+    typing(&mut e, 1, "\tx");
+    let rows: Vec<String> =
+        e.render(1).unwrap().0.iter().map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>()).collect();
+    let col = |r: &String| r.trim_end().strip_suffix('x').map(|p| p.len());
+    let cols: Vec<usize> = rows.iter().filter_map(col).collect();
+    assert_eq!(cols.len(), 2, "{rows:?}");
+    assert_eq!(cols[1], 8, "CSS は 8 桁: {rows:?}");
+    assert!(
+        rows.iter().any(|r| r.contains("1") && r.trim_end().ends_with(" x") && !r.contains("        x")),
+        "{rows:?}"
+    );
+    // 設定を変えたら、すぐに効く
+    std::fs::write(t.path("config.toml"), "[mode.css.editor]\ntab_width = 2\n").unwrap();
+    e.check_config();
+    assert_eq!((e.local(1).tab_width, e.local(1).smartparens), (2, true));
+}
+
+#[test]
+fn モードごとの設定より_editorconfig_を優先する() {
+    let t = Tmp::new("mode-ec");
+    let ec = "root = true\n[*.js]\nindent_size = 3\n[*.ts]\nindent_style = tab\n[*.css]\nindent_style = space\n";
+    std::fs::write(t.path(".editorconfig"), ec).unwrap();
+    let conf = "[editor]\nindent_width = 6\nindent_tabs = true\ntab_width = 5\n";
+    let mut e = mode_ed(&t, conf, "a.js", "");
+    let get = |e: &Editor| (e.local(1).indent_width, e.local(1).indent_tabs, e.local(1).tab_width);
+    assert_eq!(get(&e), (3, true, 3), "タブの幅も editorconfig（indent_size と同じ）");
+    e.find_file(1, &t.path("b.ts"), false);
+    assert_eq!(get(&e), (0, true, 5), "タブとだけ書いてあれば、1 段はタブ 1 つ");
+    e.find_file(1, &t.path("c.css"), false);
+    assert_eq!(get(&e), (6, false, 5));
+    // どこで決めたかを見せる
+    e.find_file(1, &t.path("a.js"), false);
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "describe-settings\n");
+    let s = text(&e);
+    assert!(s.contains("バッファ: a.js  モード: javascript"), "{s}");
+    assert!(s.contains("editor.indent_width = 3    （.editorconfig）"), "{s}");
+    assert!(s.contains("editor.indent_tabs = true    （config.toml:3）"), "{s}");
+}
+
+#[test]
+fn モードの設定と_拡張からの設定() {
+    let t = Tmp::new("mode-scm");
+    std::fs::write(
+        t.path("init.scm"),
+        r#"
+(define-mode base-mode "Base")
+(define-mode todo-mode "Todo" (parent base-mode) (files "*.todo"))
+(add-mode-hook! "python" (lambda (b) (set-buffer-setting! b "editor.fill_column" 33)))
+"#,
+    )
+    .unwrap();
+    let conf = "[mode.todo-mode.editor]\ntab_width = 3\n[mode.base-mode.editor]\ntab_width = 6\nfill_column = 44\n\
+                [mode.calendar-mode.editor]\ntab_width = 2\n[mode.pyton.editor]\ntab_width = 2\n";
+    let mut e = mode_ed(&t, conf, "a.py", "");
+    assert_eq!(e.local(1).fill_column, 70, "拡張を読む前");
+    e.ext_start_now(vec![t.path("init.scm")]);
+    e.ext_flush();
+    assert_eq!(e.local(1).fill_column, 33, "開いているバッファにも、言語のフックを動かす");
+    let b = &e.bufs[&e.buffer_by_name("*Messages*").unwrap()].buf;
+    let m = b.slice(0..b.len_bytes());
+    assert!(m.contains("言語やモードが無い: pyton (config.toml:8)\n"), "無い名前だけを知らせる: {m}");
+    // モードは parent、自分の順
+    e.find_file(1, &t.path("x.todo"), false);
+    e.ext_flush();
+    assert_eq!((e.local(1).tab_width, e.local(1).fill_column), (3, 44));
+    // Scheme から読む、変える
+    assert_eq!(eval(&mut e, r#"(buffer-setting (current-buffer) "editor.tab_width")"#), "3");
+    assert_eq!(eval(&mut e, r#"(buffer-setting (current-buffer) 'colors.theme)"#), "default");
+    assert_eq!(eval(&mut e, r#"(buffer-setting (current-buffer) 'lsp.prestart)"#), "(\"rust\")");
+    eval(&mut e, r#"(set-buffer-setting! (current-buffer) "editor.tab_width" 7)"#);
+    eval(&mut e, r#"(set-buffer-setting! (current-buffer) "editor.smartparens" #f)"#);
+    assert_eq!((e.local(1).tab_width, e.local(1).smartparens), (7, false));
+    eval(&mut e, r#"(set-buffer-setting! (current-buffer) "editor.tab_width" 'default)"#);
+    assert_eq!((e.local(1).tab_width, e.local(1).smartparens), (3, false));
+    for (src, want) in [
+        (r#"(set-buffer-setting! (current-buffer) "editor.tab_width" 99)"#, "1 から 16 まで"),
+        (r#"(set-buffer-setting! (current-buffer) "editor.mouse" #f)"#, "モードごとには変えられない"),
+        (r#"(set-buffer-setting! (current-buffer) "no.such" 1)"#, "という設定は無い"),
+        (r#"(buffer-setting (current-buffer) "no.such")"#, "という設定は無い"),
+    ] {
+        let got = eval(&mut e, src);
+        assert!(got.contains(want), "{src}: {got}");
+    }
+    // モードを付け替えたら決め直す
+    eval(&mut e, "(set-buffer-mode! (current-buffer) 'base-mode)");
+    assert_eq!(e.local(1).tab_width, 6);
+    // 行番号の切り替えは、そのバッファだけの設定
+    e.find_file(1, &t.path("b.py"), false);
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "display-line-numbers-mode\n");
+    assert_eq!(eval(&mut e, r#"(buffer-setting (current-buffer) "gutter.line_numbers")"#), "#true");
+    e.find_file(1, &t.path("a.py"), false);
+    assert_eq!(eval(&mut e, r#"(buffer-setting (current-buffer) "gutter.line_numbers")"#), "#false");
+    // 読み直しのときも、無い名前を知らせる
+    std::fs::write(t.path("config.toml"), "[mode.rst.editor]\ntab_width = 2\n").unwrap();
+    e.check_config();
+    assert!(echo(&e).contains("rst (config.toml:1)"), "{}", echo(&e));
 }
 
 #[test]
@@ -5746,7 +5898,7 @@ fn ポイントの括弧と対になる括弧に色を付ける() {
     assert_eq!(styled(&mut e), [(")".into(), style::PAREN_MISMATCH)], "対にならない");
     keys(&mut e, "C-b C-b");
     assert_eq!(styled(&mut e), [("(".into(), style::PAREN_MATCH), (")".into(), style::PAREN_MATCH)], "直前の閉じ括弧");
-    e.views.get_mut(&1).unwrap().settings.show_paren = false;
+    set(&mut e, "editor.show_paren = false");
     assert!(styled(&mut e).is_empty());
 }
 
@@ -5818,7 +5970,7 @@ fn 対を入れないとき() {
     assert_eq!(text(&e), "(((");
     // 設定で切る
     let (mut e, _) = opened(&t, "d.rs", "");
-    e.views.get_mut(&1).unwrap().settings.smartparens = false;
+    set(&mut e, "editor.smartparens = false");
     typing(&mut e, 1, "(");
     assert_eq!(text(&e), "(");
 }
@@ -5927,7 +6079,7 @@ fn 括弧の上で_パーセントを打つと対になる括弧へ飛ぶ() {
     assert_eq!(e.point(1), 2);
     // 設定で切る
     let mut e = ed("(a)\n");
-    e.views.get_mut(&1).unwrap().settings.percent_match = false;
+    set(&mut e, "editor.percent_match = false");
     typing(&mut e, 1, "%");
     assert_eq!(text(&e), "%(a)\n");
 }

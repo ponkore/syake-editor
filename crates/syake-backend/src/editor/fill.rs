@@ -375,7 +375,7 @@ impl Editor {
     fn fill_lines(&mut self, id: u32, lines: Range<usize>) -> usize {
         let lang = self.cur(id).lang.map(|l| l.name);
         let marks = comment_marks(lang);
-        let column = self.views[&id].settings.fill_column;
+        let column = self.local(id).fill_column;
         let m = self.metrics(id);
         let b = self.buf(id);
         let from = b.line_start(lines.start);

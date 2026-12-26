@@ -765,9 +765,8 @@ impl Editor {
                     ));
                 }
                 let on = self.gutter(id).numbers.is_none();
-                let e = self.cur_mut(id);
-                e.line_numbers = Some(on);
-                let name = e.name.clone();
+                self.set_own_setting(self.views[&id].buf, "gutter.line_numbers", Some(on.into()))?;
+                let name = self.cur(id).name.clone();
                 let msg = if on {
                     tr!("Showing line numbers in {name}", name)
                 } else {

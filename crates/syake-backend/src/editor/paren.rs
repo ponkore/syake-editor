@@ -105,7 +105,7 @@ impl Editor {
 
     /// `%` で飛べるか（設定が有効で、ポイントの直後（カーソルの下）が括弧）
     pub(super) fn at_matching_paren(&self, id: u32) -> bool {
-        if !self.views[&id].settings.percent_match {
+        if !self.local(id).percent_match {
             return false;
         }
         let b = self.buf(id);
@@ -124,8 +124,7 @@ impl Editor {
 
     /// ウィンドウ `id` の、強調する括弧（設定で切っていれば、括弧が無ければ None）
     pub(super) fn paren_hit(&self, id: u32) -> Option<ParenHit> {
-        let v = &self.views[&id];
-        if !v.settings.show_paren {
+        if !self.local(id).show_paren {
             return None;
         }
         let e = self.cur(id);

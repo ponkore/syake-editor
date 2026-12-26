@@ -527,7 +527,11 @@
 |その言語のバッファに、いつもモードを付けます（`define-mode` の `language` と同じです）。`+#f+` で外します。
 
 |`+(add-mode-hook! 名前 f)+`
-|バッファがそのモードになったときに、バッファを渡して動かします。
+|バッファがそのモードになったときに、バッファを渡して動かします。名前には、`"python"` などの<<languages,言語の名前>>も書けます。
+
+|`+(buffer-setting b 設定)+` +
+`+(set-buffer-setting! b 設定 値)+`
+|設定（`"editor.tab_width"` など）の、バッファで効いている値を読みます。そのバッファだけ変えます。変えられるのは、xref:../guide/configuration.adoc#modes[言語やモードごとに変えられる設定]だけです。値を `'default` にすると、設定ファイルの値に戻します。
 
 |`+(buffer-mode-name b)+`
 |画面に見せるモードの名前です（`"Rust"`、`"Shell"` など）。

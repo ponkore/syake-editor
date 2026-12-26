@@ -6,6 +6,9 @@
 //! - プロファイル: `[profile.<名前>]` に `when = { os = "windows", term = "wezterm" }` と設定を書く。
 //!   当てはめる順は、ユーザーの基本の設定 → 条件に合うユーザーのプロファイル → プロジェクトの基本の設定 →
 //!   条件に合うプロジェクトのプロファイル（書いた順）。表は深くマージし、値は後のもので置き換える（§8 の B2）
+//! - major mode ごとの設定: `[mode.<名前>]`（言語の名前か、`define-mode` のモードの名前）。`when` の `mode` に書いても
+//!   同じ。基本の設定の後、プロファイルの前に当てはめる。書けるのは [`PER_MODE`] の設定だけ。使う所では、ビューの
+//!   設定ではなく `Editor::local`（いまのバッファの設定）から読む
 //! - `term` の条件はクライアントの端末（`TERM_PROGRAM`、大文字と小文字は区別しない）で判断するので、
 //!   ビューごとに決まる。全体で 1 つの設定（自動保存など）とキーバインドは、`term` の条件のあるプロファイルに書けない
 
@@ -179,7 +182,7 @@ macro_rules! settings {
 
         impl Settings {
             /// 1 つの設定を当てはめる
-            fn set(&mut self, key: &str, v: &Value) -> Result<(), String> {
+            pub fn set(&mut self, key: &str, v: &Value) -> Result<(), String> {
                 match key {
                     $($key => self.$field = <$ty as SettingValue>::from_value(v, $check)?,)*
                     _ => return Err(tr!("There is no setting named {key}", key)),
@@ -201,8 +204,12 @@ macro_rules! settings {
 settings! {
     tab_width: usize = 8, "editor.tab_width", View, Check::Range(1, 16),
         "Width of a tab, in columns";
+    indent_width: usize = 0, "editor.indent_width", View, Check::Range(0, 16),
+        "Width of one indentation level, in columns (editorconfig comes first). 0 decides it by the language (4 for Rust, Python, C#, PHP, SQL and shell, 2 for the others), or uses the tab width when indenting with tabs";
+    indent_tabs: bool = false, "editor.indent_tabs", View, Check::Any,
+        "Indent with tabs (editorconfig comes first)";
     electric_indent: bool = true, "editor.electric_indent", View, Check::Any,
-        "In buffers with a language (except Markdown), RET indents the new line and TAB indents the current line (like electric-indent-mode and indent-for-tab-command in emacs). Typing a closing bracket indents the line again. The width of one level is indent_size of editorconfig, or the default of the language (2 for most, 4 for Rust, Python, C#, PHP, SQL and shell)";
+        "In buffers with a language (except Markdown), RET indents the new line and TAB indents the current line (like electric-indent-mode and indent-for-tab-command in emacs). Typing a closing bracket indents the line again. The width of one level is editor.indent_width";
     smartparens: bool = true, "editor.smartparens", View, Check::Any,
         "Typing an opening bracket or a quotation mark inserts the closing one, typing a closing one skips over it, DEL in an empty pair deletes both, and with a region the pair surrounds it (like electric-pair-mode and smartparens in emacs). RET in a pair opens a line between. In buffers without a language (such as .txt), only brackets are paired";
     show_paren: bool = true, "editor.show_paren", View, Check::Any,
@@ -392,6 +399,36 @@ settings! {
         "Command and arguments of the LSP server for C#. The default is csharp-ls (dotnet tool install --global csharp-ls). For OmniSharp, use [\"OmniSharp\", \"-lsp\"]. An empty array disables it";
 }
 
+/// major mode ごと（`[mode.<名前>]`）と、バッファごと（拡張の `set-buffer-setting!`）に変えられる設定
+pub const PER_MODE: &[&str] = &[
+    "editor.tab_width",
+    "editor.indent_width",
+    "editor.indent_tabs",
+    "editor.electric_indent",
+    "editor.smartparens",
+    "editor.show_paren",
+    "editor.percent_match",
+    "editor.fill_column",
+    "gutter.git",
+    "gutter.line_numbers",
+    "completion.auto",
+    "completion.auto_delay_ms",
+    "completion.auto_prefix",
+    "hover.auto",
+    "hover.auto_delay_ms",
+    "signature.auto",
+];
+
+/// バッファだけの値を確かめる。設定の名前を返す
+pub fn check_local(key: &str, v: &Value) -> Result<&'static str, String> {
+    Settings::default().set(key, v)?;
+    PER_MODE.iter().copied().find(|k| *k == key).ok_or_else(|| not_per_mode(key))
+}
+
+fn not_per_mode(key: &str) -> String {
+    tr!("{key} cannot be changed for each mode (M-x describe-settings shows the settings that can)", key)
+}
+
 pub fn spec(key: &str) -> Option<&'static Spec> {
     SCHEMA.iter().find(|s| s.key == key)
 }
@@ -426,6 +463,8 @@ impl std::fmt::Display for ConfigError {
 struct When {
     os: Option<Vec<String>>,
     term: Option<Vec<String>>,
+    /// 言語かモードの名前
+    mode: Option<Vec<String>>,
 }
 
 /// 設定を当てはめるときの条件
@@ -434,16 +473,22 @@ pub struct Ctx {
     pub os: String,
     /// 端末（`TERM_PROGRAM`）。全体の設定では None
     pub term: Option<String>,
+    /// バッファの言語とモード（後のものほど優先する）。バッファによらない設定では空
+    pub modes: Vec<String>,
 }
 
 impl Ctx {
     /// 全体で 1 つの設定を当てはめるとき
     pub fn global() -> Self {
-        Self { os: std::env::consts::OS.into(), term: None }
+        Self { os: std::env::consts::OS.into(), term: None, modes: Vec::new() }
     }
 
     pub fn for_term(term_program: Option<&str>) -> Self {
-        Self { os: std::env::consts::OS.into(), term: term_program.map(str::to_string) }
+        Self { os: std::env::consts::OS.into(), term: term_program.map(str::to_string), modes: Vec::new() }
+    }
+
+    pub fn with_modes(self, modes: Vec<String>) -> Self {
+        Self { modes, ..self }
     }
 }
 
@@ -454,7 +499,8 @@ impl When {
             .term
             .as_ref()
             .is_none_or(|xs| ctx.term.as_ref().is_some_and(|t| xs.iter().any(|x| x.eq_ignore_ascii_case(t))));
-        os_ok && term_ok
+        let mode_ok = self.mode.as_ref().is_none_or(|xs| xs.iter().any(|x| ctx.modes.contains(x)));
+        os_ok && term_ok && mode_ok
     }
 }
 
@@ -468,6 +514,8 @@ enum Entry {
 #[derive(Clone, Debug)]
 struct Layer {
     when: When,
+    /// `[mode.<名前>]` の表なら、その名前
+    table_mode: Option<String>,
     entries: Vec<Entry>,
 }
 
@@ -480,6 +528,8 @@ pub struct Config {
     /// 信頼していないので外した、プログラムを動かす設定（名前と、書いた場所）と、そのファイルと中身
     pub untrusted: Vec<(&'static str, String)>,
     pub untrusted_file: Option<(PathBuf, String)>,
+    /// `[mode.<名前>]` と `when` の `mode` に書いた名前と、書いた場所（あるかは、拡張を読んだ後で確かめる）
+    pub modes: Vec<(String, String)>,
 }
 
 /// 読んだファイルの中身のハッシュ（変わったかどうかを確かめる）
@@ -500,6 +550,7 @@ struct Reader<'a> {
     path: &'a Path,
     src: &'a str,
     errors: Vec<ConfigError>,
+    modes: Vec<(String, String)>,
 }
 
 impl Reader<'_> {
@@ -515,16 +566,16 @@ impl Reader<'_> {
     }
 
     /// 表をたどって、設定を集める
-    fn walk(&mut self, t: &Table, prefix: &str, layer: &mut Layer, term_profile: bool) {
+    fn walk(&mut self, t: &Table, prefix: &str, layer: &mut Layer) {
         for (k, item) in t.iter() {
             let key_span = t.key(k).and_then(|k| k.span());
             let path = if prefix.is_empty() { k.to_string() } else { format!("{prefix}.{k}") };
             match item {
-                Item::Table(sub) => self.walk(sub, &path, layer, term_profile),
+                Item::Table(sub) => self.walk(sub, &path, layer),
                 Item::Value(Value::InlineTable(it)) => {
                     let sub = it.clone().into_table();
                     let before = self.errors.len();
-                    self.walk(&sub, &path, layer, term_profile);
+                    self.walk(&sub, &path, layer);
                     // 写した表は位置を持たないので、インラインの表の位置にする
                     let span = item.span();
                     for e in &mut self.errors[before..] {
@@ -536,7 +587,9 @@ impl Reader<'_> {
                     Some(s) => {
                         if let Err(e) = Settings::default().set(s.key, v) {
                             self.error(item.span(), format!("{path}: {e}"));
-                        } else if term_profile && s.scope == Scope::Global {
+                        } else if layer.when.mode.is_some() && !PER_MODE.contains(&s.key) {
+                            self.error(key_span, not_per_mode(&path));
+                        } else if layer.when.term.is_some() && s.scope == Scope::Global {
                             self.error(
                                 key_span,
                                 tr!("{key} applies to the whole editor, so it cannot be in a profile that has a term condition", key = path),
@@ -557,8 +610,15 @@ impl Reader<'_> {
     }
 
     /// `[keys]` の表（"C-x C-f" = "find-file"。"" なら割り当てを外す）
-    fn keys(&mut self, t: &Table, layer: &mut Layer, term_profile: bool) {
-        if term_profile {
+    fn keys(&mut self, t: &Table, layer: &mut Layer) {
+        if layer.when.mode.is_some() {
+            self.error(
+                t.span(),
+                tr!("Key bindings cannot be set for each mode here (use use-mode or define-mode in init.scm)"),
+            );
+            return;
+        }
+        if layer.when.term.is_some() {
             self.error(t.span(), tr!("Key bindings cannot be in a profile that has a term condition"));
             return;
         }
@@ -600,7 +660,14 @@ impl Reader<'_> {
             match k {
                 "os" => w.os = Some(list),
                 "term" => w.term = Some(list),
-                _ => self.error(item.span(), tr!("There is no condition named {key} in when (os, term)", key = k)),
+                "mode" => {
+                    let at = self.at(item.span());
+                    self.modes.extend(list.iter().map(|m| (m.clone(), at.clone())));
+                    w.mode = Some(list);
+                }
+                _ => {
+                    self.error(item.span(), tr!("There is no condition named {key} in when (os, term, mode)", key = k))
+                }
             }
         }
         w
@@ -608,11 +675,31 @@ impl Reader<'_> {
 
     /// ファイルの中身を、基本の設定とプロファイルに分ける
     fn document(&mut self, root: &Table) -> Vec<Layer> {
-        let mut base = Layer { when: When::default(), entries: Vec::new() };
+        let mut base = Layer { when: When::default(), table_mode: None, entries: Vec::new() };
+        let mut modes = Vec::new();
         let mut profiles = Vec::new();
         for (k, item) in root.iter() {
             match (k, item) {
-                ("keys", Item::Table(t)) => self.keys(t, &mut base, false),
+                ("keys", Item::Table(t)) => self.keys(t, &mut base),
+                ("mode", Item::Table(t)) => {
+                    for (name, m) in t.iter() {
+                        let Some(mt) = m.as_table() else {
+                            self.error(m.span(), tr!("mode.{name} must be a table ([mode.{name}])", name));
+                            continue;
+                        };
+                        let span = t.key(name).and_then(|k| k.span());
+                        self.modes.push((name.to_string(), self.at(span)));
+                        let when = When { mode: Some(vec![name.to_string()]), ..When::default() };
+                        let mut layer = Layer { when, table_mode: Some(name.to_string()), entries: Vec::new() };
+                        let mut body = mt.clone();
+                        if let Some(Item::Table(keys)) = mt.get("keys") {
+                            body.remove("keys");
+                            self.keys(keys, &mut layer);
+                        }
+                        self.walk(&body, "", &mut layer);
+                        modes.push(layer);
+                    }
+                }
                 ("profile", Item::Table(t)) => {
                     for (name, p) in t.iter() {
                         let Some(pt) = p.as_table() else {
@@ -620,16 +707,15 @@ impl Reader<'_> {
                             continue;
                         };
                         let when = pt.get("when").map(|w| self.when(w)).unwrap_or_default();
-                        let term_profile = when.term.is_some();
-                        let mut layer = Layer { when, entries: Vec::new() };
+                        let mut layer = Layer { when, table_mode: None, entries: Vec::new() };
                         let mut body = pt.clone();
                         body.remove("when");
                         if let Some(Item::Table(keys)) = pt.get("keys") {
                             body.remove("keys");
-                            self.keys(keys, &mut layer, term_profile);
+                            self.keys(keys, &mut layer);
                         }
                         // 写した表でも、中の値の位置は残る
-                        self.walk(&body, "", &mut layer, term_profile);
+                        self.walk(&body, "", &mut layer);
                         profiles.push(layer);
                     }
                 }
@@ -638,17 +724,23 @@ impl Reader<'_> {
         }
         self.walk_root(root, &mut base);
         let mut out = vec![base];
+        out.extend(modes);
         out.extend(profiles);
         out
     }
 
-    /// 最上位の、keys と profile 以外の表
+    /// 最上位の、keys と mode と profile 以外の表
     fn walk_root(&mut self, root: &Table, base: &mut Layer) {
         let mut t = root.clone();
         t.remove("keys");
-        t.remove("profile");
+        // 表でない mode と profile は、知らない設定として知らせる
+        for k in ["mode", "profile"] {
+            if t.get(k).is_some_and(Item::is_table) {
+                t.remove(k);
+            }
+        }
         // 写しても、中の値と名前の位置は残る
-        self.walk(&t, "", base, false);
+        self.walk(&t, "", base);
     }
 }
 
@@ -666,6 +758,7 @@ impl Config {
         let mut errors = Vec::new();
         let mut untrusted = Vec::new();
         let mut untrusted_file = None;
+        let mut modes = Vec::new();
         for path in paths {
             let src = match std::fs::read_to_string(path) {
                 Ok(s) => s,
@@ -694,9 +787,10 @@ impl Config {
                     continue;
                 }
             };
-            let mut r = Reader { path, src: &src, errors: Vec::new() };
+            let mut r = Reader { path, src: &src, errors: Vec::new(), modes: Vec::new() };
             let mut doc_layers = r.document(doc.as_table());
             errors.extend(r.errors);
+            modes.extend(r.modes);
             if !trusted(path, &src) {
                 let before = untrusted.len();
                 for l in &mut doc_layers {
@@ -715,7 +809,7 @@ impl Config {
             layers.extend(doc_layers);
         }
         errors.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
-        let cfg = Self { layers, files: file_hashes(paths), untrusted, untrusted_file };
+        let cfg = Self { layers, files: file_hashes(paths), untrusted, untrusted_file, modes };
         // キーバインドの重なり（プレフィックスとコマンド）も確かめる
         if let Err(e) = cfg.keymap() {
             errors.push(ConfigError { path: paths.first().cloned().unwrap_or_default(), line: 1, col: 1, msg: e });
@@ -723,8 +817,24 @@ impl Config {
         if errors.is_empty() { Ok(cfg) } else { Err(errors) }
     }
 
-    fn layers_for<'a>(&'a self, ctx: &'a Ctx) -> impl Iterator<Item = &'a Layer> + 'a {
-        self.layers.iter().filter(move |l| l.when.matches(ctx))
+    /// 設定を足す（テスト用）
+    #[cfg(test)]
+    pub fn add(&mut self, src: &str) {
+        let doc = toml_edit::Document::parse(src.to_string()).unwrap();
+        let mut r = Reader { path: Path::new("test.toml"), src, errors: Vec::new(), modes: Vec::new() };
+        self.layers.extend(r.document(doc.as_table()));
+        assert_eq!(r.errors, []);
+    }
+
+    /// 条件に合うものを、当てはめる順に返す。`[mode.<名前>]` は、書いた順ではなく、`ctx.modes` の順（言語、
+    /// モードの順）に並べる
+    fn layers_for<'a>(&'a self, ctx: &Ctx) -> Vec<&'a Layer> {
+        let mut ls: Vec<&Layer> = self.layers.iter().filter(|l| l.when.matches(ctx)).collect();
+        // ファイルごとに続けて並んでいる（間に基本の設定が入る）
+        for run in ls.chunk_by_mut(|a, b| a.table_mode.is_some() && b.table_mode.is_some()) {
+            run.sort_by_key(|l| ctx.modes.iter().position(|m| Some(m) == l.table_mode.as_ref()));
+        }
+        ls
     }
 
     /// 条件に合う設定を当てはめる。それぞれの設定をどこで決めたか（`config.toml:3`）も返す
@@ -777,7 +887,10 @@ pub fn template() -> String {
             section = sec;
         }
         let def = Settings::default().get(s.key).expect("一覧にある");
-        let scope = if s.scope == Scope::View { tr!(" (terminal profiles can change it)") } else { String::new() };
+        let mut scope = if s.scope == Scope::View { tr!(" (terminal profiles can change it)") } else { String::new() };
+        if PER_MODE.contains(&s.key) {
+            scope.push_str(&tr!(" ([mode.<name>] can change it)"));
+        }
         out.push_str(&format!("# {}{scope}\n# {name} = {def}\n", syake_i18n::text(s.doc)));
     }
     out.push_str(&format!(
@@ -787,11 +900,16 @@ pub fn template() -> String {
          # \"C-z\" = \"undo\"\n\
          \n\
          # {}\n\
+         # [mode.python.editor]\n\
+         # fill_column = 88\n\
+         \n\
+         # {}\n\
          # [profile.wezterm-win]\n\
          # when = {{ os = \"windows\", term = \"wezterm\" }}\n\
          # [profile.wezterm-win.display]\n\
          # ambiguous_width = 2\n",
         tr!("Key bindings (the key at the left, the command name at the right; \"\" removes a binding. Commands defined in init.scm also work)"),
+        tr!("Settings for a language or a mode (such as rust, python or markdown, or the name of a mode made with define-mode)"),
         tr!("Settings for a terminal or an OS (profiles). term is TERM_PROGRAM of the terminal (such as WezTerm)")
     ));
     out
@@ -863,6 +981,68 @@ mod tests {
     }
 
     #[test]
+    fn モードごとの設定は_言語_モードの順に重ねる() {
+        let d = Dir::new("mode");
+        let user = d.write(
+            "user.toml",
+            // 書いた順では、my-rust-mode が先
+            "[mode.my-rust-mode.editor]\nindent_width = 3\n\n\
+             [mode.rust.editor]\nindent_width = 2\nfill_column = 100\n[mode.rust.completion]\nauto = false\n\n\
+             [profile.web]\nwhen = { mode = [\"javascript\", \"typescript\"] }\n[profile.web.editor]\nindent_width = 6\n\n\
+             [profile.wez]\nwhen = { mode = \"javascript\", term = \"WezTerm\" }\n[profile.wez.editor]\ntab_width = 5\n\n\
+             [editor]\nindent_width = 1\n",
+        );
+        let cfg = Config::load(std::slice::from_ref(&user)).unwrap();
+        let get = |cfg: &Config, term: Option<&str>, modes: &[&str]| {
+            cfg.resolve(&Ctx::for_term(term).with_modes(modes.iter().map(|m| m.to_string()).collect())).0
+        };
+        let s = get(&cfg, None, &["rust"]);
+        assert_eq!((s.indent_width, s.fill_column, s.completion_auto), (2, 100, false));
+        let s = get(&cfg, None, &["rust", "my-rust-mode"]);
+        assert_eq!((s.indent_width, s.fill_column), (3, 100), "モードが後");
+        assert_eq!(get(&cfg, None, &["typescript"]).indent_width, 6, "条件のどれかに合えばよい");
+        assert_eq!(get(&cfg, None, &["javascript"]).tab_width, 8);
+        assert_eq!(get(&cfg, Some("WezTerm"), &["javascript"]).tab_width, 5, "端末とモードの両方に合うとき");
+        let s = cfg.resolve(&Ctx::global()).0;
+        assert_eq!((s.indent_width, s.completion_auto), (1, true), "バッファによらない設定には当てはめない");
+        assert_eq!(cfg.modes.len(), 5);
+        assert_eq!(cfg.modes[1], ("rust".to_string(), "user.toml:4".to_string()));
+        // プロジェクトの基本の設定は、ユーザーの [mode.…] より後
+        let proj = d.write("proj.toml", "[editor]\nindent_width = 7\n");
+        let cfg = Config::load(&[user, proj]).unwrap();
+        assert_eq!(get(&cfg, None, &["rust"]).indent_width, 7);
+        assert_eq!(get(&cfg, None, &["rust"]).fill_column, 100);
+    }
+
+    #[test]
+    fn モードごとに変えられない設定は断る() {
+        let d = Dir::new("mode-err");
+        let p = d.write(
+            "c.toml",
+            "[mode.rust.editor]\nmouse = false\ntab_width = 99\n[mode.rust.keys]\n\"C-z\" = \"undo\"\n\n\
+             [profile.x]\nwhen = { mode = \"rust\", color = \"x\" }\n[profile.x.search]\nmigemo = true\n\n\
+             [mode]\ntoml = 1\n",
+        );
+        assert_eq!(
+            errors(&[p]),
+            [
+                "2:1: editor.mouse は、モードごとには変えられない（変えられる設定は M-x describe-settings で見られる）",
+                "3:13: editor.tab_width: 1 から 16 までの整数を書く（99 が書いてある）",
+                "4:1: キーバインドは、ここではモードごとに書けない（init.scm の use-mode か define-mode を使う）",
+                "8:8: when に color という条件は無い（os、term、mode）",
+                "10:1: search.migemo は、モードごとには変えられない（変えられる設定は M-x describe-settings で見られる）",
+                "13:8: mode.toml は表（[mode.toml]）にする",
+            ]
+        );
+        for k in PER_MODE {
+            assert!(spec(k).is_some(), "{k}");
+        }
+        // プロファイルと同じ名前の、表でない値は、知らない設定にする
+        let p = d.write("d.toml", "mode = 1\n");
+        assert_eq!(errors(&[p]), ["1:1: mode という設定は無い"]);
+    }
+
+    #[test]
     fn エラーは位置を示し_どれも当てはめない() {
         let d = Dir::new("errors");
         let p = d.write(
@@ -891,11 +1071,16 @@ mod tests {
     fn 雛形は_toml_として読め_コメントを外しても通る() {
         crate::test_ja();
         let ja = template();
-        assert!(ja.contains("# タブの幅（桁）（端末のプロファイルで変えられる）\n# tab_width = 8\n"), "{ja}");
+        assert!(
+            ja.contains(
+                "# タブの幅（桁）（端末のプロファイルで変えられる）（[mode.<名前>] で変えられる）\n# tab_width = 8\n"
+            ),
+            "{ja}"
+        );
         template_ok("template-ja", &ja);
         let en = syake_i18n::with(Default::default(), template);
         assert!(
-            en.contains("# Width of a tab, in columns (terminal profiles can change it)\n# tab_width = 8\n"),
+            en.contains("# Width of a tab, in columns (terminal profiles can change it) ([mode.<name>] can change it)\n# tab_width = 8\n"),
             "{en}"
         );
         template_ok("template-en", &en);

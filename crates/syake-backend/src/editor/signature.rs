@@ -125,7 +125,7 @@ impl Editor {
         let Some(doc) = self.bufs.get(&b).and_then(|e| e.lsp.as_ref()) else { return };
         let Some(s) = self.servers.get(&doc.key).filter(|s| s.has("signatureHelpProvider")) else { return };
         let triggered = cmd == Cmd::SelfInsert
-            && self.global.signature_auto
+            && self.local(id).signature_auto
             && ch.is_some_and(|c| {
                 let caps = s.caps.get("signatureHelpProvider");
                 let has = |k: &str| {

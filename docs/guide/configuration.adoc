@@ -103,6 +103,50 @@ tab_width = 4
 
 `os` は `windows`、`macos`、`linux` です。`term` は、端末が環境変数 `+TERM_PROGRAM+` に入れる名前です。
 
+[#modes]
+== 言語やモードごとの設定
+
+`[mode.名前]` の下に書いた設定は、その言語やモードのバッファだけに効きます。
+
+[source,toml]
+----
+# Python は 88 桁で詰め直します（M-q）
+[mode.python.editor]
+fill_column = 88
+
+# Markdown では行番号を出します
+[mode.markdown.gutter]
+line_numbers = true
+----
+
+名前は、`rust`、`python`、`markdown` などの言語の名前（xref:../extend/functions.adoc#languages[一覧]）か、`init.scm` の `define-mode` で作ったモードの名前です。両方に合えば、言語、モードの順に重ねます。
+
+いくつかの言語に同じことを書くときは、プロファイルの条件に `mode` を使います。`os` や `term` と組み合わせることもできます。
+
+[source,toml]
+----
+[profile.web]
+when = { mode = ["javascript", "typescript"] }
+[profile.web.editor]
+indent_width = 4
+----
+
+変えられるのは、次の設定です。
+
+* `editor` の `tab_width`、`indent_width`、`indent_tabs`、`fill_column`、`electric_indent`、`smartparens`、`show_paren`、`percent_match`
+* `gutter` の `line_numbers`、`git`
+* `completion` の `auto`、`auto_delay_ms`、`auto_prefix`
+* `hover` の `auto`、`auto_delay_ms` と、`signature` の `auto`
+
+設定は次の順に重ね、後のものほど優先します。
+
+. 自分の設定（基本の設定、`[mode.名前]`、プロファイルの順）
+. プロジェクトの設定（同じ順）
+. `.editorconfig`（字下げとタブの幅だけ）
+. `M-x display-line-numbers-mode` や拡張で、そのバッファだけ変えた値
+
+いま効いている値と、どこで決めたかは、そのバッファで `M-x describe-settings` を実行すると見られます。
+
 == プロジェクトごとの設定
 
 プロジェクトのフォルダの `.syake/config.toml` に書いた設定は、自分の設定の後に重ねます。`M-x find-project-config-file` で開きます。

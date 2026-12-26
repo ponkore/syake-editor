@@ -18,6 +18,7 @@ use super::Editor;
 use super::annot::{ByLine, Note};
 use super::overlay::{OldLine, Virt};
 use super::vc::{self, BLAME_WIDTH};
+use crate::config::Settings;
 use crate::git::MarkKind;
 use crate::icons::Icon;
 
@@ -54,6 +55,12 @@ pub struct Metrics {
     pub tab: usize,
     /// 幅が曖昧な文字を 2 桁にする
     pub cjk: bool,
+}
+
+impl Metrics {
+    pub(super) fn new(s: &Settings) -> Self {
+        Self { tab: s.tab_width, cjk: s.ambiguous_width == 2 }
+    }
 }
 
 impl Default for Metrics {
@@ -434,9 +441,9 @@ impl Editor {
         if e.file.is_none() && e.name != super::SCRATCH {
             return Gutter::default();
         }
-        let s = &v.settings;
+        let s = self.local(id);
         let git = e.git.as_ref();
-        let numbers = e.line_numbers.unwrap_or(s.gutter_line_numbers);
+        let numbers = s.gutter_line_numbers;
         let g = Gutter {
             blame: git.is_some_and(|g| g.blame_on),
             numbers: numbers.then(|| digits(e.buf.line_count()).max(2)),

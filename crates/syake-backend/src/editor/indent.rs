@@ -9,8 +9,8 @@
 //!   - 前の行で、それより前に開いた括弧を閉じていれば、その括弧を開いた行の字下げに戻す
 //!   - 行が閉じ括弧で始まれば、対になる括弧を開いた行の字下げにそろえる
 //!   - 文字列の中の括弧と、行の末尾のコメントは数えない（引用符と、言語ごとのコメントの印で見分ける、軽い方法）
-//! - 1 段の幅とタブを使うかは、editorconfig（indent_size、indent_style）、無ければ言語ごとの既定（多くは 2、
-//!   Rust、Python、C#、PHP、SQL、シェルは 4）。タブは使わない
+//! - 1 段の幅とタブを使うかは、editorconfig（indent_size、indent_style）、無ければ設定の editor.indent_width と
+//!   editor.indent_tabs（言語ごとにも書ける）。幅の既定は言語ごと（多くは 2、Rust、Python、C#、PHP、SQL、シェルは 4）
 
 use super::Editor;
 
@@ -109,7 +109,7 @@ impl Editor {
     /// このバッファで字下げするか
     pub(super) fn electric_indent(&self, id: u32) -> bool {
         let e = self.cur(id);
-        self.views[&id].settings.electric_indent
+        self.local(id).electric_indent
             && e.comint.is_none()
             && !e.read_only
             && e.lang.is_some_and(|l| !matches!(l.name, "markdown" | "asciidoc" | "org"))
@@ -117,12 +117,14 @@ impl Editor {
 
     /// 1 段の幅と、タブを使うか
     fn indent_unit(&self, id: u32) -> (usize, bool) {
-        let e = self.cur(id);
-        let lang = e.lang.map_or("", |l| l.name);
-        let tabs = e.indent_ec.0.unwrap_or(false);
-        let tab = self.views[&id].settings.tab_width;
-        let width = e.indent_ec.1.unwrap_or(if tabs { tab } else { default_width(lang) });
-        (width.max(1), tabs)
+        let s = self.local(id);
+        let lang = self.cur(id).lang.map_or("", |l| l.name);
+        let width = match s.indent_width {
+            0 if s.indent_tabs => s.tab_width,
+            0 => default_width(lang),
+            n => n,
+        };
+        (width, s.indent_tabs)
     }
 
     /// 行 `line`（0 から）の字下げの桁
@@ -131,7 +133,7 @@ impl Editor {
         let b = &e.buf;
         let lang = e.lang.map_or("", |l| l.name);
         let comments = line_comment(lang);
-        let tab = self.views[&id].settings.tab_width;
+        let tab = self.local(id).tab_width;
         let (width, _) = self.indent_unit(id);
         let text = |l: usize| b.slice(b.line_start(l)..b.line_end(l));
         // 閉じ括弧で始まる行は、対になる括弧を開いた行にそろえる
@@ -163,7 +165,7 @@ impl Editor {
     /// 行の字下げを `col` 桁にする（ポイントが字下げの中なら、字下げの後ろへ）
     pub(super) fn indent_line_to(&mut self, id: u32, line: usize, col: usize) {
         let (_, tabs) = self.indent_unit(id);
-        let tab = self.views[&id].settings.tab_width;
+        let tab = self.local(id).tab_width;
         let b = &self.cur(id).buf;
         let start = b.line_start(line);
         let text = b.slice(start..b.line_end(line));

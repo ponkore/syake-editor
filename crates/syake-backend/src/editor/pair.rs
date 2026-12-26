@@ -92,7 +92,7 @@ impl Editor {
         let e = self.cur(id);
         // 拡張が作った専用のバッファ（*Edit Macro* など。書くのは文章でもプログラムでもない）では働かない
         let special = e.ext_mode.is_some() && e.lang.is_none() && e.file.is_none();
-        self.views[&id].settings.smartparens && e.comint.is_none() && !e.read_only && !special
+        self.local(id).smartparens && e.comint.is_none() && !e.read_only && !special
     }
 
     /// このバッファで対にする引用符（言語が無ければ、対にしない）

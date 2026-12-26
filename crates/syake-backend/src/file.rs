@@ -90,12 +90,16 @@ pub struct EditorConfig {
     pub indent_tabs: Option<bool>,
     /// 字下げの幅（indent_size。tab なら tab_width）
     pub indent_size: Option<usize>,
+    /// タブの幅（tab_width。無ければ indent_size と同じ）
+    pub tab_width: Option<usize>,
 }
 
 impl EditorConfig {
     pub fn for_path(path: &Path) -> Self {
         use ec4rs::property::{Charset as C, EndOfLine, FinalNewline, IndentSize, IndentStyle, TabWidth};
-        let Ok(props) = ec4rs::properties_of(path) else { return Self::default() };
+        let Ok(mut props) = ec4rs::properties_of(path) else { return Self::default() };
+        // tab_width と indent_size の片方だけなら、もう片方を仕様のとおりに補う
+        props.use_fallbacks();
         Self {
             charset: props.get::<C>().ok().map(|c| match c {
                 C::Utf8 => (Charset::Utf8, false),
@@ -113,6 +117,7 @@ impl EditorConfig {
                 Some(IndentSize::UseTabWidth) => props.get::<TabWidth>().ok().map(|TabWidth::Value(n)| n),
                 None => None,
             },
+            tab_width: props.get::<TabWidth>().ok().map(|TabWidth::Value(n)| n),
         }
     }
 
@@ -748,5 +753,18 @@ mod tests {
         assert_eq!(ec.new_file_format().label(), "UTF-8-BOM CRLF");
         assert!(!ec.new_file_format().final_newline);
         assert_eq!(EditorConfig::for_path(&t.0.join("x.rs")), EditorConfig::default());
+        // tab_width と indent_size は、片方だけならもう片方を補う
+        fs::write(
+            t.0.join(".editorconfig"),
+            "root = true\n[*.a]\nindent_size = 3\n[*.b]\nindent_style = tab\ntab_width = 4\n[*.c]\nindent_style = tab\n",
+        )
+        .unwrap();
+        let get = |n: &str| {
+            let ec = EditorConfig::for_path(&t.0.join(n));
+            (ec.indent_tabs, ec.indent_size, ec.tab_width)
+        };
+        assert_eq!(get("x.a"), (None, Some(3), Some(3)));
+        assert_eq!(get("x.b"), (Some(true), Some(4), Some(4)));
+        assert_eq!(get("x.c"), (Some(true), None, None));
     }
 }

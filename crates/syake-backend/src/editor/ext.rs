@@ -644,6 +644,16 @@ impl Ext {
         modes.filter(|(_, m)| m.matches_file(&path)).max_by_key(|(_, m)| m.order).map(|(n, _)| n.as_str())
     }
 
+    /// 重ねて付けるものを除いたモードがあるか（まだ読んでいない同梱の拡張のものも）
+    pub(super) fn has_major_mode(&self, mode: &str) -> bool {
+        self.modes.get(mode).map_or_else(|| self.bundled_modes.contains_key(mode), |m| !m.decl.minor)
+    }
+
+    /// 拡張を読み終えたか
+    pub(super) fn ready(&self) -> bool {
+        self.ready
+    }
+
     fn is_minor(&self, mode: &str) -> bool {
         self.modes.get(mode).is_some_and(|m| m.decl.minor)
     }
@@ -1031,7 +1041,12 @@ impl Editor {
             }
         }
         self.ext.ready = true;
+        self.forget_all_local();
         self.ext_check_bindings();
+        if let Some(msg) = self.unknown_mode_notice() {
+            log!("{msg}");
+            self.ext_notify(msg);
+        }
         for (id, name, arg) in std::mem::take(&mut self.ext.pending) {
             if self.views.contains_key(&id) {
                 self.ext.next = Some(name);
@@ -1346,9 +1361,20 @@ fn pos(ed: &Editor, b: u32, n: isize) -> Result<usize, String> {
     Ok(n as usize)
 }
 
-/// 拡張を動かしたビューの、幅の決め方（ビューが無ければ既定）
+/// 拡張を動かしたビューでの、いまのバッファの幅の決め方
 fn ext_metrics(ed: &Editor, ctx: &Ctx) -> super::render::Metrics {
-    ctx.view.filter(|id| ed.views.contains_key(id)).map(|id| ed.metrics(id)).unwrap_or_default()
+    super::render::Metrics::new(&ed.settings_of(ctx.view, ctx.buf))
+}
+
+/// 設定の値を Scheme の値にする
+fn from_setting(v: &toml_edit::Value) -> SteelVal {
+    use toml_edit::Value;
+    match v {
+        Value::Boolean(b) => SteelVal::BoolV(*b.value()),
+        Value::Integer(n) => SteelVal::IntV(*n.value() as isize),
+        Value::Array(a) => SteelVal::ListV(a.iter().map(from_setting).collect()),
+        v => SteelVal::StringV(v.as_str().unwrap_or_default().into()),
+    }
 }
 
 fn int(n: usize) -> isize {
@@ -2065,9 +2091,34 @@ impl Editor {
         self.ext_mode_hooks(b);
     }
 
+    /// バッファの言語のフックを積む（`add-mode-hook!` に言語の名前を書いたもの）。その言語で一度動かしたバッファには
+    /// 動かさない。拡張を読む前なら、読んだ後で動かす
+    fn ext_lang_hooks(&mut self, b: u32) {
+        if !self.ext.ready {
+            return;
+        }
+        let Some(e) = self.bufs.get_mut(&b) else { return };
+        let lang = e.lang.map(|l| l.name);
+        if e.lang_ran == lang {
+            return;
+        }
+        e.lang_ran = lang;
+        // 同じ名前のモードがあれば、そのフックとして動かす
+        let Some(lang) = lang.filter(|l| !self.ext.modes.contains_key(*l)) else { return };
+        let era = self.ext.era;
+        for f in self.ext.mode_hooks.get(lang).into_iter().flatten().cloned() {
+            let h = Hook { era, view: None, buf: b, name: "mode hook", args: vec![buf_val(b)], func: Some(f) };
+            self.ext.hook_queue.push(h);
+        }
+    }
+
     /// バッファのモードのフックを積む。そのモードで一度動かしたバッファには動かさない
     /// （読み直したときや、起動の後で拡張を読んだときに、言語につないだモードのフックを動かすため）
+    ///
+    /// 言語かモードが変わったら、ここを通る。バッファの設定も決め直す
     pub(super) fn ext_mode_hooks(&mut self, b: u32) {
+        self.forget_local(b);
+        self.ext_lang_hooks(b);
         let Some(e) = self.bufs.get(&b) else { return };
         let mode = self.ext.buffer_mode(e).map(str::to_string);
         if mode.is_none() || e.mode_ran == mode {
@@ -3655,6 +3706,32 @@ fn install_modes(e: &mut Engine) {
     });
     e.register_fn("buffer-language", |b: BufRef| {
         with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].lang.map(|l| l.name.to_string())))
+    });
+    // バッファで効いている設定の値（端末ごとに変わるものは、コマンドを実行した端末のもの）
+    e.register_fn("buffer-setting", |b: BufRef, key: SteelVal| {
+        with_ed(|ed, ctx| {
+            let b = ed.ext_buffer(b)?;
+            let key = name_of(&key).ok_or_else(|| tr!("The name of a setting must be a string or a symbol"))?;
+            let v = ed.settings_of(ctx.view, b).get(&key);
+            let v = v.ok_or_else(|| tr!("There is no setting named {key}", key))?;
+            Ok(from_setting(&v.parse().expect("設定の値は TOML で書ける")))
+        })
+    });
+    // そのバッファだけの値にする（'default なら、設定のファイルの値に戻す）
+    e.register_fn("set-buffer-setting!", |b: BufRef, key: SteelVal, v: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            let key = name_of(&key).ok_or_else(|| tr!("The name of a setting must be a string or a symbol"))?;
+            let v: Option<toml_edit::Value> = match &v {
+                SteelVal::SymbolV(_) if name_of(&v).as_deref() == Some("default") => None,
+                SteelVal::BoolV(x) => Some((*x).into()),
+                SteelVal::IntV(n) => Some((*n as i64).into()),
+                SteelVal::StringV(s) => Some(s.as_str().into()),
+                _ => return Err(tr!("The value of a setting must be a number, a string, #t, #f or 'default")),
+            };
+            ed.set_own_setting(b, &key, v).map_err(|e| format!("{key}: {e}"))
+        })
     });
     e.register_fn("set-language-mode!", |lang: String, mode: SteelVal| {
         with_ed(|ed, ctx| {

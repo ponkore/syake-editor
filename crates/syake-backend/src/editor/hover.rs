@@ -342,14 +342,9 @@ impl Editor {
         }
         // 小窓に出す頼み（C-h .）を待っている間と、引数のヒントを出している間も、自動では頼まない（上書きしないように）
         let sig = self.signature_shown(id);
+        let auto = self.local(id).hover_auto;
         let Some(v) = self.views.get_mut(&id) else { return };
-        if sig
-            || !self.global.hover_auto
-            || v.mini.is_some()
-            || v.popup.is_some()
-            || v.hover_popup.is_some()
-            || v.hover_req.is_some()
-        {
+        if sig || !auto || v.mini.is_some() || v.popup.is_some() || v.hover_popup.is_some() || v.hover_req.is_some() {
             return;
         }
         let b = v.buf;
@@ -365,7 +360,7 @@ impl Editor {
         if !on {
             return;
         }
-        let delay = Duration::from_millis(self.global.hover_auto_delay_ms);
+        let delay = Duration::from_millis(self.local(id).hover_auto_delay_ms);
         self.views.get_mut(&id).expect("ある").hover_at = Some(Instant::now() + delay);
     }
 

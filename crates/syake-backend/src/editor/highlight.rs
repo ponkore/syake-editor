@@ -16,7 +16,7 @@ impl Editor {
         let Some(e) = self.bufs.get_mut(&b) else { return };
         if let Some(f) = &e.file {
             let ec = crate::file::EditorConfig::for_path(&f.path);
-            e.indent_ec = (ec.indent_tabs, ec.indent_size);
+            e.indent_ec = super::settings::IndentEc::new(&ec);
         }
         // 拡張のモードが決めていれば（define-mode の grammar）それ。ファイル名で決まらなければ、先頭の行の #! から
         e.mode_grammar = self.ext.mode_grammar(e);

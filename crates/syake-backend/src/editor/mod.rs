@@ -73,6 +73,7 @@ mod replace;
 mod search;
 mod send;
 mod server;
+mod settings;
 mod sexp;
 mod shell;
 mod signature;
@@ -87,6 +88,7 @@ mod xref;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 use syake_i18n::tr;
 
@@ -172,8 +174,10 @@ pub struct BufEntry {
     git: Option<vc::GitInfo>,
     /// 履歴のバッファなら、その情報
     log: Option<vc::LogBuf>,
-    /// 行番号の列を出すか（display-line-numbers-mode。None なら設定に従う）
-    line_numbers: Option<bool>,
+    /// このバッファだけの設定（拡張の `set-buffer-setting!`、display-line-numbers-mode）
+    own_settings: Vec<(&'static str, toml_edit::Value)>,
+    /// 当てはめた、このバッファの設定（端末ごと。言語、モード、設定が変わったら捨てる）
+    local: std::cell::RefCell<Vec<(Option<String>, Rc<Settings>)>>,
     /// 重ねている差分（diff-overlay-mode）
     overlay: Option<overlay::Overlay>,
     /// LSP の文書としての状態（つないでいるファイルだけ）
@@ -190,14 +194,16 @@ pub struct BufEntry {
     ext_label: Option<String>,
     /// モードのフックを動かしたモード（`add-mode-hook!`。同じモードで何度も動かさないため）
     mode_ran: Option<String>,
+    /// 言語の名前で足したフックを動かした言語
+    lang_ran: Option<&'static str>,
     /// 重ねて付けるモード（`define-minor-mode`）のうち、このバッファで付けた（true）か外した（false）もの。付けた順
     minor: Vec<(String, bool)>,
     /// フックを動かした、重ねているモード
     minor_ran: Vec<String>,
     /// モードが決めた、バッファを読む言語（`define-mode` の `grammar`。モードが変われば `lang` を決め直す）
     mode_grammar: Option<&'static Lang>,
-    /// editorconfig の字下げ（タブを使うか、幅）。言語を決めるときに読む
-    indent_ec: (Option<bool>, Option<usize>),
+    /// editorconfig の字下げ（言語を決めるときに読む）
+    indent_ec: settings::IndentEc,
     /// 拡張が付けた色（`put-face!`）
     ext_faces: Option<ext::Faces>,
     /// 拡張が行の下に挟んだ注記（`put-annotation!`）
@@ -611,7 +617,8 @@ impl Editor {
             unreviewed_external: false,
             git: None,
             log: None,
-            line_numbers: None,
+            own_settings: Vec::new(),
+            local: Default::default(),
             overlay: None,
             lsp: None,
             lsp_foreign: None,
@@ -620,10 +627,11 @@ impl Editor {
             ext_mode: None,
             ext_label: None,
             mode_ran: None,
+            lang_ran: None,
             minor: Vec::new(),
             minor_ran: Vec::new(),
             mode_grammar: None,
-            indent_ec: (None, None),
+            indent_ec: Default::default(),
             locs: None,
             preview: None,
             csv: None,
@@ -825,8 +833,7 @@ impl Editor {
 
     /// 描画の幅の決め方（ビューの設定から）
     pub(super) fn metrics(&self, id: u32) -> render::Metrics {
-        let s = &self.views[&id].settings;
-        render::Metrics { tab: s.tab_width, cjk: s.ambiguous_width == 2 }
+        render::Metrics::new(&self.local(id))
     }
 
     // -----------------------------------------------------------------------
@@ -1070,10 +1077,10 @@ impl Editor {
         let msg = match loaded {
             Ok(cfg) => {
                 self.keymap = cfg.keymap().expect("読み込むときに確かめた");
-                self.ext_after_config();
                 let untrusted_before = std::mem::take(&mut self.config.untrusted);
                 self.config = cfg;
                 self.apply_settings();
+                self.ext_after_config();
                 self.lsp_reconfigure();
                 // 信頼していないので外した設定が変わったら知らせる（起動のときは、最初のビューに）
                 if self.config.untrusted != untrusted_before
@@ -1102,8 +1109,14 @@ impl Editor {
                 if startup {
                     return;
                 }
+                let unknown = self.unknown_mode_notice().filter(|_| self.ext.ready());
+                if let Some(m) = &unknown {
+                    self.log_message(m);
+                }
                 let what: Vec<String> = changed.iter().map(|&i| self.config_label(i)).collect();
-                if what.is_empty() {
+                if let Some(m) = unknown {
+                    m
+                } else if what.is_empty() {
                     tr!("Reloaded the configuration")
                 } else {
                     tr!("Reloaded {files}", files = what.join(&tr!(" and ")))
@@ -1140,12 +1153,19 @@ impl Editor {
     /// 設定の一覧と、いまの値（*Settings*。設定の一覧から作る）
     fn describe_settings(&mut self, id: u32) {
         let v = &self.views[&id];
-        let (s, origins) = self.config.resolve(&Ctx::for_term(v.term.term_program.as_deref()));
+        let (s, origins) = self.resolve_settings(v.term.term_program.as_deref(), self.cur(id));
         let term = v.term.term_program.clone().unwrap_or_else(|| tr!("(unknown)"));
+        let modes = self.mode_names(self.cur(id));
+        let name = &self.cur(id).name;
+        let buffer = if modes.is_empty() {
+            tr!("Buffer: {name}", name)
+        } else {
+            tr!("Buffer: {name}  Modes: {modes}", name, modes = modes.join(&tr!(", ")))
+        };
         let mut text = format!(
             "{}\n\n{}\n{}\n",
             tr!("Settings (M-x find-config-file opens the file; saving it applies the changes at once)"),
-            tr!("OS: {os}  Terminal (TERM_PROGRAM): {term}", os = std::env::consts::OS, term),
+            tr!("OS: {os}  Terminal (TERM_PROGRAM): {term}", os = std::env::consts::OS, term) + "\n" + &buffer,
             tr!("Files to read:")
         );
         for p in &self.config_paths {
@@ -1176,11 +1196,14 @@ impl Editor {
                 }
                 config::Check::Any => String::new(),
             };
-            let scope = if spec.scope == config::Scope::View {
+            let mut scope = if spec.scope == config::Scope::View {
                 tr!("Terminal profiles can change it. ")
             } else {
                 String::new()
             };
+            if config::PER_MODE.contains(&spec.key) {
+                scope.push_str(&tr!("[mode.<name>] can change it. "));
+            }
             text.push_str(&format!(
                 "\n{} = {value}    {}\n    {}{range}{scope}{}\n",
                 spec.key,
@@ -1225,6 +1248,7 @@ impl Editor {
             // タブの幅などが変われば、画面全体を描き直す
             v.last = None;
         }
+        self.forget_all_local();
         self.kill_ring.truncate(self.global.kill_ring_max);
         self.apply_syntax_setting();
     }

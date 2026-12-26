@@ -581,7 +581,7 @@ impl Editor {
         // サーバーが決めた文字を打った
         if let Some(c) = typed.filter(|c| triggers.iter().any(|t| t.ends_with(*c)) && !is_word(*c)) {
             self.views.get_mut(&id).expect("ある").popup = None;
-            if self.global.completion_auto {
+            if self.local(id).completion_auto {
                 self.views.get_mut(&id).expect("ある").comp_at = Some((now, Trigger::Char(c)));
             }
             return;
@@ -593,12 +593,12 @@ impl Editor {
             }
             return;
         }
-        if word && self.global.completion_auto {
+        if word && self.local(id).completion_auto {
             // 小窓を出していない（絞り込んで候補が無くなった）ときは、止まってから頼む
             let p = self.point(id);
             let len = self.buf(id).slice(self.word_start(id, p)..p).chars().count();
-            if len >= self.global.completion_auto_prefix {
-                let delay = Duration::from_millis(self.global.completion_auto_delay_ms);
+            if len >= self.local(id).completion_auto_prefix {
+                let delay = Duration::from_millis(self.local(id).completion_auto_delay_ms);
                 let v = self.views.get_mut(&id).expect("ある");
                 v.popup = None;
                 v.comp_at = Some((now + delay, Trigger::Auto));
