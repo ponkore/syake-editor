@@ -116,6 +116,16 @@ impl PreviewBuf {
         &self.out.links
     }
 
+    /// 脚注の参照と本文のように、プレビューの中で対になるリンク `url` の相手の位置
+    pub(super) fn counterpart(&self, url: &str) -> Option<usize> {
+        const PAIRS: [(&str, &str); 2] = [("#fn:", "#fnref:"), ("#bib:", "#cite:")];
+        let to = PAIRS.iter().flat_map(|(a, b)| [(a, b), (b, a)]).find_map(|(from, to)| {
+            let id = url.strip_prefix(from)?;
+            Some(format!("{to}{id}"))
+        })?;
+        self.out.links.iter().find(|(u, _)| *u == to).map(|(_, parts)| parts[0].start)
+    }
+
     /// 元の位置 `src` の所の、プレビューの行
     pub(super) fn line_for(&self, src: usize) -> usize {
         let i = self.out.map.partition_point(|(s, _)| *s <= src);
@@ -242,6 +252,8 @@ struct Atom {
     sp: Sp,
     /// 強制の改行（text は空）
     hard: bool,
+    /// 長い語を切ったものの続き（表のセルの中。この前で必ず折り返せる）
+    cut: bool,
 }
 
 impl Atom {
@@ -269,14 +281,14 @@ fn atoms_of(pieces: &[Piece]) -> Vec<Atom> {
                 open = false;
             }
             Piece::Hard => {
-                out.push(Atom { text: String::new(), look: face::NONE.into(), sp: Sp::None, hard: true });
+                out.push(Atom { text: String::new(), look: face::NONE.into(), sp: Sp::None, hard: true, cut: false });
                 sp = Sp::None;
                 open = false;
             }
             Piece::Word(s, f) => {
                 let at_start = out.is_empty() || out.last().is_some_and(|a| a.hard);
                 let sp_here = if at_start { Sp::None } else { sp };
-                out.push(Atom { text: s.clone(), look: *f, sp: sp_here, hard: false });
+                out.push(Atom { text: s.clone(), look: *f, sp: sp_here, hard: false, cut: false });
                 sp = Sp::None;
                 open = false;
             }
@@ -295,7 +307,7 @@ fn atoms_of(pieces: &[Piece]) -> Vec<Atom> {
                     } else {
                         let at_start = out.is_empty() || out.last().is_some_and(|a| a.hard);
                         let sp_here = if at_start { Sp::None } else { sp };
-                        out.push(Atom { text: c.to_string(), look: *f, sp: sp_here, hard: false });
+                        out.push(Atom { text: c.to_string(), look: *f, sp: sp_here, hard: false, cut: false });
                     }
                     sp = Sp::None;
                     open = true;
@@ -321,7 +333,32 @@ fn can_break_before(prev: &Atom, a: &Atom) -> bool {
     let joint = a.sp != Sp::None || prev.ends_wide() || a.starts_wide();
     let no_start = a.text.chars().count() == 1 && a.text.chars().all(|c| NO_START.contains(c));
     let no_end = prev.text.chars().count() == 1 && prev.text.chars().all(|c| NO_END.contains(c));
-    joint && !no_start && !no_end
+    a.cut || (joint && !no_start && !no_end)
+}
+
+/// 幅 `width` に収まらない語を、収まる長さに切る（表のセルの中。URL や長い名前など）
+fn cut_long(atoms: Vec<Atom>, width: usize, m: Metrics) -> Vec<Atom> {
+    let mut out = Vec::with_capacity(atoms.len());
+    for a in atoms {
+        if a.hard || width_of(&a.text, m) <= width {
+            out.push(a);
+            continue;
+        }
+        let (mut text, mut w, mut first) = (String::new(), 0, true);
+        for c in a.text.chars() {
+            let cw = width_of(c.encode_utf8(&mut [0; 4]), m);
+            if w > 0 && w + cw > width {
+                let sp = if first { a.sp } else { Sp::None };
+                out.push(Atom { text: std::mem::take(&mut text), look: a.look, sp, hard: false, cut: !first });
+                (w, first) = (0, false);
+            }
+            text.push(c);
+            w += cw;
+        }
+        let sp = if first { a.sp } else { Sp::None };
+        out.push(Atom { text, look: a.look, sp, hard: false, cut: !first });
+    }
+    out
 }
 
 /// 単位を行に分ける（単位の番号の範囲）。`avail(i)` は i 行目に使える幅。折り返せる所が無ければ、はみ出したまま
@@ -389,10 +426,24 @@ fn runs_width(runs: &[(String, Look)], m: Metrics) -> usize {
     runs.iter().map(|(s, _)| width_of(s, m)).sum()
 }
 
+/// 表の列の、いちばん狭い幅（桁）
+const MIN_COL: usize = 4;
+
+/// 幅の合計が `total` に収まるように、広い列だけを同じ幅まで詰める（狭い列はそのまま）
+fn shrink(min: &[usize], total: usize) -> Vec<usize> {
+    let cap = (MIN_COL..=total.max(MIN_COL))
+        .rev()
+        .find(|c| min.iter().map(|w| (*w).min(*c)).sum::<usize>() <= total)
+        .unwrap_or(MIN_COL);
+    min.iter().map(|w| (*w).min(cap)).collect()
+}
+
 /// 表の列の幅を決める（中身の合計を `total` にする）。収まるなら、中身の幅に比べて広げる。収まらなければ、
-/// 長い語の幅（`min`）までは残し、足りない分を中身の幅に比べて配る。`min` でも収まらなければ `min`（はみ出す）
+/// 長い語の幅（`min`）までは残し、足りない分を中身の幅に比べて配る。`min` でも収まらなければ、広い列から
+/// 同じ幅まで詰める（長い語は [`cut_long`] で切る）。[`MIN_COL`] より狭くはしない（それでも収まらなければ、はみ出す）
 fn col_widths(nat: &[usize], min: &[usize], total: usize) -> Vec<usize> {
     let n = nat.len();
+    let min: &[usize] = &if min.iter().sum::<usize>() > total { shrink(min, total) } else { min.to_vec() };
     let sum: usize = nat.iter().sum();
     let (mut w, rest, weight): (Vec<usize>, usize, Vec<usize>) = if sum <= total {
         (nat.to_vec(), total - sum, nat.to_vec())
@@ -422,8 +473,8 @@ fn col_widths(nat: &[usize], min: &[usize], total: usize) -> Vec<usize> {
 
 /// 入れ物（引用、リストの項目、脚注）。行の頭に付けるもの
 struct Container {
-    first: Vec<(String, u8)>,
-    rest: Vec<(String, u8)>,
+    first: Vec<(String, Look)>,
+    rest: Vec<(String, Look)>,
     /// 最初の行を出した
     used: bool,
     item: bool,
@@ -598,7 +649,7 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
     // 狭いウィンドウでは、本文の幅が残るように余白を詰める
     let width = width.max(MIN_BODY);
     let body = how.margins.body.min((width - MIN_BODY) / 2);
-    let pad = vec![(" ".repeat(body), face::NONE)];
+    let pad = vec![(" ".repeat(body), face::NONE.into())];
     let outer = Container { first: pad.clone(), rest: pad, used: false, item: false };
     let mut w = Writer {
         line_starts,
@@ -867,6 +918,12 @@ impl Writer<'_> {
         Look { face, link: self.link }
     }
 
+    /// 行き先 `url` のリンクを作る（文字は、返した見た目で書く）
+    fn new_link(&mut self, url: String) -> Look {
+        self.dests.push((url, Vec::new()));
+        Look { face: face::LINK, link: Some(self.dests.len() - 1) }
+    }
+
     /// 段落の中身を取り出す。そのまま書いてある URL はリンクにする
     fn take_pieces(&mut self) -> Vec<Piece> {
         let mut out: Vec<Piece> = Vec::new();
@@ -886,8 +943,7 @@ impl Writer<'_> {
                         if at < r.start {
                             split.push(Piece::Text(s[at..r.start].to_string(), f));
                         }
-                        self.dests.push((s[r.clone()].to_string(), Vec::new()));
-                        let look = Look { face: face::LINK, link: Some(self.dests.len() - 1) };
+                        let look = self.new_link(s[r.clone()].to_string());
                         split.push(Piece::Text(s[r.clone()].to_string(), look));
                         at = r.end;
                     }
@@ -928,8 +984,8 @@ impl Writer<'_> {
     }
 
     /// 行の頭（入れ物の印）と、その幅。`first` なら、まだ最初の行を出していない入れ物は最初の行の印
-    fn prefix(&self, first: bool) -> (Vec<(String, u8)>, usize) {
-        let parts: Vec<(String, u8)> = self
+    fn prefix(&self, first: bool) -> (Vec<(String, Look)>, usize) {
+        let parts: Vec<(String, Look)> = self
             .containers
             .iter()
             .flat_map(|c| if first && !c.used { c.first.clone() } else { c.rest.clone() })
@@ -964,7 +1020,7 @@ impl Writer<'_> {
             let s: String = parts.iter().map(|(s, _)| s.as_str()).collect();
             let t = s.trim_end().to_string();
             // 印の色（引用の │）
-            let f = parts.iter().find(|(s, _)| !s.trim().is_empty()).map_or(face::NONE, |p| p.1);
+            let f = parts.iter().find(|(s, _)| !s.trim().is_empty()).map_or(face::NONE.into(), |p| p.1);
             self.push(&t, f);
             self.newline();
         }
@@ -1062,7 +1118,10 @@ impl Writer<'_> {
                     self.pieces.push(Piece::Text(t.to_string(), self.look(face::COMMENT)));
                 }
             }
-            Event::FootnoteReference(l) => self.pieces.push(Piece::Text(format!("[{l}]"), self.look(face::LINK))),
+            Event::FootnoteReference(l) => {
+                let look = self.new_link(format!("#fn:{l}"));
+                self.pieces.push(Piece::Text(format!("[{l}]"), look));
+            }
             Event::SoftBreak => self.pieces.push(Piece::Soft),
             Event::HardBreak => self.pieces.push(Piece::Hard),
             Event::Rule => {
@@ -1077,8 +1136,8 @@ impl Writer<'_> {
             Event::TaskListMarker(done) => {
                 if let Some(c) = self.containers.last_mut().filter(|c| c.item && !c.used) {
                     let mark = if done { "[x] " } else { "[ ] " };
-                    c.first = vec![(mark.into(), face::KEYWORD)];
-                    c.rest = vec![(" ".repeat(mark.len()), face::NONE)];
+                    c.first = vec![(mark.into(), face::KEYWORD.into())];
+                    c.rest = vec![(" ".repeat(mark.len()), face::NONE.into())];
                 }
             }
         }
@@ -1101,7 +1160,7 @@ impl Writer<'_> {
                 self.mark_src(range.start);
                 self.emit_blank();
                 let bar = self.rule('│', '|', 1);
-                let p = vec![(format!("{bar} "), face::MARKUP)];
+                let p = vec![(format!("{bar} "), face::MARKUP.into())];
                 self.containers.push(Container { first: p.clone(), rest: p, used: false, item: false });
                 if let Some(k) = kind {
                     let label = match k {
@@ -1154,8 +1213,8 @@ impl Writer<'_> {
                 let first = format!("{bullet} ");
                 let w = width_of(&first, self.m);
                 self.containers.push(Container {
-                    first: vec![(first, face::MARKUP)],
-                    rest: vec![(" ".repeat(w), face::NONE)],
+                    first: vec![(first, face::MARKUP.into())],
+                    rest: vec![(" ".repeat(w), face::NONE.into())],
                     used: false,
                     item: true,
                 });
@@ -1163,11 +1222,13 @@ impl Writer<'_> {
             Tag::FootnoteDefinition(label) => {
                 self.flush();
                 self.mark_src(range.start);
-                let first = format!("[{label}] ");
-                let w = width_of(&first, self.m);
+                let mark = format!("[{label}]");
+                let w = width_of(&mark, self.m) + 1;
+                // 印から、本文の参照へ戻れる
+                let look = self.new_link(format!("#fnref:{label}"));
                 self.containers.push(Container {
-                    first: vec![(first, face::LINK)],
-                    rest: vec![(" ".repeat(w), face::NONE)],
+                    first: vec![(mark, look), (" ".into(), face::NONE.into())],
+                    rest: vec![(" ".repeat(w), face::NONE.into())],
                     used: false,
                     item: false,
                 });
@@ -1214,7 +1275,7 @@ impl Writer<'_> {
             }
             Tag::DefinitionListDefinition => {
                 self.flush();
-                let p = vec![("    ".to_string(), face::NONE)];
+                let p = vec![("    ".to_string(), face::NONE.into())];
                 self.containers.push(Container { first: p.clone(), rest: p, used: false, item: false });
             }
         }
@@ -1392,7 +1453,7 @@ impl Writer<'_> {
     /// 表を書く（罫線で囲む）。表の幅は、中身に使える幅から左右の余白を除いた幅（ウィンドウの幅が変われば、
     /// 描き直して合わせる）。列の幅は中身の幅に比べて配り、収まらないセルは、セルの中で折り返す
     fn end_table(&mut self) {
-        let Some(t) = self.table.take() else { return };
+        let Some(mut t) = self.table.take() else { return };
         let ncol = t.rows.iter().map(|r| r.2.len()).max().unwrap_or(0).max(t.aligns.len());
         if ncol == 0 {
             return;
@@ -1414,6 +1475,11 @@ impl Writer<'_> {
         let margin = self.table_margin.min(avail.saturating_sub(MIN_BODY - 4) / 2);
         let total = avail.saturating_sub(2 * margin);
         let widths = col_widths(&nat, &min, total.saturating_sub(1 + 3 * ncol));
+        for r in &mut t.rows {
+            for (i, c) in r.2.iter_mut().enumerate() {
+                *c = cut_long(std::mem::take(c), widths[i], m);
+            }
+        }
         let boxed = width_of("─", m) == 1 && width_of("│", m) == 1;
         let (h, v, corners) = if boxed {
             ('─', '│', [['┌', '┬', '┐'], ['├', '┼', '┤'], ['└', '┴', '┘']])
@@ -1917,6 +1983,23 @@ mod tests {
     }
 
     #[test]
+    fn 広い表では長い語を切って折り返す() {
+        let out = r("| a | URL | c |\n|---|---|---|\n| x | https://example.com/a/very/long/path/to/page.html | yy |\n");
+        for l in out.text.lines() {
+            assert!(width_of(l, Metrics::default()) <= 40, "{}", out.text);
+        }
+        // 切っても 1 つのリンク
+        let (url, parts) = &out.links[0];
+        assert_eq!(url, "https://example.com/a/very/long/path/to/page.html");
+        assert!(parts.len() > 1);
+        assert_eq!(parts.iter().map(|p| &out.text[p.clone()]).collect::<String>(), *url);
+        // 短い語の列は切らない
+        assert!(out.text.contains(" yy "), "{}", out.text);
+        assert_eq!(shrink(&[3, 50, 8], 30), [3, 19, 8]);
+        assert_eq!(shrink(&[9, 9], 2), [4, 4], "これより狭くはしない");
+    }
+
+    #[test]
     fn 表はウィンドウの幅に広げ_狭ければセルの中で折り返す() {
         // 幅 30: 左右に 2 桁ずつ空け、表は 26 桁。列は中身の幅に比べて広げる（1 : 2）
         let md = "| a | bb |\n|---|---:|\n| 1 | 2 |\n";
@@ -2069,7 +2152,10 @@ mod tests {
             "題\n══\n\n人\n\nTODO [#A] 節 :a:b:\n───────────────────\n\nSCHEDULED: <2026-12-30 Wed>\n\nこれは 太字 斜め と x と 消す 。\n次の行 x² α線 xᵢ snake_case – [1] [*1]\n\nDONE 終わり\n───────────\n\n名前 *節 <2026-12-30 Wed> https://c.d/。\n\n[1] 注。\n\n[*1] 文中\n"
         );
         assert_eq!((face_of(&out, "太字"), face_of(&out, "名前")), (face::STRONG, face::LINK));
-        assert_eq!(out.links.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["https://a.b", "#*節", "https://c.d/"]);
+        assert_eq!(
+            out.links.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(),
+            ["#fn:1", "#fn:*1", "https://a.b", "#*節", "https://c.d/", "#fnref:1", "#fnref:*1"]
+        );
     }
 
     #[test]

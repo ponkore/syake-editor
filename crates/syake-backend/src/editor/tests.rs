@@ -8277,6 +8277,26 @@ fn link_ed(t: &Tmp, name: &str, text: &str) -> Editor {
 }
 
 #[test]
+fn 脚注を行き来する() {
+    let t = Tmp::new("footnote-link");
+    let md = "# 題\n\n本文[^a]と[^b]。\n\n次の段落。\n\n[^a]: あの注\n[^b]: びの注\n";
+    let mut e = link_ed(&t, "a.md", md);
+    let here = |e: &Editor| {
+        let (b, p) = (e.buf(1), e.point(1));
+        b.slice(p..b.line_end(b.line_of(p))).to_string()
+    };
+    keys(&mut e, "M-< TAB TAB RET");
+    assert_eq!(here(&e), "[b] びの注");
+    keys(&mut e, "RET");
+    assert_eq!(here(&e), "[b]。", "本文の印から戻る");
+    // 元の文書でも
+    keys(&mut e, "C-x o M-< C-s [ ^ a RET C-c C-o");
+    assert_eq!(here(&e), "[^a]: あの注");
+    keys(&mut e, "C-c C-o");
+    assert_eq!(here(&e), "[^a]と[^b]。");
+}
+
+#[test]
 fn 続くキーの一覧を出す() {
     let (mut e, _t) = ext_ed("", "(set-prefix-name! \"C-c z\" \"自分の\")");
     e.resize(1, 80, 24);

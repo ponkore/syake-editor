@@ -7,6 +7,7 @@
 //!   手元のファイルは、あるもの（ふつうのファイル）だけを syake の中で開く。シェルは通さない
 //! - 見出しの名前（`#設定`）は、Markdown は GitHub の付け方、AsciiDoc は Asciidoctor の付け方と、書いてある ID、
 //!   LaTeX は `\label` で探す
+//! - 脚注は、参照（`#fn:1`）と本文の印（`#fnref:1`）を、互いに相手へ移るリンクにする
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -164,8 +165,17 @@ fn source_links(doc: Option<Doc>, text: &str) -> Vec<(Range<usize>, String)> {
     match doc {
         Some(Doc::Markdown) => {
             for (ev, r) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
-                if let Event::Start(Tag::Link { link_type, dest_url, .. }) = ev {
-                    out.push((r, link_url(link_type, &dest_url)));
+                match ev {
+                    Event::Start(Tag::Link { link_type, dest_url, .. }) => {
+                        out.push((r, link_url(link_type, &dest_url)));
+                    }
+                    // 脚注の参照と、本文の印（[^1]: ）
+                    Event::FootnoteReference(l) => out.push((r, format!("#fn:{l}"))),
+                    Event::Start(Tag::FootnoteDefinition(l)) => {
+                        let end = text[r.clone()].find("]:").map_or(r.end, |i| r.start + i + 1);
+                        out.push((r.start..end, format!("#fnref:{l}")));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -193,6 +203,10 @@ fn source_links(doc: Option<Doc>, text: &str) -> Vec<(Range<usize>, String)> {
         Some(Doc::Org) => {
             for c in re!(r"\[\[([^\[\]\n]+)\](?:\[[^\]\n]*\])?\]").captures_iter(text) {
                 out.push((c.get(0).expect("ある").range(), org_url(c[1].trim())));
+            }
+            for c in re!(r"(?m)(^)?\[fn:([^\[\]:\s]+)\]").captures_iter(text) {
+                let kind = if c.get(1).is_some() { "fnref" } else { "fn" };
+                out.push((c.get(0).expect("ある").range(), format!("#{kind}:{}", &c[2])));
             }
         }
         None => {}
@@ -319,6 +333,14 @@ fn asciidoc_slug(title: &str) -> String {
 
 /// 文書の中の、名前 `id` の場所（見出しの行、`\label` など）。無ければ None
 fn anchor_pos(doc: Doc, text: &str, id: &str) -> Option<usize> {
+    // 脚注の本文と、最初の参照
+    if let Some((kind @ ("fn" | "fnref"), _)) = id.split_once(':')
+        && matches!(doc, Doc::Markdown | Doc::Org)
+    {
+        let other = if kind == "fn" { "#fnref" } else { "#fn" };
+        let want = format!("{other}:{}", id.split_once(':').map_or("", |x| x.1));
+        return source_links(Some(doc), text).into_iter().find(|(_, u)| *u == want).map(|(r, _)| r.start);
+    }
     match doc {
         Doc::Markdown => {
             let mut seen: HashMap<String, usize> = HashMap::new();
@@ -452,6 +474,14 @@ impl Editor {
     /// リンクを開く。手元のファイルと見出しは、ここで開く。外のアプリで開くものは、確かめた URL を返す
     pub(super) fn open_link(&mut self, id: u32, link: &Link) -> Result<Option<String>, String> {
         let e = self.bufs.get(&link.buf).ok_or_else(|| tr!("The original buffer was killed"))?;
+        // プレビューの中の、脚注の行き来
+        if let Some(at) = e.preview.as_ref().and_then(|p| p.counterpart(&link.url)) {
+            let (cur, p) = (self.views[&id].buf, self.point(id));
+            self.xref_push_at(id, cur, p);
+            self.set_point(id, at);
+            self.recenter_if_needed(id, at);
+            return Ok(None);
+        }
         // 相対パスと見出しは、プレビューなら元の文書で決める
         let source = e.preview.as_ref().map_or(link.buf, |p| p.source);
         let e = self.bufs.get(&source).ok_or_else(|| tr!("The original buffer does not exist"))?;
