@@ -195,7 +195,8 @@ pub fn face_of(name: &str) -> u8 {
         // JSX のタグの名前（コンポーネントは型のようなもの）
         ("tag", _) => face::TYPE,
         // 文書（Markdown。emacs の markdown-mode に合わせる）
-        ("markup", ["heading", ..]) => face::HEADING,
+        ("markup", ["heading", n, ..]) => face::heading(n.parse().unwrap_or(1)),
+        ("markup", ["heading"]) => face::HEADING,
         ("markup", ["strong", ..]) => face::STRONG,
         ("markup", ["italic", ..]) => face::EMPHASIS,
         ("markup", ["strikethrough", ..]) => face::STRIKE,
@@ -1506,7 +1507,33 @@ fn f() {}
                 "* item `code`\n\n[source,rust]\n----\nfn main() {}\n----\n",
                 &[("`code`", face::CONSTANT), ("fn", face::KEYWORD), ("main", face::FUNCTION)],
             ),
-            ("a.md", "```latex\n\\section{Intro}\n```\n", &[("\\section", face::KEYWORD), ("{Intro}", face::HEADING)]),
+            (
+                "a.md",
+                "```latex\n\\section{Intro}\n```\n",
+                &[("\\section", face::KEYWORD), ("{Intro}", face::HEADING_2)],
+            ),
+            // 見出しの段ごとの色
+            (
+                "a.md",
+                "# One\n\n## Two\n\n###### Six\n\nUnder\n=====\n\nLine\n----\n",
+                &[
+                    ("One", face::HEADING),
+                    ("Two", face::HEADING_2),
+                    ("Six", face::HEADING_6),
+                    ("Under", face::HEADING),
+                    ("Line", face::HEADING_2),
+                ],
+            ),
+            (
+                "a.adoc",
+                "= Zero\n\n== One\n\n=== Two\n",
+                &[("Zero", face::HEADING), ("One", face::HEADING_2), ("Two", face::HEADING_3)],
+            ),
+            (
+                "a.org",
+                "* One\n** Two\n****** Six\n******* Seven\n",
+                &[("One", face::HEADING), ("Two", face::HEADING_2), ("Six", face::HEADING_6), ("Seven", face::HEADING)],
+            ),
             // LaTeX の minted の中の Python
             ("a.tex", "\\begin{minted}{python}\ndef f(): pass\n\\end{minted}\n", &[("def", face::KEYWORD)]),
             // Org の `#+begin_src` のブロックと、見出しの中

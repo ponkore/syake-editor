@@ -15,15 +15,15 @@
   (chapter
     text: (curly_group) @markup.heading)
   (section
-    text: (curly_group) @markup.heading)
+    text: (curly_group) @markup.heading.2)
   (subsection
-    text: (curly_group) @markup.heading)
+    text: (curly_group) @markup.heading.3)
   (subsubsection
-    text: (curly_group) @markup.heading)
+    text: (curly_group) @markup.heading.4)
   (paragraph
-    text: (curly_group) @markup.heading)
+    text: (curly_group) @markup.heading.5)
   (subparagraph
-    text: (curly_group) @markup.heading)
+    text: (curly_group) @markup.heading.6)
   (title_declaration
     text: (curly_group) @markup.heading)
 ]

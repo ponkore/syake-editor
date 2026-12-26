@@ -61,7 +61,7 @@ title: a
         let got = names(src);
         for (text, name) in [
             ("#", "markup.delimiter"),
-            ("見出し", "markup.heading"),
+            ("見出し", "markup.heading.1"),
             ("> 引用", "markup.quote"),
             (">", "markup.delimiter"),
             ("-", "markup.list"),

@@ -313,7 +313,7 @@ pub mod face {
     pub const DIAG_WARNING: u8 = 13;
     /// LSP の診断の、情報とヒント
     pub const DIAG_INFO: u8 = 14;
-    /// 文書の見出し（markup.heading。Markdown の `#`。関数の色の太字）
+    /// 文書の見出し（markup.heading。Markdown の `#`。関数の色の太字）。2 段目からは [`HEADING_2`] から
     pub const HEADING: u8 = 15;
     /// 太字（markup.strong。`**x**`）
     pub const STRONG: u8 = 16;
@@ -325,8 +325,22 @@ pub mod face {
     pub const STRIKE: u8 = 19;
     /// 文書の印（markup.delimiter など。見出しの `#`、リストの `-`、強調の `*`。目立たない灰色）
     pub const MARKUP: u8 = 20;
+    /// 2 段目から 6 段目の見出し（番号は続いている。決めなければ、ほかの構文の色を太字にしたもの）
+    pub const HEADING_2: u8 = 21;
+    pub const HEADING_3: u8 = 22;
+    pub const HEADING_4: u8 = 23;
+    pub const HEADING_5: u8 = 24;
+    pub const HEADING_6: u8 = 25;
     /// 色の番号の数（[`super::Palette::faces`] の長さ）
-    pub const COUNT: usize = 21;
+    pub const COUNT: usize = 26;
+
+    /// `level` 段目（1 から）の見出しの色。7 段目からは、1 段目の色に戻って繰り返す（emacs の org と同じ）
+    pub fn heading(level: usize) -> u8 {
+        match level.saturating_sub(1) % 6 {
+            0 => HEADING,
+            n => HEADING_2 + n as u8 - 1,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -596,10 +610,22 @@ impl Palette {
 
     /// 決めていない色を、関わりのある項目の色から決める（テーマで 1 つを変えれば、関わりのあるものも変わるように）。
     /// 診断の下線の色は、診断の構文の色。補完の小窓の説明と一致した文字の背景は、小窓（選んでいる候補）の背景。
-    /// 候補の一致した文字の背景は、選んでいる候補の背景。ガターの行番号の背景は、ガターの背景
+    /// 候補の一致した文字の背景は、選んでいる候補の背景。2 段目からの見出しは、型、キーワード、文字列などの色。ガターの行番号の背景は、ガターの背景
     pub fn derive(&mut self) {
         self.faces.resize(face::COUNT, Look::default());
         self.styles.resize(style::COUNT, Look::default());
+        for (h, f) in [
+            (face::HEADING_2, face::TYPE),
+            (face::HEADING_3, face::KEYWORD),
+            (face::HEADING_4, face::STRING),
+            (face::HEADING_5, face::CONSTANT),
+            (face::HEADING_6, face::ATTRIBUTE),
+        ] {
+            if self.faces[h as usize] == Look::default() {
+                let from = self.faces[f as usize];
+                self.faces[h as usize] = Look { fg: from.fg, ..Look::default() }.with_flags(attr::BOLD);
+            }
+        }
         for (s, f) in [
             (style::UNDERLINE_ERROR, face::DIAG_ERROR),
             (style::UNDERLINE_WARNING, face::DIAG_WARNING),

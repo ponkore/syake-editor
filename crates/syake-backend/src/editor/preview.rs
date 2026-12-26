@@ -1079,7 +1079,7 @@ impl Writer<'_> {
                 self.flush();
                 self.mark_src(range.start);
                 self.heading = Some(level);
-                self.faces.push(face::HEADING);
+                self.faces.push(face::heading(level as usize));
             }
             Tag::BlockQuote(kind) => {
                 self.flush();

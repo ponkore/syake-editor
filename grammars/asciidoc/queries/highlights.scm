@@ -14,13 +14,11 @@
   (title_h0_marker) @markup.heading
   (line) @markup.heading)
 
-[
-  (title1)
-  (title2)
-  (title3)
-  (title4)
-  (title5)
-] @markup.heading
+(title1) @markup.heading.2
+(title2) @markup.heading.3
+(title3) @markup.heading.4
+(title4) @markup.heading.5
+(title5) @markup.heading.6
 
 ;; 文書の題の下の、著者と版の行（adoc-mode の meta の色）
 (author_line) @attribute

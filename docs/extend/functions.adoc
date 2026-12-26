@@ -733,7 +733,7 @@
 
 色には、次のどれかを渡します。
 
-* 決まった名前: `'comment`、`'string`、`'keyword`、`'function`、`'type`、`'constant`、`'attribute`、`'error`、`'warning`、`'info`、`'added`、`'removed`、`'heading`、`'bold`、`'italic`、`'link`、`'strike`、`'markup`、`'underline`、`'highlight`、`'region`、`'dim`
+* 決まった名前: `'comment`、`'string`、`'keyword`、`'function`、`'type`、`'constant`、`'attribute`、`'error`、`'warning`、`'info`、`'added`、`'removed`、`'heading`、`'heading-2`、`'heading-3`、`'heading-4`、`'heading-5`、`'heading-6`、`'bold`、`'italic`、`'link`、`'strike`、`'markup`、`'underline`、`'highlight`、`'region`、`'dim`
 * `define-face!` で付けた名前
 * その場で決めた色: `+'(face "#rrggbb" #f bold)+`（文字の色、背景、飾りの順）
 

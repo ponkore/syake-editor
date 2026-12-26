@@ -68,7 +68,7 @@ mod tests {
             &[
                 ("=", "markup.heading"),
                 ("Title\n", "markup.heading"),
-                ("== Section\n", "markup.heading"),
+                ("== Section\n", "markup.heading.2"),
                 ("toc", "attribute"),
                 ("left", "string"),
                 ("// c\n", "comment"),

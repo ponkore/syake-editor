@@ -5,6 +5,61 @@
 (comment) @comment
 
 ;; 見出し（org-level-1〜8。`*` の印も同じ色）とタグ
+;; 段ごとの色。7 段目からは、1 段目の色に戻る
+((headline
+  (stars) @_stars
+  (item) @markup.heading.1)
+  (#match? @_stars "^(\\*{6})*\\*{1}$"))
+
+((headline
+  (stars) @markup.heading.1)
+  (#match? @markup.heading.1 "^(\\*{6})*\\*{1}$"))
+
+((headline
+  (stars) @_stars
+  (item) @markup.heading.2)
+  (#match? @_stars "^(\\*{6})*\\*{2}$"))
+
+((headline
+  (stars) @markup.heading.2)
+  (#match? @markup.heading.2 "^(\\*{6})*\\*{2}$"))
+
+((headline
+  (stars) @_stars
+  (item) @markup.heading.3)
+  (#match? @_stars "^(\\*{6})*\\*{3}$"))
+
+((headline
+  (stars) @markup.heading.3)
+  (#match? @markup.heading.3 "^(\\*{6})*\\*{3}$"))
+
+((headline
+  (stars) @_stars
+  (item) @markup.heading.4)
+  (#match? @_stars "^(\\*{6})*\\*{4}$"))
+
+((headline
+  (stars) @markup.heading.4)
+  (#match? @markup.heading.4 "^(\\*{6})*\\*{4}$"))
+
+((headline
+  (stars) @_stars
+  (item) @markup.heading.5)
+  (#match? @_stars "^(\\*{6})*\\*{5}$"))
+
+((headline
+  (stars) @markup.heading.5)
+  (#match? @markup.heading.5 "^(\\*{6})*\\*{5}$"))
+
+((headline
+  (stars) @_stars
+  (item) @markup.heading.6)
+  (#match? @_stars "^(\\*{6})*\\*{6}$"))
+
+((headline
+  (stars) @markup.heading.6)
+  (#match? @markup.heading.6 "^(\\*{6})*\\*{6}$"))
+
 (headline
   (stars) @markup.heading)
 

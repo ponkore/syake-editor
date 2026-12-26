@@ -426,6 +426,11 @@ fn face_named(name: &str) -> Option<(u8, u8)> {
         "added" => (face::DIFF_ADDED, 0),
         "removed" => (face::DIFF_REMOVED, 0),
         "heading" => (face::HEADING, 0),
+        "heading-2" => (face::HEADING_2, 0),
+        "heading-3" => (face::HEADING_3, 0),
+        "heading-4" => (face::HEADING_4, 0),
+        "heading-5" => (face::HEADING_5, 0),
+        "heading-6" => (face::HEADING_6, 0),
         "bold" => (face::STRONG, 0),
         "italic" => (face::EMPHASIS, 0),
         "link" => (face::LINK, 0),
@@ -439,7 +444,7 @@ fn face_named(name: &str) -> Option<(u8, u8)> {
     })
 }
 
-pub(super) const FACE_NAMES: &str = "comment, string, keyword, function, type, constant, attribute, error, warning, info, added, removed, heading, bold, italic, link, strike, markup, underline, highlight, region, dim";
+pub(super) const FACE_NAMES: &str = "comment, string, keyword, function, type, constant, attribute, error, warning, info, added, removed, heading, heading-2, heading-3, heading-4, heading-5, heading-6, bold, italic, link, strike, markup, underline, highlight, region, dim";
 
 /// 同梱の拡張の `;;;###autoload` の付いたコマンド（名前、説明、付け外しのコマンドか）。emacs の autoload の印と同じ書き方。
 /// `define-minor-mode` なら付け外しのコマンド（名前のすぐ後に、表示名と `(doc "…")` を書く）

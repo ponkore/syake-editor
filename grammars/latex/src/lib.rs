@@ -63,7 +63,7 @@ mod tests {
                 ("\\begin", "keyword"),
                 ("{document}", "function"),
                 ("\\section", "keyword"),
-                ("{Intro}", "markup.heading"),
+                ("{Intro}", "markup.heading.2"),
                 ("{sec:a}", "constant"),
                 ("{knuth}", "constant"),
                 ("{it}", "markup.italic"),

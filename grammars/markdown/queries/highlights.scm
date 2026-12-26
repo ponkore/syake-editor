@@ -3,6 +3,39 @@
 ;; 同じ範囲に色がいくつも付けば、先に書いた方が勝つ。入れ子になれば内側が勝つ
 
 ;; 見出し（markdown-header-face。印は markdown-markup-face）
+;; 見出しの段ごとの色
+(atx_heading
+  (atx_h1_marker)
+  (inline) @markup.heading.1)
+
+(atx_heading
+  (atx_h2_marker)
+  (inline) @markup.heading.2)
+
+(atx_heading
+  (atx_h3_marker)
+  (inline) @markup.heading.3)
+
+(atx_heading
+  (atx_h4_marker)
+  (inline) @markup.heading.4)
+
+(atx_heading
+  (atx_h5_marker)
+  (inline) @markup.heading.5)
+
+(atx_heading
+  (atx_h6_marker)
+  (inline) @markup.heading.6)
+
+(setext_heading
+  (paragraph) @markup.heading.1
+  (setext_h1_underline))
+
+(setext_heading
+  (paragraph) @markup.heading.2
+  (setext_h2_underline))
+
 (atx_heading
   (inline) @markup.heading)
 
