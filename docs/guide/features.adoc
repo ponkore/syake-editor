@@ -482,11 +482,14 @@ vterm の中で動かした syake を終えるには、`ESC`、`x` と押して 
 Web:: HTML、CSS、SCSS、Less
 文書:: Markdown、AsciiDoc、LaTeX、Org
 データ:: TOML、JSON、YAML
+そのほか:: Dockerfile、Vim script（`.vimrc` など）、差分（`.diff`、`.patch`）、ログ（`.log`）
 
 HTML の中の JavaScript、PHP のコメントの中の PHPDoc、Markdown のコードブロックなど、文書の中のほかの言語にも色が付きます。拡張子の無いファイルは、`+#!+` の行で言語を決めます。5 MiB より大きいファイルには色を付けません（設定の `syntax.max_file_mib`）。
 
-ほかの言語も、tree-sitter の文法を置けば足せます。xref:../extend/functions.adoc#define-language[言語を足す]をご覧ください。
+ログでは、日時、重さ（`ERROR`、`WARN`、`INFO` など）、スレッドとロガーの名前、例外、スタックトレース、数や URL に色が付きます。log4j や logback、syslog、Apache のアクセスログ、`key=value` の形、JSON の行に合わせています。`app.log.1` や `app.log.2026-12-27` のような、古いログの名前でも色が付きます。差分とログは見えている行だけを読むので、大きなファイルでも色を付けます。
 
+ほかの言語も、tree-sitter の文法を置けば足せます。xref:../extend/functions.adoc#define-language[言語を足す]をご覧ください。
+* TODO の語として色が付くのは、`TODO`、`NEXT`、`WAITING`、`HOLD` と、`DONE`、`CANCELLED`、`CANCELED`、それに `+#+TODO:+` の行や設定の `org.todo_keywords` に書いた語です。
 Org（`.org`）では、見出し、TODO、タグ、予定、リスト、表、強調、リンクに色が付き、`#+begin_src` のブロックにはその言語の色が付きます。
 
 * TODO の語として色が付くのは、`TODO`、`NEXT`、`WAITING`、`HOLD` と、`DONE`、`CANCELLED`、`CANCELED` です。`#+TODO:` の行は読みません。

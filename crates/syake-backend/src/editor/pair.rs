@@ -37,6 +37,9 @@ pub(super) fn quotes(lang: &str) -> &'static [char] {
         "latex" => &[],
         // 強調の印（* / = ~ など）は、見出しやリストの印、パスにも使うので対にしない
         "org" => &[],
+        // Vim の " はコメントの印でもある
+        "vim" => &['\''],
+        "diff" | "log" => &[],
         "json" => &['"'],
         // ` はテンプレート文字列、コマンド置換
         "javascript" | "javascriptreact" | "typescript" | "typescriptreact" | "shellscript" => &['"', '\'', '`'],

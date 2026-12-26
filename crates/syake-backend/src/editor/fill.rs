@@ -31,7 +31,9 @@ fn comment_marks(lang: Option<&str>) -> &'static [&'static str] {
             "rust" | "javascript" | "javascriptreact" | "typescript" | "typescriptreact" | "json" | "php" | "css"
             | "scss" | "less",
         ) => &["//!", "///", "//", "/**", "/*", "*/", "*", "#"],
-        Some("python" | "toml" | "shellscript") => &["#"],
+        Some("python" | "toml" | "shellscript" | "dockerfile") => &["#"],
+        Some("vim") => &["\""],
+        Some("diff" | "log") => &[],
         Some(l) if crate::syntax::is_lisp(l) => &[";"],
         Some("markdown" | "html" | "asciidoc") => &[],
         Some("latex") => &["%"],

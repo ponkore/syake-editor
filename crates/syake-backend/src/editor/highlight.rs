@@ -70,7 +70,7 @@ impl Editor {
         e.syntax = None;
         e.buf.track_points(false);
         let Some(lang) = e.lang.filter(|l| enabled && self.highlighter.available(l)) else { return };
-        if e.buf.len_bytes() as u64 > max << 20 {
+        if e.buf.len_bytes() as u64 > max << 20 && !syntax::any_size(lang) {
             let msg = tr!(
                 "{name} is larger than {size} MiB, so it is not highlighted (syntax.max_file_mib)",
                 name = e.name,
@@ -103,7 +103,8 @@ impl Editor {
         }
         for b in ids {
             let e = &self.bufs[&b];
-            let small = e.buf.len_bytes() as u64 <= self.global.syntax_max_file_mib << 20;
+            let small = e.buf.len_bytes() as u64 <= self.global.syntax_max_file_mib << 20
+                || e.lang.is_some_and(syntax::any_size);
             if (self.global.syntax && small && e.lang.is_some()) != e.syntax.is_some() {
                 self.restart_syntax(b);
             }

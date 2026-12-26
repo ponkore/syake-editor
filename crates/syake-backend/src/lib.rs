@@ -39,6 +39,7 @@ mod lsp;
 mod merge;
 mod org;
 mod orgdoc;
+mod plainlang;
 mod refine;
 mod shell;
 mod syntax;

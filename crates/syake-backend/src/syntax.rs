@@ -163,6 +163,11 @@ pub fn define(c: Custom) -> Result<&'static Lang, String> {
     }))
 }
 
+/// 大きなファイルでも色を付けられる言語か（画面に見えている行だけを読むもの）
+pub fn any_size(lang: &Lang) -> bool {
+    crate::plainlang::reader(lang.grammar).is_some()
+}
+
 /// 名前の言語（足したものも）
 pub fn named(name: &str) -> Option<&'static Lang> {
     LANGS.iter().find(|l| l.name == name).or_else(|| custom().into_iter().find(|l| l.name == name))
@@ -246,7 +251,36 @@ pub static LANGS: &[Lang] = &[
     lang("latex", "LaTeX", "latex", "latex", &["tex", "sty", "cls", "ltx"], &[]),
     // Org。段落の中（強調、リンク、日付）は crate::org が読み、`#+begin_src rust` のブロックはその言語の文法を埋め込む
     lang("org", "Org", "org", "org", &["org"], &[]),
+    // Dockerfile。`RUN` の中はシェル（埋め込む）。`Dockerfile.dev` のような名前は [`detect`] で見る
+    lang("dockerfile", "Dockerfile", "dockerfile", "dockerfile", &["dockerfile", "containerfile"], DOCKERFILES),
+    // Vim script（vimrc）。IdeaVim などの、vimrc と同じ書き方のものも
+    lang(
+        "vim",
+        "Vim",
+        "vim",
+        "vim",
+        &["vim"],
+        &[
+            ".vimrc",
+            "_vimrc",
+            "vimrc",
+            ".gvimrc",
+            "_gvimrc",
+            "gvimrc",
+            ".exrc",
+            "_exrc",
+            ".nvimrc",
+            ".ideavimrc",
+            ".vsvimrc",
+            ".vrapperrc",
+        ],
+    ),
+    // 差分とログは、文法のライブラリを使わずに 1 行ずつ読む（[`crate::plainlang`]）
+    lang("diff", "Diff", "diff", "diff", &["diff", "patch", "rej"], &[]),
+    lang("log", "Log", "log", "log", &["log"], &["syslog", "catalina.out", "nohup.out"]),
 ];
+
+const DOCKERFILES: &[&str] = &["Dockerfile", "dockerfile", "Containerfile", "containerfile"];
 
 /// 埋め込む言語の名前（```rust の `rust`、問い合わせの `markdown_inline` など）から、文法の名前を決める。
 /// 言語の名前、文法の名前、モードラインの名前、拡張子のどれでもよい（大文字と小文字は区別しない）
@@ -264,6 +298,8 @@ pub fn injection_grammar(name: &str) -> Option<&'static str> {
         "python3" | "py3" => "python",
         "node" => "javascript",
         "latexmath" => "latex",
+        "docker" => "dockerfile",
+        "viml" | "vimscript" => "vim",
         // AsciiDoc の `[source,rust]`（`[source,rust,linenums]` も）は、2 つ目の項目が言語（`php`、`python3` などの
         // 言い換えも同じく読む）
         n => match n.strip_prefix("source,") {
@@ -300,7 +336,15 @@ pub fn detect(path: &Path) -> Option<&'static Lang> {
     let name = path.file_name()?.to_str()?;
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     let hit = |l: &Lang| l.files.contains(&name) || ext.as_deref().is_some_and(|e| l.exts.contains(&e));
-    custom().into_iter().find(|l| hit(l)).or_else(|| LANGS.iter().find(|l| hit(l)))
+    let found = custom().into_iter().find(|l| hit(l)).or_else(|| LANGS.iter().find(|l| hit(l)));
+    found.or_else(|| {
+        // Dockerfile.dev、app.log.1、app.log.2026-12-27、app.log-20261227
+        let docker = DOCKERFILES.iter().any(|d| name.strip_prefix(d).is_some_and(|r| r.starts_with(['.', '-'])));
+        let rotated = name.to_ascii_lowercase().rsplit_once(".log").is_some_and(|(_, r)| {
+            r.starts_with(['.', '-', '_']) && r.chars().all(|c| c.is_ascii_digit() || ".-_".contains(c))
+        });
+        LANGS.iter().find(|l| (docker && l.name == "dockerfile") || (rotated && l.name == "log"))
+    })
 }
 
 /// `#!` の行の、動かすプログラムの名前から言語を決める（ファイル名で決まらないとき。emacs の
@@ -852,6 +896,8 @@ impl Syntax {
 }
 
 enum State {
+    /// 構文木を作らずに、1 行ずつ読む（差分とログ）
+    Lines(crate::plainlang::Reader),
     /// 裏で文法を読み込み、全体を解析している
     Loading,
     Ready {
@@ -957,7 +1003,8 @@ impl Highlighter {
 
     /// 言語の文法を使えるかもしれない（探す場所があるか、読み込んである）。テストのエディタは探す場所を持たない
     pub fn available(&self, lang: &Lang) -> bool {
-        !self.dirs.libs.is_empty()
+        crate::plainlang::reader(lang.grammar).is_some()
+            || !self.dirs.libs.is_empty()
             || self.grammars.contains_key(lang.grammar)
             || (lang.rules.is_some() && self.dirs.user.is_some())
     }
@@ -978,19 +1025,22 @@ impl Highlighter {
     /// バッファの解析を裏で始める。済んだら [`Highlighter::poll`] で受け取る
     pub fn start(&mut self, lang: &'static Lang, buf_id: u32, buf: &mut Buffer) -> Syntax {
         self.round += 1;
+        let lines = crate::plainlang::reader(lang.grammar);
         // スナップショットから後の編集を溜めておき、解析が済んだら構文木に当てる
-        buf.track_points(true);
+        buf.track_points(lines.is_none());
         let mut syn = Syntax {
             lang,
             buf: buf_id,
             round: self.round,
-            state: State::Loading,
+            state: lines.map_or(State::Loading, State::Lines),
             slow: false,
             pending: None,
             inj: InjCache::default(),
             org: None,
         };
-        self.spawn(&mut syn, buf.snapshot(), None);
+        if lines.is_none() {
+            self.spawn(&mut syn, buf.snapshot(), None);
+        }
         syn
     }
 
@@ -1123,6 +1173,9 @@ impl Highlighter {
 
     /// 範囲 `range` の、バイトごとの色の番号（構文木がまだ無ければ None）。埋め込んだ所の色も重ねる
     pub fn highlight(&mut self, syn: &mut Syntax, buf: &Buffer, range: Range<usize>) -> Option<Vec<u8>> {
+        if let State::Lines(read) = &syn.state {
+            return Some(line_faces(*read, buf, range));
+        }
         let State::Ready { grammar, tree, .. } = &syn.state else { return None };
         // 構文木の複製は参照を数えるだけ
         let (g, t) = (grammar.clone(), tree.clone());
@@ -1166,6 +1219,18 @@ impl Highlighter {
                 continue;
             }
             let Some(name) = injection_grammar(&site.language) else { continue };
+            if let Some(read) = crate::plainlang::reader(name) {
+                let text = src.bytes(site.range.clone());
+                let own = std::str::from_utf8(&text).map(|t| crate::plainlang::faces(read, t)).unwrap_or_default();
+                for r in &site.ranges {
+                    for i in r.start.max(lo)..r.end.min(hi) {
+                        let f = own.get(i - site.range.start).copied().unwrap_or(face::NONE);
+                        // 色の無い所も、コードブロックの色ではなく地の色に
+                        faces[i - range.start] = f;
+                    }
+                }
+                continue;
+            }
             let Some(sub) = self.injected(name) else { continue };
             // 中身を取り出して、その中の位置で解析する（中身が同じなら、前の構文木を使い回す）
             let base = site.range.start;
@@ -1190,6 +1255,9 @@ impl Highlighter {
     /// 文字列 `text` を言語 `name` の文法で色付けする（Markdown のプレビューのコードブロック）。文法をまだ
     /// 読み込んでいなければ None（裏で読み込み始め、済んだら編集スレッドを起こす。描き直すと色が付く）
     pub fn snippet(&mut self, name: &'static str, text: &str) -> Option<Vec<u8>> {
+        if let Some(read) = crate::plainlang::reader(name) {
+            return Some(crate::plainlang::faces(read, text));
+        }
         let g = self.injected(name)?;
         let mut cache = InjCache::default();
         let bytes: Arc<[u8]> = text.as_bytes().into();
@@ -1225,6 +1293,21 @@ impl Highlighter {
         }
         None
     }
+}
+
+/// 1 行ずつ読む言語の、範囲 `range` の色。前後の行も見る（差分の見出しを見分けるため）。とても長い行では、近くだけ
+fn line_faces(read: crate::plainlang::Reader, buf: &Buffer, range: Range<usize>) -> Vec<u8> {
+    const NEAR: usize = 16 << 10;
+    let (first, last) = (buf.line_of(range.start), buf.line_of(range.end));
+    let mut from = buf.line_start(first.saturating_sub(1)).max(range.start.saturating_sub(NEAR));
+    let mut to = buf.line_end(last + 1).min(range.end + NEAR);
+    while !buf.is_char_boundary(from) {
+        from += 1;
+    }
+    while !buf.is_char_boundary(to) {
+        to -= 1;
+    }
+    crate::plainlang::faces(read, &buf.slice(from..to))[range.start - from..range.end - from].to_vec()
 }
 
 impl Syntax {
@@ -1433,6 +1516,26 @@ pub(crate) mod tests {
         assert_eq!(name("Program.cs"), Some("csharp"));
         assert_eq!(name("a.markdown"), Some("markdown"));
         assert_eq!(name("Makefile"), None);
+        for (file, want) in [
+            ("a.diff", "diff"),
+            ("0001-x.patch", "diff"),
+            ("Dockerfile", "dockerfile"),
+            ("Dockerfile.dev", "dockerfile"),
+            ("api.Dockerfile", "dockerfile"),
+            ("Containerfile", "dockerfile"),
+            (".vimrc", "vim"),
+            ("_vimrc", "vim"),
+            ("a.vim", "vim"),
+            ("app.log", "log"),
+            ("app.log.1", "log"),
+            ("app.LOG.2026-12-27", "log"),
+            ("app.log-20261227", "log"),
+        ] {
+            assert_eq!(name(file), Some(want), "{file}");
+        }
+        assert_eq!(name("app.log.gz"), None);
+        assert_eq!(name("a.login"), None);
+        assert_eq!(name("Dockerfiles"), None);
     }
 
     #[test]
@@ -1853,6 +1956,10 @@ fn f() {}
             ("a.adoc", "= Title\n\nSome *bold* text.\n", "*bold*", face::STRONG),
             ("a.tex", "\\section{Intro} % c\n", "% c", face::COMMENT),
             ("a.org", "# c\n\nSome *bold* text.\n", "*bold*", face::STRONG),
+            ("Dockerfile", "FROM alpine:3 AS b\n", "FROM", face::KEYWORD),
+            (".vimrc", "set number\n", "number", face::ATTRIBUTE),
+            ("a.diff", " a\n-b\n+c\n", "+c", face::DIFF_ADDED),
+            ("a.log", "10:00:00 ERROR x\n", "ERROR", face::DIAG_ERROR),
         ];
         assert_eq!(samples.len(), LANGS.len(), "同梱するすべての言語を確かめる");
         for (file, text, word, want) in samples {
@@ -2007,6 +2114,40 @@ fn f() {}
                     ("TODO c", face::HEADING),
                 ],
             ),
+            // Dockerfile と、その RUN の中のシェル
+            (
+                "Dockerfile.dev",
+                "# c\nFROM alpine:3.20 AS build\nARG V=1\nRUN if true; then echo \"a\"; fi\nCOPY --from=build /a /b\n",
+                &[
+                    ("# c", face::COMMENT),
+                    ("FROM", face::KEYWORD),
+                    ("alpine", face::TYPE),
+                    ("3.20", face::CONSTANT),
+                    ("build", face::FUNCTION),
+                    ("V|=|1", face::NONE),
+                    ("if", face::KEYWORD),
+                    ("echo", face::FUNCTION),
+                    ("--from", face::ATTRIBUTE),
+                ],
+            ),
+            (
+                ".vimrc",
+                "\" c\nset ts=4\nlet g:x = 'v'\nnnoremap <leader>w :w<CR>\nfunction! s:F(a) abort\n  return 1\nendfunction\n",
+                &[
+                    ("\" c", face::COMMENT),
+                    ("set", face::KEYWORD),
+                    ("ts", face::ATTRIBUTE),
+                    ("let", face::KEYWORD),
+                    ("'v'", face::STRING),
+                    ("nnoremap", face::KEYWORD),
+                    ("<leader>", face::CONSTANT),
+                    ("function", face::KEYWORD),
+                    ("s:|F|(a)", face::FUNCTION),
+                    ("1", face::CONSTANT),
+                ],
+            ),
+            // 1 行ずつ読む言語（Markdown の中でも）
+            ("a.md", "```diff\n@@ -1 +1 @@\n-a\n+b\n```\n", &[("-a", face::DIFF_REMOVED), ("+b", face::DIFF_ADDED)]),
             // LaTeX の minted の中の Python
             ("a.tex", "\\begin{minted}{python}\ndef f(): pass\n\\end{minted}\n", &[("def", face::KEYWORD)]),
             // Org の `#+begin_src` のブロックと、見出しの中

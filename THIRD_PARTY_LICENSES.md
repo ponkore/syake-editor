@@ -1,4 +1,4 @@
-<!-- cargo xtask licenses で作った。Cargo.lock ad48088ec179feeaab5affa0cb3b2eab71a2a42381c2e2a66f0682ef282b87a6 / third-party/manual.md 48d2df5ed39f78b1805668d0a70dbee476e0b77576d5b577548dc40cfa325a40 -->
+<!-- cargo xtask licenses で作った。Cargo.lock 28ff3192ee345f2118e199f4326d73aef8bec21b29cbb1544716414c76e8d433 / third-party/manual.md 48d2df5ed39f78b1805668d0a70dbee476e0b77576d5b577548dc40cfa325a40 -->
 
 # 第三者のライセンス（Cargo の依存）
 
@@ -8,7 +8,7 @@ syake-editor は次のクレートを含みます。ライセンスごとに、�
 
 | ライセンス | クレートの数 |
 |---|---|
-| MIT License | 360 |
+| MIT License | 363 |
 | ISC License | 26 |
 | Unicode License v3 | 20 |
 | Apache License 2.0 | 11 |
@@ -5521,6 +5521,36 @@ SOFTWARE.
 ## MIT License（MIT）
 
 使っているクレート:
+- tree-sitter-containerfile 0.9.2（https://github.com/wharflab/tree-sitter-containerfile）
+
+```text
+MIT License
+
+Copyright (c) 2026 WharfLab
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+## MIT License（MIT）
+
+使っているクレート:
 - anymap3 1.1.0（https://github.com/reivilibre/anymap3）
 - chrono 0.4.46（https://github.com/chronotope/chrono）
 - codebook-tree-sitter-latex 0.6.1（https://github.com/latex-lsp/tree-sitter-latex）
@@ -5538,6 +5568,7 @@ SOFTWARE.
 - tree-sitter-md 0.5.4（https://github.com/tree-sitter-grammars/tree-sitter-markdown）
 - tree-sitter-toml-ng 0.7.0（https://github.com/tree-sitter-grammars/tree-sitter-toml）
 - tree-sitter-typescript 0.23.2（https://github.com/tree-sitter/tree-sitter-typescript）
+- tree-sitter-vim 0.4.0（https://github.com/tree-sitter-grammars/tree-sitter-vim）
 - windows-collections 0.3.2（https://github.com/microsoft/windows-rs）
 - windows-core 0.62.2（https://github.com/microsoft/windows-rs）
 - windows-future 0.3.2（https://github.com/microsoft/windows-rs）
@@ -6895,6 +6926,36 @@ DEALINGS IN THE SOFTWARE.
 The MIT License (MIT)
 
 Copyright (c) 2020 Yevhenii Reizner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+## MIT License（MIT）
+
+使っているクレート:
+- tree-sitter-containerfile 0.9.2（https://github.com/wharflab/tree-sitter-containerfile）
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2021 Camden Cheek
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

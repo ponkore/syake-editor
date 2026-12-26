@@ -1403,6 +1403,10 @@
   - **Common Lisp、Racket、Clojure**: 文法は tree-sitter-commonlisp 0.4、tree-sitter-racket 0.25、tree-sitter-clojure-orchard 0.2（`grammars/commonlisp`、`grammars/racket`、`grammars/clojure`。clojure-orchard は CC0-1.0、ほかは MIT）。問い合わせは Scheme と同じ考え方で自分で書いた（特殊形式とマクロはキーワード、定義する名前は関数か型。関数の呼び出しには付けない）。ClojureScript、EDN、Babashka も Clojure として開く。括弧の構造編集、コメント、引用符は、Lisp の仲間をまとめて決める（syntax.rs の `is_lisp`）
   - **Less**: 文法は tree-sitter-less 1.0（`grammars/less`。MIT）。SCSS と同じく、Less の分の後に CSS の問い合わせを重ねる。`when` の付いたミックスインは文法が読めず、その行だけ色が欠ける
   - **PHPDoc**: crates.io に無いので、claytonrcarter の tree-sitter-phpdoc の C のソースを取り込んだ（`grammars/phpdoc/vendor`。MIT）。ファイルの言語ではなく、PHP の文法が `/** … */` のコメントに埋め込む。説明の文は、コメントの色のまま
+- **作った内容（Dockerfile、Vim script、差分、ログ）**（2026-12-27。利用者の要望。細部は【案】）
+  - **Dockerfile**: 文法は wharflab の tree-sitter-containerfile 0.9（`grammars/dockerfile`。MIT。camdencheek の tree-sitter-dockerfile を育てたもので、ヒアドキュメントや `COPY --exclude` も読める）。`RUN` の中はシェルの文法を埋め込む。`Dockerfile.dev`、`api.Dockerfile`、`Containerfile` も
+  - **Vim script**: 文法は tree-sitter-grammars の tree-sitter-vim 0.4（`grammars/vim`。MIT）。`.vimrc`、`_vimrc` のほか、`.ideavimrc` など同じ書き方のものも。`"` はコメントの印でもあるので、対にする引用符は `'` だけ
+  - **差分とログ**: 構文木を作らず、Rust で 1 行ずつ読む（plainlang.rs）。行の頭や決まった形を見れば足り、ログは大きくなりやすいので、見えている行だけを読めば済む形にした（`syntax.max_file_mib` の上限も掛けない）。差分は unified、context、ふつうの形と `git format-patch` のメール。ログは形が決まっていないので、日時、重さ、例外などを 1 つの正規表現で拾う。色は診断のもの（エラー、警告、情報）を使う
 - **作った内容（利用者が足す言語）**（2026-12-26。【案】）
   - 拡張の `define-language` で、名前、拡張子、コメントの印、引用符、字下げの幅、言語サーバーを決める。組み込みの言語の表（`LANGS`）とは別に持ち（syntax.rs の `CUSTOM`）、ファイル名と `#!` では先に見る。言語は `&'static` で持ち回るので、作ったものは捨てない（拡張を読み直したとき、中身が同じなら前のものを使い回す）
   - 文法は、設定のフォルダの `grammars/<名前>/` から読む。配布している tree-sitter の文法のリポジトリを写して `tree-sitter build` した形のまま（`tree_sitter_<名前>` を書き出すライブラリと、`queries/highlights.scm`）。同梱の文法の取り決め（`grammars/abi`）は求めない。プロジェクトの `.syake/` からは読まない（ライブラリは何でもできるので）

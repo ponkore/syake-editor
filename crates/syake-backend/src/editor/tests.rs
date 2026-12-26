@@ -7208,7 +7208,7 @@ fn define_mode_でファイルの名前とキーとコマンドとフックを�
     assert_eq!(echo(&e), "sort");
     // 名前を変えて保存すれば、モードも決め直す
     keys(&mut e, "C-x C-w C-a C-k");
-    typing(&mut e, 1, &t.path("a.log").display().to_string());
+    typing(&mut e, 1, &t.path("a.none").display().to_string());
     keys(&mut e, "RET");
     assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "#false");
     assert_eq!(e.cur(1).lang, None);
@@ -7377,7 +7377,7 @@ fn define_minor_mode_でモードを重ねて付け外しする() {
 #[test]
 fn define_minor_mode_は言語とファイルの名前とすべてのバッファに付けられる() {
     let (mut e, t) = ext_ed("", MINOR_MODES);
-    for f in ["a.rs", "a.md", "a.log"] {
+    for f in ["a.rs", "a.md", "a.none"] {
         std::fs::write(t.path(f), "").unwrap();
     }
     let minors = |e: &mut Editor, f: &str| {
@@ -7386,7 +7386,7 @@ fn define_minor_mode_は言語とファイルの名前とすべてのバッフ�
     };
     assert_eq!(minors(&mut e, "a.rs"), "rs-mode");
     assert_eq!(minors(&mut e, "a.md"), "rs-mode");
-    assert_eq!(minors(&mut e, "a.log"), "");
+    assert_eq!(minors(&mut e, "a.none"), "");
     // 主なモードとしては付かない（言語の名前はそのまま）
     e.find_file(1, &t.path("a.rs"), false);
     assert_eq!(eval(&mut e, "(buffer-mode (current-buffer))"), "#false");
@@ -7399,12 +7399,12 @@ fn define_minor_mode_は言語とファイルの名前とすべてのバッフ�
     // global: M-x で、すべてのバッファにまとめて付け外しする。表示名が空なら、モードラインに出さない
     mx(&mut e, "g-mode");
     assert_eq!(echo(&e), "g-mode をすべてのバッファに付けた");
-    assert_eq!(minors(&mut e, "a.log"), "g-mode");
+    assert_eq!(minors(&mut e, "a.none"), "g-mode");
     assert!(!mode_line(&mut e).contains('('), "{}", mode_line(&mut e));
     keys(&mut e, "C-c z");
     assert_eq!(echo(&e), "g");
     eval(&mut e, "(set-minor-mode! (current-buffer) 'g-mode #f)");
-    assert_eq!(minors(&mut e, "a.log"), "");
+    assert_eq!(minors(&mut e, "a.none"), "");
     assert_eq!(minors(&mut e, "a.rs"), "g-mode");
     eval(&mut e, "(set-global-minor-mode! 'g-mode #f)");
     assert_eq!(minors(&mut e, "a.rs"), "");

@@ -25,12 +25,13 @@ fn default_width(lang: &str) -> usize {
 /// 行の末尾のコメントの印
 pub(super) fn line_comment(lang: &str) -> &'static [&'static str] {
     match lang {
-        "python" | "shellscript" | "yaml" | "toml" | "org" => &["#"],
+        "python" | "shellscript" | "yaml" | "toml" | "org" | "dockerfile" => &["#"],
+        "vim" => &["\""],
         l if crate::syntax::is_lisp(l) => &[";"],
         "sql" => &["--"],
         "latex" => &["%"],
         "php" => &["//", "#"],
-        "html" | "css" | "json" => &[],
+        "html" | "css" | "json" | "diff" | "log" => &[],
         l => crate::syntax::rules(l).map_or(&["//"], |r| r.comments),
     }
 }
@@ -112,7 +113,7 @@ impl Editor {
         self.local(id).electric_indent
             && e.comint.is_none()
             && !e.read_only
-            && e.lang.is_some_and(|l| !matches!(l.name, "markdown" | "asciidoc" | "org"))
+            && e.lang.is_some_and(|l| !matches!(l.name, "markdown" | "asciidoc" | "org" | "diff" | "log"))
     }
 
     /// 1 段の幅と、タブを使うか

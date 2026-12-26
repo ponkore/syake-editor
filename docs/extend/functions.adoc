@@ -571,7 +571,7 @@
 [#languages]
 === 言語の名前
 
-`rust`、`toml`、`json`、`python`、`javascript`、`javascriptreact`、`typescript`、`typescriptreact`、`scheme`、`emacs-lisp`、`commonlisp`、`racket`、`clojure`、`markdown`、`shellscript`、`php`、`html`、`css`、`csharp`、`scss`、`less`、`yaml`、`sql`、`asciidoc`、`latex`、`org` です。`define-language` で足した言語の名前も使えます。
+`rust`、`toml`、`json`、`python`、`javascript`、`javascriptreact`、`typescript`、`typescriptreact`、`scheme`、`emacs-lisp`、`commonlisp`、`racket`、`clojure`、`markdown`、`shellscript`、`php`、`html`、`css`、`csharp`、`scss`、`less`、`yaml`、`sql`、`asciidoc`、`latex`、`org`、`dockerfile`、`vim`、`diff`、`log` です。`define-language` で足した言語の名前も使えます。
 
 [#define-language]
 === 言語を足す
