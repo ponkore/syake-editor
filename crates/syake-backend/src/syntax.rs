@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, mpsc};
 use syake_i18n::tr;
 
-use syake_buffer::{Buffer, PointEdit, Snapshot};
+use syake_buffer::{Buffer, PointEdit, Snapshot, Version};
 use syake_grammar::{AbiFn, HighlightsFn, InjectionsFn, LanguageFn};
 use syake_protocol::msg::face;
 use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
@@ -572,6 +572,24 @@ pub struct Syntax {
     state: State,
     /// 埋め込んだ所の構文木
     inj: InjCache,
+    /// Org の文書の TODO の語（読んだときの版と）
+    org: Option<(Version, crate::org::Words)>,
+}
+
+impl Syntax {
+    /// Org の文書の TODO の語（変わったときだけ読み直す）
+    fn org_words(&mut self, buf: &Buffer) -> crate::org::Words {
+        let v = buf.version();
+        if let Some((at, w)) = &self.org
+            && *at == v
+        {
+            return w.clone();
+        }
+        let text = buf.text();
+        let w = crate::org::Words::of(text.lines());
+        self.org = Some((v, w.clone()));
+        w
+    }
 }
 
 enum State {
@@ -607,6 +625,8 @@ pub struct Highlighter {
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// 文法を読み込めなかったことを知らせた言語
     reported: HashSet<&'static str>,
+    /// いま色を付けている Org の文書の TODO の語
+    org: crate::org::Words,
 }
 
 /// 実行ファイルのあるフォルダ。リンクはたどる（Homebrew は `bin/` にリンクを張り、macOS の `current_exe` は
@@ -638,6 +658,7 @@ impl Highlighter {
             jobs: 0,
             wake: None,
             reported: HashSet::new(),
+            org: Default::default(),
         }
     }
 
@@ -694,7 +715,7 @@ impl Highlighter {
         if let Err(e) = std::thread::Builder::new().name("syntax".into()).spawn(job) {
             log!("構文の解析のスレッドを作れない: {e}");
         }
-        Syntax { lang, round, state: State::Loading, inj: InjCache::default() }
+        Syntax { lang, round, state: State::Loading, inj: InjCache::default(), org: None }
     }
 
     /// 済んだ解析の結果（無ければ空）
@@ -771,6 +792,7 @@ impl Highlighter {
         // 構文木の複製は参照を数えるだけ
         let (g, t) = (grammar.clone(), tree.clone());
         syn.inj.tick += 1;
+        self.org = if syn.lang.name == "org" { syn.org_words(buf) } else { Default::default() };
         let faces = self.layer(&mut syn.inj, &g, &t, Src::Buf(buf), range, 0);
         syn.inj.sweep();
         Some(faces)
@@ -799,7 +821,8 @@ impl Highlighter {
             // 文法ではなく、自分で読むもの（Org の段落の中）
             if site.language.starts_with("org_") {
                 let text = src.bytes(site.range.clone());
-                let own = std::str::from_utf8(&text).ok().and_then(|t| crate::org::highlight(&site.language, t));
+                let own =
+                    std::str::from_utf8(&text).ok().and_then(|t| crate::org::highlight(&site.language, t, &self.org));
                 for (i, f) in own.iter().flatten().enumerate().map(|(i, f)| (site.range.start + i, *f)) {
                     if f != face::NONE && (lo..hi).contains(&i) {
                         faces[i - range.start] = f;
@@ -1533,6 +1556,22 @@ fn f() {}
                 "a.org",
                 "* One\n** Two\n****** Six\n******* Seven\n",
                 &[("One", face::HEADING), ("Two", face::HEADING_2), ("Six", face::HEADING_6), ("Seven", face::HEADING)],
+            ),
+            // 数式と、文書で決めた TODO の語
+            (
+                "a.md",
+                "a $\\alpha^2$ b, $5 and $6\n",
+                &[("\\alpha", face::ATTRIBUTE), ("^2", face::CONSTANT), ("$5 and", face::NONE)],
+            ),
+            (
+                "a.org",
+                "#+TODO: OPEN | SHUT\n* OPEN a $x$\n* SHUT b\n* TODO c\n",
+                &[
+                    ("* |OPEN| a", face::KEYWORD),
+                    ("$x$", face::CONSTANT),
+                    ("|SHUT| b", face::STRING),
+                    ("TODO c", face::HEADING),
+                ],
             ),
             // LaTeX の minted の中の Python
             ("a.tex", "\\begin{minted}{python}\ndef f(): pass\n\\end{minted}\n", &[("def", face::KEYWORD)]),

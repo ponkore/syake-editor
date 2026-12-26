@@ -5,6 +5,11 @@
 ;; インラインのコード（markdown-inline-code-face。定数の色）
 (code_span) @markup.raw
 
+;; 数式（`$…$`、`$$…$$`。markdown-math-face）。`$5 と $6` のような金額を数式とみなさないよう、印の内側が空白の
+;; ものは除く
+((latex_block) @markup.raw
+  (#match? @markup.raw "^\\$+\\S(?s:.*\\S)?\\$+$"))
+
 ;; 強調（markdown-italic-face、markdown-bold-face、markdown-strike-through-face）
 (emphasis) @markup.italic
 

@@ -124,7 +124,6 @@ toc::[]
 
 [[minor-highlight]]色付け（§7-1）::
 * Common Lisp、Racket、Clojure、Less、PHPDoc、Blade
-* Markdown の数式と、見出しの段ごとの色
 * 利用者が文法を足す仕組み
 * 大きなファイルで解析をやめる判断
 
@@ -153,7 +152,6 @@ toc::[]
 
 [[minor-org]]Org::
 * 見出しの折りたたみと移動、TODO の切り替え、リストと表の整形、プレビュー（いまは色付けだけです）
-* `#+TODO:` の行で決めた語の色、見出しの段ごとの色、段落の中の LaTeX の数式
 * ファイルのリンクを開くこと（書いてある URL は `M-x browse-url-at-point` で開けます）
 
 CSV と TSV（§5-22）::

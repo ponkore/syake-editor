@@ -3,3 +3,8 @@
 ((html_tag) @injection.content
   (#set! injection.language "html")
   (#set! injection.combined))
+;; 数式の中のコマンド（highlights.scm と同じ条件）
+((latex_block) @injection.content
+  (#match? @injection.content "^\\$+\\S(?s:.*\\S)?\\$+$")
+  (#set! injection.language "latex")
+  (#set! injection.include-children))

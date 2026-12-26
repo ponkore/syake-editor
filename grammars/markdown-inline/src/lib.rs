@@ -40,6 +40,14 @@ mod tests {
     }
 
     #[test]
+    fn 数式に色を付け_金額は数えない() {
+        let math = |src: &str| names(src).into_iter().filter(|x| x.1 == "markup.raw").map(|x| x.0).collect::<Vec<_>>();
+        assert_eq!(math("a $x^2$ と $$\\sum_i$$ と $y$。"), ["$x^2$", "$$\\sum_i$$", "$y$"]);
+        assert!(math("それは $5 で、これは $ 6 です").is_empty());
+        assert!(math("$5 and $6").is_empty());
+    }
+
+    #[test]
     fn 強調とコードとリンクに色を付ける() {
         let src = "*斜体* と **太字** と ~~消し~~ と `code` と [リンク](https://a.b \"題\") と ![画像](p.png) と <https://c.d> と [参照][r] と <!-- c --> と <br>";
         let got = names(src);

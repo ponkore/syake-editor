@@ -11,9 +11,62 @@ use std::ops::Range;
 
 use syake_protocol::msg::face;
 
-/// TODO の語（済んでいないもの、済んだもの）。org の既定の 2 つと、よく使われるもの。`#+TODO:` の行は読まない
+/// `#+TODO:` の行が無いときに色を付ける語（org の既定の 2 つと、よく使われるもの）
 const TODO: &[&str] = &["TODO", "NEXT", "WAITING", "HOLD"];
 const DONE: &[&str] = &["DONE", "CANCELLED", "CANCELED"];
+
+/// TODO の語の並び 1 つ（`#+TODO: TODO NEXT | DONE`）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sequence {
+    /// 済んでいないもの
+    pub todo: Vec<String>,
+    /// 済んだもの
+    pub done: Vec<String>,
+}
+
+impl Sequence {
+    /// 並びの書き方（`TODO(t) NEXT | DONE(d!)`。括弧の中は、選ぶキーと記録の印なので読まない）。`|` が無ければ、
+    /// 最後の語だけを済んだものとする
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut words: Vec<String> =
+            text.split_whitespace().map(|w| w.split('(').next().unwrap_or("").to_string()).collect();
+        words.retain(|w| !w.is_empty());
+        let bar = words.iter().position(|w| w == "|");
+        let at = bar.unwrap_or(words.len().saturating_sub(1));
+        let done = words.split_off(at).into_iter().filter(|w| w != "|").collect();
+        (!words.is_empty()).then_some(Self { todo: words, done })
+    }
+}
+
+/// 文書の TODO の語
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Words {
+    /// `#+TODO:` の行の並び（無ければ空）
+    pub seqs: Vec<Sequence>,
+}
+
+impl Words {
+    /// 文書の `#+TODO:`、`#+SEQ_TODO:`、`#+TYP_TODO:` の行から
+    pub fn of<'a>(lines: impl Iterator<Item = &'a str>) -> Self {
+        let seqs = lines.filter_map(|l| {
+            let (key, value) = l.strip_prefix("#+")?.split_once(':')?;
+            let todo = ["TODO", "SEQ_TODO", "TYP_TODO"].iter().any(|k| key.eq_ignore_ascii_case(k));
+            todo.then(|| Sequence::parse(value)).flatten()
+        });
+        Self { seqs: seqs.collect() }
+    }
+
+    /// 語 `w` が済んだものなら `Some(true)`、済んでいないものなら `Some(false)`
+    pub fn state(&self, w: &str) -> Option<bool> {
+        if self.seqs.is_empty() {
+            return if TODO.contains(&w) { Some(false) } else { DONE.contains(&w).then_some(true) };
+        }
+        self.seqs.iter().find_map(|s| {
+            let has = |ws: &[String]| ws.iter().any(|x| x == w);
+            if has(&s.todo) { Some(false) } else { has(&s.done).then_some(true) }
+        })
+    }
+}
 
 /// 強調の印
 const MARKS: [char; 6] = ['*', '/', '_', '+', '=', '~'];
@@ -21,9 +74,9 @@ const MARKS: [char; 6] = ['*', '/', '_', '+', '=', '~'];
 /// 強調やリンクの長さの上限（バイト）。閉じる印の無い長い行で、探す手間が増えすぎないように
 const MAX_SPAN: usize = 4096;
 
-/// 埋め込みの名前 `name` がここで読むものなら、`text` のバイトごとの色
-pub fn highlight(name: &str, text: &str) -> Option<Vec<u8>> {
-    let mut p = Painter { text, faces: vec![face::NONE; text.len()], closes: [0; MARKS.len()] };
+/// 埋め込みの名前 `name` がここで読むものなら、`text` のバイトごとの色。`words` は文書の TODO の語
+pub fn highlight(name: &str, text: &str, words: &Words) -> Option<Vec<u8>> {
+    let mut p = Painter { text, words, faces: vec![face::NONE; text.len()], closes: [0; MARKS.len()] };
     match name {
         "org_inline" => p.inline(0..text.len()),
         "org_item" => {
@@ -41,6 +94,7 @@ pub fn highlight(name: &str, text: &str) -> Option<Vec<u8>> {
 
 struct Painter<'a> {
     text: &'a str,
+    words: &'a Words,
     faces: Vec<u8>,
     /// 印ごとの、最後に見つけた閉じる印の位置（無ければ文の終わり）。前から順に読むので、そこまでは探し直さない
     closes: [usize; MARKS.len()],
@@ -54,12 +108,10 @@ impl Painter<'_> {
     /// 見出しの頭の TODO の語。続きを読む位置を返す
     fn headline(&mut self) -> usize {
         let word = self.text.split_whitespace().next().unwrap_or("");
-        let f = if TODO.contains(&word) {
-            face::KEYWORD
-        } else if DONE.contains(&word) {
-            face::STRING
-        } else {
-            return 0;
+        let f = match self.words.state(word) {
+            Some(false) => face::KEYWORD,
+            Some(true) => face::STRING,
+            None => return 0,
         };
         self.fill(0..word.len(), f);
         word.len()
@@ -100,6 +152,7 @@ impl Painter<'_> {
             let c = rest.chars().next().expect("空でない");
             let n = match c {
                 '*' | '/' | '_' | '+' | '=' | '~' => self.emphasis(i, r.end, c),
+                '$' | '\\' => self.math(i, &rest[..rest.floor_char_boundary(MAX_SPAN)]),
                 '[' => self.bracket(i, &rest[..rest.floor_char_boundary(MAX_SPAN)]),
                 '<' => self.angle(i, &rest[..rest.floor_char_boundary(MAX_SPAN)]),
                 'h' | 'm' => self.url(i, rest),
@@ -155,6 +208,31 @@ impl Painter<'_> {
                 .unwrap_or(text.len());
         }
         self.closes[m]
+    }
+
+    /// 数式（`$x$`、`$$x$$`、`\(x\)`、`\[x\]`）。`$x$` は、金額と間違えないように、org と同じく前後の文字も見る
+    fn math(&mut self, at: usize, rest: &str) -> Option<usize> {
+        let (open, close) =
+            [("$$", "$$"), ("\\(", "\\)"), ("\\[", "\\]"), ("$", "$")].into_iter().find(|p| rest.starts_with(p.0))?;
+        let body = &rest[open.len()..];
+        let n = body.find(close).filter(|n| *n > 0 && !body[..*n].contains("\n\n"))?;
+        let len = open.len() + n + close.len();
+        if open == "$" {
+            let (first, last) = (body.chars().next()?, body[..n].chars().next_back()?);
+            let before = self.text[..at].chars().next_back();
+            let after = rest[len..].chars().next();
+            let ok = !is_space(first)
+                && !is_space(last)
+                && !",.;".contains(first)
+                && !",.".contains(last)
+                && !before.is_some_and(|c| c == '$' || c.is_ascii_alphanumeric())
+                && !after.is_some_and(|c| c.is_ascii_alphanumeric());
+            if !ok {
+                return None;
+            }
+        }
+        self.fill(at..at + len, face::CONSTANT);
+        Some(len)
     }
 
     /// `[` で始まるもの: リンク、脚注、日付、進み具合、優先度
@@ -250,7 +328,7 @@ mod tests {
 
     /// 色の付いた所と色
     fn spans<'a>(name: &str, text: &'a str) -> Vec<(&'a str, u8)> {
-        let faces = highlight(name, text).unwrap();
+        let faces = highlight(name, text, &Words::default()).unwrap();
         let mut out = Vec::new();
         let mut from = 0;
         for i in 1..=faces.len() {
@@ -336,6 +414,40 @@ mod tests {
     }
 
     #[test]
+    fn 数式() {
+        assert_eq!(
+            inline(r"a $x^2$、\(y\) \[z\] $$w$$ $n$-th"),
+            [
+                ("$x^2$", face::CONSTANT),
+                (r"\(y\)", face::CONSTANT),
+                (r"\[z\]", face::CONSTANT),
+                ("$$w$$", face::CONSTANT),
+                ("$n$", face::CONSTANT),
+            ]
+        );
+        for plain in ["$5 and $6", "a$b$", "$ x$", "$x $", "$$", r"\(", "$x$y"] {
+            assert_eq!(inline(plain), [], "{plain}");
+        }
+    }
+
+    #[test]
+    fn 文書の_todo_の語() {
+        let text = "#+title: x\n#+TODO: 未(m) 進行中 | 済(z!) 中止\n#+seq_todo: A B\n* x\n";
+        let w = Words::of(text.lines());
+        assert_eq!(w.seqs.len(), 2);
+        assert_eq!(
+            (w.state("未"), w.state("進行中"), w.state("済"), w.state("中止")),
+            (Some(false), Some(false), Some(true), Some(true))
+        );
+        assert_eq!((w.state("A"), w.state("B")), (Some(false), Some(true)), "| が無ければ、最後が済んだもの");
+        assert_eq!(w.state("TODO"), None, "決めてあれば、既定の語は使わない");
+        assert_eq!(Words::default().state("TODO"), Some(false));
+        assert_eq!(Sequence::parse("  "), None);
+        let faces = highlight("org_headline", "済 a", &w).unwrap();
+        assert_eq!(faces[0], face::STRING);
+    }
+
+    #[test]
     fn 等幅の行と横線() {
         assert_eq!(inline("a\n: x *b*\n-----\n:x\n"), [(": x *b*", face::CONSTANT), ("-----", face::MARKUP)]);
     }
@@ -350,7 +462,7 @@ mod tests {
         assert_eq!(spans("org_headline", "TODOS a TODO"), []);
         assert_eq!(spans("org_item", "語 =v= :: 説明 :: x\n"), [("語 ", face::STRONG), ("=v=", face::CONSTANT)]);
         assert_eq!(spans("org_item", "a::b"), []);
-        assert_eq!(highlight("rust", "x"), None);
+        assert_eq!(highlight("rust", "x", &Words::default()), None);
     }
 
     /// 閉じる印の無い長い行でも、かかる時間は長さに比べて増えすぎない
