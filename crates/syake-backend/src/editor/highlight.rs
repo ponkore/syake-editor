@@ -160,11 +160,20 @@ impl Editor {
         if !self.highlighter.report_once(lang) {
             return;
         }
-        let msg = tr!(
-            "Cannot load the grammar of {language}, so it is not highlighted: {error}",
-            language = lang.label,
-            error = err
-        );
+        let msg = if lang.rules.is_some() {
+            // 足した言語なら、入れ方も添える
+            tr!(
+                "No highlighting for {language} (M-x install-language-grammar installs its grammar): {error}",
+                language = lang.label,
+                error = err
+            )
+        } else {
+            tr!(
+                "Cannot load the grammar of {language}, so it is not highlighted: {error}",
+                language = lang.label,
+                error = err
+            )
+        };
         self.syntax_notice(b, msg);
     }
 

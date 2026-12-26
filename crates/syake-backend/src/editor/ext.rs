@@ -617,6 +617,9 @@ pub struct Ext {
     /// HTTP の要求（番号 → 世代、ビュー、終わったら呼ぶ関数）と、それを動かすもの（初めて使うときに作る）
     http_cbs: HashMap<u64, (u64, Option<u32>, SteelVal)>,
     http: Option<crate::http::HttpJobs>,
+    /// 文法を取ってきて作っているもの（番号 → 世代、ビュー、終わったら呼ぶ関数）と、それを動かすもの
+    install_cbs: HashMap<u64, (u64, Option<u32>, SteelVal)>,
+    installs: Option<crate::grammar::InstallJobs>,
     /// 言語の名前（`rust` など） → その言語のバッファに付けるモード（`set-language-mode!`。いまの Engine のもの）
     lang_modes: HashMap<String, String>,
     /// モードのフック（モードの名前 → 関数。`add-mode-hook!`。いまの Engine のもの）
@@ -1166,6 +1169,7 @@ impl Editor {
                 j.cancel(k);
             }
         }
+        x.install_cbs.retain(|_, (g, ..)| *g != era);
         let old: Vec<u64> = x.http_cbs.iter().filter(|(_, (g, ..))| *g == era).map(|(k, _)| *k).collect();
         for k in old {
             x.http_cbs.remove(&k);
@@ -1180,6 +1184,7 @@ impl Editor {
         self.ext.procs.clear();
         self.ext.pipes.clear();
         self.ext.http_cbs.clear();
+        self.ext.install_cbs.clear();
         if let Some(h) = &mut self.ext.http {
             h.cancel_all();
         }
@@ -2353,6 +2358,14 @@ impl Editor {
                 "comment" => c.comments = texts()?,
                 "quotes" => c.quotes = texts()?.concat().chars().collect(),
                 "symbols" => c.symbols = texts()?.concat(),
+                "source" => match texts()? {
+                    v if (1..=3).contains(&v.len()) => c.source = v,
+                    _ => {
+                        return Err(tr!(
+                            "Write source as (source \"URL\" \"revision\" \"folder\"); the last two are optional"
+                        ));
+                    }
+                },
                 "lsp" => server = Some(texts()?),
                 "grammar" => match vals {
                     [v] => c.grammar = Some(name_of(v).ok_or_else(|| tr!("The value of grammar must be a name"))?),
@@ -2366,7 +2379,8 @@ impl Editor {
                     return Err(tr!(
                         "There is no item named {item} in define-language ({items})",
                         item = key,
-                        items = "extensions, files, interpreters, grammar, comment, quotes, symbols, indent, lsp"
+                        items =
+                            "extensions, files, interpreters, grammar, source, comment, quotes, symbols, indent, lsp"
                     ));
                 }
             }
@@ -2503,6 +2517,7 @@ impl Editor {
     /// プロセス（run-process、start-process）の出力と終わりを、コールバックに渡す（poll_ext から）
     fn ext_poll_done(&mut self) {
         self.ext_poll_http();
+        self.ext_poll_installs();
         let Some(jobs) = &mut self.ext.jobs else { return };
         for (job, ev) in jobs.take() {
             let Some(p) = self.ext.procs.get_mut(&job) else { continue };
@@ -2563,6 +2578,52 @@ impl Editor {
             };
             self.ext_call(view, None, f, args, "http-request");
         }
+    }
+
+    /// 作り終わった文法を当てて、関数を呼ぶ（#t か 'restart か #f と、理由）
+    fn ext_poll_installs(&mut self) {
+        let Some(j) = &mut self.ext.installs else { return };
+        for (job, name, r) in j.take() {
+            let (ok, why) = match r {
+                // 前の文法を読み込んでいれば、起動し直すまでは前のものを使う
+                Ok(()) if self.highlighter.is_loaded(&name) => (SteelVal::SymbolV("restart".into()), String::new()),
+                Ok(()) => (SteelVal::BoolV(true), String::new()),
+                Err(e) => (SteelVal::BoolV(false), e),
+            };
+            if why.is_empty() {
+                self.highlighter.forget_failed();
+                self.redetect_languages();
+            }
+            let Some((era, view, f)) = self.ext.install_cbs.remove(&job) else { continue };
+            if era == self.ext.era {
+                self.ext_call(view, None, f, vec![ok, SteelVal::StringV(why.into())], "install-grammar!");
+            }
+        }
+    }
+
+    /// 文法を取ってきて作り始める（番号を返す）
+    fn ext_install(
+        &mut self,
+        view: Option<u32>,
+        [name, url, rev, subdir]: [Option<String>; 4],
+        f: SteelVal,
+    ) -> Result<isize, String> {
+        let dir = self.highlighter.user_dir().ok_or_else(|| tr!("There is no folder for grammars"))?.to_path_buf();
+        let name = name.unwrap_or_default();
+        if crate::syntax::LANGS.iter().any(|l| l.grammar == name) {
+            return Err(tr!("{name} is a built-in language", name));
+        }
+        let wake = self.ext.wake.clone();
+        let jobs = self.ext.installs.get_or_insert_with(|| {
+            let mut j = crate::grammar::InstallJobs::default();
+            if let Some(w) = wake {
+                j.set_wake(w);
+            }
+            j
+        });
+        let job = jobs.start(crate::grammar::Install { name, url: url.unwrap_or_default(), rev, subdir, dir })?;
+        self.ext.install_cbs.insert(job, (self.ext.era, view, f));
+        Ok(job as isize)
     }
 
     /// HTTP の要求を始める（番号を返す）
@@ -3877,6 +3938,37 @@ fn install_modes(e: &mut Engine) {
                 _ => Err(tr!("The second argument must be the name for the mode line (a string)")),
             };
             r.map_err(|e| format!("{name}: {e}"))
+        })
+    });
+    // define-language で足した言語（ハッシュのリスト。後から足したものが先）
+    e.register_fn("custom-languages", || {
+        with_ed(|ed, _| {
+            let dir = ed.highlighter.user_dir().map(Path::to_path_buf);
+            let text = |s: &str| SteelVal::StringV(s.into());
+            let one = |l: &'static crate::syntax::Lang| {
+                let source = l.rules.as_ref().map_or(&[][..], |r| r.source);
+                let there = dir.as_ref().is_some_and(|d| d.join(l.grammar).is_dir());
+                symbol_hash(vec![
+                    ("name", text(l.name)),
+                    ("label", text(l.label)),
+                    ("grammar", text(l.grammar)),
+                    ("source", SteelVal::ListV(source.iter().map(|s| text(s)).collect())),
+                    ("installed", SteelVal::BoolV(there)),
+                ])
+            };
+            Ok(crate::syntax::custom().into_iter().map(one).collect::<Vec<_>>())
+        })
+    });
+    // 文法を取ってきて作り、設定のフォルダの grammars/ に置く。終わったら f に #t（すぐ使える）か 'restart（起動し直すと
+    // 使える）か #f と、できなかった理由を渡す
+    e.register_fn("install-grammar!", |name: SteelVal, url: String, rev: SteelVal, sub: SteelVal, f: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            if !is_function(&f) {
+                return Err(tr!("The fifth argument of install-grammar! must be a function"));
+            }
+            ed.ext_install(ctx.view, [name_of(&name), Some(url), string_of(&rev), string_of(&sub)], f)
+                .map_err(|e| user_err(ctx, e))
         })
     });
     // 言語サーバーのコマンド（空のリストか #f で使わない）。設定に無い言語にも付けられる

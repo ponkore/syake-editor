@@ -261,7 +261,10 @@ impl Editor {
         kind: Read,
     ) {
         self.load_history(kind.history_key());
-        let comp = self.completion_for(id, &kind);
+        let mut comp = self.completion_for(id, &kind);
+        if let (Read::Ext(_), Some(c), Some(d)) = (&kind, &mut comp, &default) {
+            c.prefer(d);
+        }
         // 拡張が開いたミニバッファを開き直すとき（キーの中から read-string を呼んだとき）は、前の答えを待たない
         if let Some(Kind::Read(Read::Ext(r))) = self.views[&id].mini.as_ref().map(|m| &m.kind) {
             self.ext.forget_callback(r.cb);

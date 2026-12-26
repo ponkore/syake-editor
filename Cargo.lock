@@ -3528,6 +3528,7 @@ dependencies = [
  "clipboard-win",
  "ec4rs",
  "encoding_rs",
+ "find-msvc-tools",
  "gix",
  "ignore",
  "imagesize",

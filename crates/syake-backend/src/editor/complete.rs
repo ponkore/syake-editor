@@ -159,6 +159,13 @@ impl Comp {
         }
     }
 
+    /// 既定の候補を先頭にする（何も打たずに RET を押したときの答えになる。vertico と同じ）
+    pub fn prefer(&mut self, text: &str) {
+        if let Some(i) = self.cands.iter().position(|c| c.text == text) {
+            self.cands[..=i].rotate_right(1);
+        }
+    }
+
     /// ファイル名（候補は入力のディレクトリの中身）
     pub fn files() -> Self {
         Self::new(Source::Files, Vec::new(), false, &[])

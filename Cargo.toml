@@ -96,6 +96,8 @@ roxmltree = "0.21"
 # 構文解析（§7-1）。文法は grammars/ の下で 1 つずつ動的ライブラリにし、実行時に読み込む
 tree-sitter = "0.27"
 tree-sitter-language = "0.1"
+# 足した言語の文法を作るときに、Windows の C コンパイラー（cl.exe）を探す（cc が使っているもの）
+find-msvc-tools = "0.1"
 libloading = "0.9"
 tree-sitter-rust = "0.24"
 tree-sitter-toml-ng = "0.7"

@@ -65,6 +65,8 @@ pub struct Rules {
     pub symbols: &'static str,
     /// `#!` の行のプログラムの名前
     interpreters: &'static [&'static str],
+    /// 文法を取ってくる所（git の URL、版、リポジトリの中のフォルダ。後ろの 2 つは無くてもよい）
+    pub source: &'static [&'static str],
 }
 
 /// 使う人が足した言語の書き方（`define-language` の項目）
@@ -80,6 +82,7 @@ pub struct Custom {
     pub quotes: Vec<char>,
     pub indent: Option<usize>,
     pub symbols: String,
+    pub source: Vec<String>,
 }
 
 /// 使う人が足した言語。言語は `&'static` で持ち回るので、作ったものは捨てない（拡張を読み直したときに、中身が同じなら
@@ -146,6 +149,7 @@ pub fn define(c: Custom) -> Result<&'static Lang, String> {
             indent: c.indent.unwrap_or(2),
             symbols: text(c.symbols),
             interpreters: texts(c.interpreters),
+            source: texts(c.source),
         }),
     };
     Ok(registry(|r| {
@@ -542,7 +546,7 @@ impl Grammar {
     /// 写して `tree-sitter build` した形のまま読めるように、ライブラリは `tree_sitter_<名前>` を書き出すふつうの
     /// もの、問い合わせは `highlights.scm` と `injections.scm`（無くてもよい）の、フォルダの直下か `queries/` の
     /// もの（直下が先）を使う
-    fn load_user(name: &str, dir: &Path) -> Result<Self, String> {
+    pub fn load_user(name: &str, dir: &Path) -> Result<Self, String> {
         let ext = std::env::consts::DLL_EXTENSION;
         let files = [
             format!("{name}.{ext}"),
@@ -987,6 +991,16 @@ impl Highlighter {
     /// 使う人が置いた文法のフォルダ
     pub fn set_user_dir(&mut self, dir: PathBuf) {
         self.dirs.user = Some(dir);
+    }
+
+    /// 使う人が置いた文法のフォルダ
+    pub fn user_dir(&self) -> Option<&Path> {
+        self.dirs.user.as_deref()
+    }
+
+    /// 文法を読み込んである（作り直しても、起動し直すまでは前のものを使う）
+    pub fn is_loaded(&self, name: &str) -> bool {
+        self.grammars.get(name).is_some_and(|c| matches!(c.get(), Some(Ok(_))))
     }
 
     /// 読み込めなかった文法を忘れる（置き直してから、拡張を読み直したとき）

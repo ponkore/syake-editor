@@ -1411,6 +1411,10 @@
   - 拡張の `define-language` で、名前、拡張子、コメントの印、引用符、字下げの幅、言語サーバーを決める。組み込みの言語の表（`LANGS`）とは別に持ち（syntax.rs の `CUSTOM`）、ファイル名と `#!` では先に見る。言語は `&'static` で持ち回るので、作ったものは捨てない（拡張を読み直したとき、中身が同じなら前のものを使い回す）
   - 文法は、設定のフォルダの `grammars/<名前>/` から読む。配布している tree-sitter の文法のリポジトリを写して `tree-sitter build` した形のまま（`tree_sitter_<名前>` を書き出すライブラリと、`queries/highlights.scm`）。同梱の文法の取り決め（`grammars/abi`）は求めない。プロジェクトの `.syake/` からは読まない（ライブラリは何でもできるので）
   - 名前にはパスの区切りと `.` を使わせない
+  - `M-x install-language-grammar`（2026-12-27。【案】。emacs の treesit-install-language-grammar）: `define-language` の `source` から、git で最後の 1 つのコミットだけを取り、`src/parser.c` と `scanner.c`（`.cc`）を C のコンパイラーで作る（grammar.rs。tree-sitter の CLI は要らない）。取ってきて作り、置くのは Rust、尋ねて知らせるのは Scheme（`scheme/syake/grammar.scm`）
+    - 場所は https:// か手元のパスだけ。git には、ほかのプログラムを動かす取り方、シンボリックリンク、パスワードの問い合わせを使わせない。それでも、作ったライブラリは syake の中で動くので、どこから取るかを見せて確かめる
+    - `grammars/.install-…` で作り、問い合わせと合うかを確かめてから、名前を変えて置く。失敗しても前のものが残る。読み込み済みの文法は、起動し直すまで前のものを使う
+    - Windows の cl.exe は find-msvc-tools（cc が使っているもの）で探す。無ければ cc、gcc、clang、zig
 - **作った内容（大きなファイル）**（2026-12-26。【案】）
   - 測った値（この mac、tree-sitter 0.27）: 構文木のメモリーはファイルの 44 倍（JSON）から 70 倍（Rust）。全体の解析は 1 MB に 0.1 秒ほど。差分の再解析は、JSON の 10 MB で 70 ms、40 MB で 300 ms。Rust の 2 MB で、書きかけの 1 文字に 1 秒かかることがあった（構文の誤りから戻る所を探すので、場所による）。範囲の問い合わせは 1 MB に 0.1 秒ほど
   - `syntax.max_file_mib`（既定は 5）より大きいファイルは解析しない

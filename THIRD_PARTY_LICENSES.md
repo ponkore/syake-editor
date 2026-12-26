@@ -1,4 +1,4 @@
-<!-- cargo xtask licenses で作った。Cargo.lock 28ff3192ee345f2118e199f4326d73aef8bec21b29cbb1544716414c76e8d433 / third-party/manual.md 48d2df5ed39f78b1805668d0a70dbee476e0b77576d5b577548dc40cfa325a40 -->
+<!-- cargo xtask licenses で作った。Cargo.lock 40a258c6179d63c41a7fbc11026a735283948aed41c2f7603aa4774d64ff7671 / third-party/manual.md 48d2df5ed39f78b1805668d0a70dbee476e0b77576d5b577548dc40cfa325a40 -->
 
 # 第三者のライセンス（Cargo の依存）
 
@@ -8,7 +8,7 @@ syake-editor は次のクレートを含みます。ライセンスごとに、�
 
 | ライセンス | クレートの数 |
 |---|---|
-| MIT License | 363 |
+| MIT License | 364 |
 | ISC License | 26 |
 | Unicode License v3 | 20 |
 | Apache License 2.0 | 11 |
@@ -2195,6 +2195,7 @@ DEALINGS IN THE SOFTWARE.
 使っているクレート:
 - cfg-if 1.0.5（https://github.com/rust-lang/cfg-if）
 - filetime 0.2.30（https://github.com/alexcrichton/filetime）
+- find-msvc-tools 0.1.18（https://github.com/rust-lang/cc-rs）
 - openssl-probe 0.2.2（https://github.com/rustls/openssl-probe）
 - socket2 0.6.7（https://github.com/rust-lang/socket2）
 - stacker 0.1.25（https://github.com/rust-lang/stacker）

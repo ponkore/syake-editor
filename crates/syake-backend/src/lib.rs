@@ -30,6 +30,7 @@ mod ext;
 mod file;
 mod filer;
 mod git;
+mod grammar;
 mod grep;
 mod http;
 mod icons;

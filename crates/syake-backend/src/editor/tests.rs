@@ -2785,6 +2785,61 @@ fn 拡張で言語を足す() {
 }
 
 #[test]
+fn 足した言語の文法を取ってきて作る() {
+    let t = Tmp::new("install-grammar");
+    std::fs::create_dir_all(t.path("repo")).unwrap();
+    crate::grammar::tests::repo(&t.path("repo"), "", "zzo");
+    std::fs::write(t.path("a.zzo"), "* Head\n").unwrap();
+    let (mut e, _t) = ext_ed(
+        "",
+        &format!(
+            r#"(define-language zzo "Zzo" (extensions "zzo") (source {:?}))
+(define-language zzn "Zzn" (extensions "zzn"))"#,
+            t.path("repo").display().to_string()
+        ),
+    );
+    e.highlighter.set_user_dir(t.path("grammars"));
+    open(&mut e, &t.path("a.zzo"));
+    e.wait_syntax();
+    assert!(echo(&e).contains("M-x install-language-grammar"), "{}", echo(&e));
+    let finish = |e: &mut Editor| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while echo(e).contains("作っている") && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            e.poll_ext();
+        }
+    };
+    // 今のバッファの言語が既定。どこから取るかを見せて確かめる
+    mx(&mut e, "install-language-grammar");
+    keys(&mut e, "RET");
+    let shown = screen(&mut e).join("\n");
+    assert!(shown.contains("Zzo の文法を"), "{shown}");
+    keys(&mut e, "n");
+    assert!(!t.path("grammars/zzo").exists());
+    mx(&mut e, "install-language-grammar");
+    keys(&mut e, "RET y");
+    finish(&mut e);
+    assert_eq!(echo(&e), "Zzo の文法を入れた");
+    // 開いているバッファに、すぐ色が付く
+    e.wait_syntax();
+    assert_eq!(faces(&mut e, 0)[0].1, face::KEYWORD);
+    // 読み込んだ後で作り直したら、起動し直すように言う
+    mx(&mut e, "install-language-grammar");
+    keys(&mut e, "RET y");
+    finish(&mut e);
+    assert!(echo(&e).contains("起動し直す"), "{}", echo(&e));
+    // source が無ければ、場所を尋ねる
+    mx(&mut e, "install-language-grammar");
+    typing(&mut e, 1, "zzn");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "http://example.com/x");
+    keys(&mut e, "RET y");
+    assert!(echo(&e).contains("https://"), "{}", echo(&e));
+    eval(&mut e, r#"(define-language zzm "M" (source))"#);
+    assert!(echo(&e).contains("(source \"URL\""), "{}", echo(&e));
+}
+
+#[test]
 fn 文法を読み込めなければ_言語ごとに一度だけ知らせる() {
     let t = Tmp::new("hl-missing");
     let mut e = ed("");
