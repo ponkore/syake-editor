@@ -215,6 +215,53 @@ pub fn shift_stamp(text: &str, today: Date) -> Option<String> {
     Some(format!("{}{}{}{}", &text[..r.start + 1], next.stamp(), &body[m.end()..], &text[r.end..]))
 }
 
+/// 行 `line` のバイト位置 `at` にある日付の印を、`n` だけ動かしたもの（印の範囲と、新しい文字）。`by_field` なら、`at` の
+/// 所にある年、月、日、時、分（分は 5 分ずつ）を、でなければ日を動かす。印の上でなければ None
+pub fn move_stamp(line: &str, at: usize, n: i64, by_field: bool) -> Option<(Range<usize>, String)> {
+    let (r, s) = stamps(line).into_iter().find(|(r, _)| r.start <= at && at <= r.end)?;
+    let text = &line[r.clone()];
+    let m = re!(r"^\d{4}-\d{2}-\d{2}(?: +[^\s\d>\]+\-.]+)?").find(&text[1..])?;
+    let (head, tail) = (1 + m.end(), &text[1 + m.end()..]);
+    let i = at - r.start;
+    let time = re!(r"^( +)(\d{1,2}):(\d{2})(?:-(\d{1,2}):(\d{2}))?").captures(tail);
+    let mut day = 0;
+    let mut date = s.date;
+    let mut rest = tail.to_string();
+    match (&time, i) {
+        (_, _) if !by_field => day = n,
+        (_, 1..=5) => date = date.add_months(12 * n),
+        (_, 6..=8) => date = date.add_months(n),
+        (Some(c), _) if i > head && i <= head + c.get(0)?.end() => {
+            let i = i - head;
+            let num = |k: usize| c.get(k).and_then(|m| m.as_str().parse::<i64>().ok());
+            // 終わりの時刻の上なら終わりだけ、始まりの上なら両方を動かす
+            let at_end = c.get(4).is_some_and(|m| i >= m.start());
+            let hours = if at_end { i <= c.get(4)?.end() } else { i <= c.get(2)?.end() };
+            let (h, m) = if at_end { (num(4)?, num(5)?) } else { (num(2)?, num(3)?) };
+            let old = h * 60 + m;
+            // 分は、5 分の区切りに合わせる
+            let new = match (hours, n >= 0) {
+                (true, _) => old + 60 * n,
+                (false, true) => old.div_euclid(5) * 5 + 5 * n,
+                (false, false) => (old + 4).div_euclid(5) * 5 + 5 * n,
+            };
+            let clock = |t: i64| format!("{:02}:{:02}", t.rem_euclid(1440) / 60, t.rem_euclid(1440) % 60);
+            let end = num(4).zip(num(5)).map(|(h, m)| h * 60 + m);
+            let times = match end {
+                Some(_) if at_end => format!("{}-{}", &tail[c.get(2)?.start()..c.get(3)?.end()], clock(new)),
+                Some(e) => format!("{}-{}", clock(new), clock(e + new - old)),
+                None => clock(new),
+            };
+            if !at_end {
+                day = new.div_euclid(1440);
+            }
+            rest = format!("{}{times}{}", &c[1], &tail[c.get(0)?.end()..]);
+        }
+        _ => day = n,
+    }
+    Some((r, format!("{}{}{rest}", &text[..1], date.add_days(day).stamp())))
+}
+
 /// 打った日付を読む: `2026-12-30`、`12/30`、`30`、`+3`、`+2w`、`fri`、`金`、`today`、`明日`。後ろに時刻
 /// （`15:30`、`15:30-16:00`）を付けられる。年や月を省けば、今日より後で、いちばん近い日
 pub fn read_date(text: &str, today: Date) -> Option<(Date, Option<String>)> {
@@ -448,6 +495,25 @@ mod tests {
 
     fn d(s: &str) -> Date {
         Date::parse(s).unwrap()
+    }
+
+    #[test]
+    fn 日付の印を動かす() {
+        let l = "予定 <2026-12-31 Thu 23:50-23:55 +1w> 後";
+        let at = |s: &str| l.find(s).unwrap();
+        let go = |p: usize, n, f| move_stamp(l, p, n, f).map(|(r, s)| format!("{}{s}{}", &l[..r.start], &l[r.end..]));
+        let is = |s: &str| Some(format!("予定 <{s} +1w> 後"));
+        assert_eq!(go(at("2026"), 1, false), is("2027-01-01 Fri 23:50-23:55"));
+        assert_eq!(go(at("2026"), -1, true), is("2025-12-31 Wed 23:50-23:55"));
+        assert_eq!(go(at("12-31"), 2, true), is("2027-02-28 Sun 23:50-23:55"));
+        assert_eq!(go(at("31 Thu"), 1, true), is("2027-01-01 Fri 23:50-23:55"));
+        assert_eq!(go(at("23:50"), 1, true), is("2027-01-01 Fri 00:50-00:55"));
+        assert_eq!(go(at("50-"), 1, true), is("2026-12-31 Thu 23:55-00:00"));
+        assert_eq!(go(at("23:55"), -1, true), is("2026-12-31 Thu 23:50-22:55"));
+        assert_eq!(go(at("+1w"), 1, true), is("2027-01-01 Fri 23:50-23:55"));
+        assert_eq!(go(0, 1, true), None);
+        let (_, s) = move_stamp("[2026-01-05 Mon 9:03]", 19, -1, true).unwrap();
+        assert_eq!(s, "[2026-01-05 Mon 09:00]");
     }
 
     #[test]

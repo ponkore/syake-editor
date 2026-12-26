@@ -126,6 +126,7 @@ fn special(key: syake_protocol::msg::Key) -> Option<syake_vt::Key> {
     use syake_vt::Key as V;
     Some(match key {
         K::Char(_) | K::Mouse { .. } | K::Wheel(_) => return None,
+        K::Shift(s) => return special(s.key()),
         K::Enter => V::Enter,
         K::Backspace => V::Backspace,
         K::Tab | K::BackTab => V::Tab,

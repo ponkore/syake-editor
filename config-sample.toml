@@ -415,6 +415,10 @@
 # 中の .org。例: ["~/org", "~/todo.org"]
 # agenda_files = []
 
+# TODO の語。ファイルに #+TODO: の行が無いときに使う。#+TODO: の行と同じ書き方で、| の後ろが済んだもの（語に空白は使えない）。
+# C-c C-t と S-<right> で、この順に切り替わる。空なら TODO と DONE。例: ["TODO IN-PROGRESS | DONE"]
+# todo_keywords = []
+
 # 締め切りの何日前から、予定の一覧の今日の所に出すか（<2026-12-30 Wed -3d> のように、締め切りごとにも書ける）。0〜365
 # deadline_warning_days = 14
 

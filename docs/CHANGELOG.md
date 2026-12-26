@@ -32,6 +32,8 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 - 設定の一覧の中で値を変えられるようにしました（`M-x customize`）。変えた値は、コメントと並びを残したまま `config.toml` に書き込みます。拡張からも `settings-list` と `save-setting!` で使えます。
 - モードラインに、git のブランチの名前が出るようになりました（`display.mode_line_branch`）。時刻も出せます（`display.mode_line_time = "%H:%M"`）。
 - ウィンドウの上に、ヘッダーラインを出せるようにしました（拡張の `set-header-line!`、`set-buffer-header-line!`）。ファイルの場所を出す見本があります（`(header-line-preset! 'path)`）。
+- Org の見出しで `S-<right>` と `S-<left>` を押すと、TODO の語が次、前のものに替わるようにしました。日付の上では日が動き、`S-<up>` と `S-<down>` では優先度が変わります。TODO の語は、設定の `org.todo_keywords` でも決められます（`["TODO IN-PROGRESS | DONE"]` など）。
+- キーの割り当てに、`S-<right>` や `S-<f5>` のような、Shift を付けた矢印やファンクションキーを書けるようにしました。
 
 ### 変更
 

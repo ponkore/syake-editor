@@ -415,6 +415,8 @@ settings! {
         "What is drawn instead of the delimiter while the columns are aligned. \"  \" draws only spaces";
     org_agenda_files: Vec<String> = Vec::new(), "org.agenda_files", Global, Check::Any,
         "Org files and folders (the .org files directly in them) for M-x org-agenda, such as [\"~/org\", \"~/todo.org\"]. Empty: the .org files that are open and those of the project";
+    org_todo_keywords: Vec<String> = Vec::new(), "org.todo_keywords", Global, Check::Any,
+        "TODO words for the Org files that have no #+TODO: line, written like that line (such as [\"TODO IN-PROGRESS | DONE\"]; the words after | are the done ones; a word cannot have spaces). C-c C-t and S-<right> go through them in this order. Empty: TODO and DONE";
     org_deadline_warning_days: usize = 14, "org.deadline_warning_days", Global, Check::Range(0, 365),
         "Days before a deadline from which M-x org-agenda shows it on today (a deadline can have its own, such as <2026-12-30 Wed -3d>)";
     org_bullets: String = "◉○✸✿".into(), "org.bullets", Global, Check::Any,

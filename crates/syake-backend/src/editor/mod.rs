@@ -101,7 +101,7 @@ use std::time::Instant;
 use syake_i18n::tr;
 
 use syake_buffer::{AnchorId, Bias, Buffer, Version};
-use syake_protocol::msg::{CursorLook, Key, KeyEv, KeyMode, Palette, Rgb, Row, TermInfo, face};
+use syake_protocol::msg::{CursorLook, Key, KeyEv, KeyMode, Palette, Rgb, Row, Special, TermInfo, face};
 
 pub use files::{FileState, Recheck};
 use keymap::{Cmd, Keymap, Lookup};
@@ -1480,6 +1480,20 @@ impl Editor {
     // キー入力
     // -----------------------------------------------------------------------
 
+    /// Shift の付いたキーなら、`S-<right>` のような割り当てを探す。あればその形に、無ければ Shift の無いキーにする
+    /// （emacs と同じ）
+    fn shifted(&self, id: u32, ev: KeyEv) -> KeyEv {
+        let v = &self.views[&id];
+        let Some(key) = Special::of(ev.key).filter(|_| self.vterm_shift && v.mini.is_none()) else { return ev };
+        let with = KeyEv { key: Key::Shift(key), ..ev };
+        let mut typed = v.keys.clone();
+        typed.push(KeyEv { alt: ev.alt || v.meta, ..with });
+        match lookup_in(&self.active_keymaps(v.buf), &typed).1 {
+            Lookup::None => ev,
+            _ => with,
+        }
+    }
+
     pub fn key(&mut self, id: u32, seq: u64, ev: &KeyEv) {
         if !self.views.contains_key(&id) {
             return;
@@ -1488,8 +1502,13 @@ impl Editor {
         self.tick += 1;
         self.views.get_mut(&id).expect("上で確かめた").last_input = self.tick;
         self.views.get_mut(&id).expect("上で確かめた").which = None;
-        let raw = *ev;
-        let ev = keymap::normalize(raw);
+        let mut raw = *ev;
+        // キーボードマクロから来る形
+        if let Key::Shift(s) = raw.key {
+            raw.key = s.key();
+            self.vterm_shift = true;
+        }
+        let ev = self.shifted(id, keymap::normalize(raw));
         // キーボードマクロ（直前に動かしたマクロの `e` と、記録）
         if self.kmacro_key(id, ev) {
             return;

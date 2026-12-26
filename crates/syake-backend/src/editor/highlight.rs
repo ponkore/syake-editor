@@ -93,6 +93,14 @@ impl Editor {
     /// 設定（syntax.enabled、syntax.max_file_mib）を当てはめる
     pub(super) fn apply_syntax_setting(&mut self) {
         let ids: Vec<u32> = self.bufs.keys().copied().collect();
+        // Org の TODO の語が変わったら、色を付け直す
+        if crate::org::set_default_words(&self.global.org_todo_keywords) {
+            for b in &ids {
+                if self.bufs[b].lang.is_some_and(|l| l.name == "org") {
+                    self.restart_syntax(*b);
+                }
+            }
+        }
         for b in ids {
             let e = &self.bufs[&b];
             let small = e.buf.len_bytes() as u64 <= self.global.syntax_max_file_mib << 20;

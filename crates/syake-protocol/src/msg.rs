@@ -35,6 +35,67 @@ pub enum Key {
     },
     /// マウスのホイール
     Wheel(Wheel),
+    /// Shift を付けた、文字ではないキー（`S-<right>`）。クライアントは Shift を [`C2S::Key`] の `shift` で送り、
+    /// バックエンドが、割り当てのあるときだけこの形にする（無ければ、Shift の無いキーとして扱う）
+    Shift(Special),
+}
+
+/// Shift と組にできるキー（Shift ＋ TAB は [`Key::BackTab`]）
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Special {
+    Enter,
+    Backspace,
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Delete,
+    Insert,
+    F(u8),
+}
+
+impl Special {
+    pub fn of(key: Key) -> Option<Self> {
+        Some(match key {
+            Key::Enter => Self::Enter,
+            Key::Backspace => Self::Backspace,
+            Key::Left => Self::Left,
+            Key::Right => Self::Right,
+            Key::Up => Self::Up,
+            Key::Down => Self::Down,
+            Key::PageUp => Self::PageUp,
+            Key::PageDown => Self::PageDown,
+            Key::Home => Self::Home,
+            Key::End => Self::End,
+            Key::Delete => Self::Delete,
+            Key::Insert => Self::Insert,
+            Key::F(n) => Self::F(n),
+            _ => return None,
+        })
+    }
+
+    /// Shift を除いたキー
+    pub fn key(self) -> Key {
+        match self {
+            Self::Enter => Key::Enter,
+            Self::Backspace => Key::Backspace,
+            Self::Left => Key::Left,
+            Self::Right => Key::Right,
+            Self::Up => Key::Up,
+            Self::Down => Key::Down,
+            Self::PageUp => Key::PageUp,
+            Self::PageDown => Key::PageDown,
+            Self::Home => Key::Home,
+            Self::End => Key::End,
+            Self::Delete => Key::Delete,
+            Self::Insert => Key::Insert,
+            Self::F(n) => Key::F(n),
+        }
+    }
 }
 
 /// ホイールの向き
@@ -169,8 +230,8 @@ pub enum C2S {
         /// 終われば [`S2C::WaitDone`] が届く
         wait: bool,
     },
-    /// キー。`shift` は、文字ではないキー（矢印、PageUp など）に Shift が付いていたか。キーバインドでは使わず、
-    /// 埋め込みの端末（M-x vterm）に送るときだけ見る
+    /// キー。`shift` は、文字ではないキー（矢印、PageUp など）に Shift が付いていたか。キーの割り当て（`S-<right>`）と、
+    /// 埋め込みの端末（M-x vterm）に送るときに見る
     Key {
         seq: u64,
         ev: KeyEv,

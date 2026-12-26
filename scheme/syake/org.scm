@@ -265,12 +265,16 @@
     (let ([line (org-line)])
       (if (org-table-line? line)
           (org-table-hline!)
-          (let* ([at (or (org-item-line line) (user-error (tr "Not in a list or a table")))]
-                 [b (list-ref (org-item at) 1)]
-                 [new (cond [(equal? b "-") "+"] [(equal? b "+") "1."] [else "-"])])
-            (for-each (lambda (l) (org-replace-line! l (regex-replace-all "^(\\s*)(?:[-+*]|\\d+[.)])" (org-text l) (string-append "${1}" new))))
-                      (org-siblings at))
-            (org-renumber! at))))))
+          (org-cycle-bullet! (or (org-item-line line) (user-error (tr "Not in a list or a table"))) 1)))))
+
+;; 項目 at のあるリストの印を、dir だけ先（前）のものに替える
+(define (org-cycle-bullet! at dir)
+  (let* ([b (list-ref (org-item at) 1)]
+         [i (cond [(equal? b "-") 0] [(equal? b "+") 1] [else 2])]
+         [new (list-ref (list "-" "+" "1.") (modulo (+ i dir) 3))])
+    (for-each (lambda (l) (org-replace-line! l (regex-replace-all "^(\\s*)(?:[-+*]|\\d+[.)])" (org-text l) (string-append "${1}" new))))
+              (org-siblings at))
+    (org-renumber! at)))
 
 ;; 見出しとリストの進み具合（[1/3]、[33%]）を直す
 (define (org-update-cookies! line)
@@ -499,6 +503,75 @@
           (completing-read (tr "TODO word: ") (org-todo-words (current-buffer))
                            (lambda (w) (org-set-todo! h (if (equal? w "-") #f w))))
           (org-set-todo! h (org-next-todo (org-h h 'todo)))))))
+
+;; ---------------------------------------------------------------------------
+;; Shift と矢印（ポイントの所で、働きが変わる。emacs の org-shiftright などと同じ）
+;; ---------------------------------------------------------------------------
+
+;; 語 word から、dir だけ先（前）の語。語の無いものも 1 つに数えて、ひと回りする
+(define (org-todo-step word dir)
+  (let* ([ring (cons #f (filter (lambda (w) (not (equal? w "-"))) (org-todo-words (current-buffer))))]
+         [n (length ring)]
+         [at (let loop ([ls ring] [i 0]) (cond [(null? ls) 0] [(equal? (car ls) word) i] [else (loop (cdr ls) (+ i 1))]))])
+    (list-ref ring (modulo (+ at dir) n))))
+
+;; 日付の印の上なら、動かして #t
+(define (org-stamp-step! n by-field)
+  (let* ([p (point)] [new (org-move-stamp p n by-field)])
+    (and new
+         (begin
+           (replace-region! (car new) (cadr new) (list-ref new 2))
+           (goto-char! (org-clip p (org-line)))
+           #t))))
+
+;; 優先度を 1 つ上げ下げする（無いものは B から始める。端を越えたら外す）
+(define (org-priority-step now dir)
+  (let ([ring (if (> dir 0) (list "C" "B" "A") (list "A" "B" "C"))])
+    (if now
+        (let ([rest (member now ring)]) (if (or (not rest) (null? (cdr rest))) #f (cadr rest)))
+        "B")))
+
+;; リストの、次（前）の項目へ
+(define (org-item-step! at dir)
+  (let* ([ls (org-siblings at)]
+         [rest (member at (if (> dir 0) ls (reverse ls)))])
+    (if (or (not rest) (null? (cdr rest)))
+        (user-error (if (> dir 0) (tr "No next item") (tr "No previous item")))
+        (goto-char! (line-start (cadr rest))))))
+
+(define (org-shift-side! dir)
+  (let ([line (org-line)] [n (* dir (or (prefix-arg) 1))])
+    (cond [(org-stamp-step! n #f) #t]
+          [(org-level line)
+           (let ([h (org-need-head line)]) (org-set-todo! h (org-todo-step (org-h h 'todo) dir)))]
+          [(and (org-item line) (not (org-table-line? line))) (org-cycle-bullet! line dir)]
+          [else (run-command (if (> dir 0) "forward-char" "backward-char"))])))
+
+(define (org-shift-vertical! dir)
+  (let ([line (org-line)])
+    (cond [(org-stamp-step! (* dir (or (prefix-arg) 1)) #t) #t]
+          [(org-level line)
+           (let* ([h (org-need-head line)] [new (org-priority-step (org-h h 'priority) dir)])
+             (org-with h 'priority new)
+             (message (if new (tr "Priority {priority}" 'priority new) (tr "Priority removed"))))]
+          [(org-item line) (org-item-step! line (- dir))]
+          [else (run-command (if (> dir 0) "previous-line" "next-line"))])))
+
+;;;###autoload
+(define-command! "org-shiftright" "Org: next TODO word of this heading, one day later on a date, or the next kind of bullet; elsewhere, move right"
+  (lambda () (org-shift-side! 1)))
+
+;;;###autoload
+(define-command! "org-shiftleft" "Org: previous TODO word of this heading, one day earlier on a date, or the previous kind of bullet; elsewhere, move left"
+  (lambda () (org-shift-side! -1)))
+
+;;;###autoload
+(define-command! "org-shiftup" "Org: raise the priority of this heading, move the part of a date at point later, or go to the previous list item; elsewhere, move up"
+  (lambda () (org-shift-vertical! 1)))
+
+;;;###autoload
+(define-command! "org-shiftdown" "Org: lower the priority of this heading, move the part of a date at point earlier, or go to the next list item; elsewhere, move down"
+  (lambda () (org-shift-vertical! -1)))
 
 ;; 打った優先度（空白なら #f）
 (define (org-typed-priority)

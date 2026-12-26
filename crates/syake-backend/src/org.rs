@@ -38,10 +38,30 @@ impl Sequence {
     }
 }
 
+/// 設定の `org.todo_keywords`（`#+TODO:` の行の無い文書で使う。空なら org の既定）
+#[cfg(not(test))]
+fn default_seqs<T>(f: impl FnOnce(&mut Vec<Sequence>) -> T) -> T {
+    static D: std::sync::Mutex<Vec<Sequence>> = std::sync::Mutex::new(Vec::new());
+    f(&mut D.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// テストでは、同時に動くほかのテストと混ざらないように、スレッドごとに持つ
+#[cfg(test)]
+fn default_seqs<T>(f: impl FnOnce(&mut Vec<Sequence>) -> T) -> T {
+    thread_local!(static D: std::cell::RefCell<Vec<Sequence>> = const { std::cell::RefCell::new(Vec::new()) });
+    D.with(|d| f(&mut d.borrow_mut()))
+}
+
+/// 設定の `org.todo_keywords` を当てはめる。変わったら true
+pub fn set_default_words(lines: &[String]) -> bool {
+    let new: Vec<Sequence> = lines.iter().filter_map(|l| Sequence::parse(l)).collect();
+    default_seqs(|d| std::mem::replace(d, new.clone()) != new)
+}
+
 /// 文書の TODO の語
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Words {
-    /// `#+TODO:` の行の並び（無ければ空）
+    /// `#+TODO:` の行の並び（無ければ設定のもの。それも無ければ空）
     pub seqs: Vec<Sequence>,
 }
 
@@ -53,7 +73,8 @@ impl Words {
             let todo = ["TODO", "SEQ_TODO", "TYP_TODO"].iter().any(|k| key.eq_ignore_ascii_case(k));
             todo.then(|| Sequence::parse(value)).flatten()
         });
-        Self { seqs: seqs.collect() }
+        let seqs: Vec<Sequence> = seqs.collect();
+        Self { seqs: if seqs.is_empty() { default_seqs(|d| d.clone()) } else { seqs } }
     }
 
     /// 切り替える順の並び（`#+TODO:` が無ければ、org の既定の TODO と DONE）

@@ -6076,6 +6076,21 @@ fn install_more(e: &mut Engine) {
     });
     // 日付の印の繰り返し（+1w など）を 1 つ進める（繰り返しが無ければ #f）
     e.register_fn("org-shift-stamp", |text: String| crate::orgdoc::shift_stamp(&text, crate::orgdoc::Date::today()));
+    // 位置 p の日付の印を、日で n だけ（by-field なら、p の所の年、月、日、時、分で）動かしたもの:
+    // (始め 終わり 文字列)。印の上でなければ #f
+    e.register_fn("org-move-stamp", |p: isize, n: isize, by_field: bool| {
+        with_ed(|ed, ctx| {
+            let buf = &ed.bufs[&ctx.buf].buf;
+            let p = (p.max(0) as usize).min(buf.len_bytes());
+            let l = buf.line_of(p);
+            let start = buf.line_start(l);
+            let new = crate::orgdoc::move_stamp(&buf.line(l), p - start, n as i64, by_field);
+            Ok(new.map_or(SteelVal::BoolV(false), |(r, s)| {
+                let at = |o: usize| SteelVal::IntV(int(start + o));
+                SteelVal::ListV([at(r.start), at(r.end), SteelVal::StringV(s.into())].into_iter().collect())
+            }))
+        })
+    });
     // 予定を集めるファイルのパス（設定の org.agenda_files。空なら、開いている .org と、プロジェクトの中の .org）
     e.register_fn("org-agenda-files", || {
         with_ed(|ed, ctx| {

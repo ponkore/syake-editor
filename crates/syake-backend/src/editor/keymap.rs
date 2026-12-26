@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use syake_i18n::tr;
 
-use syake_protocol::msg::{Key, KeyEv, Wheel};
+use syake_protocol::msg::{Key, KeyEv, Special, Wheel};
 
 macro_rules! commands {
     ($($id:ident = $name:literal, $doc:literal;)*) => {
@@ -592,6 +592,10 @@ pub const ORG_KEYS: &[(&str, &str)] = &[
     ("M-<right>", "org-metaright"),
     ("M-<up>", "org-metaup"),
     ("M-<down>", "org-metadown"),
+    ("S-<right>", "org-shiftright"),
+    ("S-<left>", "org-shiftleft"),
+    ("S-<up>", "org-shiftup"),
+    ("S-<down>", "org-shiftdown"),
     ("C-c C-t", "org-todo"),
     ("C-c ,", "org-priority"),
     ("C-c C-q", "org-set-tags-command"),
@@ -634,6 +638,10 @@ pub fn normalize(ev: KeyEv) -> KeyEv {
 
 /// キーの表記（`C-x`、`M-<`、`RET` など）
 pub fn key_name(ev: &KeyEv) -> String {
+    if let Key::Shift(s) = ev.key {
+        let base = key_name(&KeyEv::plain(s.key()));
+        return format!("{}{}S-{base}", if ev.ctrl { "C-" } else { "" }, if ev.alt { "M-" } else { "" });
+    }
     let base = match ev.key {
         Key::Char(' ') => "SPC".into(),
         Key::Char(c) => c.to_string(),
@@ -653,6 +661,7 @@ pub fn key_name(ev: &KeyEv) -> String {
         Key::BackTab => "<backtab>".into(),
         Key::Insert => "<insert>".into(),
         Key::F(n) => format!("<f{n}>"),
+        Key::Shift(_) => unreachable!("上で済ませた"),
         // 修飾は、emacs と同じく括弧の中に書く（`<C-mouse-1>`）
         Key::Mouse { .. } | Key::Wheel(_) => {
             let name = match ev.key {
@@ -694,12 +703,14 @@ fn try_parse_key(s: &str) -> Option<KeyEv> {
     if let Some(ev) = parse_mouse(s) {
         return Some(ev);
     }
-    let (mut ctrl, mut alt, mut rest) = (false, false, s);
+    let (mut ctrl, mut alt, mut shift, mut rest) = (false, false, false, s);
     loop {
         if let Some(r) = rest.strip_prefix("C-").filter(|r| !r.is_empty()) {
             (ctrl, rest) = (true, r);
         } else if let Some(r) = rest.strip_prefix("M-").filter(|r| !r.is_empty()) {
             (alt, rest) = (true, r);
+        } else if let Some(r) = rest.strip_prefix("S-").filter(|r| !r.is_empty()) {
+            (shift, rest) = (true, r);
         } else {
             break;
         }
@@ -719,7 +730,7 @@ fn try_parse_key(s: &str) -> Option<KeyEv> {
         "<home>" => Key::Home,
         "<end>" => Key::End,
         "<delete>" => Key::Delete,
-        "<backtab>" | "S-TAB" => Key::BackTab,
+        "<backtab>" => Key::BackTab,
         "<insert>" => Key::Insert,
         s if s.starts_with("<f") && s.ends_with('>') => match s[2..s.len() - 1].parse() {
             Ok(n @ 1..=24) => Key::F(n),
@@ -732,6 +743,12 @@ fn try_parse_key(s: &str) -> Option<KeyEv> {
                 _ => return None,
             }
         }
+    };
+    // Shift を付けられるのは、文字ではないキーだけ（文字は、打った文字そのもので書く）
+    let key = match key {
+        k if !shift => k,
+        Key::Tab => Key::BackTab,
+        k => Key::Shift(Special::of(k)?),
     };
     Some(KeyEv { key, ctrl, alt })
 }
@@ -1066,6 +1083,8 @@ mod tests {
         // S-TAB
         assert_eq!(parse_keys("<backtab>").unwrap(), parse_keys("S-TAB").unwrap());
         assert_eq!(keys_name(&parse_keys("S-TAB").unwrap()), "<backtab>");
+        assert_eq!(keys_name(&parse_keys("S-<right> S-C-<f5> M-S-RET").unwrap()), "S-<right> C-S-<f5> M-S-RET");
+        assert!(parse_keys("S-a").is_err(), "文字は、打った文字で書く");
         assert_eq!(parse_keys("C-M-i").unwrap(), vec![KeyEv { key: Key::Char('i'), ctrl: true, alt: true }]);
     }
 

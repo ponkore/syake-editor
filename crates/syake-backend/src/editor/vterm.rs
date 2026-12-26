@@ -829,7 +829,7 @@ impl Editor {
         match mode {
             Mode::Semi => {
                 if shift {
-                    match ev.key {
+                    match raw.key {
                         Key::Insert => {
                             self.run_with(id, Cmd::VtermYank, None);
                             return true;

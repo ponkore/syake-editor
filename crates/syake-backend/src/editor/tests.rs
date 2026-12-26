@@ -8820,6 +8820,83 @@ fn org_の_todo_と日付() {
 }
 
 #[test]
+fn org_の_shift_と矢印() {
+    let (mut e, _t) = org_ed("#+TODO: TODO IN-PROGRESS | DONE\n* TODO hoge\n本文\n- a\n- b\n<2026-12-31 Thu 10:00>\n");
+    let line = |e: &Editor, n: usize| text_of(e).lines().nth(n).unwrap().to_string();
+    keys(&mut e, "C-n S-<right>");
+    assert_eq!((line(&e, 1).as_str(), echo(&e).as_str()), ("* IN-PROGRESS hoge", "IN-PROGRESS"));
+    keys(&mut e, "S-<right> S-<right>");
+    assert_eq!(line(&e, 1), "* hoge", "済んだ語の次は、語なし");
+    keys(&mut e, "S-<left>");
+    assert_eq!(line(&e, 1), "* DONE hoge");
+    keys(&mut e, "S-<left>");
+    assert_eq!(line(&e, 1), "* IN-PROGRESS hoge");
+    // 優先度
+    keys(&mut e, "S-<up>");
+    assert_eq!(line(&e, 1), "* IN-PROGRESS [#B] hoge");
+    keys(&mut e, "S-<up> S-<up>");
+    assert_eq!(line(&e, 1), "* IN-PROGRESS hoge");
+    // 本文では、ふつうに動く
+    keys(&mut e, "C-a C-n S-<right>");
+    assert_eq!(lc(&e), (2, 1));
+    keys(&mut e, "S-<down>");
+    assert_eq!(lc(&e).0, 3);
+    // リスト
+    keys(&mut e, "S-<right>");
+    assert_eq!((line(&e, 3), line(&e, 4)), ("+ a".into(), "+ b".into()));
+    keys(&mut e, "S-<left> S-<left>");
+    assert_eq!((line(&e, 3), line(&e, 4)), ("1. a".into(), "2. b".into()));
+    keys(&mut e, "S-<down>");
+    assert_eq!(lc(&e).0, 4);
+    // 日付
+    keys(&mut e, "C-n C-a S-<right>");
+    assert_eq!(line(&e, 5), "<2027-01-01 Fri 10:00>");
+    keys(&mut e, "C-e C-b C-b S-<up>");
+    assert_eq!(line(&e, 5), "<2027-01-01 Fri 10:05>");
+}
+
+#[test]
+fn org_の_todo_の語を設定で決める() {
+    let (mut e, t) = org_ed("* TODO a\n");
+    e.set_config_paths(vec![t.path("config.toml")]);
+    std::fs::write(t.path("config.toml"), "[org]\ntodo_keywords = [\"TODO 作業中(w) | DONE\"]\n").unwrap();
+    e.check_config();
+    keys(&mut e, "C-c C-t");
+    assert_eq!(text_of(&e), "* 作業中 a\n");
+    keys(&mut e, "S-<right> S-<right> S-<right>");
+    assert_eq!(text_of(&e), "* TODO a\n");
+    // 文書の行が先
+    let end = e.buf(1).len_bytes();
+    e.cur_mut(1).buf.edit(end..end, "#+TODO: TODO WIP | DONE\n");
+    keys(&mut e, "S-<right>");
+    assert!(text_of(&e).starts_with("* WIP a\n"), "{}", text_of(&e));
+}
+
+#[test]
+fn shift_の付いたキーは_割り当てが無ければ_shift_なしで動く() {
+    let (mut e, t) = ext_ed("abc\ndef\n", "(define-command! \"mark\" \"x\" (lambda () (insert! \"!\")))");
+    e.set_config_paths(vec![t.path("config.toml")]);
+    std::fs::write(t.path("config.toml"), "[keys]\n\"S-<right>\" = \"mark\"\n\"C-c S-<up>\" = \"mark\"\n").unwrap();
+    e.check_config();
+    let right = KeyEv::plain(Key::Right);
+    e.key_shift(1, 0, &right, true);
+    assert_eq!(text(&e), "!abc\ndef\n");
+    e.key_shift(1, 0, &right, false);
+    assert_eq!((text(&e).as_str(), lc(&e)), ("!abc\ndef\n", (0, 2)));
+    e.key_shift(1, 0, &KeyEv::plain(Key::Down), true);
+    assert_eq!(lc(&e), (1, 2), "割り当てが無ければ、下へ");
+    keys(&mut e, "C-c");
+    e.key_shift(1, 0, &KeyEv::plain(Key::Up), true);
+    assert_eq!(text(&e), "!abc\nde!f\n");
+    // マクロにも残る
+    keys(&mut e, "C-x (");
+    e.key_shift(1, 0, &right, true);
+    keys(&mut e, "C-x )");
+    mx(&mut e, "kmacro-end-and-call-macro");
+    assert_eq!(text(&e), "!abc\nde!!!f\n");
+}
+
+#[test]
 fn org_のリストと表() {
     let (mut e, _t) = org_ed("* 買う [/]\n- [ ] 牛乳\n  低脂肪\n- [ ] 卵\n");
     keys(&mut e, "C-n C-c C-c");
