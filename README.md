@@ -178,7 +178,7 @@ theme = "nord"      # M-x load-theme で、見ながら選べます
 - 文書は日本語だけです。画面のメッセージは、日本語と英語を切り替えられます。
 - Intel の Mac の配布物はありません。[ソースからビルド](docs/internals/building.adoc)してください。
 - emacs lisp は動きません。拡張は Scheme（Steel）で書きます。
-- Scheme でできるのは、用意された関数を使ってコマンドやフックなどを足すことです。エディタの本体は Rust で書いてあり、emacs のように、動いている内部の関数や変数を書き換えることはできません。関数を 1 つだけ評価し直す `C-M-x` もありません（[emacs とのちがい](docs/extend/init-scm.adoc#emacs-differences)）。
+- Scheme でできるのは、用意された関数を使ってコマンドやフックなどを足すことです。エディタの本体は Rust で書いてあり、emacs のように、動いている内部の関数や変数を書き換えることはできません。関数を定義し直しても、前からある関数の中では、前のものが使われます（[emacs とのちがい](docs/extend/init-scm.adoc#emacs-differences)）。
 - dired はありません。代わりに yazi を使います。
 - git は見るだけです。コミットなどの操作は、git のコマンドやほかの道具で行ってください。
 

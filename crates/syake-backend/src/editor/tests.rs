@@ -8200,6 +8200,65 @@ fn link_ed(t: &Tmp, name: &str, text: &str) -> Editor {
 }
 
 #[test]
+fn バッファの式を評価する() {
+    let (mut e, t) = ext_ed("", "(define seed 7)\n(define (twice n) (* n 2))");
+    e.resize(1, 70, 24);
+    mx(&mut e, "steel-interaction");
+    assert_eq!(e.cur(1).name, "*steel*");
+    assert!(!e.cur(1).buf.is_modified() && mode_line(&mut e).contains("(Steel Interaction)"), "{}", mode_line(&mut e));
+    let head = text(&e);
+    let body = |e: &Editor| text(e).strip_prefix(&head).unwrap().to_string();
+    typing(&mut e, 1, "(twice seed)");
+    keys(&mut e, "C-j");
+    assert_eq!(body(&e), "(twice seed)\n14\n");
+    // 画面への出力も入れる。値の無い式は何も入れない。後ろの空白があってもよい
+    typing(&mut e, 1, "(begin (display \"a\") '(\"b\" c)) ");
+    keys(&mut e, "C-j");
+    typing(&mut e, 1, "(define x \"s\")");
+    keys(&mut e, "C-j");
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-j");
+    let want = "(twice seed)\n14\n(begin (display \"a\") '(\"b\" c))\na\n'(\"b\" c)\n(define x \"s\")\nx\n\"s\"\n";
+    assert_eq!(body(&e), want);
+    // 1 回の undo で戻る。誤りは、何も入れずに知らせる
+    keys(&mut e, "C-/");
+    assert!(body(&e).ends_with("\nx"), "{}", body(&e));
+    typing(&mut e, 1, " (car 1)");
+    let before = body(&e);
+    keys(&mut e, "C-j");
+    assert_eq!(body(&e), before);
+    assert!(echo(&e).contains("car expected"), "{}", echo(&e));
+    // もう一度呼べば、同じバッファへ
+    keys(&mut e, "C-x b RET");
+    mx(&mut e, "steel-interaction");
+    assert_eq!(body(&e), before);
+
+    // Scheme のファイル
+    std::fs::write(t.path("a.scm"), "(define (f n)\n  (+ n 1))\n(f 2)\n'(a b)\n").unwrap();
+    e.find_file(1, &t.path("a.scm"), false);
+    keys(&mut e, "M-< C-n C-M-x");
+    assert_eq!(echo(&e), "評価した");
+    keys(&mut e, "C-n C-e C-x C-e");
+    assert_eq!(echo(&e), "3");
+    keys(&mut e, "C-n C-e C-x C-e");
+    assert_eq!(echo(&e), "'(a b)", "引用の印も含める");
+    keys(&mut e, "C-u C-x C-e");
+    assert!(text(&e).ends_with("'(a b)'(a b)\n"));
+    keys(&mut e, "C-/");
+    mx(&mut e, "eval-buffer");
+    assert_eq!(echo(&e), "'(a b)");
+    keys(&mut e, "M-< C-n C-n C-SPC C-e");
+    mx(&mut e, "eval-region");
+    assert_eq!((echo(&e).as_str(), e.cur(1).mark_active), ("3", false));
+    keys(&mut e, "M-< C-x C-e");
+    assert_eq!(echo(&e), "ポイントの前に式が無い");
+    // コマンドも、その場で作り直せる
+    eval(&mut e, "(eval-string \"(define-command! \\\"hi\\\" \\\"\\\" (lambda () (message \\\"one\\\")))\")");
+    mx(&mut e, "hi");
+    assert_eq!(echo(&e), "one");
+}
+
+#[test]
 fn プレビューのリンクをたどって開く() {
     let t = Tmp::new("preview-links");
     std::fs::write(t.path("b.md"), "# B\n\ntext\n\n## 設定 1\n\nend\n").unwrap();

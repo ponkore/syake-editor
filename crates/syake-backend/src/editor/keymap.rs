@@ -577,6 +577,9 @@ pub const PREVIEW_EXT_KEYS: &[(&str, &str)] = &[
 /// markdown-mode に合わせる）
 pub const DOCUMENT_KEYS: &[(&str, &str)] = &[("C-c C-o", "open-link-at-point")];
 
+/// Scheme のバッファのキー（コマンドは同梱の拡張 `syake/interaction`。emacs の lisp のモードに合わせる）
+pub const SCHEME_KEYS: &[(&str, &str)] = &[("C-x C-e", "eval-last-sexp"), ("C-M-x", "eval-defun")];
+
 /// CSV / TSV のバッファのキー（コマンドは同梱の拡張 `syake/csv`。emacs の csv-mode に合わせる）
 pub const CSV_KEYS: &[(&str, &str)] = &[("TAB", "csv-forward-field"), ("S-TAB", "csv-backward-field")];
 

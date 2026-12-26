@@ -47,6 +47,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 | `scheme/syake/structural-edit.scm` | `syake/structural-edit` | 括弧の構造編集（`C-x j`。§5-1）。括弧と引用符の対応を読むことと、釣り合いを保つ編集（`editor.strict_pairs`）は Rust |
 | `scheme/syake/mouse.scm` | `syake/mouse` | 右クリックのメニューと、`Ctrl` / `Alt` を付けたクリック（§5-17）。押した所の計算、語や行の選択、メニューの描画は Rust |
 | `scheme/syake/undo-tree.scm` | `syake/undo-tree` | undo の履歴の一覧（`C-x u`。§4-4-1）。履歴を持つことと、時点の間を移ることは Rust |
+| `scheme/syake/interaction.scm` | `syake/interaction` | Scheme の式を、書いた所で評価する（`M-x steel-interaction`、`C-x C-e`、`C-M-x`。§4-5） |
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
 | `scheme/syake/shell.scm` | `syake/shell` | シェルに重ねるモードと履歴（`M-x shell-mode`、`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |
 | `scheme/syake/vterm.scm` | `syake/vterm` | 埋め込みの端末を開くコマンド（`M-x vterm`、`vterm-other-window`、`vterm-project`、`vterm-run`）と、init.scm から使う `vterm-app`（§5-23） |
