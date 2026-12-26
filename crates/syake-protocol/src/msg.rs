@@ -359,22 +359,24 @@ pub struct Span {
     pub face: u8,
     /// 色と飾りを直に決める（拡張のモードラインなど）。構文の色とスタイルの後に重ねる
     pub attr: Option<Attr>,
+    /// リンクの行き先（端末のリンクの機能 OSC 8 で出す）。http、https、mailto だけで、URL に書ける ASCII の文字だけ
+    pub link: Option<String>,
 }
 
 impl Span {
     /// 構文の色の無い Span
     pub fn new(text: impl Into<String>, style: u8) -> Self {
-        Self { text: text.into(), style, face: face::NONE, attr: None }
+        Self { text: text.into(), style, face: face::NONE, attr: None, link: None }
     }
 
     /// 色と飾りはそのままで、文字の無い Span
     pub fn clone_empty(&self) -> Self {
-        Self { text: String::new(), style: self.style, face: self.face, attr: self.attr }
+        Self { text: String::new(), ..self.clone() }
     }
 
     /// 構文の色の付いた Span
     pub fn with_face(text: impl Into<String>, style: u8, face: u8) -> Self {
-        Self { text: text.into(), style, face, attr: None }
+        Self { text: text.into(), style, face, attr: None, link: None }
     }
 }
 

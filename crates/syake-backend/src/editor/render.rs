@@ -386,7 +386,9 @@ pub(super) fn clip(s: &str, w: usize, m: Metrics) -> String {
 pub(super) fn splice(row: &mut Row, x: usize, ins: Row, w: usize, m: Metrics) {
     let mut out: Row = Vec::with_capacity(row.len() + ins.len() + 2);
     let push = |out: &mut Row, text: &str, sp: &Span| match out.last_mut() {
-        Some(s) if s.style == sp.style && s.face == sp.face && s.attr == sp.attr => s.text.push_str(text),
+        Some(s) if s.style == sp.style && s.face == sp.face && s.attr == sp.attr && s.link == sp.link => {
+            s.text.push_str(text)
+        }
         _ => out.push(Span { text: text.to_string(), ..sp.clone_empty() }),
     };
     let mut col = 0;
@@ -1108,6 +1110,11 @@ impl Editor {
                 ),
                 _ => (Vec::new(), plain),
             };
+            // この行の、プレビューのリンク
+            let links = match &e.preview {
+                Some(p) if v.settings.hyperlinks => p.web_links(start..start + text.len()),
+                _ => &[],
+            };
             // 矩形の選択の行なら、文字ごとの桁（バイトの位置、始まりの桁）と、行の幅
             let rect_line = rect.as_ref().filter(|(ls, ..)| ls.contains(&line)).map(|(_, l, r)| {
                 let mut c = 0;
@@ -1204,11 +1211,14 @@ impl Editor {
                         spans.push(Span::with_face(format!("{g} "), style::GUTTER, f));
                     }
                 }
-                let mut push_attr =
-                    |text: &str, st: u8, f: u8, a: Option<syake_protocol::msg::Attr>| match spans.last_mut() {
-                        Some(s) if s.style == st && s.face == f && s.attr == a => s.text.push_str(text),
-                        _ => spans.push(Span { text: text.into(), style: st, face: f, attr: a }),
-                    };
+                // `u` は端末のリンク（OSC 8）の行き先
+                let mut push_link = |text: &str, st: u8, f: u8, a: Option<Attr>, u: Option<&str>| match spans.last_mut()
+                {
+                    Some(s) if s.style == st && s.face == f && s.attr == a && s.link.as_deref() == u => {
+                        s.text.push_str(text)
+                    }
+                    _ => spans.push(Span { attr: a, link: u.map(str::to_string), ..Span::with_face(text, st, f) }),
+                };
                 // 折り返さないなら、見えている桁だけ
                 let cut = how.cut.then(|| super::csv::window(&lay.cells, hs, cols, mt));
                 let shown_cells = cut.as_deref().unwrap_or(&lay.cells[range.clone()]);
@@ -1255,9 +1265,10 @@ impl Editor {
                     } else {
                         None
                     };
-                    push_attr(&c.text, st, f, a);
+                    let u = links.iter().find(|(r, _)| r.contains(&off)).map(|(_, u)| u.as_str());
+                    push_link(&c.text, st, f, a, u);
                 }
-                let mut push = |text: &str, st: u8, f: u8| push_attr(text, st, f, None);
+                let mut push = |text: &str, st: u8, f: u8| push_link(text, st, f, None, None);
                 let mut w: usize = shown_cells.iter().map(|c| c.width).sum();
                 // 行末のカーソル（折り返さずに、行末が見えていなければ出さない）
                 let eol = r + 1 == lay.rows.len() && more_points.contains(&(start + text.len()));
@@ -1476,7 +1487,8 @@ fn note_row(lay: &Layout, n: &Note, r: usize, gw: usize, cols: usize) -> Row {
     let (face, st, attr) = n.look;
     let st = if st == 0 { style::TEXT } else { st };
     spans.push(Span::new(" ".repeat(indent), style::TEXT));
-    spans.push(Span { text: shown.iter().map(|c| c.text.as_str()).collect(), style: st, face, attr });
+    let text: String = shown.iter().map(|c| c.text.as_str()).collect();
+    spans.push(Span { attr, ..Span::with_face(text, st, face) });
     spans.push(Span::new(" ".repeat(cols.saturating_sub(w)), style::TEXT));
     spans
 }

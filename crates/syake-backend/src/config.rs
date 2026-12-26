@@ -278,6 +278,8 @@ settings! {
         "Language of messages (\"auto\": the language of the environment, \"en\", \"ja\"). auto checks the environment variables SYAKE_LANG, LC_ALL, LC_MESSAGES and LANG, then the OS settings; Japanese if they say so, otherwise English. messages/<language>.toml in the configuration directory can change the messages";
     nerd_font_available: bool = false, "display.nerd_font_available", View, Check::Any,
         "The font of the terminal has the icons of Nerd Font (v3). With true, minibuffer candidates (C-x C-f, C-x b, M-x and so on) and the buffer list (C-x C-b) show an icon for each kind of file. This cannot be detected, so set it for each terminal with [profile]. icons.toml in the configuration directory can change the icons";
+    hyperlinks: bool = true, "display.hyperlinks", View, Check::Any,
+        "Give the links of a preview to the terminal (OSC 8), so that the terminal can show where they lead and open them. While syake uses the mouse, hold Shift to click them. Only http, https and mailto links are given";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
         "On Windows, the path separator shown in the minibuffer and the echo area (\"/\" or \"\\\\\"). You can type either one. macOS and Linux always use /";
     color_theme: String = "default".into(), "colors.theme", View, Check::Theme,

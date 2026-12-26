@@ -18,7 +18,7 @@ use syake_i18n::tr;
 use steel::SteelVal;
 use syake_buffer::{AnchorId, Buffer};
 use syake_protocol::msg::{
-    Attr, CursorLook, Key, KeyEv, KeyMode, MouseEv, MouseKind, Row as SpanRow, Span, Wheel, face, style,
+    Attr, CursorLook, Key, KeyEv, KeyMode, MouseEv, MouseKind, Row as SpanRow, Span, Wheel, style,
 };
 use syake_vt::{MouseAction, MouseButton};
 
@@ -258,7 +258,7 @@ fn paint_row(r: &Row, cols: usize, cells: Option<&Vec<Cells>>) -> SpanRow {
         let a = r.colors.get(ci).filter(|(rg, _)| rg.contains(&i)).map(|x| x.1);
         match out.last_mut() {
             Some(s) if s.attr == a && s.style == style::TEXT => s.text.push(c),
-            _ => out.push(Span { text: c.to_string(), style: style::TEXT, face: face::NONE, attr: a }),
+            _ => out.push(Span { attr: a, ..Span::new(c, style::TEXT) }),
         }
     }
     out

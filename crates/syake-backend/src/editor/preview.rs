@@ -67,6 +67,8 @@ pub(super) struct PreviewBuf {
     /// 描いた回
     generation: u64,
     out: Rendered,
+    /// 外の行き先のリンク（文字の範囲、確かめた URL）。前から順
+    web: Vec<(Range<usize>, String)>,
 }
 
 impl PreviewBuf {
@@ -81,7 +83,15 @@ impl PreviewBuf {
             images: ImageCache::default(),
             generation: 0,
             out: Rendered::default(),
+            web: Vec::new(),
         }
+    }
+
+    /// 範囲 `range` に掛かる、外の行き先のリンク
+    pub(super) fn web_links(&self, range: Range<usize>) -> &[(Range<usize>, String)] {
+        let a = self.web.partition_point(|(r, _)| r.end <= range.start);
+        let b = self.web.partition_point(|(r, _)| r.start < range.end);
+        &self.web[a..b.max(a)]
     }
 
     /// 範囲 `range` の、バイトごとの色（描画で使う。コードブロックは、文法を読み込んであればその色）
@@ -2054,6 +2064,10 @@ impl Editor {
         let ours = e.buf.text();
         set_text(e, &ours, &out.text);
         let pv = e.preview.as_mut().expect("ある");
+        // 端末に渡す URL は、syake が開くものと同じ決まりで確かめる
+        let web = out.links.iter().filter_map(|(u, parts)| Some((super::links::check_url(u).ok()?, parts)));
+        pv.web = web.flat_map(|(u, parts)| parts.iter().map(move |r| (r.clone(), u.clone()))).collect();
+        pv.web.sort_by_key(|(r, _)| r.start);
         pv.out = out;
         pv.drawn = Some((ver, layout));
         pv.generation += 1;

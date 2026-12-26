@@ -138,6 +138,23 @@ fn osc52(text: &str) -> String {
     format!("\x1b]52;c;{}\x07", crate::image::base64(text.as_bytes()))
 }
 
+/// 端末のリンク（OSC 8）を始める列。折り返した同じリンクが 1 つに見えるように、URL から決めた ID を付ける
+fn osc8(url: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    url.hash(&mut h);
+    format!("\x1b]8;id={:x};{url}\x1b\\", h.finish())
+}
+
+/// リンクの終わり
+const OSC8_END: &str = "\x1b]8;;\x1b\\";
+
+/// リンクを知らずに、列をそのまま出してしまう端末ではないか（Linux のコンソールなど）
+fn hyperlinks() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| !std::env::var("TERM").is_ok_and(|t| t == "linux" || t == "dumb"))
+}
+
 /// 設定の色（[`Palette`]）を端末の色にする（24 ビットの色が使えなければ、256 色の近い色）。0〜15 は端末の
 /// 16 色の名前で出す（端末の配色に従う）
 fn color(c: Rgb) -> Color {
@@ -281,7 +298,16 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images, co
                 let l = Look { fg: a.fg, bg: a.bg, underline: None, flags: a.flags };
                 apply(out, &l, reversed)?;
             }
-            queue!(out, Print(&sp.text), SetAttribute(Attribute::Reset), ResetColor)?;
+            // 制御文字の入った行き先は出さない（端末への命令にならないように）
+            let link = sp.link.as_deref().filter(|u| hyperlinks() && u.bytes().all(|b| (0x21..0x7f).contains(&b)));
+            if let Some(u) = link {
+                queue!(out, Print(osc8(u)))?;
+            }
+            queue!(out, Print(&sp.text))?;
+            if link.is_some() {
+                queue!(out, Print(OSC8_END))?;
+            }
+            queue!(out, SetAttribute(Attribute::Reset), ResetColor)?;
         }
         if !fills(row, cols) {
             text_bg(out, pal)?;
@@ -617,6 +643,26 @@ mod tests {
         assert_eq!(last_fg_before(&out, "kw"), "\x1b[38;5;5", "構文の色が勝つ: {out:?}");
         assert_eq!(last_fg_before(&out, "plain"), "\x1b[38;5;7", "構文の色が無ければ文字の色: {out:?}");
         assert_eq!(last_fg_before(&out, "sel"), "\x1b[38;5;5", "リージョンは背景だけを変える: {out:?}");
+    }
+
+    #[test]
+    fn リンクを端末に伝える() {
+        use syake_protocol::msg::Span;
+        let link = |t: &str, u: &str| Span { link: Some(u.into()), ..Span::new(t, style::TEXT) };
+        let row = vec![link("ab", "https://a.b/"), Span::new("cd", style::TEXT), link("ef", "https://x\x1b\\y")];
+        let f = Frame {
+            ack: 0,
+            full: false,
+            cursor: (0, 0),
+            look: CursorLook::Default,
+            keys: KeyMode::Editor,
+            rows: vec![(0, row)],
+        };
+        let mut out = Vec::new();
+        paint(&mut out, &f, &Palette::default(), &mut Images::default(), 80).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(";https://a.b/\x1b\\ab\x1b]8;;\x1b\\"), "{out:?}");
+        assert_eq!(out.matches("\x1b]8;").count(), 2, "制御文字の入った行き先は出さない: {out:?}");
     }
 }
 

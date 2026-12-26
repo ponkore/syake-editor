@@ -1862,6 +1862,7 @@ Phase 2 の完了条件（案）: 「**エージェントが変えたところ�
   - **LaTeX のマクロ、番号、文献**: `\newcommand`、`\renewcommand`、`\providecommand`、`\def`、`\DeclareMathOperator` のマクロを、読む前に広げる（`editor/preview/texpre.rs`。引数と既定の引数、入れ子は 20 段まで。`verbatim` などの中は広げない。`\section` などを定義し直しても、もとの意味で読む）。`\begin{document}` のある文書では、章と節（`secnumdepth`）、式、図、表、定理（`\newtheorem` の数え方）、番号付きのリストに番号を付け、`\ref`、`\eqref`、`\autoref`、`\cref`、`\nameref` をその番号や題にする（断片のファイルでは、番号が文書全体と合わないので、ラベルのまま）。番号は読み終えてから入れるので、後ろの物も指せる。目次は `\tableofcontents`。文献は `\bibliography` と `\addbibresource` の手元の .bib（4 MiB まで）を読み、引いたものを plain に近い体裁で並べる（`editor/preview/bib.rs`。順は、`unsrt`、`ieee`、`sorting=none` なら引いた順、ほかは著者の順）
   - 見出しには ID を付け（AsciiDoc は Asciidoctor と同じ付け方、LaTeX は番号と題）、目次はその ID へのリンクにする。プレビューの中では、描いた見出しへ直に移る（読み込んだファイルの見出しへも移れる）
   - まだ: `\input` で分けた文書を続けて描くこと、図と表の一覧、BibTeX の .bst の体裁
+  - **端末のリンク（OSC 8）**: プレビューの外へのリンク（`M-x browse-url` と同じ決まりで確かめた http、https、mailto。書けない文字は `%XX`）を `Span.link` でクライアントに送り、クライアントが OSC 8 の列で囲む（ID は URL から決め、折り返した同じリンクを 1 つに見せる）。設定は `display.hyperlinks`（既定 true。端末ごと）。`TERM` が `linux` と `dumb` なら出さない
 
 - 設定: ~~major mode ごとの設定~~（2026-12-26 に作った。§4-6）、TUI のパネル、コメントを残したまま設定を書き換える操作（§4-6）
 

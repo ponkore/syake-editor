@@ -4418,7 +4418,7 @@ impl Editor {
             *used += width_of(&text, m);
             match row.last_mut() {
                 Some(s) if s.attr == a => s.text.push_str(&text),
-                _ => row.push(Span { text, style: base_style, face: face::NONE, attr: a }),
+                _ => row.push(Span { attr: a, ..Span::new(text, base_style) }),
             }
         };
         let mut nth_fill = 0;

@@ -8297,6 +8297,23 @@ fn 脚注を行き来する() {
 }
 
 #[test]
+fn プレビューのリンクを端末に伝える() {
+    let t = Tmp::new("osc8");
+    let md = "[名前](https://a.b/日) [中](b.md) [節](#x) [悪](javascript:x) <mailto:a@b.c>\n";
+    let mut e = link_ed(&t, "a.md", md);
+    let links = |e: &mut Editor| -> Vec<(String, String)> {
+        let spans = e.render(1).unwrap().0.into_iter().flatten();
+        spans.filter_map(|s| Some((s.text, s.link?))).collect()
+    };
+    let want = [("名前", "https://a.b/%E6%97%A5"), ("mailto:a@b.c", "mailto:a@b.c")];
+    e.views.get_mut(&1).unwrap().last = None;
+    assert_eq!(links(&mut e), want.map(|(a, b)| (a.to_string(), b.to_string())));
+    let v = e.views.get_mut(&1).unwrap();
+    (v.settings.hyperlinks, v.last) = (false, None);
+    assert_eq!(links(&mut e), []);
+}
+
+#[test]
 fn latex_の文献へ移る() {
     let t = Tmp::new("cite-link");
     std::fs::write(t.path("r.bib"), "% x\n@book{k, author={Donald Knuth}, title={TeX}, year=1984}\n").unwrap();

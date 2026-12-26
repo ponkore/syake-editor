@@ -28,6 +28,7 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
   - 章や節、式、図、表、定理の番号と、`\ref`、`\eqref`、`\cref` などの参照（`\begin{document}` のある文書だけ）
   - 目次（`\tableofcontents`）、`\graphicspath`、表のセルの結合（`\multicolumn`、`\multirow`）
   - BibTeX の文献（`\bibliography`、`\addbibresource`）。`[1]` から文献へ移れます。元のファイルの `\cite` で `C-c C-o` を押すと、`.bib` のその項目を開きます
+- 文書のプレビューのリンクを、端末に伝えるようにしました（OSC 8）。対応する端末では、リンクの上にマウスを置くと行き先が出て、`Shift` を押しながらのクリックで開けます（押すキーは端末によります）。設定の `display.hyperlinks` で止められます。
 
 ### 変更
 
