@@ -77,6 +77,46 @@ impl Sink {
     }
 }
 
+/// 目次の 1 行（見出しの段、見出しの ID、題）
+pub(in crate::editor) type TocLine = (usize, String, Vec<Ev>);
+
+/// 目次（題と、見出しへのリンクの入れ子のリスト）
+pub(in crate::editor) fn contents(title: String, heads: Vec<TocLine>, r: Range<usize>) -> Vec<Ev> {
+    let mut out = Sink::default();
+    out.para_with(title, Some(Tag::Strong), r.clone());
+    let mut open: Vec<usize> = Vec::new();
+    for (level, id, text) in heads {
+        while open.len() > 1 && open.last().is_some_and(|l| *l > level) {
+            // 項目とリストを閉じる
+            out.end(r.clone());
+            out.end(r.clone());
+            open.pop();
+        }
+        if open.last().is_some_and(|l| *l >= level) {
+            out.end(r.clone());
+        } else {
+            out.start(Tag::List(None), r.clone());
+            open.push(level);
+        }
+        out.start(Tag::Item, r.clone());
+        out.start(link(format!("#{}", id.replace('%', "%25"))), r.clone());
+        out.evs.extend(text.into_iter().map(|(e, _)| (e, r.clone())));
+        out.end(r.clone());
+    }
+    out.end_to(0, r);
+    out.evs
+}
+
+/// 見出し。`id` は、文書の中のリンクの行き先になる名前
+pub(in crate::editor) fn heading_id(level: usize, id: String) -> Tag<'static> {
+    match heading(level) {
+        Tag::Heading { level, classes, attrs, .. } => {
+            Tag::Heading { level, id: Some(CowStr::from(id)), classes, attrs }
+        }
+        t => t,
+    }
+}
+
 pub(in crate::editor) fn heading(level: usize) -> Tag<'static> {
     Tag::Heading {
         level: HeadingLevel::try_from(level.clamp(1, 6)).unwrap_or(HeadingLevel::H6),

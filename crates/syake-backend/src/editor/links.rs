@@ -199,6 +199,13 @@ fn source_links(doc: Option<Doc>, text: &str) -> Vec<(Range<usize>, String)> {
             {
                 out.push((c.get(0).expect("ある").range(), latex_ref(&c[1])));
             }
+            for c in re!(r"\\[a-zA-Z]*cite[a-z]*\*?(?:\[[^\]\n]*\]){0,2}\{([^{}\n]*)\}").captures_iter(text) {
+                let key = c[1].split(',').next().unwrap_or("").trim();
+                out.push((c.get(0).expect("ある").range(), format!("#bib:{key}")));
+            }
+            for c in re!(r"\\bibitem\s*(?:\[[^\]\n]*\])?\{([^{}\n]*)\}").captures_iter(text) {
+                out.push((c.get(0).expect("ある").range(), format!("#cite:{}", c[1].trim())));
+            }
         }
         Some(Doc::Org) => {
             for c in re!(r"\[\[([^\[\]\n]+)\](?:\[[^\]\n]*\])?\]").captures_iter(text) {
@@ -317,7 +324,7 @@ fn github_slug(title: &str) -> String {
 }
 
 /// 見出しの文字から Asciidoctor が作る名前（`_` で始め、空白と `.` と `-` を `_` に）
-fn asciidoc_slug(title: &str) -> String {
+pub(super) fn asciidoc_slug(title: &str) -> String {
     let mut out = String::from("_");
     for c in title.trim().to_lowercase().chars() {
         match c {
@@ -333,12 +340,16 @@ fn asciidoc_slug(title: &str) -> String {
 
 /// 文書の中の、名前 `id` の場所（見出しの行、`\label` など）。無ければ None
 fn anchor_pos(doc: Doc, text: &str, id: &str) -> Option<usize> {
-    // 脚注の本文と、最初の参照
-    if let Some((kind @ ("fn" | "fnref"), _)) = id.split_once(':')
-        && matches!(doc, Doc::Markdown | Doc::Org)
-    {
-        let other = if kind == "fn" { "#fnref" } else { "#fn" };
-        let want = format!("{other}:{}", id.split_once(':').map_or("", |x| x.1));
+    // 脚注（LaTeX は文献）の本文と、最初の参照
+    let pair = match (doc, id.split_once(':')) {
+        (Doc::Markdown | Doc::Org, Some(("fn", k))) => Some(("fnref", k)),
+        (Doc::Markdown | Doc::Org, Some(("fnref", k))) => Some(("fn", k)),
+        (Doc::Latex, Some(("bib", k))) => Some(("cite", k)),
+        (Doc::Latex, Some(("cite", k))) => Some(("bib", k)),
+        _ => None,
+    };
+    if let Some((other, k)) = pair {
+        let want = format!("#{other}:{k}");
         return source_links(Some(doc), text).into_iter().find(|(_, u)| *u == want).map(|(r, _)| r.start);
     }
     match doc {
@@ -492,7 +503,19 @@ impl Editor {
         });
         match target(&link.url, base.as_deref(), root.as_deref())? {
             Target::External(url) => return Ok(Some(url)),
-            Target::Anchor(a) => self.goto_anchor(id, source, &a)?,
+            Target::Anchor(a) => {
+                // 本文に無い文献は、BibTeX のファイルを開く
+                if let Some(key) = a.strip_prefix("bib:")
+                    && self.doc_of(source) == Some(Doc::Latex)
+                    && let text = self.bufs[&source].buf.text()
+                    && anchor_pos(Doc::Latex, &text, &a).is_none()
+                    && let Some((path, line)) = super::preview::bib_place(&text, base.as_deref(), key)
+                {
+                    self.open_linked_file(id, source, &path, Some(format!("L{line}")))?;
+                    return Ok(None);
+                }
+                self.goto_anchor(id, source, &a)?;
+            }
             Target::File(path, frag) => self.open_linked_file(id, source, &path, frag)?,
         }
         Ok(None)
@@ -507,11 +530,23 @@ impl Editor {
         self.doc_of(source)
             .and_then(|d| anchor_pos(d, &e.buf.text(), a))
             .or_else(|| line_of_fragment(a).map(|n| e.buf.line_start((n - 1).min(e.buf.line_count() - 1))))
-            .ok_or_else(|| tr!("There is no heading named {anchor} in {name}", anchor = a, name = e.name))
+            .ok_or_else(|| {
+                let a = a.strip_prefix("bib:").or(a.strip_prefix("cite:")).unwrap_or(a);
+                tr!("There is no heading named {anchor} in {name}", anchor = a, name = e.name)
+            })
     }
 
     /// 見出しへ移る（プレビューの中なら、プレビューの中で）
     fn goto_anchor(&mut self, id: u32, source: u32, a: &str) -> Result<(), String> {
+        // プレビューに描いた見出し（目次から。読み込んだファイルの見出しも）
+        let cur = self.views[&id].buf;
+        if let Some(at) = self.bufs[&cur].preview.as_ref().and_then(|p| p.head(a)) {
+            let p = self.point(id);
+            self.xref_push_at(id, cur, p);
+            let line = self.cur(id).buf.line_of(at);
+            self.show_line_on_top(id, line);
+            return Ok(());
+        }
         let at = self.find_anchor(source, a)?;
         let (cur, p) = (self.views[&id].buf, self.point(id));
         self.xref_push_at(id, cur, p);
@@ -528,8 +563,14 @@ impl Editor {
     fn preview_goto(&mut self, id: u32, at: usize) {
         let e = self.cur(id);
         let Some(line) = e.preview.as_ref().map(|p| p.line_for(at)) else { return };
-        let line = line.min(e.buf.line_count().saturating_sub(1));
-        let off = e.buf.line_start(line);
+        self.show_line_on_top(id, line);
+    }
+
+    /// `line` の行を、選んでいるウィンドウの先頭にして、そこへ移る
+    fn show_line_on_top(&mut self, id: u32, line: usize) {
+        let b = &self.cur(id).buf;
+        let line = line.min(b.line_count().saturating_sub(1));
+        let off = b.line_start(line);
         self.set_point(id, off);
         self.views.get_mut(&id).expect("ある").top = Top { line, row: 0 };
         self.recenter_if_needed(id, off);

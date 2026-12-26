@@ -8297,6 +8297,32 @@ fn 脚注を行き来する() {
 }
 
 #[test]
+fn latex_の文献へ移る() {
+    let t = Tmp::new("cite-link");
+    std::fs::write(t.path("r.bib"), "% x\n@book{k, author={Donald Knuth}, title={TeX}, year=1984}\n").unwrap();
+    let tex = "\\section{一}\n\n前 \\cite{k} と \\cite{b}\n\n\\tableofcontents\n\n\\bibliography{r}\n\n\\begin{thebibliography}{9}\n\\bibitem{b} 中\n\\end{thebibliography}\n";
+    let mut e = link_ed(&t, "a.tex", tex);
+    let here = |e: &Editor| {
+        let (b, p) = (e.buf(1), e.point(1));
+        b.slice(p..b.line_end(b.line_of(p))).to_string()
+    };
+    // プレビューの中では、参照と文献を行き来する
+    keys(&mut e, "M-< TAB RET");
+    assert!(here(&e).starts_with("[1] Donald Knuth."), "{}", here(&e));
+    keys(&mut e, "RET");
+    assert!(here(&e).starts_with("[1] と"), "{}", here(&e));
+    // 目次から見出しへ
+    keys(&mut e, "M-> C-r 一 RET RET");
+    assert_eq!(here(&e).trim_start(), "一");
+    assert_eq!(lc(&e).0, 0);
+    // 元の文書では、\\bibitem か BibTeX のファイルへ
+    keys(&mut e, "C-x o M-< C-s { b RET C-c C-o");
+    assert_eq!(here(&e), "\\bibitem{b} 中");
+    keys(&mut e, "M-< C-s { k RET C-c C-o");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("r.bib", (1, 0)));
+}
+
+#[test]
 fn 続くキーの一覧を出す() {
     let (mut e, _t) = ext_ed("", "(set-prefix-name! \"C-c z\" \"自分の\")");
     e.resize(1, 80, 24);

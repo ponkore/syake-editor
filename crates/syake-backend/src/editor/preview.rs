@@ -34,9 +34,11 @@ use syake_protocol::msg::face;
 
 mod adocpre;
 mod asciidoc;
+mod bib;
 mod latex;
 mod org;
 mod sink;
+mod texpre;
 
 use super::fill::{NO_END, NO_START, is_wide};
 use super::render::{Metrics, Top, width_of};
@@ -44,6 +46,7 @@ use super::{BufEntry, Editor};
 use crate::image::Png;
 use crate::syntax::{Highlighter, injection_grammar};
 pub(super) use asciidoc::heading_of as asciidoc_heading;
+pub(super) use latex::bib_place;
 
 /// プレビューのバッファの状態
 pub(super) struct PreviewBuf {
@@ -127,6 +130,11 @@ impl PreviewBuf {
         self.out.links.iter().find(|(u, _)| *u == to).map(|(_, parts)| parts[0].start)
     }
 
+    /// ID が `id` の見出しの位置
+    pub(super) fn head(&self, id: &str) -> Option<usize> {
+        self.out.heads.iter().find(|h| h.0 == id).map(|h| h.1)
+    }
+
     /// 元の位置 `src` の所の、プレビューの行
     pub(super) fn line_for(&self, src: usize) -> usize {
         let i = self.out.map.partition_point(|(s, _)| *s <= src);
@@ -153,6 +161,8 @@ pub(super) struct Rendered {
     pub images: Vec<PreviewImage>,
     /// リンク（前から順）: 行き先と、文字の範囲（折り返していれば、行ごと）
     pub links: Vec<LinkText>,
+    /// 見出しの ID と位置
+    pub heads: Vec<(String, usize)>,
 }
 
 /// リンクの行き先と、文字の範囲
@@ -638,6 +648,7 @@ struct Writer<'a> {
     code: Option<Code>,
     html: Option<String>,
     heading: Option<HeadingLevel>,
+    heading_id: Option<String>,
     /// front matter（読み飛ばす）
     skip: bool,
     /// mermaid のコードブロックを図にする
@@ -786,6 +797,7 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
         code: None,
         html: None,
         heading: None,
+        heading_id: None,
         skip: false,
         mermaid: how.mermaid,
         images: how.images,
@@ -804,7 +816,7 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
             let evs = match how.doc {
                 Doc::Asciidoc => asciidoc::events(text, how.base.as_deref()),
                 Doc::Org => org::events(text),
-                _ => latex::events(text),
+                _ => latex::events(text, how.base.as_deref()),
             };
             for (ev, range) in evs {
                 w.event(ev, range);
@@ -1270,7 +1282,8 @@ impl Writer<'_> {
                 self.flush();
                 self.mark_src(range.start);
             }
-            Tag::Heading { level, .. } => {
+            Tag::Heading { level, id, .. } => {
+                self.heading_id = id.map(|i| i.to_string());
                 self.flush();
                 self.mark_src(range.start);
                 self.heading = Some(level);
@@ -1417,7 +1430,12 @@ impl Writer<'_> {
                     })
                     .sum();
                 let level = self.heading.take();
+                self.emit_blank();
+                let at = self.out.text.len();
                 self.flush();
+                if let Some(id) = self.heading_id.take() {
+                    self.out.heads.push((id, at));
+                }
                 let under = match level {
                     Some(HeadingLevel::H1) => Some(('═', '=')),
                     Some(HeadingLevel::H2) => Some(('─', '-')),
@@ -2106,9 +2124,13 @@ mod tests {
             "= 題\n:toc:\n:toc-title: もくじ\n\n前。\n\n== 一 *強*\n\n----\n== コード\n----\n\n=== 一の一\n\n==== 深い\n\n== 二\n",
         );
         assert!(out.text.starts_with("題\n══\n\nもくじ\n\n• 一 強\n  ◦ 一の一\n• 二\n\n前。\n"), "{}", out.text);
-        assert_eq!(out.links.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["#一 *強*", "#一の一", "#二"]);
+        assert_eq!(out.links.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["#_一_強", "#_一の一", "#_二"]);
         // 置く所を決めたもの
         let out = r("= 題\n:toc: macro\n:toclevels: 1\n:toc-title: T\n\n前。\n\ntoc::[]\n\n== 一\n\n=== 一の一\n");
+        assert_eq!(
+            out.heads.iter().map(|h| &out.text[h.1..]).map(|t| t.lines().next().unwrap()).collect::<Vec<_>>(),
+            ["一", "一の一"]
+        );
         assert!(out.text.contains("前。\n\nT\n\n• 一\n\n一\n"), "{}", out.text);
         assert_eq!(r("= 題\n\n== 一\n").text, "題\n══\n\n一\n──\n");
     }
@@ -2475,13 +2497,84 @@ mod tests {
         ));
         assert_eq!(
             out.text,
-            "題\n══\n\nA, B\n\nはじめに\n────────\n\nこれは 太字 と 強調 と x と 切り替え。日\n本語の文章。次の行は改行\nここから。“引用”–と—[1]\n\n段落 2。LaTeX と é。\n\n[1] 注。\n"
+            "題\n══\n\nA, B\n\n1 はじめに\n──────────\n\nこれは 太字 と 強調 と x と 切り替え。日\n本語の文章。次の行は改行\nここから。“引用”–と—[1]\n\n段落 2。LaTeX と é。\n\n[1] 注。\n"
         );
         assert_eq!(face_of(&out, "太字"), face::STRONG);
         assert_eq!(face_of(&out, "切り替え"), face::STRONG);
         assert_eq!(face_of(&out, "強調"), face::EMPHASIS);
         // \begin{document} が無ければ、全体を本文として読む
         assert_eq!(tex("\\subsection{節}\n本文\n").text, "節\n\n本文\n");
+    }
+
+    #[test]
+    fn latex_の番号と参照と目次() {
+        let out = tex(concat!(
+            "\\documentclass{article}\\newtheorem{thm}{定理}[section]\\newtheorem{lem}[thm]{補題}\\newcommand{\\R}{\\mathbb{R}}\n",
+            "\\begin{document}\n\\tableofcontents\n\\section{一}\\label{s}\n\\subsection{中 $\\R$}\n\\section*{無し}\n\\section{二}\\label{t}\n",
+            "節 \\ref{t}、\\ref{s}、式 \\eqref{b}、\\eqref{c}、\\ref{l}、\\ref{f}、\\ref{i}、\\ref{zz}、\\nameref{t}。\n",
+            "\\begin{align}\na &= \\begin{cases}1\\\\2\\end{cases} \\\\\nb &= \\R \\label{b} \\\\\nc \\notag \\\\\nd \\label{c}\n\\end{align}\n",
+            "\\begin{thm}あ\\end{thm}\\begin{lem}[名]\\label{l}い\\end{lem}\n",
+            "\\begin{figure}\\caption{絵}\\label{f}\\end{figure}\n",
+            "\\begin{enumerate}\\item x\\begin{enumerate}\\item y\\item\\label{i} z\\end{enumerate}\\end{enumerate}\n",
+            "\\appendix\\section{付録}\n\\end{document}\n",
+        ));
+        let has = |t: &str| assert!(out.text.contains(t), "{t} が無い:\n{}", out.text);
+        has("• 1 一\n  ◦ 1.1 中 ℝ\n• 2 二\n• A 付録\n\n1 一\n");
+        has("\n無し\n────\n");
+        has("節 2、1、式 (2)、(3)、2.2、1、1.2、\n[zz]、二。");
+        assert!(!out.text.contains('{') || out.text.contains("{ 1"), "{}", out.text);
+        // 言葉の付く参照（表示の言語による）
+        let t = tex("\\begin{document}\\section{一}\\label{s}\\autoref{s} \\Cref{s,s}\\end{document}").text;
+        assert!(t.contains("\nSection 1 Section 1, Section 1\n") || t.contains("\n1 節 1 節, 1 節\n"), "{t}");
+        has("  2 (1)\n  b = ℝ (2)\n  c\n  d (3)\n");
+        has("定理 2.1. あ\n\n補題 2.2 (名). い\n");
+        has(" 1: 絵\n");
+        // 目次から見出しへ
+        assert_eq!(&out.text[out.heads.iter().find(|h| h.0 == "2 二").unwrap().1..][..5], "2 二");
+        // 章のある文書と、断片
+        let out = tex(
+            "\\documentclass{jsbook}\\begin{document}\\chapter{甲}\\section{乙}\\begin{equation}x\\end{equation}\\end{document}",
+        );
+        assert_eq!(out.text, "1 甲\n════\n\n1.1 乙\n──────\n\n  x (1.1)\n");
+        assert_eq!(tex("\\section{乙}\\ref{a}").text, "乙\n──\n\n[a]\n");
+    }
+
+    #[test]
+    fn latex_の文献と画像の場所() {
+        let dir = std::env::temp_dir().join(format!("syake-tex-bib-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("img")).unwrap();
+        std::fs::write(dir.join("img/a.png"), "").unwrap();
+        std::fs::write(
+            dir.join("r.bib"),
+            "@book{k, author={Donald Knuth}, title={{T}ex}, year=1984}\n@misc{a, author={Ann B and C D}, title={X}, year=2001}\n@misc{u, title={使わない}}\n",
+        )
+        .unwrap();
+        let how = Opts { doc: Doc::Latex, base: Some(dir.clone()), ..Opts::default() };
+        let r = |t: &str| render(t, 60, Metrics::default(), how.clone());
+        let src = "\\graphicspath{{fig/}{img/}}\\cite{k}、\\cite[p.~3]{k,a}、\\citet{a}、\\cite{zz}\n\n\\includegraphics{a}\n\n\\bibliographystyle{STYLE}\\bibliography{r}\n";
+        let out = r(&src.replace("STYLE", "plain"));
+        assert!(out.text.starts_with("[2]、[2, 1, p. 3]、B and D [1]、[zz]\n"), "{}", out.text);
+        assert!(out.text.ends_with("• [1] Ann B and C D. X. 2001.\n• [2] Donald Knuth. Tex. 1984.\n"), "{}", out.text);
+        assert_eq!(face_of(&out, "Tex"), face::EMPHASIS);
+        let out = r(&src.replace("STYLE", "unsrt"));
+        assert!(out.text.contains("• [1] Donald Knuth"), "{}", out.text);
+        assert_eq!(out.links.iter().filter(|l| l.0 == "#bib:k").count(), 2);
+        // 文書の中の文献
+        let out =
+            r("\\cite{x,y}\n\\begin{thebibliography}{9}\\bibitem{x} あ\\bibitem[Y20]{y} い\\end{thebibliography}");
+        assert!(out.text.starts_with("[1, Y20]\n"), "{}", out.text);
+        assert!(out.text.ends_with("• [1] あ\n• [Y20] い\n"), "{}", out.text);
+        assert_eq!(latex::bib_place("\\bibliography{r}", Some(&dir), "a"), Some((dir.join("r.bib"), 2)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn latex_の表のセルを結合する() {
+        let out = tex(
+            "\\begin{tabular}{lll}\\multicolumn{2}{c}{横} & c\\\\\\multirow{2}{*}{縦} & a & b\\\\ & d & e\\end{tabular}",
+        );
+        let cell = |l: usize| out.text.lines().nth(l).unwrap().matches('│').count();
+        assert_eq!([cell(1), cell(2), cell(3)], [3, 4, 4], "{}", out.text);
     }
 
     #[test]
@@ -2515,7 +2608,7 @@ mod tests {
     #[test]
     fn 書きかけの_asciidoc_と_latex_でも落ちない() {
         let adoc_src = "= 題\n:a: b\n\n*x _y `z` **w** #h# ^s^ ~t~ +p+ {a} \\* https://e.com[l] <<i,t>> footnote:[n] kbd:[C-x] menu:A[B>C] stem:[x^2] image:i.png[a]\n\n. a\n.. b\n* [x] c\n+\n----\nd\n----\n\nT:: d\n\n[cols=\"2*^\",%header]\n|===\n|a 2+|b\n|c\nd\n|===\n\n[NOTE]\n====\nn\n====\n\n[quote,a,b]\n____\nq\n____\n\n[stem]\n++++\n\\frac{a}{b}\n++++\n\n////\nc\n////\n";
-        let tex_src = "\\documentclass{a}\\title{t}\\begin{document}\\maketitle\\section*{s}\\textbf{b \\emph{e}} {\\bf x} $a_{i}^{2}$ \\[ \\frac{1}{2} \\] \\footnote{f}\n\\begin{itemize}\\item a\\item[b] c\\end{itemize}\\begin{tabular}{lc}a&b\\\\\\hline c&d\\end{tabular}\\verb|x| \\begin{verbatim}\nv\n\\end{verbatim}\\'e~\\\\% c\n\\end{document}";
+        let tex_src = "\\documentclass{a}\\title{t}\\begin{document}\\maketitle\\section*{s}\\textbf{b \\emph{e}} {\\bf x} $a_{i}^{2}$ \\[ \\frac{1}{2} \\] \\footnote{f}\\newcommand{\\q}[2][z]{#1#2}\\q{a}\\cite[b]{c}\\tableofcontents\\begin{align}a\\\\b\\label{x}\\end{align}\\ref{x}\\multicolumn{2}{c}{d}\n\\begin{itemize}\\item a\\item[b] c\\end{itemize}\\begin{tabular}{lc}a&b\\\\\\hline c&d\\end{tabular}\\verb|x| \\begin{verbatim}\nv\n\\end{verbatim}\\'e~\\\\% c\n\\end{document}";
         for (src, doc) in [(adoc_src, Doc::Asciidoc), (tex_src, Doc::Latex)] {
             for (i, _) in src.char_indices() {
                 let part = &src[..i];

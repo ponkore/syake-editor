@@ -2,7 +2,10 @@
 //! （pulldown-cmark のイベント）に直す。組版はせず、文章の形（見出し、段落、リスト、表、コード、数式、脚注）だけを見せる。
 //!
 //! 読むもの:
-//! - `\begin{document}` があれば、その前（プリアンブル）は `\title`、`\author`、`\date` だけを読み、`\maketitle` で出す
+//! - `\newcommand` などのマクロ（[`super::texpre`] で、先に広げる）
+//! - `\begin{document}` があれば、その前（プリアンブル）は `\title`、`\author`、`\date` などだけを読み、`\maketitle` で出す。
+//!   文書全体のファイルなので、章や節、式、図と表、定理に番号を付け、`\ref` などもその番号にする
+//! - 目次（`\tableofcontents`）、BibTeX の文献（`\bibliography`、`\addbibresource`。[`super::bib`]）
 //! - 見出し（`\part` 〜 `\subparagraph`）、段落（空の行、`\par`）、`\\`、強調（`\textbf`、`\emph`、`{\bfseries …}` など）、
 //!   `\texttt`、`\verb`、`\url`、`\href`、`\footnote`、`\cite`、`\ref`、`\includegraphics`、`\caption`、記号とアクセント、
 //!   `` `` `` と `''`、`--`、`---`、`~`
@@ -11,25 +14,192 @@
 //! - 数式は組まず、読める文字にする（[`math_text`]。ギリシャ文字、記号、上付きと下付き、`\frac` など）
 //! - 知らないコマンドは、`{…}` の引数があれば中身を出す。設定のコマンド（`\usepackage` など）は出さない
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use syake_i18n::tr;
 
 use pulldown_cmark::{Alignment, CowStr, Event, Tag};
 
 use super::super::links::{latex_ref, latex_url};
-use super::sink::{Ev, Sink, heading, image, link};
+use super::sink::{Ev, Sink, contents, heading, heading_id, image, link};
+use super::{Span, bib};
 
-/// LaTeX の文書を、描き方のイベントにする
-pub(in crate::editor) fn events(text: &str) -> Vec<Ev> {
-    let mut t = Tex::new(text);
-    t.quiet = has_document_env(text);
+/// LaTeX の文書を、描き方のイベントにする。`base` は、画像と文献のファイルの相対パスの基準
+pub(in crate::editor) fn events(text: &str, base: Option<&Path>) -> Vec<Ev> {
+    let src = super::texpre::expand(text);
+    let mut t = Tex::new(&src.text);
+    t.base = base.map(Path::to_path_buf);
+    t.quiet = has_document_env(&src.text);
+    // 断片のファイルでは、番号が文書全体と合わないので付けない
+    t.numbered = t.quiet;
     t.ctx.push(Ctx { kind: Kind::Block, depth: 0 });
     t.run(&Stop::Eof);
     t.close_para();
-    let end = text.len();
+    let end = src.text.len();
     t.out.end_to(0, end..end);
     t.footnotes();
-    t.out.evs
+    let mut evs = t.finish();
+    for (_, r) in &mut evs {
+        *r = src.source(r.start)..src.source(r.end);
+    }
+    evs
+}
+
+/// 文献 `key` が書いてある、BibTeX のファイルと行（1 から）
+pub(in crate::editor) fn bib_place(text: &str, base: Option<&Path>, key: &str) -> Option<(PathBuf, usize)> {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\{([^{}]*)\}").expect("正しい")
+    });
+    RE.captures_iter(text).flat_map(|c| bib::files(&c[1], base)).find_map(|p| {
+        let line = bib::read(&p).into_iter().find(|e| e.key == key)?.line;
+        Some((p, line))
+    })
+}
+
+/// 番号の付く物の種類（`\autoref` で、番号の前に書く言葉を決める）
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Thing {
+    Chapter,
+    Section,
+    Equation,
+    Figure,
+    Table,
+    /// 定理など（見出し）
+    Theorem(String),
+    /// リストの項目、脚注
+    Plain,
+}
+
+/// `\label` が指すもの
+#[derive(Clone, Debug)]
+struct Label {
+    thing: Thing,
+    num: String,
+    /// 見出しの題（`\nameref`）
+    name: String,
+}
+
+impl Label {
+    /// `\autoref`、`\cref` の文字
+    fn full(&self) -> String {
+        let n = &self.num;
+        match &self.thing {
+            Thing::Chapter => tr!("Chapter {n}", n),
+            Thing::Section => tr!("Section {n}", n),
+            Thing::Equation => tr!("Equation ({n})", n),
+            Thing::Figure => tr!("Figure {n}", n),
+            Thing::Table => tr!("Table {n}", n),
+            Thing::Theorem(t) => format!("{t} {n}"),
+            Thing::Plain => n.clone(),
+        }
+    }
+}
+
+/// `\newtheorem` で作った環境
+struct Theorem {
+    title: String,
+    /// 番号を数えるもの（`\newtheorem*` なら None）
+    counter: Option<String>,
+}
+
+/// 参照できる文献
+struct Cited {
+    /// `[…]` の中の文字
+    mark: String,
+    authors: String,
+    year: String,
+}
+
+/// 番号などの、読み終えるまで決まらない文字の印（この後ろに `種類:名前`）
+const LATER: char = '\u{1}';
+
+const SECTIONS: [&str; 6] = ["chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"];
+
+/// 大文字のローマ数字
+fn roman(mut n: usize) -> String {
+    const R: [(usize, &str); 13] = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for (v, s) in R {
+        while n >= v {
+            out.push_str(s);
+            n -= v;
+        }
+    }
+    out
+}
+
+/// イベントの文字だけ
+fn text_of(evs: &[Ev]) -> String {
+    let mut out = String::new();
+    for (e, _) in evs {
+        match e {
+            Event::Text(t) | Event::Code(t) | Event::InlineMath(t) if !t.starts_with(LATER) => out.push_str(t),
+            Event::SoftBreak | Event::HardBreak => out.push(' '),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 別の行の数式を、行（`\\\\`。`cases` などの環境と中括弧の中は除く）に分ける
+fn math_rows(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut from, mut i) = (0i32, 0, 0);
+    while i < s.len() {
+        let t = &s[i..];
+        if t.starts_with("\\\\") {
+            if depth <= 0 {
+                out.push(&s[from..i]);
+                from = i + 2;
+            }
+            i += 2;
+        } else if t.starts_with("\\begin{") {
+            depth += 1;
+            i += 6;
+        } else if t.starts_with("\\end{") {
+            depth -= 1;
+            i += 4;
+        } else {
+            let c = t.chars().next().expect("ある");
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                '%' => {
+                    i += t.find('\n').unwrap_or(t.len());
+                    continue;
+                }
+                '\\' => i += t[1..].chars().next().filter(|c| !c.is_alphabetic()).map_or(0, char::len_utf8),
+                _ => {}
+            }
+            i += c.len_utf8();
+        }
+    }
+    out.push(&s[from..]);
+    out
+}
+
+/// 数式の番号の付け方
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Number {
+    No,
+    One,
+    Rows,
 }
 
 /// `\begin{document}` がある（コメントの行は除く）
@@ -81,10 +251,46 @@ struct Tex<'a> {
     notes: Vec<Vec<Ev>>,
     /// 囲んでいる figure、table（`\caption` の頭）
     floats: Vec<&'static str>,
-    /// `\newtheorem{名前}{見出し}` の名前 → 見出し
-    theorems: std::collections::HashMap<String, String>,
+    /// `\newtheorem{名前}{見出し}` の名前 → 見出しと番号の数え方
+    theorems: HashMap<String, Theorem>,
     /// リストの項目の中の空の行（次に文字が来たら改行する）
     pending_break: bool,
+    base: Option<PathBuf>,
+    /// 番号を付ける（文書全体のファイル）
+    numbered: bool,
+    /// 章のある文書
+    book: bool,
+    /// 章、節、〜 の番号と、`\part` の番号
+    secs: [usize; 6],
+    part: usize,
+    appendix: bool,
+    /// `\frontmatter`、`\backmatter` の中（章に番号を付けない）
+    matter: bool,
+    /// 番号を付ける段と、目次に出す段（`secnumdepth`、`tocdepth`）
+    secnumdepth: Option<isize>,
+    tocdepth: Option<isize>,
+    /// 式、図、定理などの数（数えるものの名前と、属する節の番号ごと）
+    counts: HashMap<(String, String), usize>,
+    /// 番号が属する段（`\numberwithin`）
+    within: HashMap<String, String>,
+    /// 番号付きのリストの、いまの項目（番号の無いリストは None）
+    items: Vec<Option<usize>>,
+    /// `\label` が指すもの
+    cur: Option<Label>,
+    labels: HashMap<String, Label>,
+    /// 見出し（段、ID、番号と題）
+    heads: Vec<(usize, String, Vec<Ev>)>,
+    /// 引いた文献（最初に引いた順）
+    cited: Vec<String>,
+    /// `\nocite{*}`
+    cite_all: bool,
+    /// 文献を引いた順に並べる
+    unsorted: bool,
+    /// `thebibliography` の文献と、BibTeX のファイル
+    refs: HashMap<String, Cited>,
+    bibs: Vec<PathBuf>,
+    /// `\graphicspath`
+    images: Vec<String>,
 }
 
 impl<'a> Tex<'a> {
@@ -104,8 +310,29 @@ impl<'a> Tex<'a> {
             date: None,
             notes: Vec::new(),
             floats: Vec::new(),
-            theorems: std::collections::HashMap::new(),
+            theorems: HashMap::new(),
             pending_break: false,
+            base: None,
+            numbered: false,
+            book: s.contains("\\chapter{"),
+            secs: [0; 6],
+            part: 0,
+            appendix: false,
+            matter: false,
+            secnumdepth: None,
+            tocdepth: None,
+            counts: HashMap::new(),
+            within: HashMap::new(),
+            items: Vec::new(),
+            cur: None,
+            labels: HashMap::new(),
+            heads: Vec::new(),
+            cited: Vec::new(),
+            cite_all: false,
+            unsorted: false,
+            refs: HashMap::new(),
+            bibs: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -262,6 +489,287 @@ impl<'a> Tex<'a> {
         &self.s[r]
     }
 
+    /// 章や節の番号（`2.1`）。まだ無ければ空
+    fn sec_num(&self, name: &str) -> String {
+        let Some(k) = SECTIONS.iter().position(|s| *s == name) else { return String::new() };
+        let first = usize::from(!self.book);
+        if k < first || self.secs[first] == 0 {
+            return String::new();
+        }
+        let mut out = String::new();
+        for (i, n) in self.secs[first..=k].iter().enumerate() {
+            if i > 0 {
+                out.push('.');
+            }
+            match n.checked_sub(1).filter(|n| i == 0 && self.appendix && *n < 26) {
+                Some(n) => out.push(char::from(b'A' + n as u8)),
+                None => out.push_str(&n.to_string()),
+            }
+        }
+        out
+    }
+
+    /// `counter` の次の番号
+    fn next(&mut self, counter: &str) -> String {
+        let within = match self.within.get(counter) {
+            Some(w) => self.sec_num(w),
+            None if self.book && matches!(counter, "equation" | "figure" | "table") => self.sec_num("chapter"),
+            None => String::new(),
+        };
+        let n = self.counts.entry((counter.to_string(), within.clone())).or_insert(0);
+        *n += 1;
+        if within.is_empty() { n.to_string() } else { format!("{within}.{n}") }
+    }
+
+    /// 見出し（`star` なら番号と目次は無し）
+    fn section(&mut self, name: &str, star: bool, start: usize) {
+        let level = match name {
+            "part" | "chapter" => 1,
+            "section" => 2,
+            "subsection" => 3,
+            "subsubsection" => 4,
+            "paragraph" => 5,
+            _ => 6,
+        };
+        self.opt();
+        if self.quiet {
+            self.arg();
+            return;
+        }
+        self.close_para();
+        let depth = self.secnumdepth.unwrap_or(if self.book { 2 } else { 3 });
+        let k = SECTIONS.iter().position(|s| *s == name);
+        let mut num = String::new();
+        if self.numbered && !star && !self.matter && k.map_or(0, |k| k as isize) <= depth {
+            match k {
+                Some(k) => {
+                    self.secs[k] += 1;
+                    self.secs[k + 1..].fill(0);
+                    num = self.sec_num(name);
+                }
+                None => {
+                    self.part += 1;
+                    num = roman(self.part);
+                }
+            }
+        }
+        // 題の中の \label も、この見出しを指す
+        let thing = if name == "chapter" { Thing::Chapter } else { Thing::Section };
+        self.cur = (!num.is_empty()).then(|| Label { thing, num: num.clone(), name: String::new() });
+        let r = start..self.pos;
+        let at = self.out.evs.len();
+        self.out.start(heading(level), r.clone());
+        if !num.is_empty() {
+            self.out.text(format!("{num} "), r.clone());
+        }
+        let title_at = self.out.evs.len();
+        self.arg_inline();
+        self.out.end(r.clone());
+        let end = self.out.evs.len() - 1;
+        if let Some(c) = &mut self.cur {
+            c.name = text_of(&self.out.evs[title_at..end]);
+        }
+        let id = text_of(&self.out.evs[at + 1..end]).trim().to_string();
+        let same = self.heads.iter().filter(|h| h.1 == id || h.1.starts_with(&format!("{id}-"))).count();
+        let id = if same > 0 { format!("{id}-{}", same + 1) } else { id };
+        self.out.evs[at].0 = Event::Start(heading_id(level, id.clone()));
+        let toc = self.tocdepth.unwrap_or(if self.book { 2 } else { 3 });
+        if !star && k.map_or(-1, |k| k as isize) <= toc {
+            let title = self.out.evs[at + 1..end].iter().filter(|e| !matches!(e.0, Event::FootnoteReference(_)));
+            self.heads.push((k.map_or(0, |k| k + 1), id, title.cloned().collect()));
+        }
+    }
+
+    /// 読み終えるまで決まらない文字（番号など）のリンク
+    fn later(&mut self, kind: &str, key: &str, dest: String) {
+        self.start_inline(link(dest));
+        let r = self.here();
+        self.out.text(format!("{LATER}{kind}:{key}"), r.clone());
+        self.out.end(r);
+    }
+
+    /// 文献の参照（`\cite`、`\citet` など）
+    fn cite(&mut self, name: &str) {
+        let (a, b) = (self.opt(), self.opt());
+        let keys: Vec<&str> = self.arg_str().split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
+        if self.quiet {
+            return;
+        }
+        for k in &keys {
+            if !self.cited.iter().any(|c| c == k) {
+                self.cited.push(k.to_string());
+            }
+        }
+        let bare = match name {
+            "citeauthor" => Some("author"),
+            "citeyear" => Some("year"),
+            _ => None,
+        };
+        if matches!(name, "citet" | "textcite")
+            && let Some(k) = keys.first()
+        {
+            self.later("who", k, String::new());
+        }
+        // 1 つだけなら、括弧ごとリンクにする
+        if let ([k], None, None, None) = (keys.as_slice(), bare, &a, &b) {
+            self.later("cite1", k, format!("#bib:{k}"));
+            return;
+        }
+        if bare.is_none() {
+            self.put("[");
+        }
+        // 1 つだけなら後ろに、2 つなら前と後ろに添える文字
+        let (before, after) = if b.is_some() { (a, b) } else { (None, a) };
+        if let Some(r) = before.filter(|r| !r.is_empty()) {
+            self.sub(r, Kind::Inline);
+            self.put(" ");
+        }
+        for (i, k) in keys.iter().enumerate() {
+            if i > 0 {
+                self.put(", ");
+            }
+            self.later(bare.unwrap_or("cite"), k, format!("#bib:{k}"));
+        }
+        if let Some(r) = after.filter(|r| !r.is_empty()) {
+            self.put(", ");
+            self.sub(r, Kind::Inline);
+        }
+        if bare.is_none() {
+            self.put("]");
+        }
+    }
+
+    /// 後で中身を入れる所（目次、文献）
+    fn placeholder(&mut self, kind: &str, start: usize) {
+        if self.quiet || self.kind() != Kind::Block {
+            return;
+        }
+        self.close_para();
+        self.out.text(format!("{LATER}{kind}:"), start..self.pos);
+    }
+
+    /// 画像のパス（`\graphicspath` のフォルダにあれば、それを前に付ける）
+    fn image_path(&self, p: &str) -> String {
+        let Some(base) = &self.base else { return p.to_string() };
+        let found = |dir: &str| {
+            ["", ".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp"]
+                .iter()
+                .any(|e| base.join(format!("{dir}{p}{e}")).is_file())
+        };
+        if p.contains("://") || found("") {
+            return p.to_string();
+        }
+        match self.images.iter().find(|d| found(d)) {
+            Some(d) => format!("{d}{p}"),
+            None => p.to_string(),
+        }
+    }
+
+    /// 文（文献の 1 件など）を、段落の中のイベントにする
+    fn inline_evs(s: &str) -> Vec<Ev> {
+        let mut t = Tex::new(s);
+        t.ctx.push(Ctx { kind: Kind::Inline, depth: 0 });
+        t.run(&Stop::Eof);
+        t.flush();
+        t.out.end_to(0, 0..0);
+        t.out.evs
+    }
+
+    /// 引いた文献を並べる。番号（`refs`）もここで決める
+    fn bibliography(&mut self) -> Vec<(String, Vec<Ev>)> {
+        let mut all: Vec<bib::Entry> = Vec::new();
+        for p in std::mem::take(&mut self.bibs) {
+            all.extend(bib::read(&p));
+        }
+        let mut used: Vec<bib::Entry> = Vec::new();
+        for k in &self.cited {
+            if let Some(i) = all.iter().position(|e| e.key == *k) {
+                used.push(all.remove(i));
+            }
+        }
+        if self.cite_all {
+            used.extend(all);
+        }
+        if !self.unsorted {
+            used.sort_by_cached_key(bib::Entry::sort_key);
+        }
+        let mut out = Vec::new();
+        for (i, e) in used.into_iter().enumerate() {
+            let mark = (i + 1).to_string();
+            out.push((e.key.clone(), Self::inline_evs(&e.latex())));
+            let plain = |s: String| text_of(&Self::inline_evs(&s));
+            self.refs.insert(e.key.clone(), Cited { mark, authors: plain(e.authors()), year: e.year() });
+        }
+        out
+    }
+
+    /// 読み終えてから決まる所（番号、文献、目次）を入れて、イベントを返す
+    fn finish(mut self) -> Vec<Ev> {
+        let bib = if self.bibs.is_empty() { Vec::new() } else { self.bibliography() };
+        let mut bib = Some(bib).filter(|b| !b.is_empty());
+        let mut out = Vec::with_capacity(self.out.evs.len());
+        let fill = |e: Event<'static>| -> Event<'static> {
+            let Event::Text(t) = &e else { return e };
+            let Some((kind, key)) = t.strip_prefix(LATER).and_then(|t| t.split_once(':')) else { return e };
+            let (label, cited) = (self.labels.get(key), self.refs.get(key));
+            let s = match kind {
+                "ref" => label.map_or_else(|| format!("[{key}]"), |l| l.num.clone()),
+                "eqref" => format!("({})", label.map_or(key, |l| l.num.as_str())),
+                "auto" => label.map_or_else(|| format!("[{key}]"), Label::full),
+                "name" => {
+                    let l = label.filter(|l| !l.name.is_empty());
+                    l.map_or_else(|| format!("[{key}]"), |l| l.name.clone())
+                }
+                "cite" => cited.map_or(key, |c| c.mark.as_str()).to_string(),
+                "cite1" => format!("[{}]", cited.map_or(key, |c| c.mark.as_str())),
+                "author" => cited.map(|c| c.authors.clone()).unwrap_or_else(|| format!("[{key}]")),
+                "year" => cited.map(|c| c.year.clone()).unwrap_or_else(|| format!("[{key}]")),
+                "who" => {
+                    let c = cited.filter(|c| !c.authors.is_empty());
+                    c.map(|c| format!("{} ", c.authors)).unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+            Event::Text(CowStr::from(s))
+        };
+        for (e, r) in std::mem::take(&mut self.out.evs) {
+            let marker = match &e {
+                Event::Text(t) => t.strip_prefix(LATER).unwrap_or(""),
+                _ => "",
+            };
+            match marker {
+                "toc:" => {
+                    if !self.heads.is_empty() {
+                        let heads = self.heads.clone();
+                        let toc = contents(tr!("Table of Contents"), heads, r);
+                        out.extend(toc.into_iter().map(|(e, r)| (fill(e), r)));
+                    }
+                }
+                "bib:" => {
+                    let Some(bib) = bib.take() else { continue };
+                    let mut s = Sink::default();
+                    s.start(heading(2), r.clone());
+                    s.text(tr!("References"), r.clone());
+                    s.end(r.clone());
+                    s.start(Tag::List(None), r.clone());
+                    for (key, evs) in bib {
+                        s.start(Tag::Item, r.clone());
+                        s.start(link(format!("#cite:{key}")), r.clone());
+                        s.text(format!("[{}]", self.refs[&key].mark), r.clone());
+                        s.end(r.clone());
+                        s.text(" ", r.clone());
+                        s.evs.extend(evs.into_iter().map(|(e, _)| (e, r.clone())));
+                        s.end(r.clone());
+                    }
+                    s.end_to(0, r);
+                    out.extend(s.evs);
+                }
+                _ => out.push((fill(e), r)),
+            }
+        }
+        out
+    }
+
     /// 範囲の中を、段落を作らずに読む
     fn sub(&mut self, r: Range<usize>, kind: Kind) {
         let (pos, end) = (self.pos, self.end);
@@ -400,7 +908,7 @@ impl<'a> Tex<'a> {
                     self.buf.truncate(t);
                     self.inline_ev(Event::HardBreak);
                 }
-                '[' => self.display_math_until("\\]", start),
+                '[' => self.display_math_until("\\]", start, Number::No),
                 '(' => {
                     let e = self.rest().find("\\)").map_or(self.end, |e| self.pos + e);
                     let m = math_text(&self.s[self.pos..e]);
@@ -448,30 +956,115 @@ impl<'a> Tex<'a> {
             }
             "item" => self.item(),
             "bibitem" => {
-                self.opt();
-                let key = self.arg_str().to_string();
+                let own = self.opt().map(|r| plain(&self.s[r]));
+                let key = self.arg_str().trim().to_string();
                 self.item();
-                self.inline_ev(Event::InlineHtml(CowStr::from(format!("[{key}] "))));
-            }
-            "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph" | "subparagraph" => {
-                let level = match base {
-                    "part" | "chapter" => 1,
-                    "section" => 2,
-                    "subsection" => 3,
-                    "subsubsection" => 4,
-                    "paragraph" => 5,
-                    _ => 6,
-                };
-                self.opt();
                 if self.quiet {
-                    self.arg();
                     return false;
                 }
-                self.close_para();
-                let r = start..self.pos;
-                self.out.start(heading(level), r.clone());
-                self.arg_inline();
+                // natbib の \bibitem[Knuth(1984)]{…} は、番号にして、著者と年を覚える
+                let (own, who) = match own.as_deref().and_then(|o| o.split_once('(')) {
+                    Some((a, y)) => (None, (a.trim().to_string(), y.split(')').next().unwrap_or("").to_string())),
+                    None => (own, Default::default()),
+                };
+                let n = self.counts.entry(("bibitem".into(), String::new())).or_insert(0);
+                *n += 1;
+                let mark = own.unwrap_or_else(|| n.to_string());
+                self.start_inline(link(format!("#cite:{key}")));
+                let r = self.here();
+                self.out.text(format!("[{mark}]"), r.clone());
                 self.out.end(r);
+                self.put(" ");
+                self.skip_ws();
+                self.refs.insert(key, Cited { mark, authors: who.0, year: who.1 });
+            }
+            "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph" | "subparagraph" => {
+                self.section(base, name.ends_with('*'), start);
+            }
+            "documentclass" => {
+                self.opt();
+                let c = self.arg_str();
+                self.book |= c.contains("book") || c.contains("report");
+            }
+            "appendix" => {
+                self.appendix = true;
+                self.secs = [0; 6];
+                after_ws(self);
+            }
+            "frontmatter" | "backmatter" | "mainmatter" => {
+                self.matter = base != "mainmatter";
+                after_ws(self);
+            }
+            "setcounter" => {
+                let (c, n) = (self.arg_str().trim(), self.arg_str().trim());
+                if let Ok(n) = n.parse::<isize>() {
+                    match c {
+                        "secnumdepth" => self.secnumdepth = Some(n),
+                        "tocdepth" => self.tocdepth = Some(n),
+                        _ => {
+                            if let Some(k) = SECTIONS.iter().position(|s| *s == c) {
+                                self.secs[k] = usize::try_from(n).unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            "numberwithin" | "counterwithin" => {
+                self.opt();
+                let (c, w) = (self.arg_str().trim(), self.arg_str().trim());
+                self.within.insert(c.to_string(), w.to_string());
+            }
+            "label" => {
+                let k = self.arg_str().trim().to_string();
+                if let Some(c) = self.cur.clone().filter(|_| !self.quiet) {
+                    self.labels.insert(k, c);
+                }
+                after_ws(self);
+            }
+            "tableofcontents" => {
+                self.placeholder("toc", start);
+                after_ws(self);
+            }
+            "bibliography" | "addbibresource" => {
+                self.opt();
+                let files = bib::files(self.arg_str(), self.base.as_deref());
+                self.bibs.extend(files);
+                if base == "bibliography" {
+                    self.placeholder("bib", start);
+                }
+                after_ws(self);
+            }
+            "printbibliography" => {
+                self.opt();
+                self.placeholder("bib", start);
+                after_ws(self);
+            }
+            "bibliographystyle" => {
+                let st = self.arg_str().to_lowercase();
+                self.unsorted = st.contains("unsrt") || st.contains("ieee");
+                after_ws(self);
+            }
+            "usepackage" => {
+                let o = self.opt().map(|r| self.s[r].replace(' ', ""));
+                if self.arg_str().contains("biblatex") {
+                    self.unsorted = o.is_some_and(|o| o.contains("sorting=none") || o.contains("style=ieee"));
+                }
+                self.opt();
+            }
+            "nocite" => {
+                for k in self.arg_str().split(',').map(str::trim) {
+                    if k == "*" {
+                        self.cite_all = true;
+                    } else if !self.cited.iter().any(|c| c == k) {
+                        self.cited.push(k.to_string());
+                    }
+                }
+                after_ws(self);
+            }
+            "graphicspath" => {
+                let dirs = self.arg();
+                self.images =
+                    self.s[dirs].split(['{', '}']).map(str::trim).filter(|d| !d.is_empty()).map(String::from).collect();
             }
             "title" => self.title = Some(self.arg()),
             "author" => self.author = Some(self.arg()),
@@ -525,19 +1118,33 @@ impl<'a> Tex<'a> {
                 self.wrapped_arg(link(latex_url(&u)));
             }
             "cite" | "citep" | "citet" | "parencite" | "textcite" | "autocite" | "footcite" | "citeauthor"
-            | "citeyear" => {
-                self.opt();
-                self.opt();
-                let k = self.arg_str().trim().to_string();
-                self.ref_text(format!("[{k}]"), "");
-            }
-            "ref" | "pageref" | "autoref" | "cref" | "Cref" | "nameref" | "vref" => {
-                let k = self.arg_str().trim().to_string();
-                self.ref_text(format!("[{k}]"), &latex_ref(&k));
-            }
-            "eqref" => {
-                let k = self.arg_str().trim().to_string();
-                self.ref_text(format!("({k})"), &latex_ref(&k));
+            | "citeyear" => self.cite(base),
+            "ref" | "pageref" | "autoref" | "cref" | "Cref" | "nameref" | "vref" | "eqref" => {
+                let keys = self.arg_str();
+                if self.quiet {
+                    return false;
+                }
+                let kind = match base {
+                    "autoref" | "cref" | "Cref" => "auto",
+                    "nameref" => "name",
+                    "eqref" => "eqref",
+                    // ページは無いので、ラベルのまま
+                    "pageref" => "page",
+                    _ => "ref",
+                };
+                for (i, k) in keys.split(',').map(str::trim).enumerate() {
+                    if i > 0 {
+                        self.put(", ");
+                    }
+                    if kind == "page" {
+                        self.start_inline(link(latex_ref(k)));
+                        let r = self.here();
+                        self.out.text(format!("[{k}]"), r.clone());
+                        self.out.end(r);
+                    } else {
+                        self.later(kind, k, latex_ref(k));
+                    }
+                }
             }
             "includegraphics" => {
                 self.opt();
@@ -546,7 +1153,7 @@ impl<'a> Tex<'a> {
                     return false;
                 }
                 let alt = p.rsplit('/').next().unwrap_or(&p).to_string();
-                self.start_inline(image(p));
+                self.start_inline(image(self.image_path(&p)));
                 let r = self.here();
                 self.out.text(alt, r.clone());
                 self.out.end(r);
@@ -558,8 +1165,20 @@ impl<'a> Tex<'a> {
                     return false;
                 }
                 self.close_para();
-                let label = match self.floats.last() {
-                    Some(&"table") => tr!("Table: "),
+                let float = self.floats.last().copied().unwrap_or("figure");
+                let label = match float {
+                    "sub" => String::new(),
+                    _ if self.numbered => {
+                        let n = self.next(float);
+                        let (thing, label) = if float == "table" {
+                            (Thing::Table, tr!("Table {n}: ", n))
+                        } else {
+                            (Thing::Figure, tr!("Figure {n}: ", n))
+                        };
+                        self.cur = Some(Label { thing, num: n, name: plain(&self.s[r.clone()]) });
+                        label
+                    }
+                    "table" => tr!("Table: "),
                     _ => tr!("Figure: "),
                 };
                 let at = start..self.pos;
@@ -597,11 +1216,19 @@ impl<'a> Tex<'a> {
                 self.arg();
             }
             "newtheorem" => {
-                let name = self.arg_str().trim().to_string();
-                self.opt();
+                let env = self.arg_str().trim().to_string();
+                let shared = self.opt().map(|r| self.s[r].trim().to_string());
                 let title = plain(self.arg_str()).trim().to_string();
-                self.opt();
-                self.theorems.insert(name, title);
+                if let Some(w) = self.opt() {
+                    self.within.insert(env.clone(), self.s[w].trim().to_string());
+                }
+                // 番号を分け合う相手が、さらに分け合っていれば、その元
+                let counter = shared.map_or_else(
+                    || env.clone(),
+                    |c| self.theorems.get(&c).and_then(|t| t.counter.clone()).unwrap_or(c),
+                );
+                let counter = (!name.ends_with('*')).then_some(counter);
+                self.theorems.insert(env, Theorem { title, counter });
             }
             "newenvironment" | "renewenvironment" => {
                 self.arg();
@@ -657,17 +1284,6 @@ impl<'a> Tex<'a> {
         false
     }
 
-    /// 参照（`dest` が空なら、行き先は無い）
-    fn ref_text(&mut self, t: String, dest: &str) {
-        if self.quiet {
-            return;
-        }
-        self.start_inline(link(dest));
-        let r = self.here();
-        self.out.text(t, r.clone());
-        self.out.end(r);
-    }
-
     fn footnote(&mut self, r: Range<usize>) {
         if self.quiet {
             return;
@@ -676,7 +1292,10 @@ impl<'a> Tex<'a> {
         self.flush();
         let saved_out = std::mem::take(&mut self.out);
         let saved_para = self.para.take();
+        let n = (self.notes.len() + 1).to_string();
+        let cur = self.cur.replace(Label { thing: Thing::Plain, num: n, name: String::new() });
         self.sub(r, Kind::Inline);
+        self.cur = cur;
         let evs = std::mem::replace(&mut self.out, saved_out).evs;
         self.para = saved_para;
         self.notes.push(evs);
@@ -740,6 +1359,18 @@ impl<'a> Tex<'a> {
             return;
         }
         let depth = self.out.depth();
+        if let Some(Some(n)) = self.items.last_mut() {
+            // 参照では、囲んでいるリストの番号とつなぐ
+            let num = match &label {
+                Some(l) => plain(&self.s[l.clone()]),
+                None => {
+                    *n += 1;
+                    let nums: Vec<String> = self.items.iter().flatten().map(usize::to_string).collect();
+                    nums.join(".")
+                }
+            };
+            self.cur = Some(Label { thing: Thing::Plain, num, name: String::new() });
+        }
         if desc {
             self.out.start(Tag::DefinitionListTitle, r.clone());
             if let Some(l) = label {
@@ -759,6 +1390,15 @@ impl<'a> Tex<'a> {
     }
 
     fn begin_env(&mut self, env: &str, start: usize) {
+        // 環境の中で付いた番号は、外の \label からは見えない
+        let cur = (env != "document").then(|| self.cur.clone());
+        self.env(env, start);
+        if let Some(c) = cur {
+            self.cur = c;
+        }
+    }
+
+    fn env(&mut self, env: &str, start: usize) {
         let name = env.trim_end_matches('*');
         match name {
             "document" => {
@@ -799,7 +1439,9 @@ impl<'a> Tex<'a> {
                     r,
                 );
                 self.ctx.push(Ctx { kind: Kind::List { desc }, depth });
+                self.items.push(matches!(name, "enumerate" | "compactenum" | "inparaenum").then_some(0));
                 self.run(&Stop::Env(env.to_string()));
+                self.items.pop();
                 self.flush();
                 // 開いている項目ごと閉じる
                 while self.ctx.last().is_some_and(|c| c.depth > depth || c.kind == Kind::Item) {
@@ -874,7 +1516,13 @@ impl<'a> Tex<'a> {
                     self.arg();
                 }
                 let close = format!("\\end{{{env}}}");
-                self.display_math_until(&close, start);
+                let number = match name {
+                    _ if env.ends_with('*') || !self.numbered => Number::No,
+                    "displaymath" | "math" => Number::No,
+                    "equation" | "multline" | "dmath" => Number::One,
+                    _ => Number::Rows,
+                };
+                self.display_math_until(&close, start, number);
             }
             "tabular" | "tabularx" | "tabulary" | "longtable" | "tabu" | "array" | "supertabular" => {
                 if matches!(name, "tabularx" | "tabulary") {
@@ -894,13 +1542,26 @@ impl<'a> Tex<'a> {
                     self.arg();
                 }
                 self.close_para();
-                self.floats.push(if name == "table" { "table" } else { "figure" });
+                let float = match name {
+                    "table" => "table",
+                    "subfigure" => "sub",
+                    "minipage" => self.floats.last().copied().unwrap_or("figure"),
+                    _ => "figure",
+                };
+                self.floats.push(float);
+                let cur = self.cur.clone();
                 self.run(&Stop::Env(env.to_string()));
                 self.floats.pop();
+                // minipage の中の \caption は、囲んでいる図の \label からも見える
+                if name != "minipage" {
+                    self.cur = cur;
+                }
                 self.close_para();
             }
             _ => {
-                let title = self.theorems.get(env).cloned().or_else(|| theorem_title(name).map(str::to_string));
+                let own = self.theorems.get(env).map(|t| (t.title.clone(), t.counter.clone()));
+                let counter = own.as_ref().and_then(|t| t.1.clone()).filter(|_| self.numbered && !self.quiet);
+                let title = own.map(|t| t.0).or_else(|| theorem_title(name).map(str::to_string));
                 let Some(title) = title.filter(|_| !self.quiet) else {
                     // 知らない環境: 中身を出す
                     self.opt();
@@ -909,6 +1570,13 @@ impl<'a> Tex<'a> {
                 };
                 // 定理など: 見出しを太字（証明は斜体）にして、同じ段落に続ける
                 let note = self.opt().map(|r| plain(&self.s[r]));
+                let mut title = title;
+                if let Some(c) = counter {
+                    let num = self.next(&c);
+                    let thing = Thing::Theorem(title.clone());
+                    title = format!("{title} {num}");
+                    self.cur = Some(Label { thing, num, name: note.clone().unwrap_or_default() });
+                }
                 self.close_para();
                 let proof = name == "proof";
                 self.start_inline(if proof { Tag::Emphasis } else { Tag::Strong });
@@ -937,7 +1605,7 @@ impl<'a> Tex<'a> {
         let start = self.pos;
         if self.rest().starts_with("$$") {
             self.pos += 2;
-            self.display_math_until("$$", start);
+            self.display_math_until("$$", start, Number::No);
             return;
         }
         self.pos += 1;
@@ -952,14 +1620,14 @@ impl<'a> Tex<'a> {
     }
 
     /// 別の行の数式（`close` まで）。コードブロックの形で出す
-    fn display_math_until(&mut self, close: &str, start: usize) {
+    fn display_math_until(&mut self, close: &str, start: usize, number: Number) {
         let e = self.rest().find(close).map_or(self.end, |e| self.pos + e);
         let src = &self.s[self.pos..e];
         self.pos = (e + close.len()).min(self.end);
         if self.quiet {
             return;
         }
-        let m = math_text(src);
+        let m = math_text(&self.number_math(src, number));
         if self.kind() != Kind::Block {
             // リストの項目などの中: 段落の中の数式にする
             self.inline_ev(Event::InlineMath(CowStr::from(m.replace('\n', "  "))));
@@ -969,6 +1637,61 @@ impl<'a> Tex<'a> {
         let r = start..self.pos;
         let lines: Vec<(&str, usize)> = m.lines().map(|l| (l, start)).collect();
         self.out.code("", lines, r);
+    }
+
+    /// 別の行の数式に、番号（`\tag{…}` の形）を付ける。`\label` もここで覚える
+    fn number_math(&mut self, src: &str, number: Number) -> String {
+        if number == Number::No {
+            return src.to_string();
+        }
+        static LABEL: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"\\(label|tag)\*?\s*\{([^{}]*)\}").expect("正しい"));
+        let rows = if number == Number::Rows { math_rows(src) } else { vec![src] };
+        let mut out = Vec::new();
+        for row in rows {
+            if row.trim().is_empty() {
+                continue;
+            }
+            let find = |k: &str| LABEL.captures_iter(row).find(|c| &c[1] == k).map(|c| c[2].trim().to_string());
+            let (key, tag) = (find("label"), find("tag"));
+            let off = row.contains("\\notag") || row.contains("\\nonumber");
+            let num = match &tag {
+                Some(t) => plain(t),
+                None if off => String::new(),
+                None => self.next("equation"),
+            };
+            if let Some(k) = key.filter(|_| !num.is_empty()) {
+                self.labels.insert(k, Label { thing: Thing::Equation, num: num.clone(), name: String::new() });
+            }
+            let add = if tag.is_none() && !num.is_empty() { format!("\n\\tag{{{num}}}") } else { String::new() };
+            out.push(format!("{row}{add}"));
+        }
+        out.join("\\\\")
+    }
+
+    /// 表のセルの結合（`\multicolumn{2}{c}{…}`、`\multirow{2}{*}{…}`）
+    fn cell_span(&self, cell: &str) -> Span {
+        let t = cell.trim_start();
+        let mut p = Tex::new(t);
+        let mut span = Span::default();
+        for (name, rows) in [("\\multicolumn", false), ("\\multirow", true)] {
+            if !t.starts_with(name) {
+                continue;
+            }
+            p.pos = name.len();
+            if p.peek() == Some('*') {
+                p.pos += 1;
+            }
+            p.opt();
+            let n = p.arg_str().trim().trim_start_matches('-').parse::<usize>().unwrap_or(1).clamp(1, 200);
+            if rows {
+                span.rows = n;
+            } else {
+                span.cols = n;
+                span.align = col_aligns(p.arg_str()).first().copied().filter(|a| *a != Alignment::None);
+            }
+        }
+        span
     }
 
     /// 表（`\\` で行、`&` でセルに分ける。罫線のコマンドは除く）
@@ -999,20 +1722,42 @@ impl<'a> Tex<'a> {
             rows.push((cells, false));
         }
         let aligns = col_aligns(spec);
-        let ncols = rows.iter().map(|r| r.0.len()).max().unwrap_or(0).max(aligns.len()).max(1);
+        // セルと、その結合。上の行から延びたセルの下の、空のセルは除く
+        let mut below: Vec<usize> = Vec::new();
+        let mut spans: Vec<Vec<(Range<usize>, Span)>> = Vec::new();
+        for (cells, _) in rows {
+            let mut line = Vec::new();
+            let mut col = 0;
+            for c in cells {
+                let span = self.cell_span(&self.s[c.clone()]);
+                if below.len() < col + span.cols {
+                    below.resize(col + span.cols, 0);
+                }
+                if below[col] > 0 && self.s[c.clone()].trim().is_empty() {
+                    below[col] -= 1;
+                } else {
+                    below[col..col + span.cols].fill(span.rows - 1);
+                    line.push((c, span));
+                }
+                col += span.cols;
+            }
+            spans.push(line);
+        }
+        let ncols = below.len().max(aligns.len()).max(1);
         let mut aligns = aligns;
         aligns.resize(ncols, Alignment::None);
         let r = start..self.pos;
         self.out.start(Tag::Table(aligns), r.clone());
-        for (k, (cells, _)) in rows.into_iter().enumerate() {
-            let rr = cells.first().map_or(r.clone(), |c| c.start..c.start);
+        for (k, cells) in spans.into_iter().enumerate() {
+            let rr = cells.first().map_or(r.clone(), |c| c.0.start..c.0.start);
             let head = k == 0 && rule_after_first;
             self.out.start(if head { Tag::TableHead } else { Tag::TableRow }, rr.clone());
-            for i in 0..ncols {
+            for (c, span) in cells {
                 self.out.start(Tag::TableCell, rr.clone());
-                if let Some(c) = cells.get(i) {
-                    self.sub(c.clone(), Kind::Inline);
+                if span != Span::default() {
+                    self.out.ev(span.event(), rr.clone());
                 }
+                self.sub(c, Kind::Inline);
                 self.out.end(rr.clone());
             }
             self.out.end(rr);
@@ -1022,7 +1767,7 @@ impl<'a> Tex<'a> {
 }
 
 /// `open` から対の `close` まで（入れ子を見る。`\{` は数えない）。中身の範囲（`open` の位置から `close` の位置）
-fn balanced(s: &str, at: usize, end: usize, open: char, close: char) -> Range<usize> {
+pub(super) fn balanced(s: &str, at: usize, end: usize, open: char, close: char) -> Range<usize> {
     let b = s.as_bytes();
     let mut depth = 0;
     let mut i = at;
@@ -1308,10 +2053,7 @@ fn letter(name: &str) -> Option<&'static str> {
 /// 読み飛ばすコマンドと、その引数の数（`[…]` は前後にあれば読む）
 fn skip_args(name: &str) -> Option<usize> {
     Some(match name {
-        "documentclass"
-        | "usepackage"
-        | "RequirePackage"
-        | "label"
+        "RequirePackage"
         | "index"
         | "glossary"
         | "vspace"
@@ -1319,9 +2061,6 @@ fn skip_args(name: &str) -> Option<usize> {
         | "pagestyle"
         | "thispagestyle"
         | "pagenumbering"
-        | "bibliographystyle"
-        | "bibliography"
-        | "graphicspath"
         | "hypersetup"
         | "geometry"
         | "lstset"
@@ -1337,13 +2076,11 @@ fn skip_args(name: &str) -> Option<usize> {
         | "color"
         | "linespread"
         | "newcounter"
-        | "addbibresource"
         | "ProvidesPackage"
         | "NeedsTeXFormat"
         | "usefont"
         | "fontfamily"
         | "pagecolor"
-        | "nocite"
         | "enlargethispage"
         | "addcontentsline"
         | "settowidth"
@@ -1376,25 +2113,22 @@ fn skip_args(name: &str) -> Option<usize> {
         | "translator" => 1,
         "setlength"
         | "addtolength"
-        | "setcounter"
         | "addtocounter"
         | "DeclareMathOperator"
         | "newtheorem"
         | "colorlet"
         | "fontsize"
-        | "numberwithin"
         | "renewcommandx"
         | "newlength" => 2,
         "definecolor" => 3,
         "centering" | "raggedright" | "raggedleft" | "noindent" | "indent" | "newpage" | "clearpage"
         | "cleardoublepage" | "pagebreak" | "nopagebreak" | "bigskip" | "medskip" | "smallskip" | "hline"
-        | "toprule" | "midrule" | "bottomrule" | "tableofcontents" | "listoffigures" | "listoftables"
-        | "printbibliography" | "appendix" | "frontmatter" | "mainmatter" | "backmatter" | "makeatletter"
-        | "makeatother" | "normalsize" | "small" | "footnotesize" | "scriptsize" | "tiny" | "large" | "Large"
-        | "LARGE" | "huge" | "Huge" | "selectfont" | "rmfamily" | "sffamily" | "ttfamily" | "tt" | "rm" | "sf"
-        | "mdseries" | "upshape" | "normalfont" | "scshape" | "protect" | "relax" | "phantomsection"
-        | "maketitlepage" | "allowbreak" | "break" | "sloppy" | "fussy" | "vfill" | "null" | "strut" | "printindex"
-        | "makeindex" | "FloatBarrier" | "nolinebreak" | "displaystyle" | "textstyle" => 0,
+        | "toprule" | "midrule" | "bottomrule" | "listoffigures" | "listoftables" | "makeatletter" | "makeatother"
+        | "normalsize" | "small" | "footnotesize" | "scriptsize" | "tiny" | "large" | "Large" | "LARGE" | "huge"
+        | "Huge" | "selectfont" | "rmfamily" | "sffamily" | "ttfamily" | "tt" | "rm" | "sf" | "mdseries"
+        | "upshape" | "normalfont" | "scshape" | "protect" | "relax" | "phantomsection" | "maketitlepage"
+        | "allowbreak" | "break" | "sloppy" | "fussy" | "vfill" | "null" | "strut" | "printindex" | "makeindex"
+        | "FloatBarrier" | "nolinebreak" | "displaystyle" | "textstyle" => 0,
         _ => return None,
     })
 }

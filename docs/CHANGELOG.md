@@ -23,6 +23,11 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 - 大きなファイルでは、色付けをやめるようにしました。設定 `syntax.max_file_mib`（既定は 5）より大きいファイルが対象です。色付けには、ファイルの 50 倍くらいのメモリーを使うためです。
 - 文書のプレビューで、脚注の `[1]` から本文へ、本文の印から参照へ移れるようにしました（`RET` か `Ctrl` + クリック）。Markdown と Org では、元のファイルでも `C-c C-o` で移れます。
 - AsciiDoc のプレビューで、`include::`（手元のファイル。`lines`、`tag`、`leveloffset`、`indent` も）、`ifdef::` などの条件、目次（`:toc:`、`toc::[]`）、表のセルの結合（`2+|`、`.3+|`）が使えるようになりました。
+- LaTeX のプレビューが、次のものを扱えるようになりました。
+  - `\newcommand`、`\def`、`\DeclareMathOperator` で定義したマクロ
+  - 章や節、式、図、表、定理の番号と、`\ref`、`\eqref`、`\cref` などの参照（`\begin{document}` のある文書だけ）
+  - 目次（`\tableofcontents`）、`\graphicspath`、表のセルの結合（`\multicolumn`、`\multirow`）
+  - BibTeX の文献（`\bibliography`、`\addbibresource`）。`[1]` から文献へ移れます。元のファイルの `\cite` で `C-c C-o` を押すと、`.bib` のその項目を開きます
 
 ### 変更
 

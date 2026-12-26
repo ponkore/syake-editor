@@ -23,17 +23,19 @@ use std::sync::LazyLock;
 use pulldown_cmark::{Alignment, BlockQuoteKind, CowStr, Event, Tag};
 use syake_i18n::tr;
 
-use super::super::links::xref_dest;
+use super::super::links::{asciidoc_slug, xref_dest};
 use super::Span;
 use super::adocpre::expand;
 use super::latex::math_text;
-use super::sink::{Ev, Sink, heading, image, link};
+use super::sink::{Ev, Sink, contents, heading, heading_id, image, link};
 
 /// AsciiDoc の文書を、描き方のイベントにする。`base` は `include::` の相対パスの基準
 pub(in crate::editor) fn events(text: &str, base: Option<&Path>) -> Vec<Ev> {
     let src = expand(text, base);
     let lines = src.iter().map(|(s, at)| Line { s, at: *at }).collect();
-    let mut p = Adoc { lines, attrs: HashMap::new(), notes: Vec::new(), out: Sink::default(), toc: false };
+    let mut p =
+        Adoc { lines, attrs: HashMap::new(), notes: Vec::new(), out: Sink::default(), toc: false, ids: HashMap::new() };
+    p.ids = p.heading_ids();
     let start = p.header();
     // :toc: の目次は、文書の見出しのすぐ下に出す（macro なら toc::[] の所、preamble なら最初の見出しの前）
     p.toc = p.attrs.get("toc").is_some_and(|v| v != "macro");
@@ -276,6 +278,8 @@ struct Adoc<'a> {
     out: Sink,
     /// 目次を、まだ出していない
     toc: bool,
+    /// 見出しの行の、見出しの ID
+    ids: HashMap<usize, String>,
 }
 
 impl<'a> Adoc<'a> {
@@ -405,7 +409,11 @@ impl<'a> Adoc<'a> {
             if level > 1 && self.toc {
                 self.contents();
             }
-            self.out.start(heading(level), r.clone());
+            let tag = match self.ids.get(&i) {
+                Some(id) => heading_id(level, id.clone()),
+                None => heading(level),
+            };
+            self.out.start(tag, r.clone());
             self.inline(t, r.clone());
             self.out.end(r);
             return i + 1;
@@ -461,49 +469,65 @@ impl<'a> Adoc<'a> {
         j
     }
 
-    /// 目次（見出しの段は `:toclevels:`。既定は 2）
-    fn contents(&mut self) {
-        self.toc = false;
-        let depth = self.attrs.get("toclevels").and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(2);
-        let mut heads: Vec<(usize, &str, Range<usize>)> = Vec::new();
+    /// 本文の見出し（コードなどの中は除く）: 行、段、題
+    fn heads(&self) -> Vec<(usize, usize, &'a str)> {
+        let mut out = Vec::new();
         let mut i = 0;
         while i < self.lines.len() {
             let s = self.lines[i].s;
             let verbatim = [Delim::Listing, Delim::Literal, Delim::Pass, Delim::Comment];
             if delim(s).is_some_and(|d| verbatim.contains(&d)) {
                 i = self.close_of(i, self.lines.len());
-            } else if let Some((level, t)) = heading_of(s).filter(|(l, _)| (2..=depth + 1).contains(l)) {
-                heads.push((level - 2, t, self.r(i)));
+            } else if let Some((level, t)) = heading_of(s) {
+                out.push((i, level, t));
             }
             i += 1;
         }
-        let Some(r) = heads.first().map(|h| h.2.clone()) else { return };
-        // 位置は最初の見出しではなく、いまの所（追従で目次へ飛ばないように、印を付けない）
-        let title = self.attrs.get("toc-title").cloned().unwrap_or_else(|| tr!("Table of Contents"));
-        let at = self.out.evs.last().map_or(r.start, |e| e.1.end);
-        let r = at..at;
-        self.out.para_with(title, Some(Tag::Strong), r.clone());
-        let base = self.out.depth();
-        let mut open: Vec<usize> = Vec::new();
-        for (level, t, _) in heads {
-            while open.last().is_some_and(|l| *l > level) {
-                // 項目とリストを閉じる
-                self.out.end(r.clone());
-                self.out.end(r.clone());
-                open.pop();
-            }
-            if open.last() == Some(&level) {
-                self.out.end(r.clone());
-            } else {
-                self.out.start(Tag::List(None), r.clone());
-                open.push(level);
-            }
-            self.out.start(Tag::Item, r.clone());
-            self.out.start(link(format!("#{}", t.replace('%', "%25"))), r.clone());
-            self.inline(t, r.clone());
-            self.out.end(r.clone());
+        out
+    }
+
+    /// 見出しの ID。書いてあるもの（前の行の `[[id]]`、`[#id]`、後ろの `[[id]]`）か、題から作るもの（同じ題の
+    /// 2 つ目からは `_2` を付ける）
+    fn heading_ids(&self) -> HashMap<usize, String> {
+        fn own(s: &str) -> Option<&str> {
+            let t = s.trim_end();
+            let id = match t.strip_suffix("]]") {
+                Some(t) => &t[t.rfind("[[")? + 2..],
+                None => t.strip_prefix("[#")?.strip_suffix(']')?,
+            };
+            Some(id.split([',', '.', '%']).next().unwrap_or(id)).filter(|i| !i.is_empty())
         }
-        self.out.end_to(base, r);
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut out = HashMap::new();
+        for (i, _, t) in self.heads() {
+            let before = i.checked_sub(1).map(|k| self.lines[k].s).filter(|s| s.starts_with('['));
+            let id = own(self.lines[i].s).or_else(|| before.and_then(own)).map(str::to_string);
+            let id = id.unwrap_or_else(|| asciidoc_slug(t));
+            let n = seen.entry(id.clone()).and_modify(|n| *n += 1).or_insert(1);
+            out.insert(i, if *n > 1 { format!("{id}_{n}") } else { id });
+        }
+        out
+    }
+
+    /// 目次（見出しの段は `:toclevels:`。既定は 2）
+    fn contents(&mut self) {
+        self.toc = false;
+        let depth = self.attrs.get("toclevels").and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(2);
+        let heads: Vec<_> = self.heads().into_iter().filter(|h| (2..=depth.saturating_add(1)).contains(&h.1)).collect();
+        if heads.is_empty() {
+            return;
+        }
+        // 元の位置は、いまの所（追従で目次へ飛ばないように）
+        let at = self.out.evs.last().map_or(0, |e| e.1.end);
+        let title = self.attrs.get("toc-title").cloned().unwrap_or_else(|| tr!("Table of Contents"));
+        let mut lines = Vec::new();
+        for (i, level, t) in heads {
+            let saved = std::mem::take(&mut self.out);
+            self.inline(t, at..at);
+            let text = std::mem::replace(&mut self.out, saved).evs;
+            lines.push((level, self.ids.get(&i).cloned().unwrap_or_default(), text));
+        }
+        self.out.evs.extend(contents(title, lines, at..at));
     }
 
     /// 段落の終わり（空の行、区切りの行の前）
