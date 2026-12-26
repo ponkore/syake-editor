@@ -60,6 +60,13 @@ impl KeyEv {
     pub fn ch(c: char) -> Self {
         Self::plain(Key::Char(c))
     }
+    /// C- も M- も付いていない文字のキーなら、その文字
+    pub fn plain_char(self) -> Option<char> {
+        match self {
+            Self { key: Key::Char(c), ctrl: false, alt: false } => Some(c),
+            _ => None,
+        }
+    }
     pub fn ctrl(c: char) -> Self {
         Self { key: Key::Char(c), ctrl: true, alt: false }
     }

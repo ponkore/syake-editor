@@ -1615,6 +1615,8 @@ impl Editor {
             }
             Lookup::Ext(n) => {
                 v.keys.clear();
+                // 1 つのコマンドを、いくつかの文字のキーに割り当てられるように（`typed-key`）
+                v.typed = ev.plain_char();
                 self.ext.next = Some(n.to_string());
                 self.run_with(id, Cmd::ExtCommand, None);
             }

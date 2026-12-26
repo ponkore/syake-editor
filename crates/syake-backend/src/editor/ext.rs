@@ -2937,6 +2937,19 @@ fn win_of(ed: &Editor, ctx: &Ctx, w: WinRef) -> Result<u32, String> {
     Ok(v)
 }
 
+/// 計算機の数（[`crate::calc::exact`] の文字列）
+fn calc_numbers(ns: &[String]) -> Result<Vec<crate::calc::Num>, String> {
+    let read = |s: &String| crate::calc::parse_number(s).ok_or_else(|| tr!("Cannot read the number: {text}", text = s));
+    ns.iter().map(read).collect()
+}
+
+fn calc_angle(v: &SteelVal) -> crate::calc::Angle {
+    match v {
+        SteelVal::SymbolV(s) if s.as_str() == "rad" => crate::calc::Angle::Rad,
+        _ => crate::calc::Angle::Deg,
+    }
+}
+
 /// 予定の一覧の項目のハッシュ（見出しのハッシュに、ファイルと、載せる日などを足したもの）
 fn org_entry(f: &super::orgagenda::OrgFile, h: &crate::orgdoc::Headline, e: Option<&crate::orgdoc::Entry>) -> SteelVal {
     use crate::orgdoc::Kind;
@@ -5079,6 +5092,50 @@ fn install_more(e: &mut Engine) {
             Ok(())
         })
     });
+    // C-y で貼り付ける文字列（OS のクリップボードのほうが新しければ、それ。無ければ #f）
+    e.register_fn("current-kill", || {
+        with_ed(|ed, _| {
+            ed.clipboard_in();
+            Ok(ed.kill_ring.first().cloned())
+        })
+    });
+    // 計算機（同梱の syake/calc）。数は、丸めていない分数の文字列（"7/2"）で渡す
+    // 式を計算する。stack は、式の中の $ で使う数のリスト（一番上が先頭）
+    e.register_fn("calc-eval", |text: String, stack: Vec<String>, angle: SteelVal| {
+        with_ed(|_, ctx| {
+            let r = calc_numbers(&stack).and_then(|ns| crate::calc::eval(&text, &ns, calc_angle(&angle)));
+            r.map(|n| crate::calc::exact(&n)).map_err(|m| user_err(ctx, m))
+        })
+    });
+    // 名前の決まった演算（"+" や "sqrt"）を行う
+    e.register_fn("calc-apply", |op: String, args: Vec<String>, angle: SteelVal| {
+        with_ed(|_, ctx| {
+            let r = calc_numbers(&args).and_then(|ns| crate::calc::apply(&op, &ns, calc_angle(&angle)));
+            r.map(|n| crate::calc::exact(&n)).map_err(|m| user_err(ctx, m))
+        })
+    });
+    // 数を見せる文字列にする（基数、桁数、桁を区切るか、"normal" "fix" "sci" "frac"、fix の桁数）
+    e.register_fn(
+        "calc-format",
+        |n: String,
+         radix: usize,
+         digits: usize,
+         group: bool,
+         style: String,
+         places: usize|
+         -> Result<String, SteelErr> {
+            use crate::calc::{Format, Style};
+            let style = match style.as_str() {
+                "fix" => Style::Fix(places.min(1000)),
+                "sci" => Style::Sci,
+                "frac" => Style::Frac,
+                _ => Style::Normal,
+            };
+            let f = Format { radix: (radix as u32).clamp(2, 36), digits: digits.clamp(1, 1000), group, style };
+            let n = calc_numbers(&[n]).map_err(|m| err(&m))?;
+            Ok(crate::calc::format(&n[0], &f))
+        },
+    );
     // 既定のディレクトリ（ファイルのフォルダ、シェルや端末のカレントディレクトリ）と、そのプロジェクトのルート（無ければ #f）
     e.register_fn("default-directory", || {
         with_ed(|ed, ctx| {

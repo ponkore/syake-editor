@@ -20,6 +20,7 @@ macro_rules! log {
 }
 
 mod autosave;
+mod calc;
 mod clipboard;
 mod comint;
 mod config;

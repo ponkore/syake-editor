@@ -402,6 +402,7 @@ impl Editor {
             }
             Some(Lookup::Ext(name)) => {
                 set_pending(self, Vec::new());
+                self.views.get_mut(&id).expect("ある").typed = ev.plain_char();
                 self.mini_run_ext(id, &name);
                 true
             }

@@ -77,6 +77,11 @@ toml_edit = "0.25"
 sys-locale = "0.3"
 # 拡張言語（§4-5）。sync: Engine を裏のスレッドで作り、編集スレッドに渡すため（2026-12-20 に決めた）
 steel-core = { version = "=0.8.3", features = ["sync"] }
+# 計算機（M-x calc。§5-25）の数。steel-core も使っているので、依存は増えない
+num-bigint = "0.4"
+num-integer = "0.1"
+num-rational = "0.4"
+num-traits = "0.2"
 # 拡張の search-forward などの正規表現
 regex = "1"
 # プロジェクト全体の検索で、.gitignore を読みながらファイルをたどる（ripgrep の部品）

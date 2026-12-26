@@ -830,6 +830,10 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("<mouse-3>", "mouse-context-menu"),
     ("<M-mouse-1>", "mouse-add-cursor"),
     ("<C-mouse-1>", "mouse-follow-link-or-definition"),
+    // 計算機（syake/calc。emacs の calc と同じキー）
+    ("C-x * c", "calc"),
+    ("C-x * q", "quick-calc"),
+    ("C-x * g", "calc-grab-region"),
     // 長い行の折り返しと、横送り（syake/truncate）
     ("C-x x t", "toggle-truncate-lines"),
     ("C-x <", "scroll-left"),

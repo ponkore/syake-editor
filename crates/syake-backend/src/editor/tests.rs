@@ -8243,6 +8243,53 @@ fn 続くキーの一覧を出す() {
     assert!(rows[7].contains("個（C-h b）") || rows[8].contains("個（C-h b）"), "{rows:#?}");
 }
 
+#[test]
+fn 計算機() {
+    let (mut e, _t) = ext_ed("a 1,200 b -3.5\n", "");
+    e.global.clipboard_os = false;
+    e.resize(1, 60, 24);
+    keys(&mut e, "C-x * c");
+    assert_eq!(e.cur(1).name, "*Calculator*");
+    // 行ごと（題と、終わりの . を除く）
+    let stack = |e: &Editor| {
+        let t = text(e);
+        let ls: Vec<String> = t.lines().map(str::to_string).collect();
+        ls[1..ls.len() - 1].iter().map(|l| l[l.find(':').unwrap() + 1..].trim().to_string()).collect::<Vec<_>>()
+    };
+    keys(&mut e, "1 2 RET 3 + 4 *");
+    assert_eq!(stack(&e), ["60"]);
+    keys(&mut e, "1 e - 3 * ' $ / 7 RET");
+    assert_eq!(stack(&e), ["0.06", "0.00857142857143"]);
+    keys(&mut e, "TAB DEL 7 * RET");
+    assert_eq!(stack(&e), ["0.06", "0.06"], "丸めずに持つ");
+    keys(&mut e, "U U U");
+    assert_eq!(stack(&e), ["0.00857142857143"]);
+    keys(&mut e, "D DEL DEL 1 SPC 2 SPC 3 SPC C-u 3 + 1 6 # f f SPC d 6");
+    assert_eq!(stack(&e), ["16#6", "16#FF"]);
+    assert!(text(&e).starts_with("計算機  12 桁, 度, 16 進\n"), "{}", text(&e));
+    keys(&mut e, "d 0 DEL DEL 3 0 S 1 I S H L");
+    assert_eq!(stack(&e), ["0.5", "1.95424250944"]);
+    keys(&mut e, "C-u 2 DEL /");
+    assert_eq!(echo(&e), "積んである数が足りない");
+    keys(&mut e, "1 SPC 0 /");
+    assert_eq!((echo(&e).as_str(), stack(&e).len()), ("0 で割った", 2));
+    // 開く前のバッファに入れる
+    keys(&mut e, "DEL 2 / y");
+    keys(&mut e, "q");
+    assert!(e.bufs.values().any(|b| b.buf.text().starts_with("0.5a 1,200")), "{}", echo(&e));
+    // リージョンの数を積む
+    let (mut e, _t) = ext_ed("a 1,200 b -3.5\n", "");
+    keys(&mut e, "C-x h C-x * g");
+    assert_eq!(stack(&e), ["1200", "-3.5"]);
+    // 1 回だけの計算
+    let (mut e, _t) = ext_ed("x", "");
+    e.global.clipboard_os = false;
+    keys(&mut e, "C-x * q 2 ^ 8 - 1 RET");
+    assert_eq!(echo(&e), "2^8-1 => 255  (16#FF, 8#377, 2#11111111)");
+    keys(&mut e, "C-y C-u C-x * q 1 / 4 RET");
+    assert_eq!(text(&e), "2550.25x");
+}
+
 /// Org のバッファ（拡張つき）
 fn org_ed(text: &str) -> (Editor, Tmp) {
     let (mut e, t) = lang_ed("a.org");

@@ -37,6 +37,7 @@ pub(super) struct NextKey {
 /// 組み込みのまとまりの名前
 fn group_name(keys: &str) -> Option<String> {
     Some(match keys {
+        "C-x *" => tr!("calculator"),
         "C-x 4" => tr!("other window"),
         "C-x RET" => tr!("coding system"),
         "C-x j" => tr!("brackets"),
