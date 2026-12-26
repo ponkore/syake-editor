@@ -5573,6 +5573,46 @@ fn install_more(e: &mut Engine) {
             Ok(int(n))
         })
     });
+    // 行 header の下から last までを隠す（畳む）
+    e.register_fn("fold-lines!", |header: isize, last: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (h, l) = (line_arg(ed, ctx.buf, header)?, line_arg(ed, ctx.buf, last)?);
+            ed.fold_lines(ctx.buf, h, l);
+            Ok(())
+        })
+    });
+    // 見出しの行が from から to までにあるものを開く
+    e.register_fn("unfold-lines!", |from: isize, to: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let (a, z) = (line_arg(ed, ctx.buf, from)?, line_arg(ed, ctx.buf, to)?);
+            ed.unfold_lines(ctx.buf, a..z + 1);
+            Ok(())
+        })
+    });
+    // 行を隠しているものを開く
+    e.register_fn("reveal-line!", |line: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let l = line_arg(ed, ctx.buf, line)?;
+            ed.reveal_line(ctx.buf, l);
+            Ok(())
+        })
+    });
+    // 隠している行か、下を畳んでいる見出しの行か
+    e.register_fn("line-hidden?", |line: isize| {
+        with_ed(|ed, ctx| {
+            let l = line_arg(ed, ctx.buf, line)?;
+            Ok(ed.hidden(ctx.buf).is_some_and(|h| h.contains(l)))
+        })
+    });
+    e.register_fn("line-folded?", |line: isize| {
+        with_ed(|ed, ctx| {
+            let l = line_arg(ed, ctx.buf, line)?;
+            Ok(ed.hidden(ctx.buf).is_some_and(|h| h.is_header(l)))
+        })
+    });
     // XML を読む（読めなければ #f）
     e.register_fn("xml-parse", |s: String| match roxmltree::Document::parse(&s) {
         Ok(d) => xml_value(d.root_element()),

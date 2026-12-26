@@ -124,6 +124,7 @@ impl Editor {
         self.poll_syntax();
         let v = &self.views[&id];
         let (top, h) = (v.top.line, v.text_rows());
+        let last = self.shown_end(id, h + 1);
         let e = self.bufs.get_mut(&v.buf)?;
         // Markdown のプレビューは、描いたときの色（コードブロックは文法の色）
         if let Some(pv) = &mut e.preview {
@@ -135,7 +136,7 @@ impl Editor {
         self.highlighter.shift(syn, &mut e.buf);
         // 論理行はどれも画面の 1 行以上を占めるので、画面に見える行はこの範囲に入る
         let start = e.buf.line_start(top);
-        let end = e.buf.line_start(top + h + 1);
+        let end = e.buf.line_start(last);
         Some((start, self.highlighter.highlight(syn, &e.buf, start..end)?))
     }
 }

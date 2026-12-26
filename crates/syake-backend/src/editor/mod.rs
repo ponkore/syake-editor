@@ -49,6 +49,7 @@ pub mod ext;
 pub mod filer;
 mod files;
 mod fill;
+mod folds;
 mod highlight;
 mod history;
 mod hover;
@@ -214,6 +215,8 @@ pub struct BufEntry {
     ext_faces: Option<ext::Faces>,
     /// 拡張が行の下に挟んだ注記（`put-annotation!`）
     notes: Option<annot::Notes>,
+    /// 折りたたんでいる行（`fold-lines!`）
+    folds: Option<folds::Folds>,
     /// 場所の一覧（`*xref*`、診断の一覧）なら、その項目
     locs: Option<loclist::LocList>,
     /// Markdown のプレビューなら、その状態
@@ -670,6 +673,7 @@ impl Editor {
             csv: None,
             ext_faces: None,
             notes: None,
+            folds: None,
         };
         self.bufs.insert(id, e);
         id
@@ -1750,6 +1754,7 @@ impl Editor {
         {
             e.mark_active = false;
         }
+        self.leave_fold(id, cmd);
         self.vterm_after_command(id, b, term_live);
         let changed = self.bufs.get(&b).is_some_and(|e| e.buf.version() != version);
         self.snippet_after(id);

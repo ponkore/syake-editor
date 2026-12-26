@@ -8244,6 +8244,59 @@ fn 続くキーの一覧を出す() {
 }
 
 #[test]
+fn 行を畳む() {
+    let (mut e, _t) = ext_ed(&(1..=30).map(|i| format!("l{i}\n")).collect::<String>(), "");
+    e.resize(1, 20, 8);
+    keys(&mut e, "M-<");
+    eval(&mut e, "(begin (fold-lines! 2 5) (fold-lines! 8 20))");
+    assert_eq!(screen_trim(&mut e)[..6], ["l1", "l2…", "l6", "l7", "l8…", "l21"]);
+    // 上下は飛び越す
+    keys(&mut e, "C-n C-n");
+    assert_eq!(lc(&e).0, 5);
+    keys(&mut e, "C-p");
+    assert_eq!(lc(&e).0, 1);
+    keys(&mut e, "C-u 4 C-n");
+    assert_eq!(lc(&e).0, 20);
+    // 横に動けば、向こう側へ
+    keys(&mut e, "C-b");
+    assert_eq!(lc(&e), (7, 2));
+    keys(&mut e, "C-f");
+    assert_eq!(lc(&e), (20, 0));
+    // スクロールとページめくり
+    keys(&mut e, "C-u 7 C-n");
+    assert_eq!(screen_trim(&mut e)[..4], ["l25", "l26", "l27", "l28"]);
+    keys(&mut e, "M-v");
+    assert_eq!(screen_trim(&mut e)[..5], ["l21", "l22", "l23", "l24", "l25"]);
+    keys(&mut e, "M-v");
+    assert_eq!(screen_trim(&mut e)[..5], ["l2…", "l6", "l7", "l8…", "l21"], "見えている行の数だけ戻る");
+    keys(&mut e, "M-<");
+    assert_eq!(screen_trim(&mut e)[4], "l8…");
+    // 行を加えても追従する。見出しの行の終わりで改行しても、隠した所はそのまま
+    keys(&mut e, "RET M-<");
+    assert_eq!(screen_trim(&mut e)[..4], ["", "l1", "l2…", "l6"]);
+    keys(&mut e, "C-/ C-n C-e RET");
+    assert_eq!(screen_trim(&mut e)[..5], ["l1", "l2", "…", "l6", "l7"]);
+    keys(&mut e, "C-/");
+    // 中へ飛べば開く
+    keys(&mut e, "M-g g 1 0 RET");
+    assert_eq!(lc(&e).0, 9);
+    let rows = screen_trim(&mut e);
+    assert!(rows.contains(&"l10".to_string()) && rows.contains(&"l9".to_string()), "{rows:?}");
+    assert_eq!(eval(&mut e, "(line-folded? 8)"), "#false");
+    assert_eq!(eval(&mut e, "(list (line-folded? 2) (line-hidden? 3) (line-hidden? 6))"), "(#true #true #false)");
+    // 畳むと、中のポイントは見出しへ
+    keys(&mut e, "M-g g 1 5 RET");
+    eval(&mut e, "(fold-lines! 12 18)");
+    assert_eq!(lc(&e).0, 11);
+    eval(&mut e, "(unfold-lines! 1 30)");
+    assert!(e.cur(1).folds.is_none());
+    // 最後まで畳んだとき
+    eval(&mut e, "(fold-lines! 25 31)");
+    keys(&mut e, "M-> C-p");
+    assert_eq!(lc(&e).0, 24);
+}
+
+#[test]
 fn バッファの式を評価する() {
     let (mut e, t) = ext_ed("", "(define seed 7)\n(define (twice n) (* n 2))");
     e.resize(1, 70, 24);

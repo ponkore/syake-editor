@@ -176,7 +176,21 @@ impl Editor {
         let col = self.column_at(bid, p, m);
         let goal = self.views[&id].goal.unwrap_or(col);
         let last = b.line_count() - 1;
-        let target = (line as i64 + delta).clamp(0, last as i64) as usize;
+        let target = match self.hidden(bid) {
+            None => (line as i64 + delta).clamp(0, last as i64) as usize,
+            // 畳んだ行は飛び越す
+            Some(h) => {
+                let mut l = line;
+                for _ in 0..delta.unsigned_abs() {
+                    let next = if delta > 0 { h.down(l + 1) } else { h.up(l.saturating_sub(1)) };
+                    if next > last || next == l {
+                        break;
+                    }
+                    l = next;
+                }
+                l
+            }
+        };
         let off = if target == line && delta != 0 {
             // 先頭か末尾の行で、それ以上動けない
             let edge = if delta > 0 { b.len_bytes() } else { 0 };

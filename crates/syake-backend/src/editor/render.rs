@@ -546,13 +546,15 @@ impl Editor {
 
     /// `top` から `n` 画面行先（バッファの末尾で止まる）
     fn advance(&self, id: u32, mut top: Top, mut n: usize) -> Top {
-        let last = self.cur(id).buf.line_count() - 1;
+        let count = self.cur(id).buf.line_count();
+        let hidden = self.hidden(self.views[&id].buf);
         while n > 0 {
             let rows = self.rows_of(id, top.line);
+            let next = hidden.as_ref().map_or(top.line + 1, |h| h.down(top.line + 1));
             if top.row + 1 < rows {
                 top.row += 1;
-            } else if top.line < last {
-                top = Top { line: top.line + 1, row: 0 };
+            } else if next < count {
+                top = Top { line: next, row: 0 };
             } else {
                 break;
             }
@@ -563,11 +565,12 @@ impl Editor {
 
     /// `top` から `n` 画面行前（バッファの先頭で止まる）
     pub(super) fn retreat(&self, id: u32, mut top: Top, mut n: usize) -> Top {
+        let hidden = self.hidden(self.views[&id].buf);
         while n > 0 {
             if top.row > 0 {
                 top.row -= 1;
             } else if top.line > 0 {
-                let line = top.line - 1;
+                let line = hidden.as_ref().map_or(top.line - 1, |h| h.up(top.line - 1));
                 top = Top { line, row: self.rows_of(id, line) - 1 };
             } else {
                 break;
@@ -585,13 +588,14 @@ impl Editor {
         let mut n = 0;
         let mut line = top.line;
         let mut first = top.row;
+        let hidden = self.hidden(self.views[&id].buf);
         while line < to.line {
             n += self.rows_of(id, line) - first;
             if n > limit {
                 return n;
             }
             first = 0;
-            line += 1;
+            line = hidden.as_ref().map_or(line + 1, |h| h.down(line + 1));
         }
         n + to.row - first
     }
@@ -602,6 +606,7 @@ impl Editor {
         let top = self.views[&id].top;
         let last = self.cur(id).buf.line_count() - 1;
         let line = top.line.min(last);
+        let line = self.hidden(self.views[&id].buf).map_or(line, |h| h.up(line));
         let row = if line == top.line { top.row.min(self.rows_of(id, line) - 1) } else { 0 };
         self.views.get_mut(&id).expect("ある").top = Top { line, row };
     }
@@ -737,6 +742,7 @@ impl Editor {
         let h = v.text_rows();
         let at_top = v.top == Top::default();
         let last_line = b.line_count() - 1;
+        let last_line = self.hidden(v.buf).map_or(last_line, |h| h.up(last_line));
         let end = Top { line: last_line, row: self.rows_of(id, last_line) - 1 };
         let at_bottom = self.rows_between(id, v.top, end, h) < h;
         match (at_top, at_bottom) {
@@ -874,6 +880,9 @@ impl Editor {
         if live {
             self.vterm_align(id);
         } else {
+            if active {
+                self.reveal_point(id);
+            }
             let p = self.point(id);
             self.recenter_if_needed(id, p);
         }
@@ -908,7 +917,7 @@ impl Editor {
         // ガター。画面に入りうる行（折り返しが無ければ h 行）の印と blame を先に決める
         let gut = self.gutter(id);
         let gw = gut.width();
-        let shown = v.top.line..(v.top.line + h).min(b.line_count());
+        let shown = v.top.line..self.shown_end(id, h);
         // 差分を重ねていれば、印はその差分のもの（git の差分マーカーは出さない）
         let virt = self.virt(v.buf);
         let notes = self.notes(v.buf);
@@ -1018,6 +1027,7 @@ impl Editor {
         let term_color_at = |off: usize| term_colors.iter().find(|(r, _)| r.contains(&off)).map(|x| x.1);
         let mut out: Vec<Row> = Vec::with_capacity(v.term.rows as usize);
         let mut cursor = (0u16, 0u16);
+        let hidden = self.hidden(v.buf);
         let (mut line, mut row) = (v.top.line, v.top.row);
         let total = b.line_count();
         // 固定の見出し（1 行目）。本文と同じ桁だけ横にずらす
@@ -1221,6 +1231,11 @@ impl Editor {
                     push(" ", style::CURSOR, face::NONE);
                     w += 1;
                 }
+                // 下を畳んでいる見出しの行
+                if r + 1 == lay.rows.len() && w < cols && hidden.as_ref().is_some_and(|h| h.is_header(line)) {
+                    push("…", style::DIM, face::NONE);
+                    w += width_of("…", mt);
+                }
                 if r + 1 < lay.rows.len() && (how.full || how.word) {
                     // 続きは次の行（端末と、単語の切れ目での折り返しでは、印は出さない）
                     if added {
@@ -1254,7 +1269,7 @@ impl Editor {
                 }
                 out.push(spans);
             }
-            line += 1;
+            line = hidden.as_ref().map_or(line + 1, |h| h.down(line + 1));
             row = 0;
         }
         let mut popup_at = None;
