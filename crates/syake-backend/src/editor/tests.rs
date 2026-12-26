@@ -8200,6 +8200,50 @@ fn link_ed(t: &Tmp, name: &str, text: &str) -> Editor {
 }
 
 #[test]
+fn 続くキーの一覧を出す() {
+    let (mut e, _t) = ext_ed("", "(set-prefix-name! \"C-c z\" \"自分の\")");
+    e.resize(1, 80, 24);
+    let later = |s: u64| std::time::Instant::now() + std::time::Duration::from_secs(s);
+    // 既定では出さない
+    keys(&mut e, "C-x");
+    assert_eq!(e.which_key_tick(later(9)), None);
+    assert_eq!(screen_trim(&mut e)[21], "");
+    keys(&mut e, "C-g");
+    set(&mut e, "which_key.enabled = true");
+    e.global.which_key_enabled = true;
+    let k = |s: &str| keymap::parse_keys(s).unwrap();
+    e.keymap.set(&k("C-c z a"), Some(keymap::Bound::from_name("dup"))).unwrap();
+    keys(&mut e, "C-x r");
+    assert!(e.which_key_tick(later(0)).is_some(), "待っている間は出さない");
+    assert!(!screen_trim(&mut e).iter().any(|l| l.contains("yank-rectangle")));
+    assert_eq!(e.which_key_tick(later(2)), None);
+    let rows = screen_trim(&mut e);
+    let top = rows.iter().position(|l| l.contains("clear-rectangle")).unwrap();
+    assert_eq!(top, 19, "エコー領域の上に: {rows:#?}");
+    assert!(rows[19].trim_start().starts_with("c clear-rectangle"), "{rows:#?}");
+    assert!(rows[19..23].join(" ").contains("M-w copy-rectangle-as-kill"), "{rows:#?}");
+    assert_eq!(rows[23], "C-x r-");
+    // 打てば消える
+    keys(&mut e, "C-g");
+    assert!(!screen_trim(&mut e).iter().any(|l| l.contains("clear-rectangle")));
+    // まとまりの名前
+    let b = e.views[&1].buf;
+    let next = |e: &Editor, s: &str| -> Vec<String> {
+        let f = |n: whichkey::NextKey| format!("{} {}{}", n.key, if n.prefix { "+" } else { "" }, n.name);
+        e.next_keys(b, &k(s)).into_iter().map(f).collect()
+    };
+    let x = next(&e, "C-x");
+    assert!(x.contains(&"r +矩形".into()) && x.contains(&"C-f find-file".into()), "{x:?}");
+    assert!(next(&e, "C-c").contains(&"z +自分の".into()));
+    // 狭ければ、残りの数を出す
+    e.resize(1, 40, 10);
+    keys(&mut e, "C-x");
+    e.which_key_tick(later(2));
+    let rows = screen_trim(&mut e);
+    assert!(rows[7].contains("個（C-h b）") || rows[8].contains("個（C-h b）"), "{rows:#?}");
+}
+
+#[test]
 fn バッファの式を評価する() {
     let (mut e, t) = ext_ed("", "(define seed 7)\n(define (twice n) (* n 2))");
     e.resize(1, 70, 24);

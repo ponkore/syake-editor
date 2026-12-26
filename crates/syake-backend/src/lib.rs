@@ -565,6 +565,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
             ed.completion_tick(now),
             ed.hover_tick(now),
             ed.mouse_tick(now),
+            ed.which_key_tick(now),
             ed.ext_tick(now),
             ed.preview_tick(now),
             // 埋め込みの端末（大きさを合わせ、待たせた出力を写す）

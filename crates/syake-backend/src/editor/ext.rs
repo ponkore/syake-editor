@@ -543,6 +543,8 @@ pub struct Ext {
     pure: bool,
     /// 色（`define-face!`。名前 → 色と飾り。いまの Engine のもの）
     ui_faces: HashMap<String, Attr>,
+    /// 続くキーの一覧に出す、まとまりの名前（`set-prefix-name!`）
+    pub(super) prefix_names: HashMap<String, String>,
     /// カーソルごとに動かす拡張のコマンド（`each-cursor-command!`）
     pub(super) each_cursor: HashMap<String, bool>,
     /// モードラインを作る関数（`set-mode-line!`。無ければ組み込みのモードライン）
@@ -940,6 +942,7 @@ impl Editor {
         let old_mode_hooks = std::mem::take(&mut self.ext.mode_hooks);
         let old_faces = std::mem::take(&mut self.ext.ui_faces);
         let old_each = std::mem::take(&mut self.ext.each_cursor);
+        let old_prefix = std::mem::take(&mut self.ext.prefix_names);
         let old_mode_line = self.ext.mode_line.take();
         let old_filer_launcher = self.ext.filer_launcher.take();
         let old_migemo = self.ext.migemo.take();
@@ -1024,6 +1027,7 @@ impl Editor {
             self.ext.mode_hooks = old_mode_hooks;
             self.ext.ui_faces = old_faces;
             self.ext.each_cursor = old_each;
+            self.ext.prefix_names = old_prefix;
             self.ext.mode_line = old_mode_line;
             self.ext.filer_launcher = old_filer_launcher;
             self.ext.migemo = old_migemo;
@@ -5300,6 +5304,14 @@ fn install_more(e: &mut Engine) {
         with_ed(|ed, ctx| {
             let found = super::cursors::matches(&ed.bufs[&ctx.buf].buf.text(), &text, word);
             Ok(found.into_iter().map(|r| vec![int(r.start), int(r.end)]).collect::<Vec<_>>())
+        })
+    });
+    // 続くキーの一覧（which_key.enabled）に出す、まとまりの名前
+    e.register_fn("set-prefix-name!", |keys: String, name: String| {
+        with_ed(|ed, _| {
+            let keys = keymap::keys_name(&keymap::parse_keys(&keys)?);
+            ed.ext.prefix_names.insert(keys, name);
+            Ok(())
         })
     });
     // 拡張のコマンドを、カーソルごとに動かすか

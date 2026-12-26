@@ -88,6 +88,7 @@ mod trust;
 mod undo;
 mod vc;
 mod vterm;
+mod whichkey;
 mod window;
 mod xref;
 
@@ -296,6 +297,8 @@ pub struct View {
     meta: bool,
     /// C-q を押した（次のキーをそのまま入れる）
     quoted: bool,
+    /// 続けて打てるキーの一覧（待っているところか、出しているところ）
+    which: Option<whichkey::WhichKey>,
     /// 次に打つ文字を受け取る、拡張のコマンド（`read-key!`）と、受け取った文字（`typed-key`）
     reading: Option<String>,
     typed: Option<char>,
@@ -818,6 +821,7 @@ impl Editor {
             keys: Vec::new(),
             meta: false,
             quoted: false,
+            which: None,
             reading: None,
             typed: None,
             kmacro: Default::default(),
@@ -1475,6 +1479,7 @@ impl Editor {
         self.ack(id, seq);
         self.tick += 1;
         self.views.get_mut(&id).expect("上で確かめた").last_input = self.tick;
+        self.views.get_mut(&id).expect("上で確かめた").which = None;
         let raw = *ev;
         let ev = keymap::normalize(raw);
         // キーボードマクロ（直前に動かしたマクロの `e` と、記録）
@@ -1573,7 +1578,10 @@ impl Editor {
         let found = lookup_in(&self.active_keymaps(buf), &typed).1;
         let v = self.views.get_mut(&id).expect("上で確かめた");
         match found {
-            Lookup::Prefix => v.echo = prefix_echo(v),
+            Lookup::Prefix => {
+                v.echo = prefix_echo(v);
+                self.which_key_start(id);
+            }
             found if std::mem::take(&mut v.describing) => {
                 let keys = std::mem::take(&mut v.keys);
                 let name = keymap::keys_name(&keys);
@@ -1843,6 +1851,7 @@ impl Editor {
         v.meta = false;
         v.quoted = false;
         v.reading = None;
+        v.which = None;
         v.describing = false;
         v.isearch = None;
         v.last_cmd = Some(Cmd::KeyboardQuit);

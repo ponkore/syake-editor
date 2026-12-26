@@ -332,6 +332,10 @@ settings! {
         "When point rests on a symbol, show its type or signature (LSP hover) in the echo area (like eldoc in emacs)";
     hover_auto_delay_ms: u64 = 500, "hover.auto_delay_ms", Global, Check::Range(0, 10_000),
         "Milliseconds from the moment point rests to asking for the documentation automatically";
+    which_key_enabled: bool = false, "which_key.enabled", Global, Check::Any,
+        "After a prefix such as C-x, list the keys that can follow it and their commands (like which-key in emacs)";
+    which_key_delay_ms: u64 = 1000, "which_key.delay_ms", Global, Check::Range(0, 60_000),
+        "Milliseconds from typing a prefix to showing the list of the keys that can follow it";
     signature_auto: bool = true, "signature.auto", Global, Check::Any,
         "Show LSP argument hints automatically (when you type characters that the server defines, such as `(` and `,`). With false, M-x lsp-signature-activate shows them";
     search_migemo: bool = false, "search.migemo", Global, Check::Any,

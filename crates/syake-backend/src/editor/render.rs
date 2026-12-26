@@ -859,6 +859,7 @@ impl Editor {
             },
         }
         out.truncate(v.term.rows as usize);
+        self.which_key_overlay(id, &mut out, area.h, mt);
         self.menu_overlay(id, &mut out, mt);
         Some((out, cursor))
     }

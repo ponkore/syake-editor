@@ -603,6 +603,7 @@
 - **【決定】** 従来のキー入力方式（kitty keyboard protocol なし）で完全に使えることを前提にする。WezTerm のデフォルト設定（`enable_kitty_keyboard = false`）で運用して問題が出ていないため。
 - **【案】** 端末が kitty keyboard protocol に対応していれば任意で使う。デフォルトのキーバインドでは、従来方式で区別できないキー（C-; / C-' / C-RET / C-TAB / C-S-x など）を必須にしない。
 - XON/XOFF は無効にし、C-s と C-q を使えるようにする。
+- **続くキーの一覧**（2026-12-26。`editor/whichkey.rs`。利用者の要望。設定の `which_key.enabled`。既定は false）: プレフィックスを打って 1 秒（`which_key.delay_ms`）待つと、続くキーとコマンドの名前を、エコー領域の上に重ねる。画面の半分まで。一覧はキーを受け取らない（いつもの打ち方を変えないため）。その先も続くキーには、まとまりの名前を出す（組み込みの表と、拡張の `set-prefix-name!`）
 - **【案】** キーバインドの初期値は emacs の標準に合わせる（§8 の B5）。Phase 1 の手順 6 で作ったもの（一覧は `crates/syake-backend/src/editor/keymap.rs`。C-h k でキーのコマンドを見られる）:
   - 移動: C-f / C-b / C-n / C-p / C-a / C-e（と矢印、Home、End）、M-m、M-f / M-b、M-{ / M-}、M-< / M->、C-v / M-v（と PageDown / PageUp）、C-l、M-g g
   - ページめくり（2026-12-25 に直した。利用者の要望）: 先へは、1 画面分（本文の行数 − 残す行）をまるごと動かせるときだけ動かし、足りなければ「バッファの末尾」と知らせて止まる。前は残りが足りなくても最後の行まで詰めたので、ほとんど空白の画面になった。emacs 31.1（`-Q -nw`）で測ったものとそろえた。設定は `editor.next_screen_context_lines`（既定 2）と `editor.scroll_error_top_bottom`（既定 false。true なら、止まった所でもう一度押すとポイントを端へ移す）で、既定も emacs と同じ。マウスのホイールは、これまでどおり最後の行まで動く
