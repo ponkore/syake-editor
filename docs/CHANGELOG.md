@@ -34,6 +34,7 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 - ウィンドウの上に、ヘッダーラインを出せるようにしました（拡張の `set-header-line!`、`set-buffer-header-line!`）。ファイルの場所を出す見本があります（`(header-line-preset! 'path)`）。
 - Org の見出しで `S-<right>` と `S-<left>` を押すと、TODO の語が次、前のものに替わるようにしました。日付の上では日が動き、`S-<up>` と `S-<down>` では優先度が変わります。TODO の語は、設定の `org.todo_keywords` でも決められます（`["TODO IN-PROGRESS | DONE"]` など）。
 - キーの割り当てに、`S-<right>` や `S-<f5>` のような、Shift を付けた矢印やファンクションキーを書けるようにしました。
+- AsciiDoc のプレビューで、`format=csv`、`format=tsv`、`format=dsv` と `separator` を付けた表を出せるようにしました。これまでは、中身が出ませんでした。
 
 ### 変更
 

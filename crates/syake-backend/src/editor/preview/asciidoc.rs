@@ -905,22 +905,25 @@ impl<'a> Adoc<'a> {
     /// 表
     fn table(&mut self, i: usize, j: usize, sep: char, a: &Attrs) {
         let r = self.r(i);
+        let (form, sep) = table_form(sep, a);
         // セル（中身、行の番号、書式）。表の最初の行の後ろに空の行があるか
         let mut cells: Vec<(String, usize, CellSpec)> = Vec::new();
         let mut first_line: Option<(usize, usize)> = None; // （行、列の数）
         let mut blank_after_first = false;
         let width = |cs: &[(String, usize, CellSpec)]| cs.iter().map(|c| c.2.span.cols * c.2.times).sum::<usize>();
         let n = self.lines.len();
+        // CSV の、引用符が開いたままの行（引用符の中の改行）。始まりの行の番号と、ここまでの文字
+        let mut open: Option<(usize, String)> = None;
         for (k, line) in self.lines[..j.min(n)].iter().enumerate().skip(i + 1) {
             let s = line.s;
-            if s.trim().is_empty() {
+            if s.trim().is_empty() && open.is_none() {
                 if first_line.is_some_and(|(f, _)| f + 1 == k) {
                     blank_after_first = true;
                 }
                 continue;
             }
             let before = cells.len();
-            if sep == '|' || sep == '!' {
+            if form == TableForm::Psv {
                 let parts = split_unescaped(s, sep);
                 let mut next = CellSpec::default();
                 for (n, part) in parts.iter().enumerate() {
@@ -950,9 +953,20 @@ impl<'a> Adoc<'a> {
                     }
                     cells.push((text.trim().to_string(), k, std::mem::replace(&mut next, after)));
                 }
+            } else if form == TableForm::Dsv {
+                cells.extend(split_unescaped(s, sep).iter().map(|p| (p.trim().into(), k, CellSpec::default())));
             } else {
-                for part in split_csv(s, sep) {
-                    cells.push((part, k, CellSpec::default()));
+                let (from, text) = match open.take() {
+                    Some((from, t)) => (from, t + "\n" + s),
+                    None => (k, s.to_string()),
+                };
+                match split_csv(&text, sep) {
+                    // 閉じない引用符は、表の終わりまで待つ
+                    (_, true) if k + 1 < j.min(n) => {
+                        open = Some((from, text));
+                        continue;
+                    }
+                    (parts, _) => cells.extend(parts.into_iter().map(|p| (p, from, CellSpec::default()))),
                 }
             }
             if first_line.is_none() && cells.len() > before {
@@ -1364,18 +1378,55 @@ fn split_unescaped(s: &str, sep: char) -> Vec<String> {
     out
 }
 
-/// CSV（引用符の中の区切りは分けない）
-fn split_csv(s: &str, sep: char) -> Vec<String> {
-    let mut out = vec![String::new()];
-    let mut q = false;
-    for c in s.chars() {
+/// 表のデータの書き方
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TableForm {
+    /// `|` で始まるセル
+    Psv,
+    /// CSV と TSV（引用符がある）
+    Csv,
+    /// `:` で分ける（`\:` は区切りにしない）
+    Dsv,
+}
+
+/// 表の書き方と区切り。囲みの文字（`|===`、`,===`、`:===`）よりも、`format` と `separator` が先
+fn table_form(sep: char, a: &Attrs) -> (TableForm, char) {
+    let (form, sep) = match (a.named.get("format").map(String::as_str), sep) {
+        (Some("csv"), _) => (TableForm::Csv, ','),
+        (Some("tsv"), _) => (TableForm::Csv, '\t'),
+        (Some("dsv"), _) => (TableForm::Dsv, ':'),
+        (_, ',') => (TableForm::Csv, ','),
+        (_, ':') => (TableForm::Dsv, ':'),
+        _ => (TableForm::Psv, sep),
+    };
+    let own = a.named.get("separator").and_then(|s| if s == "\\t" { Some('\t') } else { s.chars().next() });
+    (form, own.unwrap_or(sep))
+}
+
+/// CSV を項目に分ける（引用符の中の区切りと改行は分けない。`""` は `"`）。引用符が開いたままかも返す
+fn split_csv(s: &str, sep: char) -> (Vec<String>, bool) {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut q, mut quoted) = (false, false);
+    let mut cs = s.chars().peekable();
+    while let Some(c) = cs.next() {
         match c {
-            '"' => q = !q,
-            _ if c == sep && !q => out.push(String::new()),
-            _ => out.last_mut().expect("ある").push(c),
+            '"' if q && cs.peek() == Some(&'"') => {
+                cs.next();
+                cur.push('"');
+            }
+            '"' if q => q = false,
+            // 引用符は、項目の始まりにあるときだけ（`5"` のような途中のものは、ただの文字）
+            '"' if !quoted && cur.trim().is_empty() => (q, quoted) = (true, true),
+            c if c == sep && !q => {
+                out.push(std::mem::take(&mut cur).trim().to_string());
+                quoted = false;
+            }
+            c => cur.push(c),
         }
     }
-    out.into_iter().map(|x| x.trim().to_string()).collect()
+    out.push(cur.trim().to_string());
+    (out, q)
 }
 
 /// セルの書式（`2+`、`.3+`、`2.3+`、`3*`、`^.^`、`>s` など）

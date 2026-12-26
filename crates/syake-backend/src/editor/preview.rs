@@ -2464,6 +2464,28 @@ mod tests {
     }
 
     #[test]
+    fn asciidoc_の_csv_などの表() {
+        let same = |a: &str, b: &str| assert_eq!(adoc(a).text, adoc(b).text, "{a}");
+        let psv = "[%header]\n|===\n|名前 |値\n\n|りんご, 赤 |5\"\n|\"み\" かん |*2*\n|===\n";
+        let csv = "名前,値\n\"りんご, 赤\",5\"\n\"\"\"み\"\" かん\", *2*\n";
+        same(&format!("[%header,format=csv]\n|===\n{csv}|===\n"), psv);
+        same(&format!("[%header]\n,===\n{csv},===\n"), psv);
+        same(
+            &format!("[%header,format=csv,separator=;]\n|===\n{}|===\n", csv.replace(',', ";").replace("; 赤", ", 赤")),
+            psv,
+        );
+        same(&format!("[%header,format=tsv]\n|===\n{}|===\n", csv.replace(',', "\t").replace("\t 赤", ", 赤")), psv);
+        let two = "|===\n|a |b:c\n\n|d |e\n|===\n";
+        same("[format=dsv]\n|===\na:b\\:c\n\nd:e\n|===\n", two);
+        same(":===\na:b\\:c\n\nd:e\n:===\n", two);
+        same("[separator=¦]\n|===\n¦a ¦b:c\n\n¦d ¦e\n|===\n", two);
+        // 引用符の中の改行と、閉じない引用符
+        let t = adoc("[format=csv]\n|===\n\"x\n\ny\",1\nz,2\n|===\n").text;
+        assert!(["x", "y", "z", "1", "2"].iter().all(|w| t.contains(w)), "{t}");
+        assert!(adoc("[format=csv]\n|===\n\"x,1\nz,2\n|===\n").text.contains("z,2"));
+    }
+
+    #[test]
     fn asciidoc_のリストと説明のリストと注意書き() {
         let out = adoc(
             "* 一\n** 入れ子\n* [x] 済み\n\n//\n\n. 番号\n. 次\n\nCPU:: 中央\nメモリ::\n  主記憶\n\nNOTE: 注意。\n\n[TIP]\n====\nヒント。\n====\n",
