@@ -26,8 +26,6 @@ const SCAN_LIMIT: usize = 4 << 20;
 const RESCAN_LIMIT: usize = 256 << 10;
 /// 引用符の中の改行を、何行先まで追うか
 const QUOTE_LINES: usize = 100;
-/// 固定の見出しを出す、ウィンドウの高さの下限（モードラインを含む）
-const MIN_HEADER_ROWS: usize = 5;
 /// 推測する区切りの候補（同じ数なら先のもの）
 const SEPARATORS: [char; 4] = [',', '\t', ';', '|'];
 
@@ -375,13 +373,13 @@ impl Editor {
     pub(super) fn csv_sync(&mut self, id: u32) {
         let m = self.metrics(id);
         let v = &self.views[&id];
-        let (buf, top, h, tall) = (v.buf, v.top.line, v.text_rows(), v.win_rect().h >= MIN_HEADER_ROWS);
+        let (buf, top, h, tall) = (v.buf, v.top.line, v.text_rows(), v.win_rect().h >= super::window::MIN_HEADER_ROWS);
         let sep = self.csv_sep(buf);
         let e = self.bufs.get_mut(&buf).expect("生きている");
         let on = e.csv.as_ref().is_some_and(|c| c.align);
         let header = on && tall && e.csv.as_ref().is_some_and(|c| c.header);
         let v = self.views.get_mut(&id).expect("ある");
-        v.header = header;
+        v.header.csv = header;
         if !on {
             return;
         }

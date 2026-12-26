@@ -909,6 +909,7 @@ impl Editor {
     /// モードライン。カーソルの位置はウィンドウの中のもの。`active` でなければ、リージョンや検索の一致、
     /// 小窓は出さず、モードラインを暗くする
     fn render_window(&mut self, id: u32, active: bool) -> (Vec<Row>, (u16, u16)) {
+        self.header_sync(id, active);
         self.csv_sync(id);
         // 埋め込みの端末にキーを送っている間は、端末の画面をそのまま描く
         let live = self.vterm_live(self.views[&id].buf);
@@ -1066,8 +1067,12 @@ impl Editor {
         let hidden = self.hidden(v.buf);
         let (mut line, mut row) = (v.top.line, v.top.row);
         let total = b.line_count();
+        // ヘッダーライン（中身は、モードラインと一緒に作る）
+        if v.header.line {
+            out.push(Row::new());
+        }
         // 固定の見出し（1 行目）。本文と同じ桁だけ横にずらす
-        if let Some(f) = csv.as_ref().filter(|_| v.header) {
+        if let Some(f) = csv.as_ref().filter(|_| v.header.csv) {
             let cs = super::csv::window(&f.cells(&b.line(0), 0, None), hs, cols, mt);
             let w: usize = cs.iter().map(|c| c.width).sum();
             let text: String = cs.iter().map(|c| c.text.as_str()).collect();
@@ -1076,7 +1081,9 @@ impl Editor {
         }
         let h = h + out.len();
         if live {
-            (out, cursor) = self.vterm_rows(id, &vt_images);
+            let (rows, (x, y)) = self.vterm_rows(id, &vt_images);
+            cursor = (x, y + out.len() as u16);
+            out.extend(rows);
         }
         while out.len() < h {
             if line >= total {
@@ -1345,8 +1352,29 @@ impl Editor {
         if active {
             self.views.get_mut(&id).expect("ある").popup_at = popup_at;
         }
-        // モードライン
-        let project = self.project_name(id);
+        // ヘッダーライン（出すことは、描く前に決めてある）
+        if self.views[&id].header.line {
+            let info = self.mode_line_info(id, active);
+            out[0] = self.ext_header_line(id, info, mt).unwrap_or_default();
+        }
+        // モードライン。拡張のもの（set-mode-line!）が無ければ、組み込みのもの
+        let info = self.mode_line_info(id, active);
+        let default = info.default.clone();
+        match self.ext_mode_line(id, info, mt) {
+            Some(row) => out.push(row),
+            None => {
+                let (mut mode, w) = fit(&(default + " "), tcols, mt);
+                mode.push_str(&"-".repeat(tcols.saturating_sub(w)));
+                out.push(vec![Span::new(mode, if active { style::MODE_LINE } else { style::MODE_LINE_INACTIVE })]);
+            }
+        }
+        (out, cursor)
+    }
+
+    /// モードラインとヘッダーラインに出す要素
+    fn mode_line_info(&mut self, id: u32, active: bool) -> super::ext::ModeLineInfo {
+        let (project, place) = (self.project_name(id), self.file_place(id));
+        let p = self.point(id);
         let e = self.cur(id);
         let modified = e.buf.is_modified() && (e.file.is_some() || e.name == super::SCRATCH);
         let state = match (e.read_only, modified) {
@@ -1388,60 +1416,76 @@ impl Editor {
         let position = self.position_label(id);
         // プロジェクトの名前は、emacs の project-mode-line と同じく後ろに
         let proj = project.as_deref().map(|p| format!("  {p}")).unwrap_or_default();
-        let mode = format!("-:{state}-  {}{flags}   {position}  L{} C{col}{lang}{format}{proj} ", e.name, line + 1);
-        // 拡張のモードライン（set-mode-line!）。無ければ組み込みのもの
-        let custom = if self.ext.has_mode_line() {
-            let strip = |s: String| {
-                let t = s.trim_start().trim_start_matches(['[', '(']).trim_end_matches([']', ')']).to_string();
-                (!t.is_empty()).then_some(t)
-            };
-            let bid = e.id;
-            let (errors, warnings) = match e.lsp {
-                Some(_) => {
-                    let ds = self.diagnostics(bid);
-                    let count = |sev: u8| ds.iter().filter(|d| d.severity == sev).count();
-                    (Some(count(1)), Some(count(2)))
-                }
-                None => (None, None),
-            };
-            let info = super::ext::ModeLineInfo {
-                state,
-                modified,
-                read_only: e.read_only,
-                buffer_name: e.name.clone(),
-                flags: strip(flags.to_string()),
-                position,
-                line: line + 1,
-                column: col,
-                coding: e.file.as_ref().map(|f| f.format.label().to_string()),
-                mode: mode_label.map(str::to_string),
-                minor_modes: minor_modes.clone(),
-                lsp: self.lsp_label(bid).and_then(strip),
-                lsp_name: self.lsp_server_name(bid),
-                errors,
-                warnings,
-                overlay: self.overlay_label(bid).and_then(strip),
-                shell: self.comint_label(bid).or_else(|| self.vterm_label(bid)).and_then(strip),
-                git: self.git_status(bid),
-                project: project.clone(),
-                cursors,
-                active,
-                width: tcols,
-                default: mode.trim_end().to_string(),
-            };
-            self.ext_mode_line(id, bid, info, mt)
-        } else {
-            None
+        // git のブランチは位置の後ろに、時刻は終わりに（emacs の vc-mode と display-time と同じ所）
+        let set = &self.views[&id].settings;
+        let git = self.git_status(e.id);
+        let vc = git.as_ref().filter(|_| set.mode_line_branch);
+        let vc =
+            vc.map(|(b, a, c, d)| format!("  Git{}{b}", if a + c + d > 0 { ':' } else { '-' })).unwrap_or_default();
+        let time = Some(&set.mode_line_time).filter(|f| !f.is_empty()).and_then(|f| crate::config::clock_text(f).ok());
+        let clock = time.as_deref().map(|t| format!("  {t}")).unwrap_or_default();
+        let mode =
+            format!("-:{state}-  {}{flags}   {position}  L{} C{col}{vc}{lang}{format}{proj}{clock} ", e.name, line + 1);
+        let strip = |s: String| {
+            let t = s.trim_start().trim_start_matches(['[', '(']).trim_end_matches([']', ')']).to_string();
+            (!t.is_empty()).then_some(t)
         };
-        match custom {
-            Some(row) => out.push(row),
-            None => {
-                let (mut mode, w) = fit(&mode, tcols, mt);
-                mode.push_str(&"-".repeat(tcols.saturating_sub(w)));
-                out.push(vec![Span::new(mode, if active { style::MODE_LINE } else { style::MODE_LINE_INACTIVE })]);
+        let bid = e.id;
+        let (errors, warnings) = match e.lsp {
+            Some(_) => {
+                let ds = self.diagnostics(bid);
+                let count = |sev: u8| ds.iter().filter(|d| d.severity == sev).count();
+                (Some(count(1)), Some(count(2)))
             }
+            None => (None, None),
+        };
+        super::ext::ModeLineInfo {
+            state,
+            modified,
+            read_only: e.read_only,
+            buffer_name: e.name.clone(),
+            flags: strip(flags.to_string()),
+            position,
+            line: line + 1,
+            column: col,
+            coding: e.file.as_ref().map(|f| f.format.label().to_string()),
+            mode: mode_label.map(str::to_string),
+            minor_modes: minor_modes.clone(),
+            lsp: self.lsp_label(bid).and_then(strip),
+            lsp_name: self.lsp_server_name(bid),
+            errors,
+            warnings,
+            overlay: self.overlay_label(bid).and_then(strip),
+            shell: self.comint_label(bid).or_else(|| self.vterm_label(bid)).and_then(strip),
+            git,
+            project: project.clone(),
+            place,
+            cursors,
+            active,
+            width: self.term_cols(id),
+            time,
+            default: mode.trim_end().to_string(),
         }
-        (out, cursor)
+    }
+
+    /// ヘッダーラインを出すかを決める（本文の行の数が変わるので、描く前に）
+    fn header_sync(&mut self, id: u32, active: bool) {
+        let v = &self.views[&id];
+        let on = self.ext.has_header_line(v.buf) && v.win_rect().h >= super::window::MIN_HEADER_ROWS && {
+            let (info, m) = (self.mode_line_info(id, active), self.metrics(id));
+            self.ext_header_line(id, info, m).is_some()
+        };
+        self.views.get_mut(&id).expect("ある").header.line = on;
+    }
+
+    /// モードラインの時刻が変わる時刻（時刻を出しているビューが無ければ None）
+    pub fn clock_tick(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let formats = self.views.values().map(|v| &v.settings.mode_line_time);
+        let secs = formats.filter(|f| !f.is_empty()).map(|f| has_seconds(f)).max()?;
+        let t = jiff::ZonedDateTime::now();
+        let ms = i64::from(t.second()) * 1000 + i64::from(t.millisecond());
+        let left = if secs { 1000 - ms % 1000 } else { 60_000 - ms };
+        Some(now + std::time::Duration::from_millis(left.max(0) as u64 + 5))
     }
 
     /// 前回からの差分のフレームを作る。変化が無ければ None
@@ -1468,6 +1512,21 @@ impl Editor {
     pub(super) fn top(&self, id: u32) -> Top {
         self.views[&id].top
     }
+}
+
+/// 時刻の書式が、秒を含むか
+fn has_seconds(format: &str) -> bool {
+    let mut cs = format.chars();
+    while let Some(c) = cs.next() {
+        if c == '%' {
+            // 飾り（`%-S`、`%03f`）を飛ばした、指定の文字
+            let d = cs.by_ref().find(|c| !matches!(c, '-' | '_' | '^' | '#' | '.' | ':' | '0'..='9'));
+            if d.is_some_and(|d| "SsTcXrfN".contains(d)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 注記の字下げ（狭い画面では、文が読める幅を残す）

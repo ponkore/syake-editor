@@ -7,6 +7,12 @@
 ;;;   (mode-line-preset! 'emoji)      ; 絵文字を使う（フォントを選ばない）
 ;;;   (mode-line-preset! 'default)    ; 組み込みのモードラインに戻す
 ;;;
+;;;   (header-line-preset! 'path)     ; 上の行に、ファイルの場所を出す（'none で消す）
+;;;
+;;; 時刻は、config.toml の display.mode_line_time（"%H:%M" など）を書くと出る（(ml 'time)）。
+;;; 関数を呼ぶのは、要素、ポイント、バッファの中身が変わったときと、拡張の処理が動いたときだけ。外の状態を読むなら、
+;;; 変わったときに (force-mode-line-update!) を呼ぶ。
+;;;
 ;;; 自分で作るなら、set-mode-line! に「部品のリストを返す関数」を渡す。部品は:
 ;;;   "文字列"                       そのまま
 ;;;   (list "文字列" '名前)          define-face! で作った色で
@@ -23,6 +29,8 @@
          mode-line-preset!
          mode-line-starship
          mode-line-emoji
+         header-line-preset!
+         header-line-path
          mode-line-icon-of)
 
 ;; 要素を読む
@@ -167,7 +175,8 @@
       ""
       "#262626")
      (list 'fill (list 'face #f "#262626"))
-     (powerline-right (list (list (and (ml 'coding) (string-append " " (ml 'coding) " ")) white (tint "#5f5f5f"))
+     (powerline-right (list (list (and (ml 'time) (string-append " " (ml 'time) " ")) white (tint "#3a3a3a"))
+                            (list (and (ml 'coding) (string-append " " (ml 'coding) " ")) white (tint "#5f5f5f"))
                             (list (string-append " " (position-text) " ") "#000000" (tint "#87afd7") 'bold))
                       ""
                       "#262626"))))
@@ -203,6 +212,7 @@
           (and (ml 'coding) (list (ml 'coding) "  "))
           "📍 "
           (position-text)
+          (and (ml 'time) (list "  🕒 " (ml 'time)))
           " ")))
 
 ;; 見本の形を選ぶ（'starship、'emoji、'default）
@@ -212,3 +222,23 @@
     [(equal? name 'emoji) (set-mode-line! mode-line-emoji)]
     [(equal? name 'default) (set-mode-line! #f)]
     [else (error (tr "mode-line-preset!: the name must be starship, emoji or default") name)]))
+
+;; ------------------------------------------------------------------------
+;; ヘッダーライン（ウィンドウの上の行）
+;; ------------------------------------------------------------------------
+
+;; ファイルの場所（プロジェクトの中なら、プロジェクトの名前から）。ファイルのバッファでなければ出さない
+(define (header-line-path)
+  (let ([parts (ml 'path)])
+    (and parts
+         (let ([rev (reverse parts)])
+           (list " "
+                 (map (lambda (dir) (string-append dir " › ")) (reverse (cdr rev)))
+                 (list (car rev) '(face #f #f bold)))))))
+
+;; 見本の形を選ぶ（'path、'none）
+(define (header-line-preset! name)
+  (cond
+    [(equal? name 'path) (set-header-line! header-line-path)]
+    [(equal? name 'none) (set-header-line! #f)]
+    [else (error (tr "header-line-preset!: the name must be path or none") name)]))

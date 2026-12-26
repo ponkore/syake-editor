@@ -238,6 +238,18 @@ impl Layout {
     }
 }
 
+/// ウィンドウの上に出している、固定の行
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Header {
+    /// 拡張のヘッダーライン（`set-header-line!`）
+    pub line: bool,
+    /// CSV の 1 行目
+    pub csv: bool,
+}
+
+/// これより低いウィンドウ（モードラインを含めた行数）には、固定の行を出さない
+pub(super) const MIN_HEADER_ROWS: usize = 5;
+
 /// 選んでいないウィンドウの状態（選ぶと [`View`] のフィールドに入れる）
 pub(super) struct WinState {
     buf: u32,
@@ -246,7 +258,7 @@ pub(super) struct WinState {
     top: Top,
     hscroll: usize,
     hscroll_held: Option<usize>,
-    header: bool,
+    header: Header,
     prev_buf: Option<u32>,
     recenter_cycle: u8,
 }

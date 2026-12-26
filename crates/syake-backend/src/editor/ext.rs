@@ -555,6 +555,13 @@ pub struct Ext {
     pub(super) each_cursor: HashMap<String, bool>,
     /// モードラインを作る関数（`set-mode-line!`。無ければ組み込みのモードライン）
     mode_line: Option<SteelVal>,
+    /// ヘッダーラインを作る関数（`set-header-line!`）と、バッファごとのもの（`set-buffer-header-line!`。関数か、部品）
+    header_line: Option<SteelVal>,
+    headers: HashMap<u32, SteelVal>,
+    /// 作ったモードラインとヘッダーライン（新しいものほど後ろ）。関数を呼ぶのは、要素などが変わったときだけ
+    lines: Vec<(LineKey, Option<Row>)>,
+    /// 拡張の処理を動かした回数など（変わったら、`lines` を作り直す）
+    line_era: u64,
     /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す。§5-8）
     filer_launcher: Option<SteelVal>,
     /// インクリメンタルサーチの文字列（ローマ字）を正規表現に変える関数（`set-isearch-migemo-function!`。
@@ -955,6 +962,7 @@ impl Editor {
             crate::syntax::set_custom(Vec::new());
         }
         let old_mode_line = self.ext.mode_line.take();
+        let old_header_line = (self.ext.header_line.take(), std::mem::take(&mut self.ext.headers));
         let old_filer_launcher = self.ext.filer_launcher.take();
         let old_migemo = self.ext.migemo.take();
         let old_era = self.ext.era;
@@ -1003,6 +1011,7 @@ impl Editor {
             drop(old_mode_hooks);
             drop(old_faces);
             drop(old_mode_line);
+            drop(old_header_line);
             drop(old_filer_launcher);
             drop(old_migemo);
             drop(old_cmds);
@@ -1042,6 +1051,7 @@ impl Editor {
             self.ext.servers = old_servers.clone();
             crate::syntax::set_custom(old_langs.clone());
             self.ext.mode_line = old_mode_line;
+            (self.ext.header_line, self.ext.headers) = old_header_line;
             self.ext.filer_launcher = old_filer_launcher;
             self.ext.migemo = old_migemo;
         }
@@ -1183,6 +1193,7 @@ impl Editor {
     /// バッファを消した
     pub(super) fn ext_buffer_killed(&mut self, b: u32) {
         self.ext.anchor_sets.remove(&b);
+        self.ext.headers.remove(&b);
         self.ext.anchors.retain(|_, (x, _)| *x != b);
         if self.ext.last_match.as_ref().is_some_and(|(x, _)| *x == b) {
             self.ext.last_match = None;
@@ -1215,6 +1226,9 @@ impl Editor {
         let ctl = self.ext.ctl.clone();
         let in_command = std::mem::take(&mut self.ext.in_command);
         let pure = std::mem::take(&mut self.ext.pure);
+        if !pure {
+            self.ext_lines_changed();
+        }
         let ctx = Ctx {
             ed: self as *mut Editor,
             view,
@@ -4159,7 +4173,7 @@ fn install_modes(e: &mut Engine) {
 // ---------------------------------------------------------------------------
 
 /// モードラインに出す要素（いまの組み込みのモードラインが出しているもの）。`mode-line-element` で読む
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct ModeLineInfo {
     /// `--`、`**`（変更あり）、`%%`（読み取り専用）、`%*`
     pub state: &'static str,
@@ -4192,8 +4206,12 @@ pub(super) struct ModeLineInfo {
     pub git: Option<(String, usize, usize, usize)>,
     /// プロジェクトの名前（ルートのフォルダの名前。プロジェクトの外なら None）
     pub project: Option<String>,
+    /// ファイルの場所（プロジェクトの名前、フォルダ、ファイルの名前。ファイルのバッファでなければ None）
+    pub place: Option<Vec<String>>,
     /// マルチカーソルの数（1 つなら None）
     pub cursors: Option<usize>,
+    /// 時刻（`display.mode_line_time` の書式。出さない設定なら None）
+    pub time: Option<String>,
     /// 選んでいるウィンドウか
     pub active: bool,
     /// モードラインの幅（桁）
@@ -4202,7 +4220,7 @@ pub(super) struct ModeLineInfo {
     pub default: String,
 }
 
-pub(super) const ML_ELEMENTS: &str = "state, modified?, read-only?, buffer-name, flags, position, line, column, coding, mode, minor-modes, lsp, lsp-name, errors, warnings, overlay, shell, git-branch, git-added, git-changed, git-removed, project, cursors, active?, width, default";
+pub(super) const ML_ELEMENTS: &str = "state, modified?, read-only?, buffer-name, flags, position, line, column, coding, mode, minor-modes, lsp, lsp-name, errors, warnings, overlay, shell, git-branch, git-added, git-changed, git-removed, project, path, cursors, time, active?, width, default";
 
 impl ModeLineInfo {
     fn get(&self, name: &str) -> Result<SteelVal, String> {
@@ -4231,7 +4249,12 @@ impl ModeLineInfo {
             "git-changed" => n(self.git.as_ref().map(|g| g.2)),
             "git-removed" => n(self.git.as_ref().map(|g| g.3)),
             "project" => s(&self.project),
+            "path" => match &self.place {
+                Some(p) => SteelVal::ListV(p.iter().map(|s| SteelVal::StringV(s.as_str().into())).collect()),
+                None => SteelVal::BoolV(false),
+            },
             "cursors" => n(self.cursors),
+            "time" => s(&self.time),
             "active?" | "active" => SteelVal::BoolV(self.active),
             "width" => SteelVal::IntV(self.width as isize),
             "default" => SteelVal::StringV(self.default.clone().into()),
@@ -4369,9 +4392,32 @@ fn merge(base: Option<Attr>, top: Option<Attr>) -> Option<Attr> {
     }
 }
 
+/// ウィンドウの上下の行
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineKind {
+    Mode,
+    Header,
+}
+
+/// 同じなら、作った行をそのまま使えるもの
+#[derive(Debug, PartialEq)]
+struct LineKey {
+    kind: LineKind,
+    view: u32,
+    buf: u32,
+    version: u64,
+    point: usize,
+    era: u64,
+    cjk: bool,
+    info: ModeLineInfo,
+}
+
+/// 覚えておく行の数（ウィンドウの数の、モードラインとヘッダーラインより多ければよい）
+const LINE_CACHE: usize = 32;
+
 impl Ext {
-    pub(super) fn has_mode_line(&self) -> bool {
-        self.mode_line.is_some()
+    pub(super) fn has_header_line(&self, buf: u32) -> bool {
+        self.header_line.is_some() || self.headers.contains_key(&buf)
     }
 }
 
@@ -4424,28 +4470,70 @@ impl Editor {
         }
     }
 
+    /// 拡張のモードラインとヘッダーラインを、次に描くときに作り直す
+    pub(super) fn ext_lines_changed(&mut self) {
+        self.ext.line_era += 1;
+    }
+
     /// 拡張のモードラインを作る（`set-mode-line!` が無いか、Engine が使えなければ None で、組み込みのもの）。
     /// 関数がエラーになったら、知らせて組み込みのものに戻す
-    pub(super) fn ext_mode_line(
+    pub(super) fn ext_mode_line(&mut self, id: u32, info: ModeLineInfo, m: super::render::Metrics) -> Option<Row> {
+        let f = self.ext.mode_line.clone()?;
+        self.ext_line(id, LineKind::Mode, f, info, m)
+    }
+
+    /// ヘッダーラインを作る（バッファごとのものが先。関数が何も返さなければ None で、出さない）
+    pub(super) fn ext_header_line(&mut self, id: u32, info: ModeLineInfo, m: super::render::Metrics) -> Option<Row> {
+        let own = self.ext.headers.get(&self.views[&id].buf);
+        let f = own.or(self.ext.header_line.as_ref())?.clone();
+        self.ext_line(id, LineKind::Header, f, info, m)
+    }
+
+    fn ext_line(
         &mut self,
         id: u32,
-        buf: u32,
+        kind: LineKind,
+        f: SteelVal,
         info: ModeLineInfo,
         m: super::render::Metrics,
     ) -> Option<Row> {
-        let f = self.ext.mode_line.clone()?;
         // コマンドの中から描くことは無いが、Engine を使っている間は組み込みのもの
         self.ext.engine.as_ref()?;
-        let (width, active) = (info.width, info.active);
-        self.ext.ml = Some(info);
-        self.ext.pure = true;
-        let r = self.ext_run_in(Some(id), Some(buf), move |e| e.call_function_with_args(f, Vec::new()));
-        self.ext.ml = None;
-        self.ext.pure = false;
+        let e = self.cur(id);
+        let key = LineKey {
+            kind,
+            view: id,
+            buf: e.id,
+            version: e.buf.version(),
+            point: self.point(id),
+            era: self.ext.line_era,
+            cjk: m.cjk,
+            info,
+        };
+        if let Some(i) = self.ext.lines.iter().position(|(k, _)| *k == key) {
+            let hit = self.ext.lines.remove(i);
+            let row = hit.1.clone();
+            self.ext.lines.push(hit);
+            return row;
+        }
+        let (width, active, buf) = (key.info.width, key.info.active, key.buf);
+        let r = if is_function(&f) {
+            self.ext.ml = Some(key.info.clone());
+            self.ext.pure = true;
+            let r = self.ext_run_in(Some(id), Some(buf), move |e| e.call_function_with_args(f, Vec::new()));
+            self.ext.ml = None;
+            self.ext.pure = false;
+            r
+        } else {
+            Ok(f)
+        };
         let built = match r {
             Ok(v) => {
                 let mut segs = Vec::new();
-                segments(&v, &mut segs, 0).and_then(|()| self.ext_layout_mode_line(&segs, width, active, m))
+                segments(&v, &mut segs, 0).and_then(|()| match kind {
+                    LineKind::Header if segs.is_empty() => Ok(None),
+                    _ => self.ext_layout_mode_line(&segs, width, active, m, kind).map(Some),
+                })
             }
             Err(e) => {
                 if e.full != e.short {
@@ -4455,10 +4543,26 @@ impl Editor {
             }
         };
         match built {
-            Ok(row) => Some(row),
+            Ok(row) => {
+                if self.ext.lines.len() >= LINE_CACHE {
+                    self.ext.lines.remove(0);
+                }
+                self.ext.lines.push((key, row.clone()));
+                row
+            }
             Err(msg) => {
-                self.ext.mode_line = None;
-                let msg = tr!("Error in the mode line function (back to the built-in mode line): {error}", error = msg);
+                let msg = match kind {
+                    LineKind::Mode => {
+                        self.ext.mode_line = None;
+                        tr!("Error in the mode line function (back to the built-in mode line): {error}", error = msg)
+                    }
+                    LineKind::Header => {
+                        if self.ext.headers.remove(&buf).is_none() {
+                            self.ext.header_line = None;
+                        }
+                        tr!("Error in the header line (it was removed): {error}", error = msg)
+                    }
+                };
                 log!("{msg}");
                 self.log_message(&msg);
                 self.echo_all(msg);
@@ -4473,11 +4577,15 @@ impl Editor {
         width: usize,
         active: bool,
         m: super::render::Metrics,
+        kind: LineKind,
     ) -> Result<Row, String> {
         use super::render::{clip, width_of};
-        let base_name = if active { "mode-line" } else { "mode-line-inactive" };
+        let (base_name, base_style) = match (kind, active) {
+            (LineKind::Header, _) => ("header-line", style::MODE_LINE_INACTIVE),
+            (LineKind::Mode, true) => ("mode-line", style::MODE_LINE),
+            (LineKind::Mode, false) => ("mode-line-inactive", style::MODE_LINE_INACTIVE),
+        };
         let base = self.ext.ui_faces.get(base_name).copied();
-        let base_style = if active { style::MODE_LINE } else { style::MODE_LINE_INACTIVE };
         let face_attr = |f: &Option<FaceRef>| -> Result<Option<Attr>, String> {
             match f {
                 None => Ok(base),
@@ -4548,6 +4656,41 @@ fn install_mode_line(e: &mut Engine) {
                 f if is_function(&f) => Some(f),
                 _ => return Err(tr!("The argument of set-mode-line! must be a function without arguments, or #f (back to the built-in mode line)")),
             };
+            Ok(())
+        })
+    });
+    e.register_fn("set-header-line!", |f: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.ext.header_line = match f {
+                SteelVal::BoolV(false) => None,
+                f if is_function(&f) => Some(f),
+                _ => {
+                    return Err(tr!(
+                        "The argument of set-header-line! must be a function without arguments, or #f (no header line)"
+                    ));
+                }
+            };
+            Ok(())
+        })
+    });
+    // そのバッファだけのヘッダーライン。関数か、部品のリスト（#f なら、set-header-line! のものに戻す）
+    e.register_fn("set-buffer-header-line!", |b: BufRef, v: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            match v {
+                SteelVal::BoolV(false) => ed.ext.headers.remove(&b),
+                v => ed.ext.headers.insert(b, v),
+            };
+            Ok(())
+        })
+    });
+    // 要素に出ないもの（外の状態など）が変わったとき、モードラインとヘッダーラインを作り直す（emacs と同じ名前）
+    e.register_fn("force-mode-line-update!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.ext_lines_changed();
             Ok(())
         })
     });

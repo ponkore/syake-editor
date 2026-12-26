@@ -127,12 +127,22 @@ language = "ja"      # "auto"（既定）、"en"、"ja"
 
 == モードライン
 
+git のリポジトリのファイルでは、ブランチの名前が出ます（`Git-main`。変更があれば `Git:main`）。時刻も出せます。
+
+[source,toml]
+----
+[display]
+mode_line_time = "%H:%M"   # 時刻を出す（既定は ""）
+mode_line_branch = false   # ブランチを出さない
+----
+
 既定の形のほかに、2 つの見本があります。`init.scm` に、次のように書きます。
 
 [source,scheme]
 ----
 (require "syake/mode-line")
 (mode-line-preset! 'starship) ; Nerd Font が必要です。絵文字の形なら 'emoji
+(header-line-preset! 'path)   ; ウィンドウの上に、ファイルの場所を出します
 ----
 
 要素の並びや色を、自分で決めることもできます（link:../../scheme/syake/mode-line.scm[mode-line.scm] の説明をご覧ください）。

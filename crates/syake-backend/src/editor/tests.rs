@@ -8137,6 +8137,112 @@ fn モードラインの見本の形() {
     }
 }
 
+#[test]
+fn モードラインに_git_のブランチと時刻を出す() {
+    let t = repo("ml-branch", &[("a.txt", "a\nb\n")]);
+    let mut e = ed_git(&t, "a.txt", "a\nb\n");
+    assert!(mode_line(&mut e).contains("L1 C0  Git-main  "), "{}", mode_line(&mut e));
+    typing(&mut e, 1, "x");
+    settle(&mut e);
+    assert!(mode_line(&mut e).contains("L1 C1  Git:main  "), "{}", mode_line(&mut e));
+    let now = std::time::Instant::now();
+    assert_eq!(e.clock_tick(now), None, "時刻を出さなければ、起きない");
+    let conf = t.path("config.toml");
+    std::fs::write(&conf, "[display]\nmode_line_branch = false\nmode_line_time = \"<%Y%%>\"\n").unwrap();
+    e.set_config_paths(vec![conf.clone()]);
+    e.check_config();
+    let s = mode_line(&mut e);
+    assert!(!s.contains("main") && s.contains("  <20") && s.contains("%> --"), "{s}");
+    let left = e.clock_tick(now).unwrap() - now;
+    assert!(left <= std::time::Duration::from_millis(60_005), "{left:?}");
+    std::fs::write(&conf, "[display]\nmode_line_time = \"%-S\"\n").unwrap();
+    e.check_config();
+    assert!(e.clock_tick(now).unwrap() - now <= std::time::Duration::from_millis(1_005), "秒を出すなら、毎秒");
+    // 書式の誤りは、設定のエラー
+    std::fs::write(&conf, "[display]\nmode_line_time = \"%H:%\"\n").unwrap();
+    e.check_config();
+    assert!(echo(&e).contains("時刻の書式ではない"), "{}", echo(&e));
+}
+
+#[test]
+fn モードラインの関数は変わったときだけ呼ぶ() {
+    let scm = "(define n (box 0))
+(set-mode-line! (lambda () (set-box! n (+ 1 (unbox n))) (list \"n=\" (unbox n) \" \" (mode-line-element 'line))))";
+    let (mut e, _t) = ext_ed("ab\ncd\nef", scm);
+    let at = |e: &mut Editor| spans_text(&mode_line_spans(e)).trim_end().to_string();
+    assert_eq!(at(&mut e), "n=1 1");
+    assert_eq!(at(&mut e), "n=1 1", "何も変わらなければ呼ばない");
+    keys(&mut e, "C-n");
+    assert_eq!(at(&mut e), "n=2 2");
+    typing(&mut e, 1, "x");
+    assert_eq!(at(&mut e), "n=3 2");
+    // ほかのウィンドウを加えても、変わったものだけ
+    keys(&mut e, "C-x 3");
+    let n = |e: &mut Editor| {
+        at(e);
+        eval(e, "(unbox n)").parse::<usize>().unwrap()
+    };
+    let a = n(&mut e);
+    // 拡張の処理が動けば、呼び直す（2 つのウィンドウで 1 回ずつ）
+    assert_eq!(n(&mut e), a + 2);
+    eval(&mut e, "(force-mode-line-update!)");
+    assert_eq!(n(&mut e), a + 4);
+}
+
+#[test]
+fn ヘッダーラインを出す() {
+    let scm = "(set-header-line! (lambda () (and (equal? (mode-line-element 'buffer-name) \"t\")
+        (list \"H\" (mode-line-element 'line) 'fill \"R\"))))";
+    let text = (1..=20).map(|i| format!("{i}\n")).collect::<String>();
+    let (mut e, _t) = ext_ed(&text, scm);
+    e.resize(1, 40, 10);
+    let rows = |e: &mut Editor| {
+        e.render(1).unwrap().0.iter().map(|r| spans_text(r).trim_end().to_string()).collect::<Vec<_>>()
+    };
+    let r = rows(&mut e);
+    assert_eq!((r[0].as_str(), r[1].as_str(), r[7].as_str()), (&*format!("H1{}R", " ".repeat(37)), "1", "7"));
+    assert!(r[8].starts_with("-:"), "{r:?}");
+    assert_eq!(e.render(1).unwrap().1, (0, 1), "本文は 1 行下から");
+    // ページの送りは、本文の行の数で
+    keys(&mut e, "C-v");
+    assert_eq!(rows(&mut e)[1], "6");
+    // 低いウィンドウと、関数が何も返さないバッファでは出さない
+    e.resize(1, 40, 5);
+    assert!(!rows(&mut e)[0].starts_with('H'));
+    e.resize(1, 40, 10);
+    eval(&mut e, "(switch-to-buffer! (get-buffer-create \"other\"))");
+    assert_eq!(rows(&mut e)[0], "");
+    // バッファごとのもの（部品のリスト）が先
+    eval(&mut e, "(set-buffer-header-line! (current-buffer) (list \"Name\" 'fill \"Size\"))");
+    assert_eq!(rows(&mut e)[0], format!("Name{}Size", " ".repeat(32)));
+    eval(&mut e, "(set-buffer-header-line! (current-buffer) #f)");
+    assert_eq!(rows(&mut e)[0], "");
+    // 誤りは知らせて外す
+    eval(&mut e, "(set-header-line! (lambda () (car '())))");
+    rows(&mut e);
+    assert!(echo(&e).starts_with("ヘッダーラインのエラー"), "{}", echo(&e));
+    e.views.get_mut(&1).unwrap().echo.clear();
+    rows(&mut e);
+    assert_eq!(echo(&e), "");
+}
+
+#[test]
+fn ヘッダーラインの見本はファイルの場所を出す() {
+    let (mut e, _t) = ext_ed("", "(require \"syake/mode-line\") (header-line-preset! 'path)");
+    let t = repo("header", &[("a.txt", "a\n")]);
+    std::fs::create_dir_all(t.path("repo/src")).unwrap();
+    std::fs::write(t.path("repo/src/b.txt"), "b\n").unwrap();
+    open(&mut e, &t.path("repo/src/b.txt"));
+    e.resize(1, 60, 10);
+    let r = spans_text(&e.render(1).unwrap().0[0]);
+    assert_eq!(r.trim_end(), " repo › src › b.txt", "{}", echo(&e));
+    // 新しいファイルと、ファイルでないバッファ
+    open(&mut e, &t.path("repo/new.txt"));
+    assert_eq!(spans_text(&e.render(1).unwrap().0[0]).trim_end(), " repo › new.txt");
+    mx(&mut e, "describe-settings");
+    assert!(!spans_text(&e.render(1).unwrap().0[0]).contains('›'));
+}
+
 // ---------------------------------------------------------------------------
 // Markdown のプレビュー（M-x markdown-preview）
 // ---------------------------------------------------------------------------

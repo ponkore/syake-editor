@@ -851,7 +851,16 @@ CAUTION: 文法のライブラリは、syake の中で動くプログラムで�
 |モードラインを作る関数を決めます。`f` は引数を取らず、下の部品のリストを返します。関数の代わりに `+#f+` を渡すと、元に戻ります。
 
 |`+(mode-line-element 名前)+`
-|モードラインの要素を読みます。`set-mode-line!` に渡した関数の中でだけ使えます。
+|モードラインの要素を読みます。`set-mode-line!` と、下のヘッダーラインの関数の中でだけ使えます。
+
+|`+(set-header-line! f)+`
+|ウィンドウの上に出す行（ヘッダーライン）を作る関数を決めます。`f` は `set-mode-line!` と同じ形です。`+#f+` を返したウィンドウには出しません。低いウィンドウ（4 行以下）にも出しません。関数の代わりに `+#f+` を渡すと、なくなります。
+
+|`+(set-buffer-header-line! b 部品)+`
+|そのバッファだけのヘッダーラインを決めます。部品のリストか、それを返す関数を渡します。`+#f+` で、`set-header-line!` のものに戻します。
+
+|`+(force-mode-line-update!)+`
+|モードラインとヘッダーラインを、次に描くときに作り直します。
 |===
 
 部品は次のとおりです。
@@ -866,7 +875,7 @@ CAUTION: 文法のライブラリは、syake の中で動くプログラムで�
 |`+#f+` か `'()` |何も出しません
 |===
 
-要素の名前は、`buffer-name`、`state`（`+--+`、`+**+`、`+%%+` など）、`modified?`、`read-only?`、`position`（`All`、`Top`、`Bot`、`NN%`）、`line`、`column`、`coding`、`mode`、`minor-modes`（重ねているモードの表示名）、`project`、`git-branch`、`git-added`、`git-changed`、`git-removed`、`lsp`、`lsp-name`、`errors`、`warnings`、`flags`、`overlay`、`shell`、`cursors`（マルチカーソルの数。1 つなら `+#f+`）、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）です。無いものは `+#f+` です。
+要素の名前は、`buffer-name`、`state`（`+--+`、`+**+`、`+%%+` など）、`modified?`、`read-only?`、`position`（`All`、`Top`、`Bot`、`NN%`）、`line`、`column`、`coding`、`mode`、`minor-modes`（重ねているモードの表示名）、`project`、`path`（ファイルの場所。プロジェクトの名前、フォルダ、ファイルの名前のリスト）、`git-branch`、`git-added`、`git-changed`、`git-removed`、`lsp`、`lsp-name`、`errors`、`warnings`、`flags`、`overlay`、`shell`、`cursors`（マルチカーソルの数。1 つなら `+#f+`）、`time`（時刻。設定の `display.mode_line_time` の書式）、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）です。無いものは `+#f+` です。
 
 [source,scheme]
 ----
@@ -877,6 +886,10 @@ CAUTION: 文法のライブラリは、syake の中で動くプログラムで�
           'fill
           "L" (mode-line-element 'line) " ")))
 ----
+
+関数を呼ぶのは、要素、ポイント、バッファの中身のどれかが変わったときと、拡張の処理が動いたときだけです。外の状態を読む関数なら、変わったときに `force-mode-line-update!` を呼んでください。
+
+全体の下の色は、`define-face!` で `mode-line`、`mode-line-inactive`、`header-line` という名前の色を付けると変わります。
 
 [#processes]
 == プログラム、時間、HTTP
@@ -1565,7 +1578,7 @@ Org のファイルのキーは、同梱の拡張 `syake/org`（link:../../schem
 |`C-x v n` と、差分の画面の `u` です。`changes-in-lines` は、`buffer-changes` で読んだ塊から、2 つの行の間にかかるものを選びます
 
 |`syake/mode-line`
-|`(mode-line-preset! 'starship)`、`(ml 名前)`、`(powerline …)`
+|`(mode-line-preset! 'starship)`、`(header-line-preset! 'path)`、`(ml 名前)`、`(powerline …)`
 |モードラインの見本の形と、自分で作るための部品です。形は `'starship`、`'emoji`、`'default` です
 
 |`syake/minibuffer`

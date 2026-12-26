@@ -87,7 +87,8 @@ impl Editor {
                     return false;
                 }
                 let r = self.views[&id].win_rect();
-                let at = (x.saturating_sub(r.x), y.saturating_sub(r.y));
+                let top = r.y + self.views[&id].header_rows();
+                let at = (x.saturating_sub(r.x), y.saturating_sub(top));
                 self.vterm_mouse(id, ev, at);
                 if ev.kind == MouseKind::Up {
                     self.views.get_mut(&id).expect("ある").drag = None;
@@ -100,12 +101,12 @@ impl Editor {
                 if y + 1 >= r.y + r.h || x >= r.x + r.w {
                     return false;
                 }
-                let at = (x - r.x, y - r.y);
-                let sent = if w == self.views[&id].wins.sel {
-                    self.vterm_mouse(id, ev, at)
-                } else {
-                    self.in_window(id, w, |ed, id| ed.vterm_mouse(id, ev, at))
+                let send = |ed: &mut Editor, id: u32| {
+                    // ヘッダーラインは端末の外
+                    let Some(y) = (y - r.y).checked_sub(ed.views[&id].header_rows()) else { return false };
+                    ed.vterm_mouse(id, ev, (x - r.x, y))
                 };
+                let sent = if w == self.views[&id].wins.sel { send(self, id) } else { self.in_window(id, w, send) };
                 if sent && kind == MouseKind::Down {
                     self.mouse_select(id, w);
                     let v = self.views.get_mut(&id).expect("ある");

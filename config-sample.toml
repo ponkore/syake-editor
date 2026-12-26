@@ -127,6 +127,12 @@
 # Shift を押しながらクリックする。伝えるのは http、https、mailto のリンクだけ。端末ごと
 # hyperlinks = true
 
+# 組み込みのモードラインに、git のブランチを出す（Git-main。HEAD から変更があれば Git:main。emacs の vc-mode と同じ）。端末ごと
+# mode_line_branch = true
+
+# モードラインに時刻を出す。strftime の書式（"%H:%M"、"%m/%d %H:%M" など）で書く。空なら出さない。端末ごと
+# mode_line_time = ""
+
 # Windows で、ミニバッファ（C-x C-f など）、エコー領域、バッファの一覧に見せるパスの区切り。"/" か "\\"。
 # どちらで打っても開ける。macOS と Linux では、いつも /
 # path_separator = "/"

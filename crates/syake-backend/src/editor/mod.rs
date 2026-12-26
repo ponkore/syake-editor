@@ -266,8 +266,8 @@ pub struct View {
     /// 横に送ったときのポイント。ここから動くまでは、ポイントが見えなくても、横のスクロールを合わせ直さない
     /// （短い行にポイントがあっても、右の方を読めるように）
     hscroll_held: Option<usize>,
-    /// ウィンドウの上に、固定の見出しの行を出している（CSV。描く前に決める）
-    header: bool,
+    /// ウィンドウの上に出している、固定の行（描く前に決める）
+    header: window::Header,
     /// マルチカーソルの、主のカーソル（ポイント）のほか
     cursors: cursors::Cursors,
     /// 前に送った画面。None なら次は全体を送る
@@ -374,9 +374,9 @@ impl View {
         self.win_rect().h.saturating_sub(1 + self.header_rows()).max(1)
     }
 
-    /// 本文の上の、固定の見出しの行の数
+    /// 本文の上の、固定の行（ヘッダーラインと、CSV の見出し）の数
     fn header_rows(&self) -> usize {
-        usize::from(self.header)
+        usize::from(self.header.line) + usize::from(self.header.csv)
     }
 
     /// completion の候補に使う行の数
@@ -477,7 +477,7 @@ pub struct Editor {
     /// このバックエンドのプロジェクトのルート（残っている自動保存を知らせるときに使う）
     pub project: Option<PathBuf>,
     /// フォルダごとの、プロジェクトの名前（ルートのフォルダの名前。モードラインに出す。探すのは 1 度だけ）
-    project_names: HashMap<PathBuf, Option<String>>,
+    project_names: HashMap<PathBuf, Option<(String, PathBuf)>>,
     /// 構文のハイライト（文法を探す場所は、編集スレッドが決める。テストでは探さない）
     pub(crate) highlighter: Highlighter,
     /// `--wait` の編集が終わったビューと、取りやめたか（編集スレッドがクライアントに知らせる）
@@ -807,7 +807,7 @@ impl Editor {
             top: Top::default(),
             hscroll: 0,
             hscroll_held: None,
-            header: false,
+            header: Default::default(),
             cursors: Default::default(),
             last: None,
             drag: None,
@@ -1116,6 +1116,7 @@ impl Editor {
     pub(super) fn reload_config(&mut self, id: Option<u32>) {
         self.themes.clear();
         self.themes_reported.clear();
+        self.ext_lines_changed();
         let before = std::mem::replace(&mut self.config_seen, config::file_hashes(&self.config_paths));
         // 変わったファイル（M-x reload-config などで変わっていなければ、あるファイルすべて）
         let mut changed: Vec<usize> =
@@ -1245,7 +1246,7 @@ impl Editor {
                 config::Check::Guarded => {
                     tr!("It affects safety, so a value in the project configuration is used only when you trust it. ")
                 }
-                config::Check::Any | config::Check::Pairs => String::new(),
+                config::Check::Any | config::Check::Pairs | config::Check::TimeFormat => String::new(),
             };
             let mut scope = if spec.scope == config::Scope::View {
                 tr!("Terminal profiles can change it. ")

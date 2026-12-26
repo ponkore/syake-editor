@@ -142,14 +142,48 @@ impl Editor {
     /// ビュー `id` が表示しているバッファのプロジェクトの名前（ルートのフォルダの名前。emacs の project-mode-line）。
     /// 既定のディレクトリ（ファイルのフォルダ、シェルのカレントディレクトリ）から探す。プロジェクトの外なら None
     pub(super) fn project_name(&mut self, id: u32) -> Option<String> {
+        self.project_place(id).map(|p| p.0)
+    }
+
+    /// プロジェクトの名前と、ルートから見たフォルダ。フォルダごとに覚えておき、描くたびには探さない
+    fn project_place(&mut self, id: u32) -> Option<(String, PathBuf)> {
         let dir = self.default_directory(id);
         if let Some(n) = self.project_names.get(&dir) {
             return n.clone();
         }
         let p = syake_protocol::project::Project::detect(&dir);
-        let name = p.root().and_then(|r| r.file_name()).map(|n| n.to_string_lossy().into_owned());
-        self.project_names.insert(dir, name.clone());
-        name
+        let place = p.root().and_then(|r| {
+            let name = r.file_name()?.to_string_lossy().into_owned();
+            // ルートは、シンボリックリンクをたどった形のことがある
+            let real = std::fs::canonicalize(&dir).ok();
+            let from = |d: &Path| d.strip_prefix(r).ok().map(Path::to_path_buf);
+            let rel = from(&dir).or_else(|| from(real.as_deref()?)).or_else(|| {
+                let root = std::fs::canonicalize(r).ok()?;
+                real.as_deref()?.strip_prefix(root).ok().map(Path::to_path_buf)
+            });
+            Some((name, rel.unwrap_or_default()))
+        });
+        self.project_names.insert(dir, place.clone());
+        place
+    }
+
+    /// ファイルのバッファの場所を、フォルダごとに分けたもの（プロジェクトの中なら、プロジェクトの名前から。外なら
+    /// ルートかホーム（`~`）から）
+    pub(super) fn file_place(&mut self, id: u32) -> Option<Vec<String>> {
+        let path = self.cur(id).file.as_ref()?.path.clone();
+        let parts = |p: &Path| -> Vec<String> {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .filter(|c| c != "/" && c != "\\")
+                .collect()
+        };
+        Some(match self.project_place(id) {
+            Some((name, dir)) => {
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                std::iter::once(name).chain(parts(&dir)).chain(file).collect()
+            }
+            None => parts(Path::new(&self.short_path(&path))),
+        })
     }
 
     /// ミニバッファで入力したパスを、絶対パスにする（`~` を展開する）

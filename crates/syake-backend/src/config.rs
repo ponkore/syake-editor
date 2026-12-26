@@ -47,6 +47,8 @@ pub enum Check {
     Color,
     /// テーマの名前（英数字と `-`、`_`。あるかどうかは、使うときに確かめる。§5-13）
     Theme,
+    /// 時刻の書式（strftime の `%H:%M` など）。空なら出さない
+    TimeFormat,
     /// 対にする 2 文字（`"「」"`、`"$$"`）の配列
     Pairs,
     /// プログラムを動かす設定（実行ファイルの名前か、コマンドと引数の配列）。プロジェクトの設定に書いたものは、
@@ -62,6 +64,11 @@ impl Check {
     pub fn runs_program(self) -> bool {
         matches!(self, Check::Program | Check::Guarded)
     }
+}
+
+/// いまの時刻を、書式 `format`（strftime）で書いたもの
+pub fn clock_text(format: &str) -> Result<String, String> {
+    jiff::fmt::strtime::format(format, &jiff::ZonedDateTime::now()).map_err(|e| e.to_string())
 }
 
 /// 設定の 1 つの値の型
@@ -130,6 +137,10 @@ impl SettingValue for String {
                 "Write \"#rrggbb\", or a 256-color number from \"0\" to \"255\" (found: \"{found}\")",
                 found = s
             )),
+            Check::TimeFormat => match clock_text(s) {
+                Ok(_) => Ok(s.to_string()),
+                Err(e) => Err(tr!("\"{format}\" is not a time format: {error}", format = s, error = e)),
+            },
             _ => Ok(s.to_string()),
         }
     }
@@ -280,6 +291,10 @@ settings! {
         "The font of the terminal has the icons of Nerd Font (v3). With true, minibuffer candidates (C-x C-f, C-x b, M-x and so on) and the buffer list (C-x C-b) show an icon for each kind of file. This cannot be detected, so set it for each terminal with [profile]. icons.toml in the configuration directory can change the icons";
     hyperlinks: bool = true, "display.hyperlinks", View, Check::Any,
         "Give the links of a preview to the terminal (OSC 8), so that the terminal can show where they lead and open them. While syake uses the mouse, hold Shift to click them. Only http, https and mailto links are given";
+    mode_line_branch: bool = true, "display.mode_line_branch", View, Check::Any,
+        "Show the git branch in the built-in mode line (Git-main, or Git:main if the file has changes from HEAD, like vc-mode in emacs)";
+    mode_line_time: String = String::new(), "display.mode_line_time", View, Check::TimeFormat,
+        "Show the time in the mode line, in a format of strftime (such as \"%H:%M\" or \"%m/%d %H:%M\"). Empty: not shown";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
         "On Windows, the path separator shown in the minibuffer and the echo area (\"/\" or \"\\\\\"). You can type either one. macOS and Linux always use /";
     color_theme: String = "default".into(), "colors.theme", View, Check::Theme,
