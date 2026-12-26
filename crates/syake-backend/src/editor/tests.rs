@@ -10454,6 +10454,16 @@ fn undo_の履歴の速さ() {
 }
 
 #[test]
+fn undo_の履歴のあらましは_所ごとにまとめる() {
+    let (mut e, _t) = ext_ed("foo foo\n", "");
+    e.resize(1, 70, 24);
+    keys(&mut e, "M-< C-x m a C-w");
+    typing(&mut e, 1, "bar");
+    keys(&mut e, "C-g C-x u");
+    assert_eq!(undo_rows(&e)[..2], ["● T  + \"bar\"（2 か所）  ← いま", "○ T  - \"foo\"（2 か所）"]);
+}
+
+#[test]
 fn undo_の履歴の絵() {
     let (mut e, _t) = ext_ed("", "");
     e.resize(1, 70, 40);

@@ -121,7 +121,7 @@ pub struct UndoState {
 pub struct UndoText {
     /// 空白だけでない最初の行（長ければ途中まで。無ければ空）
     pub head: String,
-    /// 行の数（文字が無ければ 0）
+    /// 行の数（文字が無ければ 0。何か所もあれば、いちばん多い所のもの）
     pub lines: usize,
 }
 
@@ -129,10 +129,53 @@ impl UndoText {
     /// あらましに入れる文字の数
     const MAX: usize = 200;
 
+    /// 所ごとの文字から。行の数は、いちばん多い所のもの（同じことを何か所にもしたときに、足し合わせない）
     fn new<'a>(texts: impl Iterator<Item = &'a str> + Clone) -> Self {
         let head = texts.clone().flat_map(str::lines).map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-        Self { head: head.chars().take(Self::MAX).collect(), lines: texts.map(|t| t.lines().count()).sum() }
+        Self {
+            head: head.chars().take(Self::MAX).collect(),
+            lines: texts.map(|t| t.lines().count()).max().unwrap_or(0),
+        }
     }
+}
+
+/// まとまりの中で変わった 1 か所（始まり、加えた文字、消した文字）
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Spot {
+    pos: usize,
+    added: String,
+    removed: String,
+}
+
+/// 変わった所にまとめる。マルチカーソルで続けて打つと、置き換えは所をまたいで交互に並ぶので、位置で集める。
+/// 打ってから消した文字は、数えない
+fn spots(changes: &[Change]) -> Vec<Spot> {
+    /// これより多ければ、続きは見ない（あらましなので）
+    const MAX: usize = 2000;
+    let mut out: Vec<Spot> = Vec::new();
+    for c in changes.iter().take(MAX) {
+        let end = c.start + c.old.len();
+        let hit = out.iter().position(|s| c.start <= s.pos + s.added.len() && end >= s.pos);
+        for (i, s) in out.iter_mut().enumerate() {
+            if Some(i) != hit && s.pos >= end {
+                s.pos = s.pos - c.old.len() + c.new.len();
+            }
+        }
+        let Some(s) = hit.map(|i| &mut out[i]) else {
+            out.push(Spot { pos: c.start, added: c.new.clone(), removed: c.old.clone() });
+            continue;
+        };
+        // 消した文字のうち、この所の前、加えた文字の中、後ろにあったもの
+        let before = s.pos.saturating_sub(c.start).min(c.old.len());
+        let a = c.start.saturating_sub(s.pos);
+        let z = (end.saturating_sub(s.pos)).min(s.added.len()).max(a);
+        s.removed.insert_str(0, &c.old[..before]);
+        s.removed.push_str(&c.old[before + (z - a)..]);
+        s.added.replace_range(a..z, &c.new);
+        s.pos = s.pos.min(c.start);
+    }
+    out.retain(|s| s.added != s.removed);
+    out
 }
 
 /// ほかの時点への道のり（この順に行う）
@@ -362,16 +405,19 @@ impl History {
 
     /// 時点の一覧（古い順）
     pub fn states(&self) -> Vec<UndoState> {
-        let state = |(id, n): (&u64, &Node)| UndoState {
-            id: *id,
-            parent: n.parent,
-            next: n.next,
-            time: n.time,
-            current: *id == self.current,
-            saved: self.saved == Some(*id),
-            places: n.group.changes.len(),
-            added: UndoText::new(n.group.changes.iter().map(|c| c.new.as_str())),
-            removed: UndoText::new(n.group.changes.iter().map(|c| c.old.as_str())),
+        let state = |(id, n): (&u64, &Node)| {
+            let spots = spots(&n.group.changes);
+            UndoState {
+                id: *id,
+                parent: n.parent,
+                next: n.next,
+                time: n.time,
+                current: *id == self.current,
+                saved: self.saved == Some(*id),
+                places: spots.len(),
+                added: UndoText::new(spots.iter().map(|c| c.added.as_str())),
+                removed: UndoText::new(spots.iter().map(|c| c.removed.as_str())),
+            }
         };
         self.nodes.iter().map(state).collect()
     }
@@ -516,6 +562,20 @@ mod tests {
         check(&h);
         assert!(h.go(a).is_none(), "捨てた番号は使い回さない");
         assert_eq!((h.states().len(), h.can_undo()), (1, false));
+    }
+
+    #[test]
+    fn 変わった所にまとめる() {
+        let get = |cs: &[Change]| spots(cs).into_iter().map(|s| (s.pos, s.added, s.removed)).collect::<Vec<_>>();
+        let spot = |p, a: &str, r: &str| (p, a.to_string(), r.to_string());
+        // 2 つのカーソルで foo を消して ba と打った（後ろから順でも、前から順でも）
+        let cs = [ch(0, "foo", ""), ch(7, "foo", ""), ch(0, "", "b"), ch(8, "", "b"), ch(1, "", "a"), ch(10, "", "a")];
+        assert_eq!(get(&cs), [spot(0, "ba", "foo"), spot(9, "ba", "foo")]);
+        // 打ってから消した文字は数えない。前へ後ろへ消したものはつなぐ
+        assert_eq!(get(&[ch(5, "", "x"), ch(5, "x", "")]), []);
+        assert_eq!(get(&[ch(5, "", "あx"), ch(8, "x", ""), ch(4, "p", ""), ch(7, "q", "")]), [spot(4, "あ", "pq")]);
+        // 語の途中をまたぐ置き換え
+        assert_eq!(get(&[ch(5, "", "abc"), ch(4, "pab", "Z")]), [spot(4, "Zc", "p")]);
     }
 
     #[test]
