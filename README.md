@@ -1,6 +1,6 @@
 # syake-editor
 
-**syake is a lightweight, Emacs-like text editor for the terminal**, written in Rust and extensible in Steel (Scheme). It is designed to sit next to a coding agent such as Claude Code: review what the agent changed, fix it by hand, and send files and line ranges back to it. The user interface and the documentation are currently in Japanese only.
+**syake is a lightweight, Emacs-like text editor for the terminal**, written in Rust and extensible in Steel (Scheme). It is designed to sit next to a coding agent such as Claude Code: review what the agent changed, fix it by hand, and send files and line ranges back to it. The user interface is in English and Japanese; the documentation is currently in Japanese only.
 
 ---
 
@@ -18,7 +18,7 @@ Claude Code などのエージェントを隣のペインで動かしながら�
 ## 特徴
 
 - **すぐ開きます。** 1 万行の Rust のファイルでも、約 20 ミリ秒で本文が見えます（M1 Max の macOS で計測）。プロジェクトごとにバックエンドが常駐し、エディタを閉じても、開いていたファイルはそのまま残ります。
-- **emacs の指使いで使えます。** 移動、kill と yank、`M-x`、インクリメンタルサーチ、矩形編集、キーボードマクロなど、キーは emacs の標準に合わせています。
+- **emacs の指使いで使えます。** 移動、kill と yank、`M-x`、インクリメンタルサーチ、矩形編集、キーボードマクロなど、キーは emacs の標準に合わせています。プロジェクト全体の検索と置き換え、マルチカーソル、undo の履歴の一覧も使えます。
 - **エージェントと連携します。** 前に見たときからの変更を差分で確かめ（`C-x C-d`）、選んだ行を `@path#L10-20` の形でエージェントに送れます（`C-c C-a`）。MCP サーバーとして、エディタの状態をエージェントに見せることもできます。
 - **コードを読む機能がそろっています。** LSP（診断、補完、定義への移動、名前の変更）、tree-sitter による約 20 の言語の色付け、git の変更の印と blame があります。
 - **端末の中で文書を読めます。** Markdown、AsciiDoc、LaTeX のプレビューを隣に出せます。mermaid の図も描きます。

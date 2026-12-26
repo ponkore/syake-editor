@@ -4,9 +4,11 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 
 ## [未公開]
 
+## [0.5.0] - 2026-12-26
+
 ### 追加
 
-- Homebrew（`brew install ponkore/tap/syake`）と Scoop（`scoop install ponkore/syake`）でインストールできるようにしました。中身は 0.4.0 と同じです。
+- Homebrew（`brew install ponkore/tap/syake`）と Scoop（`scoop install ponkore/syake`）でインストールできるようにしました。
 - コマンドの説明（`M-x`、`C-h k` など）、エコー領域などのメッセージ、設定の説明（`M-x describe-settings`）と `M-x find-config-file` が入れる雛形、同梱の拡張（カレンダー、ヘルプ、翻訳など）、`syake` コマンドの出力を、英語と日本語で切り替えられるようにしました。設定 `display.language` で決めます。既定の `"auto"` では、環境の言語が日本語なら日本語、ほかは英語になります。
 - 訳を、設定のフォルダの `messages/ja.toml` で変えられるようにしました。拡張には、文を訳す `tr` と、いまの言語を返す `ui-language` を加えました。
 - Org のファイル（`.org`）に色を付けるようにしました。`#+begin_src` のブロックには、その言語の色が付きます。
@@ -119,7 +121,8 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 
 作業ごとの細かな記録は、[設計の記録の、以前の版の「改版履歴」](https://github.com/ponkore/syake-editor/blob/32db2a1/docs/concept-r4.md#13-改版履歴)にあります。
 
-[未公開]: https://github.com/ponkore/syake-editor/compare/v0.4.0...main
+[未公開]: https://github.com/ponkore/syake-editor/compare/v0.5.0...main
+[0.5.0]: https://github.com/ponkore/syake-editor/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ponkore/syake-editor/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/ponkore/syake-editor/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ponkore/syake-editor/releases/tag/v0.3.0
