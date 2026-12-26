@@ -34,6 +34,51 @@ pub enum Command {
     Version,
 }
 
+/// 設定を変えるオプション（どのサブコマンドの前にも書ける）。付けると、ふだんとは別のバックエンドになる
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// config.toml と init.scm（プロジェクトの .syake/ のものも）を読まない
+    pub no_init: bool,
+    /// 設定のフォルダ
+    pub config_dir: Option<PathBuf>,
+}
+
+impl Options {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// 引数から [`Options`] を取り出し、残りを返す（`--` の後ろは見ない）。内部用のサブコマンドの引数には触らない
+pub fn split_options<I: IntoIterator<Item = OsString>>(args: I) -> Result<(Options, Vec<OsString>), String> {
+    let mut opts = Options::default();
+    let mut rest = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let internal = rest.is_empty() && (a == "backend" || a == "exec-env");
+        if internal || a == "--" {
+            rest.push(a);
+            rest.extend(it);
+            break;
+        }
+        match a.to_str() {
+            Some("--no-init") => opts.no_init = true,
+            Some("--config-dir") => {
+                opts.config_dir = Some(it.next().ok_or_else(|| tr!("--config-dir needs a folder"))?.into());
+            }
+            Some(s) if s.starts_with("--config-dir=") => {
+                let dir = &s["--config-dir=".len()..];
+                if dir.is_empty() {
+                    return Err(tr!("--config-dir needs a folder"));
+                }
+                opts.config_dir = Some(dir.into());
+            }
+            _ => rest.push(a),
+        }
+    }
+    Ok((opts, rest))
+}
+
 /// 使い方（書き方、説明の原文）。説明の改行の後は、説明の桁にそろえる
 const USAGE: &[(&str, &str)] = &[
     ("syake [FILE...]", "Open files (starts the backend if it is not running)"),
@@ -46,6 +91,14 @@ const USAGE: &[(&str, &str)] = &[
     ("syake kill", "Stop the backend of this project"),
     ("syake kill-all", "Stop all the backends"),
     ("syake mcp", "MCP server on the standard input and output"),
+    (
+        "--no-init",
+        "Do not read config.toml or init.scm (nor those in .syake/ of the project).\nUses a separate backend, so running ones are not affected",
+    ),
+    (
+        "--config-dir=DIR",
+        "Read the settings and the extensions from this folder (also in a separate backend).\nThese two also go before start, kill and mcp",
+    ),
     ("syake --help | --version", "Show this help, or the version"),
 ];
 
@@ -187,6 +240,29 @@ mod tests {
         assert_eq!(p(&["a.rs", "list"]), Ok(client(&["a.rs", "list"], false)));
         // -- の後ろはオプションとみなさない
         assert_eq!(p(&["--", "--wait"]), Ok(client(&["--wait"], false)));
+    }
+
+    #[test]
+    fn 設定を変えるオプション() {
+        let get = |args: &[&str]| {
+            split_options(args.iter().map(OsString::from)).map(|(o, r)| {
+                (o.no_init, o.config_dir, r.into_iter().map(|a| a.into_string().unwrap()).collect::<Vec<_>>())
+            })
+        };
+        let rest = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(get(&["a.rs"]), Ok((false, None, rest(&["a.rs"]))));
+        assert_eq!(get(&["--no-init", "a.rs"]), Ok((true, None, rest(&["a.rs"]))));
+        assert_eq!(
+            get(&["a.rs", "--config-dir=/c", "--wait"]),
+            Ok((false, Some("/c".into()), rest(&["a.rs", "--wait"])))
+        );
+        assert_eq!(get(&["--config-dir", "/c", "kill"]), Ok((false, Some("/c".into()), rest(&["kill"]))));
+        assert_eq!(get(&["--", "--no-init"]), Ok((false, None, rest(&["--", "--no-init"]))));
+        assert_eq!(
+            get(&["exec-env", "A=1", "--", "x", "--no-init"]),
+            Ok((false, None, rest(&["exec-env", "A=1", "--", "x", "--no-init"])))
+        );
+        assert!(get(&["--config-dir"]).is_err() && get(&["--config-dir="]).is_err());
     }
 
     #[test]

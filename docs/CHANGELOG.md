@@ -8,6 +8,7 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 
 - Scheme の式を、書いた所で評価できるようにしました。`M-x steel-interaction` で開く `*steel*` では、式の後ろで `C-j` を打つと、値が次の行に入ります。`.scm` のファイルでは、`C-x C-e` でカーソルの前の式を、`C-M-x` で外側の式を評価します。`M-x eval-region` と `M-x eval-buffer` もあります。
 - `C-x` などを打った後に、続けて打てるキーの一覧を出せるようにしました（emacs の which-key に当たるものです）。既定では出しません。設定 `which_key.enabled` を `true` にすると、1 秒後に出ます。まとまりの名前は、拡張の `set-prefix-name!` で付けられます。
+- 起動のオプションを加えました。`syake --no-init` は、`config.toml` と `init.scm` を読まずに始めます（プロジェクトの `.syake/` のものも読みません）。`syake --config-dir=フォルダ` は、設定と拡張をそのフォルダから読みます。どちらも、ふだんとは別のバックエンドを使うので、動いている syake には影響しません。止めるときは、同じオプションを付けて `syake --no-init kill` のようにします。`syake kill-all` なら、すべて止まります。
 
 ### 変更
 

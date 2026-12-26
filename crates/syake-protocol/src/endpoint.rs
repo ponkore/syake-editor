@@ -25,6 +25,8 @@ const LOG_ROTATE_BYTES: u64 = 1 << 20;
 pub struct Endpoint {
     pub project: Project,
     pub key: String,
+    /// 付けたオプション（[`dirs::instance`]。ふだんは空）
+    pub instance: String,
     runtime: PathBuf,
 }
 
@@ -38,11 +40,20 @@ fn fnv64(s: &str) -> u64 {
 }
 
 impl Endpoint {
+    /// このプロセスのオプションでの接続口
     pub fn new(project: Project) -> Self {
+        Self::with_instance(project, dirs::instance())
+    }
+
+    pub fn with_instance(project: Project, instance: String) -> Self {
         let runtime = dirs::runtime_dir();
-        let id = format!("{}\n{}", project.id(), runtime.display());
+        let mut id = format!("{}\n{}", project.id(), runtime.display());
+        if !instance.is_empty() {
+            id.push('\n');
+            id.push_str(&instance);
+        }
         let key = format!("{:012x}", fnv64(&id) & 0xffff_ffff_ffff);
-        Self { project, key, runtime }
+        Self { project, key, instance, runtime }
     }
 
     pub fn info_path(&self) -> PathBuf {
@@ -51,6 +62,11 @@ impl Endpoint {
 
     pub fn log_path(&self) -> PathBuf {
         dirs::log_dir().join(format!("{}.log", self.key))
+    }
+
+    /// 表示用の名前（プロジェクトと、付けたオプション）
+    pub fn describe(&self) -> String {
+        describe(&self.project, &self.instance)
     }
 
     /// 表示用の接続先
@@ -65,12 +81,23 @@ pub struct Info {
     pub pid: u32,
     pub proto: u32,
     pub project: Project,
+    pub instance: String,
     pub path: PathBuf,
+}
+
+impl Info {
+    pub fn endpoint(&self) -> Endpoint {
+        Endpoint::with_instance(self.project.clone(), self.instance.clone())
+    }
+}
+
+fn describe(project: &Project, instance: &str) -> String {
+    if instance.is_empty() { project.describe() } else { format!("{}  [{instance}]", project.describe()) }
 }
 
 pub fn write_info(ep: &Endpoint, pid: u32, proto: u32) -> io::Result<()> {
     let project = ep.project.root().map(|p| p.display().to_string()).unwrap_or_default();
-    std::fs::write(ep.info_path(), format!("pid={pid}\nproto={proto}\nproject={project}\n"))
+    std::fs::write(ep.info_path(), format!("pid={pid}\nproto={proto}\nproject={project}\ninstance={}\n", ep.instance))
 }
 
 pub fn remove_info(ep: &Endpoint) {
@@ -83,7 +110,9 @@ fn parse_info(text: &str, path: PathBuf) -> Option<Info> {
         "" => Project::None,
         p => Project::Root(PathBuf::from(p)),
     };
-    Some(Info { pid: get("pid")?.parse().ok()?, proto: get("proto")?.parse().ok()?, project, path })
+    // 前の版の情報ファイルには無い
+    let instance = get("instance").unwrap_or_default().to_string();
+    Some(Info { pid: get("pid")?.parse().ok()?, proto: get("proto")?.parse().ok()?, project, instance, path })
 }
 
 /// 実行時のフォルダにある情報ファイルの一覧。
@@ -95,7 +124,7 @@ pub fn list_infos() -> Vec<Info> {
         .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("info"))
         .filter_map(|p| parse_info(&std::fs::read_to_string(&p).ok()?, p))
         .collect();
-    out.sort_by_key(|i| i.project.describe());
+    out.sort_by_key(|i| describe(&i.project, &i.instance));
     out
 }
 
@@ -123,6 +152,7 @@ pub fn spawn_backend(ep: &Endpoint, exe: &Path) -> io::Result<SpawnInfo> {
     };
     // 実行時のフォルダを固定して渡す（クライアントと同じ接続口で待ち受けるように）
     cmd.env("SYAKE_RUNTIME_DIR", &ep.runtime);
+    cmd.env("SYAKE_INSTANCE", &ep.instance);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(log));
     imp::spawn_detached(cmd)
 }

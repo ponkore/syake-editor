@@ -73,7 +73,7 @@ pub fn start(exe: &Path) -> io::Result<()> {
         })?;
         let s = stats(&mut c).await?;
         let what = if c.spawned.is_some() { tr!("Started") } else { tr!("Already running") };
-        println!("{what}: pid={} {}", s.pid, ep.project.describe());
+        println!("{what}: pid={} {}", s.pid, ep.describe());
         Ok(())
     })
 }
@@ -104,8 +104,8 @@ pub fn list() -> io::Result<()> {
     }
     rt()?.block_on(async {
         for info in infos {
-            let ep = Endpoint::new(info.project.clone());
-            let name = info.project.describe();
+            let ep = info.endpoint();
+            let name = ep.describe();
             match connect_or_spawn(&ep, None).await {
                 Ok(mut c) => match stats(&mut c).await {
                     Ok(s) => {
@@ -143,19 +143,18 @@ pub fn list() -> io::Result<()> {
 /// このプロジェクトのバックエンド、または全部を止める（`syake kill` / `syake kill-all`）。
 /// プロセスが無くなるまで待つ。
 pub fn kill(all: bool) -> io::Result<()> {
-    let targets: Vec<(Project, Option<u32>)> = if all {
-        endpoint::list_infos().into_iter().map(|i| (i.project, Some(i.pid))).collect()
+    let targets: Vec<(Endpoint, Option<u32>)> = if all {
+        endpoint::list_infos().into_iter().map(|i| (i.endpoint(), Some(i.pid))).collect()
     } else {
-        let p = Project::for_cwd()?;
-        let pid = endpoint::list_infos().into_iter().find(|i| i.project == p).map(|i| i.pid);
-        vec![(p, pid)]
+        let ep = Endpoint::new(Project::for_cwd()?);
+        let pid = endpoint::list_infos().into_iter().find(|i| i.endpoint().key == ep.key).map(|i| i.pid);
+        vec![(ep, pid)]
     };
     if targets.is_empty() {
         println!("{}", tr!("No backends are running"));
     }
     rt()?.block_on(async {
-        for (project, pid) in targets {
-            let ep = Endpoint::new(project);
+        for (ep, pid) in targets {
             let ok = request_shutdown(&ep).await?;
             let t = Instant::now();
             while let Some(pid) = pid {
@@ -165,7 +164,7 @@ pub fn kill(all: bool) -> io::Result<()> {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             let what = if ok { tr!("Stopped") } else { tr!("Not running") };
-            println!("{what}: {}", ep.project.describe());
+            println!("{what}: {}", ep.describe());
         }
         Ok(())
     })

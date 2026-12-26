@@ -35,6 +35,17 @@ pub fn config_dir() -> PathBuf {
     env_dir("SYAKE_CONFIG_DIR").unwrap_or_else(imp::default_config_dir)
 }
 
+/// 設定のファイルと拡張（`config.toml`、`init.scm`、プロジェクトの `.syake/`）を読まない（`syake --no-init`）。
+pub fn no_init() -> bool {
+    std::env::var_os("SYAKE_NO_INIT").is_some_and(|v| !v.is_empty())
+}
+
+/// 設定を変えるオプションを付けて始めたバックエンドの名前（`--no-init` など、付けたオプションを並べたもの。ふだんは
+/// 空）。名前が違えば別のバックエンドになる（オプションが、動いているものに影響しないように。§4-8）
+pub fn instance() -> String {
+    std::env::var("SYAKE_INSTANCE").unwrap_or_default()
+}
+
 /// バックエンドのログのフォルダ（作らない）。
 pub fn log_dir() -> PathBuf {
     state_dir().join("logs")

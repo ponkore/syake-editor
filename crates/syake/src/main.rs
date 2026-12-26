@@ -10,8 +10,22 @@ use syake_protocol::project::Project;
 
 fn main() -> ExitCode {
     // 訳は、初めて文を出すときに読む（バックエンドは、設定を読んだときに決め直す）
-    syake_i18n::set_loader(|| syake_i18n::Catalog::for_config(&syake_protocol::dirs::config_dir()));
-    let cmd = match cli::parse(std::env::args_os().skip(1)) {
+    syake_i18n::set_loader(|| {
+        use syake_protocol::dirs;
+        // --no-init なら、環境の言語だけで決める（無いフォルダを渡す）
+        syake_i18n::Catalog::for_config(&if dirs::no_init() {
+            dirs::state_dir().join("no-init")
+        } else {
+            dirs::config_dir()
+        })
+    });
+    let parsed = cli::split_options(std::env::args_os().skip(1)).and_then(|(opts, rest)| {
+        if !opts.is_default() {
+            set_options(&opts)?;
+        }
+        cli::parse(rest)
+    });
+    let cmd = match parsed {
         Ok(c) => c,
         Err(msg) => {
             eprintln!("syake: {msg}");
@@ -26,6 +40,33 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// 設定を変えるオプションを、環境変数にする（クライアントと、そこから起動するバックエンドの両方が読む）。どれかを
+/// 付けたら、環境から受け継いだものは使わない
+fn set_options(opts: &cli::Options) -> Result<(), String> {
+    let mut names = Vec::new();
+    // SAFETY: main の始めで、ほかのスレッドはまだ無い
+    unsafe {
+        if opts.no_init {
+            names.push("--no-init".to_string());
+            std::env::set_var("SYAKE_NO_INIT", "1");
+        } else {
+            std::env::remove_var("SYAKE_NO_INIT");
+        }
+        if let Some(dir) = &opts.config_dir {
+            let dir = dir
+                .canonicalize()
+                .ok()
+                .filter(|d| d.is_dir())
+                .map(|d| syake_protocol::project::simplify(&d))
+                .ok_or_else(|| tr!("There is no folder named {path}", path = dir.display()))?;
+            names.push(format!("--config-dir={}", dir.display()));
+            std::env::set_var("SYAKE_CONFIG_DIR", dir);
+        }
+        std::env::set_var("SYAKE_INSTANCE", names.join(" "));
+    }
+    Ok(())
 }
 
 fn run(cmd: Command) -> std::io::Result<()> {

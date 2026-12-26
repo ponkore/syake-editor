@@ -381,13 +381,17 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     }
     // 設定（ユーザー → プロジェクト）。監視を始めてから読む（設定のフォルダも監視する）
     if shared.user_dirs {
-        let mut paths = vec![syake_protocol::dirs::config_dir().join("config.toml")];
-        if let Some(root) = &ed.project {
-            paths.push(root.join(".syake").join("config.toml"));
+        // --no-init なら、利用者のものもプロジェクトのものも読まない
+        let read = !syake_protocol::dirs::no_init();
+        let mut paths = Vec::new();
+        if read {
+            paths.push(syake_protocol::dirs::config_dir().join("config.toml"));
+            paths.extend(ed.project.as_ref().map(|root| root.join(".syake").join("config.toml")));
         }
         ed.set_config_paths(paths);
         // 拡張（init.scm）。Engine は裏で作る（最初の描画を待たせない。§4-5）
-        let files = editor::ext::init_files(&syake_protocol::dirs::config_dir(), ed.project.as_deref());
+        let mut files = editor::ext::init_files(&syake_protocol::dirs::config_dir(), ed.project.as_deref());
+        files.retain(|_| read);
         let w = etx.clone();
         ed.ext_start(
             files,

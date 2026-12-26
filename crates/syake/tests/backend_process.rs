@@ -181,6 +181,33 @@ fn プロジェクトなし() {
     assert_eq!(env.infos().len(), 2);
 }
 
+/// `--no-init` と `--config-dir` は、ふだんとは別のバックエンドになり、同じオプションで止められる
+#[test]
+fn オプションを付けると別のバックエンドになる() {
+    let env = Env::new();
+    let plain = pid_of(&env.stdout(&["start"]));
+    let out = env.stdout(&["--no-init", "start"]);
+    assert!(out.contains("[--no-init]"), "{out}");
+    let quick = pid_of(&out);
+    assert_ne!(plain, quick);
+    assert_eq!(pid_of(&env.stdout(&["start", "--no-init"])), quick, "同じオプションなら同じもの");
+    let conf = std::env::temp_dir().join(format!("syake-conf-{}", std::process::id()));
+    std::fs::create_dir_all(&conf).unwrap();
+    let opt = format!("--config-dir={}", conf.display());
+    let other = pid_of(&env.stdout(&[&opt, "start"]));
+    assert!(other != plain && other != quick);
+    let list = env.stdout(&["list"]);
+    assert!(list.contains("[--no-init]") && list.contains("[--config-dir="), "{list}");
+    assert_eq!(env.infos().len(), 3);
+    // 同じオプションで止める。ほかは動いたまま
+    assert!(env.stdout(&["--no-init", "kill"]).contains("[--no-init]"));
+    assert_eq!(env.infos().len(), 2);
+    env.stdout(&["kill-all"]);
+    assert_eq!(env.infos().len(), 0);
+    assert!(!env.run(&["--config-dir=/no/such/folder", "start"]).status.success());
+    let _ = std::fs::remove_dir_all(&conf);
+}
+
 #[test]
 fn ヘルプと版() {
     let env = Env::new();
@@ -206,4 +233,6 @@ fn 出力の言語を環境変数と設定で選ぶ() {
     std::fs::write(conf.join("config.toml"), "[display]\nlanguage = \"en\"\n").unwrap();
     assert!(help("ja").starts_with("Usage:"), "{}", help("ja"));
     assert!(env.stdout(&["list"]).contains("No backends are running"));
+    // --no-init なら、設定を読まない（環境の言語になる）
+    assert!(!env.stdout(&["--no-init", "list"]).contains("No backends are running"));
 }
