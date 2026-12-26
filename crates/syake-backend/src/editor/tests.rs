@@ -9618,6 +9618,18 @@ fn 折り返さなくても差分と注記を出す() {
 }
 
 #[test]
+fn バッファの端まで範囲を伸ばす() {
+    let mut e = ed("abc\ndef\nghi\n");
+    keys(&mut e, "C-n C-f C-SPC M->");
+    assert_eq!((e.region(1).unwrap(), e.cur(1).mark_active), (5..12, true));
+    keys(&mut e, "M-<");
+    assert_eq!((e.region(1).unwrap(), e.cur(1).mark_active), (0..5, true));
+    // 選んでいなければ、元の所にマークを置く
+    keys(&mut e, "C-g C-f M->");
+    assert_eq!((e.mark(1), e.cur(1).mark_active, echo(&e).as_str()), (Some(1), false, "マークを置いた"));
+}
+
+#[test]
 fn 同じ語にカーソルを足して編集する() {
     let (mut e, _t) = ext_ed("foo foobar\n foo(foo);\nend foo\n", "");
     e.resize(1, 60, 10);

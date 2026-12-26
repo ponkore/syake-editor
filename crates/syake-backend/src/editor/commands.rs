@@ -345,7 +345,11 @@ impl Editor {
                 self.set_point(id, q);
             }
             BeginningOfBuffer | EndOfBuffer => {
-                self.set_mark(id, p, false);
+                // 範囲を選んでいる間は、マークを動かさずに範囲を伸ばす（emacs と同じ）
+                let selecting = self.cur(id).mark_active;
+                if !selecting {
+                    self.set_mark(id, p, false);
+                }
                 let len = self.buf(id).len_bytes();
                 // C-u 3 M-< は先頭から 3/10 の位置（emacs と同じ）
                 let off = match (cmd, arg.and_then(|a| a.value)) {
@@ -356,7 +360,9 @@ impl Editor {
                 };
                 let off = self.buf(id).line_start(self.buf(id).line_of(off)).max(if off == len { len } else { 0 });
                 self.set_point(id, off);
-                self.echo(id, tr!("Mark set"));
+                if !selecting {
+                    self.echo(id, tr!("Mark set"));
+                }
             }
             MouseSetPoint => self.mouse_set_point(id)?,
             MouseDragRegion => self.mouse_drag_region(id)?,
