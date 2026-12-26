@@ -530,6 +530,12 @@
 `+(buffer-mode b)+`
 |バッファにモードを付けます。`+#f+` で外します。`buffer-mode` は、付いているモードの名前です。
 
+|`+(define-language 名前 表示名 項目 …)+`
+|<<define-language,言語を足します>>。
+
+|`+(set-language-server! 言語 コマンド)+`
+|言語サーバーのコマンドを、`+'("clojure-lsp")+` のように、引数と合わせたリストで決めます。設定に項目の無い言語にも使えます。`+#f+` なら、サーバーを使いません。
+
 |`+(set-language-mode! 言語 名前)+`
 |その言語のバッファに、いつもモードを付けます（`define-mode` の `language` と同じです）。`+#f+` で外します。
 
@@ -550,7 +556,56 @@
 [#languages]
 === 言語の名前
 
-`rust`、`toml`、`json`、`python`、`javascript`、`javascriptreact`、`typescript`、`typescriptreact`、`scheme`、`emacs-lisp`、`commonlisp`、`racket`、`clojure`、`markdown`、`shellscript`、`php`、`html`、`css`、`csharp`、`scss`、`less`、`yaml`、`sql`、`asciidoc`、`latex`、`org` です。
+`rust`、`toml`、`json`、`python`、`javascript`、`javascriptreact`、`typescript`、`typescriptreact`、`scheme`、`emacs-lisp`、`commonlisp`、`racket`、`clojure`、`markdown`、`shellscript`、`php`、`html`、`css`、`csharp`、`scss`、`less`、`yaml`、`sql`、`asciidoc`、`latex`、`org` です。`define-language` で足した言語の名前も使えます。
+
+[#define-language]
+=== 言語を足す
+
+syake に無い言語は、tree-sitter の文法を置いて足せます。ここでは Zig を例にします。
+
+. 文法を `~/.config/syake/grammars/` の下に、言語の名前のフォルダで置き、ライブラリを作ります（https://tree-sitter.github.io/tree-sitter/[tree-sitter の CLI] と C コンパイラーが要ります）。
++
+[source,sh]
+----
+cd ~/.config/syake/grammars
+git clone https://github.com/tree-sitter-grammars/tree-sitter-zig zig
+cd zig && tree-sitter build
+----
+. `init.scm` に、次のように書きます。
++
+[source,scheme]
+----
+(define-language zig "Zig"
+  (extensions "zig" "zon")
+  (comment "//")
+  (indent 4)
+  (lsp "zls"))
+----
+
+[cols="2,3"]
+|===
+|項目 |働き
+
+|`+(extensions "zig" …)+` |ファイルの拡張子です。組み込みの言語と重なれば、こちらを使います。
+|`+(files "build.zig" …)+` |ファイルの名前です。
+|`+(interpreters "zig" …)+` |`+#!+` の行のプログラムの名前です。
+|`+(grammar 名前)+` |文法のフォルダの名前です。無ければ、言語の名前と同じです。組み込みの文法の名前（`json` など）も書けます。
+|`+(comment "//" …)+` |行の終わりまでのコメントの印です。
+|`+(quotes "\"'")+` |対にする引用符です。無ければ `"` だけです。
+|`+(symbols "-?")+` |英数字と `_` のほかに、名前に使う文字です。
+|`+(indent 4)+` |字下げの 1 段の幅です。無ければ 2 です。
+|`+(lsp "zls" …)+` |言語サーバーのコマンドと引数です。
+|===
+
+文法のフォルダには、次のものを置きます。`tree-sitter build` が作るままで読めます。
+
+* ライブラリ。macOS では `zig.dylib`、Linux では `zig.so`、Windows では `zig.dll` です。`+libtree-sitter-zig.dylib+` や `parser.so` という名前でも読みます。
+* `highlights.scm`。フォルダの直下か、`queries/` の下に置きます。同じ場所にいくつも名前が付くときは、先に書いたものを使います。
+* `injections.scm`。ほかの言語を埋め込むときのもので、無くてもかまいません。
+
+色が付かないときは、`+*Messages*+` に理由が出ます。文法を置き直したら、`M-x reload-config` で読み直します。いちど読み込めた文法を作り直したときは、syake を起動し直してください。
+
+CAUTION: 文法のライブラリは、syake の中で動くプログラムです。信用できるものだけを置いてください。
 
 [#minibuffer]
 == ミニバッファ

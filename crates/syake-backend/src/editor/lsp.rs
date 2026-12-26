@@ -303,8 +303,12 @@ impl Editor {
     // 起動と、バッファをつなぐ
     // -----------------------------------------------------------------------
 
-    /// 言語のサーバーのコマンド（設定。空なら使わない）。`server` は言語の [`crate::syntax::Lang::server`]
+    /// 言語のサーバーのコマンド（拡張か設定で決める。空なら使わない）。`server` は言語の [`crate::syntax::Lang::server`]
     fn lsp_command(&self, server: &str) -> Vec<String> {
+        // 拡張で決めたもの（set-language-server!、define-language の lsp）
+        if let Some(c) = self.ext.servers.get(server) {
+            return c.clone();
+        }
         let g = &self.global;
         match server {
             "rust" => g.lsp_rust.clone(),
@@ -375,7 +379,7 @@ impl Editor {
         }
         let Some(root) = self.project.clone() else { return };
         for name in self.global.lsp_prestart.clone() {
-            let Some(lang) = crate::syntax::LANGS.iter().find(|l| l.server == name) else {
+            let Some(lang) = crate::syntax::server_lang(&name) else {
                 self.log_message(&tr!("lsp.prestart: no language server for {name}", name));
                 continue;
             };

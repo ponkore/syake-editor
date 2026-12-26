@@ -36,6 +36,21 @@ impl Editor {
         }
     }
 
+    /// 開いているファイルの言語を決め直す（拡張で言語を足したとき）。文法を読めなかったものは、読み直す
+    pub(super) fn redetect_languages(&mut self) {
+        let ids: Vec<u32> = self.bufs.iter().filter(|(_, e)| e.file.is_some()).map(|(b, _)| *b).collect();
+        for b in ids {
+            let old = self.bufs[&b].lang;
+            self.set_language(b);
+            let e = &self.bufs[&b];
+            if e.lang != old {
+                self.lsp_attach(b);
+            } else if e.syntax.as_ref().is_some_and(|s| s.failed()) {
+                self.restart_syntax(b);
+            }
+        }
+    }
+
     /// ファイルではないバッファの言語を決める（拡張の `set-buffer-language!`）
     pub(super) fn set_scratch_language(&mut self, b: u32, lang: Option<&'static syntax::Lang>) {
         let Some(e) = self.bufs.get_mut(&b) else { return };

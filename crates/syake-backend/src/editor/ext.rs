@@ -382,9 +382,8 @@ fn file_glob(glob: &str) -> Result<Regex, String> {
 }
 
 fn lang_named(name: &str) -> Result<&'static Lang, String> {
-    crate::syntax::LANGS.iter().find(|l| l.name == name).ok_or_else(|| {
-        let names: Vec<&str> = crate::syntax::LANGS.iter().map(|l| l.name).collect();
-        tr!("There is no language named {name} ({names})", name, names = names.join(&tr!(", ")))
+    crate::syntax::named(name).ok_or_else(|| {
+        tr!("There is no language named {name} ({names})", name, names = crate::syntax::names().join(&tr!(", ")))
     })
 }
 
@@ -550,6 +549,8 @@ pub struct Ext {
     ui_faces: HashMap<String, Attr>,
     /// 続くキーの一覧に出す、まとまりの名前（`set-prefix-name!`）
     pub(super) prefix_names: HashMap<String, String>,
+    /// 言語サーバーのコマンド（サーバーの単位の名前ごと。`set-language-server!` と `define-language` の `lsp`）
+    pub(super) servers: HashMap<String, Vec<String>>,
     /// カーソルごとに動かす拡張のコマンド（`each-cursor-command!`）
     pub(super) each_cursor: HashMap<String, bool>,
     /// モードラインを作る関数（`set-mode-line!`。無ければ組み込みのモードライン）
@@ -948,6 +949,11 @@ impl Editor {
         let old_faces = std::mem::take(&mut self.ext.ui_faces);
         let old_each = std::mem::take(&mut self.ext.each_cursor);
         let old_prefix = std::mem::take(&mut self.ext.prefix_names);
+        let old_servers = std::mem::take(&mut self.ext.servers);
+        let old_langs = crate::syntax::custom();
+        if !old_langs.is_empty() {
+            crate::syntax::set_custom(Vec::new());
+        }
         let old_mode_line = self.ext.mode_line.take();
         let old_filer_launcher = self.ext.filer_launcher.take();
         let old_migemo = self.ext.migemo.take();
@@ -1033,6 +1039,8 @@ impl Editor {
             self.ext.ui_faces = old_faces;
             self.ext.each_cursor = old_each;
             self.ext.prefix_names = old_prefix;
+            self.ext.servers = old_servers.clone();
+            crate::syntax::set_custom(old_langs.clone());
             self.ext.mode_line = old_mode_line;
             self.ext.filer_launcher = old_filer_launcher;
             self.ext.migemo = old_migemo;
@@ -1063,6 +1071,14 @@ impl Editor {
         }
         self.ext.ready = true;
         self.forget_all_local();
+        // 足した言語か、言語サーバーのコマンドが変わったら、開いているバッファにも当てる
+        if !keep_old && (!old_langs.is_empty() || !crate::syntax::custom().is_empty()) {
+            self.highlighter.forget_failed();
+            self.redetect_languages();
+        }
+        if self.ext.servers != old_servers {
+            self.lsp_reconfigure();
+        }
         self.ext_check_bindings();
         if let Some(msg) = self.unknown_mode_notice() {
             log!("{msg}");
@@ -1583,6 +1599,15 @@ const PRELUDE: &str = r#"
 (define-syntax use-mode
   (syntax-rules ()
     [(_ name clause ...) (use-mode* 'name (list (mode-clause* clause) ...))]))
+
+;; 言語を足す。文法は ~/.config/syake/grammars/名前/ に置く:
+;;   (define-language zig "Zig" (extensions "zig" "zon") (comment "//") (indent 4) (lsp "zls"))
+(define-syntax define-language
+  (syntax-rules ()
+    [(_ name label clause ...) (define-language* 'name label (list (language-clause* clause) ...))]))
+(define-syntax language-clause*
+  (syntax-rules ()
+    [(_ (key val ...)) (list 'key val ...)]))
 
 ;; モードの無い拡張の設定: (define-options plamo (timeout 180 "1 つの文章を待つ秒数") ...)。読み書きは
 ;; (option-ref 'plamo 'timeout)、(option-set! 'plamo 'timeout 60)。モードの option も、モードの名前で同じに読める
@@ -2239,6 +2264,58 @@ impl Editor {
         }
     }
 
+    /// `define-language` の中身
+    fn ext_define_language(&mut self, name: &str, label: String, clauses: &[SteelVal]) -> Result<(), String> {
+        let mut c = crate::syntax::Custom { name: name.to_string(), label, quotes: vec!['"'], ..Default::default() };
+        let mut server = None;
+        for cl in clauses {
+            let v = list_of(cl).unwrap_or_default();
+            let Some((key, vals)) = v.split_first().and_then(|(k, v)| Some((name_of(k)?, v))) else {
+                return Err(tr!("Write each item as (name value …)"));
+            };
+            let texts = || {
+                vals.iter()
+                    .map(string_of)
+                    .collect::<Option<Vec<String>>>()
+                    .ok_or_else(|| tr!("The values of {item} must be strings", item = key))
+            };
+            match key.as_str() {
+                "extensions" => c.exts = texts()?,
+                "files" => c.files = texts()?,
+                "interpreters" => c.interpreters = texts()?,
+                "comment" => c.comments = texts()?,
+                "quotes" => c.quotes = texts()?.concat().chars().collect(),
+                "symbols" => c.symbols = texts()?.concat(),
+                "lsp" => server = Some(texts()?),
+                "grammar" => match vals {
+                    [v] => c.grammar = Some(name_of(v).ok_or_else(|| tr!("The value of grammar must be a name"))?),
+                    _ => return Err(tr!("The value of grammar must be a name")),
+                },
+                "indent" => match vals {
+                    [SteelVal::IntV(n)] if (1..=16).contains(n) => c.indent = Some(*n as usize),
+                    _ => return Err(tr!("The value of indent must be a number from 1 to 16")),
+                },
+                _ => {
+                    return Err(tr!(
+                        "There is no item named {item} in define-language ({items})",
+                        item = key,
+                        items = "extensions, files, interpreters, grammar, comment, quotes, symbols, indent, lsp"
+                    ));
+                }
+            }
+        }
+        let l = crate::syntax::define(c)?;
+        if let Some(cmd) = server {
+            self.ext.servers.insert(l.server.to_string(), cmd);
+        }
+        // 起動の後で評価したとき（M-: など）は、開いているバッファにすぐ当てる
+        if self.ext.ready {
+            self.highlighter.forget_failed();
+            self.redetect_languages();
+        }
+        Ok(())
+    }
+
     /// バッファの言語を、モードの `grammar` に合わせる（モードを付け外ししたとき、モードが変わったとき）
     fn ext_sync_grammar(&mut self, b: u32) {
         let Some(e) = self.bufs.get_mut(&b) else { return };
@@ -2641,6 +2718,13 @@ fn name_of(v: &SteelVal) -> Option<String> {
         // モジュールの中のマクロで引用した名前は、そのモジュールの関数や組み込みの関数と同じだと、Steel が前に
         // 印（##mm123__%#__）を付ける
         SteelVal::SymbolV(s) => Some(s.rsplit("__%#__").next().unwrap_or(s).to_string()),
+        _ => None,
+    }
+}
+
+fn string_of(v: &SteelVal) -> Option<String> {
+    match v {
+        SteelVal::StringV(s) => Some(s.to_string()),
         _ => None,
     }
 }
@@ -3692,6 +3776,37 @@ fn install_modes(e: &mut Engine) {
                 _ => Err(tr!("The second argument must be the name for the mode line (a string)")),
             };
             r.map_err(|e| format!("{name}: {e}"))
+        })
+    });
+    // define-language（PRELUDE）の中身。項目は (名前 値 …) のリスト
+    e.register_fn("define-language*", |name: SteelVal, label: SteelVal, clauses: Vec<SteelVal>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let name = name_of(&name).ok_or_else(|| tr!("The name of a language must be a symbol or a string"))?;
+            let r = match label {
+                SteelVal::StringV(l) => ed.ext_define_language(&name, l.to_string(), &clauses),
+                _ => Err(tr!("The second argument must be the name for the mode line (a string)")),
+            };
+            r.map_err(|e| format!("{name}: {e}"))
+        })
+    });
+    // 言語サーバーのコマンド（空のリストか #f で使わない）。設定に無い言語にも付けられる
+    e.register_fn("set-language-server!", |lang: String, cmd: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let l = lang_named(&lang)?;
+            let cmd = match &cmd {
+                SteelVal::BoolV(false) => Vec::new(),
+                v => list_of(v)
+                    .and_then(|v| v.iter().map(string_of).collect::<Option<Vec<String>>>())
+                    .ok_or_else(|| tr!("The command must be a list of strings, or #f"))?,
+            };
+            ed.ext.servers.insert(l.server.to_string(), cmd);
+            // 起動の途中なら、読み終えてから当てる
+            if ed.ext.ready {
+                ed.lsp_reconfigure();
+            }
+            Ok(())
         })
     });
     // use-mode（PRELUDE）の中身
@@ -5626,9 +5741,7 @@ fn install_more(e: &mut Engine) {
             let lang = match &lang {
                 SteelVal::BoolV(false) => None,
                 SteelVal::StringV(s) => Some(
-                    crate::syntax::LANGS
-                        .iter()
-                        .find(|l| l.name == s.as_str())
+                    crate::syntax::named(s.as_str())
                         .ok_or_else(|| tr!("There is no language named {name}", name = s))?,
                 ),
                 _ => return Err(tr!("The language must be a name (a string) or #f")),

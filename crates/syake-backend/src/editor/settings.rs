@@ -124,7 +124,7 @@ impl Editor {
 
     /// 設定に書いたモードの名前のうち、言語にも、`define-mode` のモードにも無いものの知らせ
     pub(super) fn unknown_mode_notice(&self) -> Option<String> {
-        let known = |m: &str| crate::syntax::LANGS.iter().any(|l| l.name == m) || self.ext.has_major_mode(m);
+        let known = |m: &str| crate::syntax::named(m).is_some() || self.ext.has_major_mode(m);
         let bad: Vec<String> =
             self.config.modes.iter().filter(|(m, _)| !known(m)).map(|(m, at)| format!("{m} ({at})")).collect();
         (!bad.is_empty()).then(|| {

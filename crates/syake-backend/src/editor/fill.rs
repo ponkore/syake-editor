@@ -37,6 +37,7 @@ fn comment_marks(lang: Option<&str>) -> &'static [&'static str] {
         Some("latex") => &["%"],
         // `#` の後に空白が要る（`#+title:` などと分ける）
         Some("org") => &["# "],
+        Some(l) if crate::syntax::rules(l).is_some() => crate::syntax::rules(l).map_or(&[], |r| r.comments),
         _ => &["//", "#", ";", "%", "--"],
     }
 }

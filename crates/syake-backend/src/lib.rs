@@ -327,6 +327,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
     }
     // 構文のハイライト。文法のライブラリは実行ファイルと同じフォルダから読み込む
     ed.highlighter = syntax::Highlighter::new(syntax::Highlighter::default_dirs());
+    ed.highlighter.set_user_dir(syake_protocol::dirs::config_dir().join("grammars"));
     let w = etx.clone();
     ed.highlighter.set_wake(Arc::new(move || {
         let _ = w.send(Ev::Syntax);

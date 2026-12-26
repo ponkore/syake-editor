@@ -43,6 +43,142 @@ pub struct Lang {
     exts: &'static [&'static str],
     /// ファイル名
     files: &'static [&'static str],
+    /// 使う人が足した言語（拡張の `define-language`）の、編集の規則。同梱の言語では None（それぞれの所の表で決める）
+    pub rules: Option<Rules>,
+}
+
+/// 使う人が足した言語の、編集の規則
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// 行の末尾のコメントの印
+    pub comments: &'static [&'static str],
+    /// 対にする引用符
+    pub quotes: &'static [char],
+    /// 1 段の字下げの幅
+    pub indent: usize,
+    /// 語の文字のほかに、記号に使う文字
+    pub symbols: &'static str,
+    /// `#!` の行のプログラムの名前
+    interpreters: &'static [&'static str],
+}
+
+/// 使う人が足した言語の書き方（`define-language` の項目）
+#[derive(Debug, Default)]
+pub struct Custom {
+    pub name: String,
+    pub label: String,
+    pub grammar: Option<String>,
+    pub exts: Vec<String>,
+    pub files: Vec<String>,
+    pub interpreters: Vec<String>,
+    pub comments: Vec<String>,
+    pub quotes: Vec<char>,
+    pub indent: Option<usize>,
+    pub symbols: String,
+}
+
+/// 使う人が足した言語。言語は `&'static` で持ち回るので、作ったものは捨てない（拡張を読み直したときに、中身が同じなら
+/// 前のものを使い回す）
+#[derive(Default)]
+struct Registry {
+    /// いま使うもの（後から足したものが先）
+    now: Vec<&'static Lang>,
+    /// これまでに作ったもの
+    made: Vec<&'static Lang>,
+}
+
+#[cfg(not(test))]
+fn registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
+    static R: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry { now: Vec::new(), made: Vec::new() });
+    f(&mut R.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// テストでは、同時に動くほかのテストと混ざらないように、スレッドごとに持つ
+#[cfg(test)]
+fn registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
+    thread_local!(static R: std::cell::RefCell<Registry> = std::cell::RefCell::default());
+    R.with(|r| f(&mut r.borrow_mut()))
+}
+
+/// 使う人が足した言語（後から足したものが先）
+pub fn custom() -> Vec<&'static Lang> {
+    registry(|r| r.now.clone())
+}
+
+/// 使う人が足した言語を入れ替える（拡張を読み直すとき）
+pub fn set_custom(v: Vec<&'static Lang>) {
+    registry(|r| r.now = v);
+}
+
+/// 言語を足す。同じ名前のものがあれば置き換える
+pub fn define(c: Custom) -> Result<&'static Lang, String> {
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let grammar = c.grammar.unwrap_or_else(|| c.name.clone());
+    // 文法の名前はフォルダの名前になるので、区切りや `..` を使わせない
+    for n in [&c.name, &grammar] {
+        if !plain(n) {
+            return Err(tr!(
+                "Use only letters, digits, - and _ in the name of a language or a grammar: {name}",
+                name = n
+            ));
+        }
+    }
+    if LANGS.iter().any(|l| l.name == c.name) {
+        return Err(tr!("{name} is a built-in language", name = c.name));
+    }
+    let text = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let texts = |v: Vec<String>| -> &'static [&'static str] { Box::leak(v.into_iter().map(text).collect()) };
+    let new = Lang {
+        name: text(c.name.clone()),
+        label: text(c.label),
+        grammar: text(grammar),
+        server: text(c.name),
+        exts: texts(c.exts.iter().map(|e| e.trim_start_matches('.').to_ascii_lowercase()).collect()),
+        files: texts(c.files),
+        rules: Some(Rules {
+            comments: texts(c.comments),
+            quotes: Box::leak(c.quotes.into_boxed_slice()),
+            indent: c.indent.unwrap_or(2),
+            symbols: text(c.symbols),
+            interpreters: texts(c.interpreters),
+        }),
+    };
+    Ok(registry(|r| {
+        let lang = match r.made.iter().find(|l| ***l == new) {
+            Some(l) => *l,
+            None => {
+                let l: &'static Lang = Box::leak(Box::new(new));
+                r.made.push(l);
+                l
+            }
+        };
+        r.now.retain(|l| l.name != lang.name);
+        r.now.insert(0, lang);
+        lang
+    }))
+}
+
+/// 名前の言語（足したものも）
+pub fn named(name: &str) -> Option<&'static Lang> {
+    LANGS.iter().find(|l| l.name == name).or_else(|| custom().into_iter().find(|l| l.name == name))
+}
+
+/// 使う人が足した言語の、編集の規則（同梱の言語なら None）
+pub fn rules(name: &str) -> Option<&'static Rules> {
+    if LANGS.iter().any(|l| l.name == name) {
+        return None;
+    }
+    custom().into_iter().find(|l| l.name == name)?.rules.as_ref()
+}
+
+/// 言語サーバーの単位の名前の言語（足したものも）
+pub fn server_lang(server: &str) -> Option<&'static Lang> {
+    LANGS.iter().find(|l| l.server == server).or_else(|| custom().into_iter().find(|l| l.server == server))
+}
+
+/// すべての言語の名前（足したものも）
+pub fn names() -> Vec<&'static str> {
+    LANGS.iter().map(|l| l.name).chain(custom().into_iter().rev().map(|l| l.name)).collect()
 }
 
 /// 文法を同梱している言語（`grammars/` の下と同じ）
@@ -133,10 +269,9 @@ pub fn injection_grammar(name: &str) -> Option<&'static str> {
             None => n,
         },
     };
-    LANGS
-        .iter()
-        .find(|l| l.name == name || l.grammar == name || l.label.eq_ignore_ascii_case(name) || l.exts.contains(&name))
-        .map(|l| l.grammar)
+    let hit =
+        |l: &Lang| l.name == name || l.grammar == name || l.label.eq_ignore_ascii_case(name) || l.exts.contains(&name);
+    LANGS.iter().find(|l| hit(l)).or_else(|| custom().into_iter().find(|l| hit(l))).map(|l| l.grammar)
 }
 
 const fn lang(
@@ -147,7 +282,7 @@ const fn lang(
     exts: &'static [&'static str],
     files: &'static [&'static str],
 ) -> Lang {
-    Lang { name, label, grammar, server, exts, files }
+    Lang { name, label, grammar, server, exts, files, rules: None }
 }
 
 /// Lisp の仲間（括弧とコメントと記号の書き方が同じもの）
@@ -155,11 +290,12 @@ pub fn is_lisp(name: &str) -> bool {
     matches!(name, "scheme" | "emacs-lisp" | "commonlisp" | "racket" | "clojure")
 }
 
-/// ファイル名から言語を決める
+/// ファイル名から言語を決める。使う人が足した言語を先に見る（同じ拡張子なら、そちらにする）
 pub fn detect(path: &Path) -> Option<&'static Lang> {
     let name = path.file_name()?.to_str()?;
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    LANGS.iter().find(|l| l.files.contains(&name) || ext.as_deref().is_some_and(|e| l.exts.contains(&e)))
+    let hit = |l: &Lang| l.files.contains(&name) || ext.as_deref().is_some_and(|e| l.exts.contains(&e));
+    custom().into_iter().find(|l| hit(l)).or_else(|| LANGS.iter().find(|l| hit(l)))
 }
 
 /// `#!` の行の、動かすプログラムの名前から言語を決める（ファイル名で決まらないとき。emacs の
@@ -175,6 +311,11 @@ pub fn detect_shebang(line: &str) -> Option<&'static Lang> {
     }
     // python3.12 → python、node22 → node
     let base = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let runs =
+        |l: &&'static Lang| l.rules.as_ref().is_some_and(|r| r.interpreters.iter().any(|i| *i == prog || *i == base));
+    if let Some(l) = custom().into_iter().find(runs) {
+        return Some(l);
+    }
     let name = match base {
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash" => "shellscript",
         "python" | "pypy" => "python",
@@ -227,6 +368,29 @@ pub fn face_of(name: &str) -> u8 {
     }
 }
 
+/// 文法が、この tree-sitter で読めるか
+fn check_abi(language: &Language) -> Result<(), String> {
+    let range = tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION..=tree_sitter::LANGUAGE_VERSION;
+    if range.contains(&language.abi_version()) {
+        return Ok(());
+    }
+    Err(tr!(
+        "It does not match this version of tree-sitter (ABI of the grammar: {abi}, supported: {min} to {max})",
+        abi = language.abi_version(),
+        min = range.start(),
+        max = range.end()
+    ))
+}
+
+/// 文法を探す場所
+#[derive(Clone, Default)]
+pub struct Dirs {
+    /// 同梱の文法のライブラリ（`syake_grammar_<名前>`）のあるフォルダ
+    libs: Vec<PathBuf>,
+    /// 使う人が置いた文法のフォルダ（`~/.config/syake/grammars`。その下の `<名前>/`）
+    user: Option<PathBuf>,
+}
+
 /// 読み込んだ文法と、コンパイルしたハイライトの問い合わせ
 pub struct Grammar {
     language: Language,
@@ -271,15 +435,7 @@ impl Grammar {
         }
         // SAFETY: tree-sitter の CLI が作った言語の関数
         let language = Language::new(unsafe { tree_sitter_language::LanguageFn::from_raw(lang) });
-        let abi_range = tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION..=tree_sitter::LANGUAGE_VERSION;
-        if !abi_range.contains(&language.abi_version()) {
-            return Err(tr!(
-                "It does not match this version of tree-sitter (ABI of the grammar: {abi}, supported: {min} to {max})",
-                abi = language.abi_version(),
-                min = abi_range.start(),
-                max = abi_range.end()
-            ));
-        }
+        check_abi(&language)?;
         // SAFETY: 取り決めのとおりの関数
         let src = unsafe { query_text(highlights, "highlight") }?;
         let inj = match injections {
@@ -299,11 +455,16 @@ impl Grammar {
         Ok(Self { language, query, faces, injections })
     }
 
-    /// 文法のライブラリを `dirs` から探して読み込む
-    pub fn load(name: &str, dirs: &[PathBuf]) -> Result<Self, String> {
+    /// 文法のライブラリを `dirs` から探して読み込む。同梱のものに無ければ、使う人のフォルダから
+    pub fn load(name: &str, dirs: &Dirs) -> Result<Self, String> {
         let file = libloading::library_filename(format!("syake_grammar_{name}"));
-        let Some(path) = dirs.iter().map(|d| d.join(&file)).find(|p| p.is_file()) else {
-            let dirs: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+        let Some(path) = dirs.libs.iter().map(|d| d.join(&file)).find(|p| p.is_file()) else {
+            if let Some(user) = &dirs.user
+                && !LANGS.iter().any(|l| l.grammar == name)
+            {
+                return Self::load_user(name, &user.join(name));
+            }
+            let dirs: Vec<String> = dirs.libs.iter().map(|d| d.display().to_string()).collect();
             return Err(tr!(
                 "{file} was not found (looked in: {dirs})",
                 file = file.to_string_lossy(),
@@ -326,6 +487,53 @@ impl Grammar {
             std::mem::forget(lib);
             Ok(g)
         }
+    }
+
+    /// 使う人が置いた文法を、フォルダ `dir`（`grammars/zig` など）から読み込む。tree-sitter の文法のリポジトリを
+    /// 写して `tree-sitter build` した形のまま読めるように、ライブラリは `tree_sitter_<名前>` を書き出すふつうの
+    /// もの、問い合わせは `highlights.scm` と `injections.scm`（無くてもよい）の、フォルダの直下か `queries/` の
+    /// もの（直下が先）を使う
+    fn load_user(name: &str, dir: &Path) -> Result<Self, String> {
+        let ext = std::env::consts::DLL_EXTENSION;
+        let files = [
+            format!("{name}.{ext}"),
+            format!("libtree-sitter-{name}.{ext}"),
+            format!("tree-sitter-{name}.{ext}"),
+            format!("parser.{ext}"),
+            // macOS でも .so で作る道具がある（nvim など）
+            format!("{name}.so"),
+            "parser.so".to_string(),
+        ];
+        let Some(path) = files.iter().map(|f| dir.join(f)).find(|p| p.is_file()) else {
+            return Err(tr!(
+                "There is no grammar library in {dir} (put {file} there)",
+                dir = dir.display(),
+                file = files[0]
+            ));
+        };
+        let query = |file: &str| {
+            [dir.join(file), dir.join("queries").join(file)]
+                .into_iter()
+                .find(|p| p.is_file())
+                .map(|p| std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display())))
+                .transpose()
+        };
+        let highlights = query("highlights.scm")?
+            .ok_or_else(|| tr!("There is no highlights.scm in {dir} or its queries folder", dir = dir.display()))?;
+        let injections = query("injections.scm")?;
+        let symbol = format!("tree_sitter_{}\0", name.replace('-', "_"));
+        let err = |e: libloading::Error| format!("{}: {e}", path.display());
+        // SAFETY: 使う人が自分の設定のフォルダに置き、init.scm で名前を書いたもの（init.scm と同じく信じる）。
+        // 関数の型は tree-sitter の CLI の決まり
+        let language = unsafe {
+            let lib = libloading::Library::new(&path).map_err(err)?;
+            let f = *lib.get::<LanguageFn>(symbol.as_bytes()).map_err(err)?;
+            // 言語の表はライブラリの中にあるので、閉じない
+            std::mem::forget(lib);
+            Language::new(tree_sitter_language::LanguageFn::from_raw(f))
+        };
+        check_abi(&language)?;
+        Self::from_parts(language, &highlights, injections.as_deref()).map_err(|e| format!("{}: {e}", dir.display()))
     }
 
     /// 全体を解析する
@@ -623,7 +831,7 @@ enum State {
 /// 構文のハイライトの全体（編集スレッドが持つ）
 pub struct Highlighter {
     /// 文法のライブラリを探す場所
-    dirs: Vec<PathBuf>,
+    dirs: Dirs,
     grammars: HashMap<&'static str, Cell>,
     /// 差分の再解析に使う（編集スレッドで）
     parser: Parser,
@@ -658,11 +866,11 @@ fn grammar_dirs(exe: &Path) -> Vec<PathBuf> {
 }
 
 impl Highlighter {
-    /// 文法のライブラリを `dirs` から探す
-    pub fn new(dirs: Vec<PathBuf>) -> Self {
+    /// 文法のライブラリを `libs` から探す
+    pub fn new(libs: Vec<PathBuf>) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
-            dirs,
+            dirs: Dirs { libs, user: None },
             grammars: HashMap::new(),
             parser: Parser::new(),
             inj_parser: Parser::new(),
@@ -683,13 +891,28 @@ impl Highlighter {
         std::env::current_exe().map(|p| grammar_dirs(&p)).unwrap_or_default()
     }
 
+    /// 使う人が置いた文法のフォルダ
+    pub fn set_user_dir(&mut self, dir: PathBuf) {
+        self.dirs.user = Some(dir);
+    }
+
+    /// 読み込めなかった文法を忘れる（置き直してから、拡張を読み直したとき）
+    pub fn forget_failed(&mut self) {
+        self.grammars.retain(|_, c| !matches!(c.get(), Some(Err(_))));
+        let left = &self.grammars;
+        self.loading.retain(|n| left.contains_key(n));
+        self.reported.clear();
+    }
+
     pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.wake = Some(wake);
     }
 
     /// 言語の文法を使えるかもしれない（探す場所があるか、読み込んである）。テストのエディタは探す場所を持たない
     pub fn available(&self, lang: &Lang) -> bool {
-        !self.dirs.is_empty() || self.grammars.contains_key(lang.grammar)
+        !self.dirs.libs.is_empty()
+            || self.grammars.contains_key(lang.grammar)
+            || (lang.rules.is_some() && self.dirs.user.is_some())
     }
 
     /// 文法を読み込めなかったことを、まだ知らせていなければ true（言語ごとに 1 度だけ知らせる）
@@ -886,7 +1109,7 @@ impl Highlighter {
             return r.as_ref().ok().cloned();
         }
         // テストのエディタは探す場所を持たない。読み込み始めていれば待つ
-        if self.dirs.is_empty() || !self.loading.insert(name) {
+        if (self.dirs.libs.is_empty() && self.dirs.user.is_none()) || !self.loading.insert(name) {
             return None;
         }
         let cell = self.grammars.entry(name).or_default().clone();
@@ -978,6 +1201,11 @@ impl Syntax {
             }
         }
         Some(out)
+    }
+
+    /// 文法を読み込めなかった
+    pub fn failed(&self) -> bool {
+        matches!(self.state, State::Failed)
     }
 
     /// 構文木がある（テスト用）
@@ -1496,6 +1724,39 @@ fn f() {}
             let at = text.find(word).unwrap();
             assert!(faces[at..at + word.len()].iter().all(|f| *f == want), "{file}: {word} の色 {faces:?}");
         }
+    }
+
+    /// `tree-sitter build` が作る形の文法（grammars/org に取り込んだ C のソースから、テストの中で作る）
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "C コンパイラーが要る（CI では --include-ignored で実行する）"]
+    fn 使う人が置いた文法を読み込んで色を付ける() {
+        let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../grammars/org/vendor");
+        let user = std::env::temp_dir().join(format!("syake-user-grammar-{}", std::process::id()));
+        // 文法の名前は、書き出す関数（tree_sitter_org）に合わせる。同梱の org は無いことにする
+        let dir = user.join("org");
+        std::fs::create_dir_all(dir.join("queries")).unwrap();
+        std::fs::write(dir.join("queries/highlights.scm"), "(comment) @comment\n(headline) @keyword\n").unwrap();
+        let ok = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-w", "-O0", "-I"])
+            .arg(&vendor)
+            .args([vendor.join("parser.c"), vendor.join("scanner.c")])
+            .arg("-o")
+            .arg(dir.join(format!("org.{}", std::env::consts::DLL_EXTENSION)))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let g = Grammar::load_user("org", &dir).unwrap();
+        // 同梱の文法が見つからない名前で、使う人のフォルダを見に行く
+        let e = Grammar::load("zzz", &Dirs { libs: vec![], user: Some(user.clone()) }).err().unwrap();
+        assert!(e.contains("zzz"), "{e}");
+        let mut h = Highlighter::new(vec![]);
+        h.insert("org", g);
+        let text = "* Head\n# c\n";
+        let faces = highlight_loaded(&mut h, "a.org", text);
+        assert_eq!(faces[2], face::KEYWORD, "{faces:?}");
+        assert_eq!(faces[text.find("# c").unwrap()], face::COMMENT, "{faces:?}");
+        std::fs::remove_dir_all(&user).unwrap();
     }
 
     #[test]

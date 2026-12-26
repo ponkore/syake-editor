@@ -107,7 +107,7 @@ toc::[]
 
 [[minor-highlight]]色付け（§7-1）::
 * Blade。文法（tree-sitter-blade）の C のソースが 23 MB あり、同梱するには大きすぎます。いまは `.blade.php` を PHP として開くので、HTML と `<?php` の中には色が付き、`@if` などには付きません
-* 利用者が文法を足す仕組み
+* 足した言語の文法を、コマンドひとつで取ってきて作ること（emacs の `treesit-install-language-grammar`）。同梱の言語の問い合わせに、利用者の分を重ねること
 * 大きなファイルで解析をやめる判断
 
 [[minor-preview]]プレビュー（§5-9）::

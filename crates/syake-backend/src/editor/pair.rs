@@ -40,7 +40,7 @@ pub(super) fn quotes(lang: &str) -> &'static [char] {
         "json" => &['"'],
         // ` はテンプレート文字列、コマンド置換
         "javascript" | "javascriptreact" | "typescript" | "typescriptreact" | "shellscript" => &['"', '\'', '`'],
-        _ => &['"', '\''],
+        l => crate::syntax::rules(l).map_or(&['"', '\''], |r| r.quotes),
     }
 }
 

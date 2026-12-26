@@ -1389,6 +1389,10 @@
   - **Common Lisp、Racket、Clojure**: 文法は tree-sitter-commonlisp 0.4、tree-sitter-racket 0.25、tree-sitter-clojure-orchard 0.2（`grammars/commonlisp`、`grammars/racket`、`grammars/clojure`。clojure-orchard は CC0-1.0、ほかは MIT）。問い合わせは Scheme と同じ考え方で自分で書いた（特殊形式とマクロはキーワード、定義する名前は関数か型。関数の呼び出しには付けない）。ClojureScript、EDN、Babashka も Clojure として開く。括弧の構造編集、コメント、引用符は、Lisp の仲間をまとめて決める（syntax.rs の `is_lisp`）
   - **Less**: 文法は tree-sitter-less 1.0（`grammars/less`。MIT）。SCSS と同じく、Less の分の後に CSS の問い合わせを重ねる。`when` の付いたミックスインは文法が読めず、その行だけ色が欠ける
   - **PHPDoc**: crates.io に無いので、claytonrcarter の tree-sitter-phpdoc の C のソースを取り込んだ（`grammars/phpdoc/vendor`。MIT）。ファイルの言語ではなく、PHP の文法が `/** … */` のコメントに埋め込む。説明の文は、コメントの色のまま
+- **作った内容（利用者が足す言語）**（2026-12-26。【案】）
+  - 拡張の `define-language` で、名前、拡張子、コメントの印、引用符、字下げの幅、言語サーバーを決める。組み込みの言語の表（`LANGS`）とは別に持ち（syntax.rs の `CUSTOM`）、ファイル名と `#!` では先に見る。言語は `&'static` で持ち回るので、作ったものは捨てない（拡張を読み直したとき、中身が同じなら前のものを使い回す）
+  - 文法は、設定のフォルダの `grammars/<名前>/` から読む。配布している tree-sitter の文法のリポジトリを写して `tree-sitter build` した形のまま（`tree_sitter_<名前>` を書き出すライブラリと、`queries/highlights.scm`）。同梱の文法の取り決め（`grammars/abi`）は求めない。プロジェクトの `.syake/` からは読まない（ライブラリは何でもできるので）
+  - 名前にはパスの区切りと `.` を使わせない
 - **作った内容（AsciiDoc と LaTeX のハイライト）**（2026-12-22。Phase 4 の最初の作業。§10-6 の 1。細部は【案】）
   - **AsciiDoc**: 文法は cathaysia の tree-sitter-asciidoc 0.9（ブロックの `grammars/asciidoc` と、段落の中の `grammars/asciidoc-inline` の 2 つ。.adoc .asciidoc。Apache-2.0）。Markdown と同じく、段落、リストの項目、定義、表のセル、注意書きの行には段落の中の文法を埋め込み、`[source,rust]` のブロックはその言語の文法を埋め込む（`[source,rust,linenums]` も。属性の値の 2 つ目の項目を言語とみなすのは syntax.rs の `injection_grammar`）。`[latexmath]` の `++++` のブロックには LaTeX を埋め込む
     - 問い合わせは emacs の adoc-mode に合わせて自分で書いた（上流の問い合わせは nvim の述語（`lua-match?`、`gsub!`）を使うので）: 見出し（印も）、文書の題の下の著者と版の行と属性（属性の色）、属性の値（文字列の色）、コメント、リストの印、定義の語（太字）、ブロックの区切り（`----`、`====`、`|===` など）、リテラルとソースのブロック（定数の色）、ブロックのマクロ（`image::`、`include::`。名前はキーワード、対象は URL の色）。段落の中は、`*太字*`、`_斜体_`、`#目立たせ#`（斜体の色）、`` `等幅` ``と `+そのまま+`（定数の色）、URL とリンクの題、相互参照（`<<id>>`）、属性の参照（`{toc}`）、マクロ（`kbd:[…]`、`footnote:[…]`）、エスケープ

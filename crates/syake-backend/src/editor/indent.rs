@@ -18,7 +18,7 @@ use super::Editor;
 fn default_width(lang: &str) -> usize {
     match lang {
         "rust" | "python" | "csharp" | "php" | "sql" | "shellscript" => 4,
-        _ => 2,
+        l => crate::syntax::rules(l).map_or(2, |r| r.indent),
     }
 }
 
@@ -31,7 +31,7 @@ pub(super) fn line_comment(lang: &str) -> &'static [&'static str] {
         "latex" => &["%"],
         "php" => &["//", "#"],
         "html" | "css" | "json" => &[],
-        _ => &["//"],
+        l => crate::syntax::rules(l).map_or(&["//"], |r| r.comments),
     }
 }
 

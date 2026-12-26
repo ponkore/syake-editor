@@ -54,7 +54,7 @@ fn symbol_extra(lang: &str) -> &'static str {
     match lang {
         l if crate::syntax::is_lisp(l) => "-+*/<>=!?.:$%&~^",
         "css" | "scss" | "less" | "html" => "-",
-        _ => "",
+        l => crate::syntax::rules(l).map_or("", |r| r.symbols),
     }
 }
 

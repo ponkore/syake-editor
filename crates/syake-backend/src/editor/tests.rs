@@ -2708,6 +2708,52 @@ fn 設定で色を付けないようにできる() {
 }
 
 #[test]
+fn 拡張で言語を足す() {
+    let t = Tmp::new("define-language");
+    for (f, text) in [("a.zzq", "f(x) -- c\n"), ("Zzqfile", "x\n"), ("run", "#!/usr/bin/env zzq3\n"), ("b.txt", "x\n")]
+    {
+        std::fs::write(t.path(f), text).unwrap();
+    }
+    let (mut e, _t) = ext_ed(
+        "",
+        r##"(define-language zzq "Zz"
+  (extensions ".zzq") (files "Zzqfile") (interpreters "zzq") (comment "--") (quotes "'") (symbols "?") (indent 3)
+  (lsp "zzq-ls" "--stdio"))"##,
+    );
+    e.highlighter.set_user_dir(t.path("grammars"));
+    for f in ["Zzqfile", "run", "a.zzq"] {
+        open(&mut e, &t.path(f));
+        assert!(mode_line(&mut e).contains("(Zz)"), "{f}: {}", mode_line(&mut e));
+    }
+    e.wait_syntax();
+    // 文法が無ければ、置き場所を知らせる
+    let m = e.bufs[&e.buffer_by_name(MESSAGES).unwrap()].buf.text();
+    assert_eq!(m.matches("文法のライブラリが").count(), 1, "{m}");
+    assert!(m.contains("zzq."), "{m}");
+    let l = crate::syntax::named("zzq").unwrap();
+    let r = l.rules.as_ref().unwrap();
+    assert_eq!((r.comments, r.quotes, r.symbols, r.indent), (&["--"][..], &['\''][..], "?", 3));
+    assert_eq!(e.ext.servers["zzq"], ["zzq-ls", "--stdio"]);
+    // コメントの印は、M-; などにも効く
+    assert_eq!(super::indent::line_comment("zzq"), ["--"]);
+    // 組み込みの言語のサーバーも決められる
+    eval(&mut e, r#"(set-language-server! "clojure" '("clojure-lsp"))"#);
+    assert_eq!(e.ext.servers["clojure"], ["clojure-lsp"]);
+    // 間違い
+    for (code, want) in [
+        (r#"(define-language rust "R")"#, "rust は組み込みの言語"),
+        (r#"(define-language "../x" "X")"#, "英数字と - と _"),
+        (r#"(define-language zzr "R" (extension "r"))"#, "extension という項目は無い"),
+        (r#"(define-language zzr "R" (indent 0))"#, "1 から 16"),
+        (r#"(define-language zzr "R" (files 1))"#, "files の値は文字列"),
+    ] {
+        eval(&mut e, code);
+        assert!(echo(&e).contains(want), "{code}: {}", echo(&e));
+    }
+    assert!(crate::syntax::named("zzr").is_none());
+}
+
+#[test]
 fn 文法を読み込めなければ_言語ごとに一度だけ知らせる() {
     let t = Tmp::new("hl-missing");
     let mut e = ed("");
