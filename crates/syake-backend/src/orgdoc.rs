@@ -187,7 +187,6 @@ impl Stamp {
     }
 
     /// `from` から `to` までの間の、当たる日（繰り返しも含めて）
-    #[cfg(test)]
     pub fn days_in(&self, from: Date, to: Date) -> Vec<Date> {
         let mut out = Vec::new();
         let Some((_, n, unit)) = self.repeat.as_ref().filter(|r| r.1 > 0 && r.2 != 'h') else {
@@ -326,6 +325,57 @@ pub fn outline(text: &str, words: &Words) -> Vec<Headline> {
     }
     for k in open {
         out[k].last = count.saturating_sub(1).max(out[k].line);
+    }
+    out
+}
+
+/// 予定の種類
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Scheduled,
+    Deadline,
+    /// 題か本文に書いた日付
+    Stamp,
+}
+
+/// 予定の一覧の 1 行
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// 載せる日
+    pub date: Date,
+    pub kind: Kind,
+    /// 過ぎた日数（これからの締め切りなら負。当たる日なら 0）
+    pub late: i64,
+    pub time: Option<String>,
+    /// 見出しの番号
+    pub head: usize,
+}
+
+/// `from` から `to` までの予定（emacs の org-agenda と同じ決まり。並べ替えはしない）
+///
+/// - 予定と締め切りと日付は、当たる日に載せる（繰り返しも）
+/// - 済んでいない予定は、過ぎたら今日にも載せる。締め切りは、過ぎたものと、`warn` 日前（`-3d` があればその日数）から
+///   今日にも載せる
+pub fn agenda(heads: &[Headline], today: Date, from: Date, to: Date, warn: i64) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for (head, h) in heads.iter().enumerate() {
+        for (kind, s) in [(Kind::Scheduled, &h.scheduled), (Kind::Deadline, &h.deadline)] {
+            let Some(s) = s else { continue };
+            let days = s.days_in(from, to);
+            let now = (from..=to).contains(&today) && !h.done && !days.contains(&today);
+            out.extend(days.into_iter().map(|date| Entry { date, kind, late: 0, time: s.time.clone(), head }));
+            if !now {
+                continue;
+            }
+            let late = today.days() - s.date.days();
+            if late > 0 || (kind == Kind::Deadline && -late <= s.warn.unwrap_or(warn)) {
+                out.push(Entry { date: today, kind, late, time: None, head });
+            }
+        }
+        for s in &h.stamps {
+            let days = s.days_in(from, to).into_iter();
+            out.extend(days.map(|date| Entry { date, kind: Kind::Stamp, late: 0, time: s.time.clone(), head }));
+        }
     }
     out
 }
@@ -470,6 +520,36 @@ mod tests {
         assert_eq!(h.deadline.as_ref().unwrap().warn, Some(2));
         assert_eq!(h.stamps.iter().map(|s| s.date.iso()).collect::<Vec<_>>(), ["2026-12-28", "2026-12-29"]);
         assert!(hs[1].done && hs[2].todo.is_none());
+    }
+
+    #[test]
+    fn 予定を集める() {
+        let text = "* TODO 予定\nSCHEDULED: <2026-12-24 Thu 9:00>\n* TODO 締切\nDEADLINE: <2027-01-05 Tue>\n* TODO 先の締切\nDEADLINE: <2027-01-05 Tue -3d>\n* DONE 済\nSCHEDULED: <2026-12-23 Wed>\n* 毎週 <2026-12-14 Mon 10:00 +1w>\n* 無効 [2026-12-26]\n";
+        let hs = outline(text, &Words::default());
+        let got: Vec<String> = agenda(&hs, d("2026-12-26"), d("2026-12-21"), d("2026-12-28"), 14)
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} {:?} {} {} {}",
+                    &e.date.iso()[5..],
+                    e.kind,
+                    e.late,
+                    e.time.as_deref().unwrap_or("-"),
+                    hs[e.head].title.split(' ').next().unwrap()
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "12-24 Scheduled 0 9:00 予定",
+                "12-26 Scheduled 2 - 予定",
+                "12-26 Deadline -10 - 締切",
+                "12-23 Scheduled 0 - 済",
+                "12-21 Stamp 0 10:00 毎週",
+                "12-28 Stamp 0 10:00 毎週",
+            ]
+        );
     }
 
     #[test]

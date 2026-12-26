@@ -2937,10 +2937,36 @@ fn win_of(ed: &Editor, ctx: &Ctx, w: WinRef) -> Result<u32, String> {
     Ok(v)
 }
 
+/// 予定の一覧の項目のハッシュ（見出しのハッシュに、ファイルと、載せる日などを足したもの）
+fn org_entry(f: &super::orgagenda::OrgFile, h: &crate::orgdoc::Headline, e: Option<&crate::orgdoc::Entry>) -> SteelVal {
+    use crate::orgdoc::Kind;
+    let text = |s: Option<String>| s.map_or(SteelVal::BoolV(false), |s| SteelVal::StringV(s.into()));
+    let mut items = headline_items(h.clone());
+    items.extend([("file", text(Some(f.path.display().to_string()))), ("category", text(Some(f.category.clone())))]);
+    if let Some(e) = e {
+        let kind = match e.kind {
+            Kind::Scheduled => "scheduled",
+            Kind::Deadline => "deadline",
+            Kind::Stamp => "timestamp",
+        };
+        items.extend([
+            ("date", text(Some(e.date.iso()))),
+            ("kind", SteelVal::SymbolV(kind.into())),
+            ("late", SteelVal::IntV(e.late as isize)),
+            ("time", text(e.time.clone())),
+        ]);
+    }
+    symbol_hash(items)
+}
+
 /// Org の見出しのハッシュ
 fn org_headline(h: crate::orgdoc::Headline) -> SteelVal {
+    symbol_hash(headline_items(h))
+}
+
+fn headline_items(h: crate::orgdoc::Headline) -> Vec<(&'static str, SteelVal)> {
     let text = |s: Option<String>| s.map_or(SteelVal::BoolV(false), |s| SteelVal::StringV(s.into()));
-    symbol_hash(vec![
+    vec![
         ("line", SteelVal::IntV(int(h.line + 1))),
         ("last", SteelVal::IntV(int(h.last + 1))),
         ("level", SteelVal::IntV(int(h.level))),
@@ -2949,7 +2975,7 @@ fn org_headline(h: crate::orgdoc::Headline) -> SteelVal {
         ("priority", text(h.priority.map(|c| c.to_string()))),
         ("title", SteelVal::StringV(h.title.into())),
         ("tags", SteelVal::ListV(h.tags.into_iter().map(|t| SteelVal::StringV(t.into())).collect())),
-    ])
+    ]
 }
 
 /// 拡張の行の番号（1 から）を、0 からのものに
@@ -5652,6 +5678,55 @@ fn install_more(e: &mut Engine) {
     });
     // 日付の印の繰り返し（+1w など）を 1 つ進める（繰り返しが無ければ #f）
     e.register_fn("org-shift-stamp", |text: String| crate::orgdoc::shift_stamp(&text, crate::orgdoc::Date::today()));
+    // 予定を集めるファイルのパス（設定の org.agenda_files。空なら、開いている .org と、プロジェクトの中の .org）
+    e.register_fn("org-agenda-files", || {
+        with_ed(|ed, ctx| {
+            let d = ctx.view.filter(|v| ed.views.contains_key(v)).map(|v| ed.default_directory(v));
+            let p = syake_protocol::project::Project::detect(&d.unwrap_or_else(|| ed.default_dir.clone()));
+            let files = ed.org_agenda_files(p.root());
+            Ok(files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>())
+        })
+    });
+    // ファイルの予定（始めの日と終わりの日は "2026-12-30" の形）。日、時刻、優先度の順のハッシュのリスト
+    e.register_fn("org-agenda-entries", |files: Vec<String>, from: String, to: String| {
+        with_ed(|ed, _| {
+            let date =
+                |s: &str| crate::orgdoc::Date::parse(s).ok_or_else(|| tr!("Cannot read the date: {text}", text = s));
+            let (today, from, to) = (crate::orgdoc::Date::today(), date(&from)?, date(&to)?);
+            let warn = ed.global.org_deadline_warning_days as i64;
+            let mut out = Vec::new();
+            for f in files.iter().filter_map(|f| ed.read_org(Path::new(f))) {
+                for e in f.entries(today, from, to, warn) {
+                    let h = &f.heads[e.head];
+                    // 時刻のあるものを先に、時刻の順で
+                    let time = e.time.as_deref().map(|t| format!("{:0>5}", t.split('-').next().unwrap_or(t)));
+                    let key = (e.date, time.is_none(), time, h.done, h.priority.unwrap_or('B'), -e.late);
+                    out.push((key, org_entry(&f, h, Some(&e))));
+                }
+            }
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(out.into_iter().map(|x| x.1).collect::<Vec<_>>())
+        })
+    });
+    // ファイルの、済んでいない TODO のある見出し（優先度の順。同じ優先度なら、ファイルの順）
+    e.register_fn("org-todo-entries", |files: Vec<String>| {
+        with_ed(|ed, _| {
+            let mut out = Vec::new();
+            for f in files.iter().filter_map(|f| ed.read_org(Path::new(f))) {
+                for h in f.heads.iter().filter(|h| h.todo.is_some() && !h.done) {
+                    out.push((h.priority.unwrap_or('B'), org_entry(&f, h, None)));
+                }
+            }
+            out.sort_by_key(|x| x.0);
+            Ok(out.into_iter().map(|x| x.1).collect::<Vec<_>>())
+        })
+    });
+    // 日付 "2026-12-30" の n 日後（負なら前）。曜日も付けて `2026-12-30 Wed`
+    e.register_fn("org-date-add", |date: String, n: isize| -> Result<String, SteelErr> {
+        let d = crate::orgdoc::Date::parse(date.get(..10).unwrap_or(&date))
+            .ok_or_else(|| err(&tr!("Cannot read the date: {text}", text = date)))?;
+        Ok(d.add_days(n as i64).stamp())
+    });
     // 表の行を桁でそろえる（表でなければ #f）
     e.register_fn("org-format-table", |text: String| {
         with_ed(|ed, ctx| {

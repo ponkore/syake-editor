@@ -8338,6 +8338,61 @@ fn org_のリンクを開き_プレビューを出す() {
 }
 
 #[test]
+fn org_の予定の一覧() {
+    let t = Tmp::new("org-agenda");
+    let today = crate::orgdoc::Date::today();
+    let day = |n| today.add_days(n).stamp();
+    let work = format!(
+        "* TODO [#A] 会議 :a:\nSCHEDULED: <{} 10:00>\n* TODO 遅れた\nSCHEDULED: <{}>\n* TODO 締切\nDEADLINE: <{}>\n* 日付なし\n",
+        day(0),
+        day(-30),
+        day(5)
+    );
+    std::fs::write(t.path("work.org"), &work).unwrap();
+    std::fs::write(t.path("b.org"), "#+CATEGORY: 家\n* TODO 掃除 :b:\n").unwrap();
+    let (mut e, _t) = ext_ed("", "");
+    e.resize(1, 80, 30);
+    e.global.org_agenda_files = vec![t.path("").display().to_string(), t.path("none.org").display().to_string()];
+    mx(&mut e, "org-agenda");
+    keys(&mut e, "a");
+    assert_eq!(e.cur(1).name, "*Org Agenda*");
+    keys(&mut e, "d");
+    let head =
+        format!("{} ({})  今日", today.iso(), ["日", "月", "火", "水", "木", "金", "土"][today.weekday() as usize]);
+    assert_eq!(
+        text(&e).lines().map(str::trim_end).collect::<Vec<_>>(),
+        [
+            "1 日の予定",
+            &head,
+            "  work:       10:00       予定            TODO [#A] 会議  :a:",
+            "  work:                   予定 30 日前    TODO 遅れた",
+            "  work:                   締切まで 5 日   TODO 締切",
+        ]
+    );
+    // 一覧から変える（ファイルは保存しない）
+    keys(&mut e, "M-< n n t");
+    assert!(text(&e).contains("DONE 遅れた") || !text(&e).contains("遅れた"), "{}", text(&e));
+    let b = &e.bufs[&e.buffer_by_name("work.org").unwrap()];
+    assert!(b.buf.text().contains("* DONE 遅れた\n") && b.buf.is_modified(), "{}", b.buf.text());
+    keys(&mut e, "M-< n C-c C-s");
+    typing(&mut e, 1, "+1");
+    keys(&mut e, "RET");
+    assert!(!text(&e).contains("会議"), "明日に移した: {}", text(&e));
+    keys(&mut e, "f");
+    assert!(text(&e).contains("会議"));
+    keys(&mut e, "M-< n RET");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("work.org", (0, 0)));
+    // TODO の一覧とタグ
+    mx(&mut e, "org-todo-list");
+    assert!(text(&e).starts_with("TODO の一覧（3 個）\n  work:       TODO [#A] 会議"), "{}", text(&e));
+    assert!(text(&e).contains("  家:         TODO 掃除"));
+    keys(&mut e, "/ b RET");
+    assert_eq!(text(&e), "TODO の一覧（1 個）  （タグ: b）\n  家:         TODO 掃除  :b:\n");
+    keys(&mut e, "/ RET M-< n , c");
+    assert!(e.bufs[&e.buffer_by_name("work.org").unwrap()].buf.text().starts_with("* TODO [#C] 会議"));
+}
+
+#[test]
 fn org_の_todo_と日付() {
     let (mut e, _t) = org_ed("* 仕事 [0/2]\n** TODO a\n** b :x:\n");
     keys(&mut e, "C-n C-c C-t");

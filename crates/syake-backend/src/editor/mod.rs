@@ -65,6 +65,7 @@ mod mcp;
 mod menu;
 mod minibuf;
 mod mouse;
+mod orgagenda;
 mod overlay;
 mod pair;
 mod paren;

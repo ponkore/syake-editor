@@ -18,6 +18,9 @@
 ;;;
 ;;; 日付は「2026-12-30」「12/30」「+3」「fri」「明日」のように打ち、後ろに時刻（15:30）を付けられる。
 
+;; 予定の一覧（syake/org-agenda）が使うもの
+(provide org-line org-h org-need-head org-with org-set-todo! org-next-todo org-todo-words org-typed-priority org-plan! org-ask-date)
+
 ;; ---------------------------------------------------------------------------
 ;; 行と見出し
 ;; ---------------------------------------------------------------------------
@@ -484,15 +487,24 @@
     (let ([up (filter (lambda (x) (and (< (org-h x 'line) (org-h h 'line)) (>= (org-h x 'last) (org-h h 'line)))) (org-heads))])
       (unless (null? up) (org-update-cookies! (org-h (car (reverse up)) 'line))))))
 
+;; 選べる語（- は外す）
+(define (org-todo-words b)
+  (append (apply append (map (lambda (s) (append (car s) (cadr s))) (org-todo-keywords b))) (list "-")))
+
 ;;;###autoload
 (define-command! "org-todo" "Org: change the TODO word of this heading to the next one (with a prefix argument, choose it)"
   (lambda ()
     (let ([h (org-need-head (org-line))])
       (if (prefix-arg)
-          (completing-read (tr "TODO word: ")
-                           (append (apply append (map (lambda (s) (append (car s) (cadr s))) (org-todo-keywords (current-buffer)))) (list "-"))
+          (completing-read (tr "TODO word: ") (org-todo-words (current-buffer))
                            (lambda (w) (org-set-todo! h (if (equal? w "-") #f w))))
           (org-set-todo! h (org-next-todo (org-h h 'todo)))))))
+
+;; 打った優先度（空白なら #f）
+(define (org-typed-priority)
+  (let ([c (or (typed-key) "")])
+    (unless (regex-match "^[A-Za-z0-9 ]$" c) (user-error (tr "Not a priority: {key}" 'key c)))
+    (if (equal? c " ") #f (string-upcase c))))
 
 ;;;###autoload
 (define-command! "org-priority" "Org: set the priority of this heading (type A, B or C, or SPC to remove it)"
@@ -503,9 +515,7 @@
 ;;;###autoload
 (define-command! "org-priority-with" "Org: set the priority of this heading to the character just typed (used by org-priority)"
   (lambda ()
-    (let ([c (or (typed-key) "")])
-      (unless (regex-match "^[A-Za-z0-9 ]$" c) (user-error (tr "Not a priority: {key}" 'key c)))
-      (org-with (org-need-head (org-line)) 'priority (if (equal? c " ") #f (string-upcase c))))))
+    (let ([p (org-typed-priority)]) (org-with (org-need-head (org-line)) 'priority p))))
 
 ;;;###autoload
 (define-command! "org-set-tags-command" "Org: set the tags of this heading (separate them with colons)"

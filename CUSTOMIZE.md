@@ -57,6 +57,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 | `scheme/syake/csv.scm` | `syake/csv` | CSV / TSV のコマンド（`TAB`、`M-x csv-align-mode`、`M-x csv-set-separator`。§5-22） |
 | `scheme/syake/ai.scm` | `syake/ai` | AI プロバイダの層（足し方はファイルの先頭。§5-12） |
 | `scheme/syake/org.scm` | `syake/org` | Org の見出し、リスト、TODO、日付、表の編集（§5-24）。文書を読むことと、行を隠すことは Rust |
+| `scheme/syake/org-agenda.scm` | `syake/org-agenda` | Org の予定の一覧（`M-x org-agenda`。§5-24）。ファイルを読んで予定を集めることは Rust |
 | `scheme/syake/plamo.scm` | `syake/plamo` | 手元の llama-server で動かす PLaMo 3 Translate（§5-12） |
 | `scheme/syake/deepl.scm` | `syake/deepl` | DeepL の API（§5-12） |
 | `scheme/syake/translate.scm` | `syake/translate` | 翻訳（`C-c T` のキー。§5-12） |
