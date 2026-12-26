@@ -48,6 +48,12 @@ allow-wildcard-paths = true
 
 [advisories]
 yanked = "warn"
+# 個別に外すもの。理由を必ず書く
+ignore = [
+  # 保守されていないという勧告（脆弱性ではない）。steel-core 0.8.3 が使っていて、修正版が無い。syake からは直接
+  # 使わない（時刻は jiff）。steel-core が chrono をやめたら外す（docs/internals/backlog.adoc）
+  { id = "RUSTSEC-2026-0543", reason = "steel-core が chrono を使っている（保守の終わりの勧告で、脆弱性ではない）" },
+]
 
 [sources]
 unknown-registry = "deny"

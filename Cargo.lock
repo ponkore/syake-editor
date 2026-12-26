@@ -3525,7 +3525,6 @@ name = "syake-backend"
 version = "0.4.0"
 dependencies = [
  "chardetng",
- "chrono",
  "clipboard-win",
  "ec4rs",
  "encoding_rs",
@@ -3533,6 +3532,7 @@ dependencies = [
  "ignore",
  "imagesize",
  "imara-diff",
+ "jiff",
  "libc",
  "libloading",
  "mmdflux",

@@ -44,8 +44,8 @@ syake-grammar-rust = { path = "grammars/rust" }
 
 # テキスト
 crop = { version = "=0.4.3", features = ["utf16-metric"] }
-# 時刻を、使う人の時間帯で見せる（steel-core も使っている）
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# 時刻を、使う人の時間帯で見せる（gix も使っている）
+jiff = "1.1"
 unicode-width = "0.2"
 # 非同期、IPC（tokio の feature は各クレートで足す）
 tokio = "1"

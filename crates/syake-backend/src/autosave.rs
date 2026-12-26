@@ -61,10 +61,11 @@ pub fn ago(time_ms: u64) -> String {
 
 /// 時刻（[`now_ms`] の値）を、時計の形にする（`14:05:02`。今日でなければ `12-25 14:05`）
 pub fn clock(time_ms: u64) -> String {
-    use chrono::{Local, TimeZone};
-    let Some(t) = Local.timestamp_millis_opt(time_ms as i64).earliest() else { return String::new() };
-    let today = t.date_naive() == Local::now().date_naive();
-    t.format(if today { "%H:%M:%S" } else { "%m-%d %H:%M" }).to_string()
+    use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+    let Ok(t) = Timestamp::from_millisecond(time_ms as i64) else { return String::new() };
+    let t = t.to_zoned_datetime(TimeZone::system());
+    let today = t.date() == ZonedDateTime::now().date();
+    t.strftime(if today { "%H:%M:%S" } else { "%m-%d %H:%M" }).to_string()
 }
 
 pub fn now_ms() -> u64 {
@@ -271,6 +272,20 @@ impl AutoSave {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 時計の形() {
+        let now = now_ms();
+        let ok = |s: &str, re: &str| regex::Regex::new(re).unwrap().is_match(s);
+        // 日付が変わる瞬間に走っても落ちないように、どちらの形も認める
+        assert!(ok(&clock(now), r"^(\d\d:\d\d:\d\d|\d\d-\d\d \d\d:\d\d)$"), "{}", clock(now));
+        assert!(ok(&clock(now - 3 * 86_400_000), r"^\d\d-\d\d \d\d:\d\d$"));
+        // 秒は、どの時間帯でも同じ
+        if clock(now).len() == 8 {
+            assert_eq!(clock(now)[6..].parse::<u64>().unwrap(), now / 1000 % 60);
+        }
+    }
+
     use syake_buffer::Buffer;
 
     #[test]

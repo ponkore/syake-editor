@@ -22,7 +22,7 @@ syake-term.workspace = true
 syake-i18n.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
 unicode-width.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 encoding_rs.workspace = true
 chardetng.workspace = true
 ec4rs.workspace = true
