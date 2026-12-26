@@ -106,7 +106,7 @@ toc::[]
 困ったものから直します。
 
 [[minor-highlight]]色付け（§7-1）::
-* Common Lisp、Racket、Clojure、Less、PHPDoc、Blade
+* Blade。文法（tree-sitter-blade）の C のソースが 23 MB あり、同梱するには大きすぎます。いまは `.blade.php` を PHP として開くので、HTML と `<?php` の中には色が付き、`@if` などには付きません
 * 利用者が文法を足す仕組み
 * 大きなファイルで解析をやめる判断
 

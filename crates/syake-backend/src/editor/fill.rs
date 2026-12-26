@@ -27,11 +27,12 @@ pub(super) const NO_END: &str = "(（[［{｛〔〈《「『【〘〖〝‘“�
 /// 言語のコメントの印（長いものを先に）
 fn comment_marks(lang: Option<&str>) -> &'static [&'static str] {
     match lang {
-        Some("rust" | "javascript" | "javascriptreact" | "typescript" | "typescriptreact" | "json" | "php" | "css") => {
-            &["//!", "///", "//", "/**", "/*", "*/", "*", "#"]
-        }
+        Some(
+            "rust" | "javascript" | "javascriptreact" | "typescript" | "typescriptreact" | "json" | "php" | "css"
+            | "scss" | "less",
+        ) => &["//!", "///", "//", "/**", "/*", "*/", "*", "#"],
         Some("python" | "toml" | "shellscript") => &["#"],
-        Some("scheme" | "emacs-lisp") => &[";"],
+        Some(l) if crate::syntax::is_lisp(l) => &[";"],
         Some("markdown" | "html" | "asciidoc") => &[],
         Some("latex") => &["%"],
         // `#` の後に空白が要る（`#+title:` などと分ける）

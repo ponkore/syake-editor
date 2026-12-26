@@ -52,8 +52,8 @@ pub(super) struct Enclosing {
 /// 言語ごとの、語の文字のほかに記号に使う文字
 fn symbol_extra(lang: &str) -> &'static str {
     match lang {
-        "scheme" | "emacs-lisp" => "-+*/<>=!?.:$%&~^",
-        "css" | "scss" | "html" => "-",
+        l if crate::syntax::is_lisp(l) => "-+*/<>=!?.:$%&~^",
+        "css" | "scss" | "less" | "html" => "-",
         _ => "",
     }
 }
@@ -120,8 +120,9 @@ fn char_literal(s: &str, lang: &str) -> Option<usize> {
             let n = c.len_utf8() + if c == '\\' { cs.next()?.len_utf8() } else { 0 };
             rest[n..].starts_with('\'').then_some(n + 2)
         }
-        "scheme" => s.strip_prefix("#\\")?.chars().next().map(|c| 2 + c.len_utf8()),
+        "scheme" | "commonlisp" | "racket" => s.strip_prefix("#\\")?.chars().next().map(|c| 2 + c.len_utf8()),
         "emacs-lisp" => s.strip_prefix("?\\")?.chars().next().map(|c| 2 + c.len_utf8()),
+        "clojure" => s.strip_prefix('\\')?.chars().next().map(|c| 1 + c.len_utf8()),
         _ => None,
     }
 }
@@ -581,7 +582,7 @@ impl Editor {
         // 文字列の区切りは、対にしない引用符も含める（言語が無ければ、設定で足したものだけ）
         let pairs = Pairs::new(quotes(lang), &self.local(id).pairs);
         let toks = tokenize(&text, lang, line_comment(lang), &pairs.quotes);
-        Scan { text, toks, lo, extra: symbol_extra(lang), pairs, lisp: matches!(lang, "scheme" | "emacs-lisp") }
+        Scan { text, toks, lo, extra: symbol_extra(lang), pairs, lisp: crate::syntax::is_lisp(lang) }
     }
 
     // --- 括弧の構造編集（同梱の syake/structural-edit）のための、式の範囲
@@ -828,6 +829,8 @@ mod tests {
         assert_eq!(char_literal("#\\) x", "scheme"), Some(3));
         assert_eq!(char_literal("#(", "scheme"), None);
         assert_eq!(char_literal("?\\( x", "emacs-lisp"), Some(3));
+        assert_eq!(char_literal("#\\) x", "commonlisp"), Some(3));
+        assert_eq!(char_literal("\\) x", "clojure"), Some(2));
         assert_eq!(char_literal("'('", "python"), None);
     }
 

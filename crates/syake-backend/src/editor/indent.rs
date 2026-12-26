@@ -26,7 +26,7 @@ fn default_width(lang: &str) -> usize {
 pub(super) fn line_comment(lang: &str) -> &'static [&'static str] {
     match lang {
         "python" | "shellscript" | "yaml" | "toml" | "org" => &["#"],
-        "scheme" | "emacs-lisp" => &[";"],
+        l if crate::syntax::is_lisp(l) => &[";"],
         "sql" => &["--"],
         "latex" => &["%"],
         "php" => &["//", "#"],

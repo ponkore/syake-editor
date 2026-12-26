@@ -30,7 +30,7 @@ pub(super) fn quotes(lang: &str) -> &'static [char] {
         // ' はライフタイム（`'a`）なので対にしない
         "rust" => &['"'],
         // ' は quote、` は quasiquote
-        "scheme" | "emacs-lisp" => &['"'],
+        l if crate::syntax::is_lisp(l) => &['"'],
         // " と ' はふつうの引用符。` はインラインのコード
         "markdown" | "asciidoc" => &['`'],
         // " と ' はふつうの引用符（` と ' で囲む）。$ は数式だが、対にはしない（AUCTeX の既定と同じ）

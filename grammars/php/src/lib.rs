@@ -1,6 +1,6 @@
 //! PHP の文法（tree-sitter-php の php。`<?php` の外は HTML）。syake が実行時に読み込む（grammars/abi の取り決め）。
 //! ハイライトの問い合わせは文法のクレートのもの。埋め込みの問い合わせは自分で書いた（`queries/`。`<?php` の外を
-//! HTML で、ヒアドキュメントの中をその言語で）。Markdown のコードブロックには、PHP だけの文法（php-only）を使う
+//! HTML で、ヒアドキュメントの中をその言語で、`/** … */` の中を PHPDoc で）。Markdown のコードブロックには、PHP だけの文法（php-only）を使う
 
 use std::sync::OnceLock;
 
@@ -9,7 +9,11 @@ static INJECTIONS: OnceLock<String> = OnceLock::new();
 pub fn injections() -> &'static str {
     syake_grammar::join(
         &INJECTIONS,
-        &[include_str!("../queries/injections-text.scm"), include_str!("../queries/injections-heredoc.scm")],
+        &[
+            include_str!("../queries/injections-text.scm"),
+            include_str!("../queries/injections-heredoc.scm"),
+            include_str!("../queries/injections-phpdoc.scm"),
+        ],
     )
 }
 

@@ -2,7 +2,11 @@
 //! （grammars/abi の取り決め）。Markdown の ```php のコードブロックは `<?php` を書かないことが多いので、
 //! こちらを使う（`.php` のファイルには php を使う）。問い合わせは php と同じ（HTML の埋め込みは無い）
 
-pub const INJECTIONS: &str = include_str!("../../php/queries/injections-heredoc.scm");
+pub const INJECTIONS: &str = concat!(
+    include_str!("../../php/queries/injections-heredoc.scm"),
+    "\n",
+    include_str!("../../php/queries/injections-phpdoc.scm")
+);
 
 syake_grammar::export!(tree_sitter_php::LANGUAGE_PHP_ONLY, tree_sitter_php::HIGHLIGHTS_QUERY, INJECTIONS);
 

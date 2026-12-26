@@ -58,6 +58,10 @@ pub static LANGS: &[Lang] = &[
     // Steel の init.scm と同梱の拡張（リポジトリの scheme/）も Scheme。R6RS と R7RS のライブラリ（.sls、.sld）も
     lang("scheme", "Scheme", "scheme", "scheme", &["scm", "ss", "sls", "sld", "sps"], &[]),
     lang("emacs-lisp", "Emacs-Lisp", "elisp", "elisp", &["el"], &[".emacs", "_emacs"]),
+    lang("commonlisp", "Lisp", "commonlisp", "commonlisp", &["lisp", "lsp", "cl", "asd"], &[".sbclrc", ".clisprc"]),
+    lang("racket", "Racket", "racket", "racket", &["rkt", "rktd", "rktl"], &[]),
+    // ClojureScript と EDN、Babashka も
+    lang("clojure", "Clojure", "clojure", "clojure", &["clj", "cljs", "cljc", "cljd", "edn", "bb"], &[]),
     // 段落の中（強調、コード、リンク）は markdown_inline の文法を、コードブロックはその言語の文法を埋め込む
     lang("markdown", "Markdown", "markdown", "markdown", &["md", "markdown", "mkd", "mdown"], &[]),
     // シェル。LSP の languageId は shellscript。sh と zsh も bash の文法で（ほとんど同じ書き方なので）
@@ -89,6 +93,8 @@ pub static LANGS: &[Lang] = &[
     lang("csharp", "C#", "c_sharp", "csharp", &["cs", "csx"], &[]),
     // SCSS の文法は CSS の文法を広げたもの（問い合わせも CSS の分を重ねる）。LSP の languageId は scss
     lang("scss", "SCSS", "scss", "css", &["scss"], &[]),
+    // Less も、CSS の文法を広げたもの
+    lang("less", "Less", "less", "css", &["less"], &[]),
     // YAML。Markdown の front matter にも埋め込む
     lang("yaml", "YAML", "yaml", "yaml", &["yaml", "yml"], &[".clang-format", ".clang-tidy"]),
     lang("sql", "SQL", "sql", "sql", &["sql"], &[]),
@@ -108,6 +114,8 @@ pub fn injection_grammar(name: &str) -> Option<&'static str> {
     let name = match name.as_str() {
         "markdown_inline" => return Some("markdown_inline"),
         "asciidoc_inline" => return Some("asciidoc_inline"),
+        // PHP の `/** … */` の中（grammars/php が埋め込む）
+        "phpdoc" => return Some("phpdoc"),
         // コードブロックの PHP は `<?php` を書かないことが多いので、PHP だけの文法（`<?php` があっても読める）
         "php" | "php_only" => return Some("php_only"),
         "shell" => "bash",
@@ -142,6 +150,11 @@ const fn lang(
     Lang { name, label, grammar, server, exts, files }
 }
 
+/// Lisp の仲間（括弧とコメントと記号の書き方が同じもの）
+pub fn is_lisp(name: &str) -> bool {
+    matches!(name, "scheme" | "emacs-lisp" | "commonlisp" | "racket" | "clojure")
+}
+
 /// ファイル名から言語を決める
 pub fn detect(path: &Path) -> Option<&'static Lang> {
     let name = path.file_name()?.to_str()?;
@@ -168,7 +181,10 @@ pub fn detect_shebang(line: &str) -> Option<&'static Lang> {
         "node" | "nodejs" | "deno" | "bun" => "javascript",
         "ts-node" | "tsx" => "typescript",
         "php" => "php",
-        "guile" | "chibi-scheme" | "gosh" | "csi" | "racket" | "steel" => "scheme",
+        "guile" | "chibi-scheme" | "gosh" | "csi" | "steel" => "scheme",
+        "racket" => "racket",
+        "sbcl" | "clisp" | "ecl" | "ros" => "commonlisp",
+        "bb" | "clojure" | "clj" => "clojure",
         "emacs" => "emacs-lisp",
         _ => return None,
     };
@@ -1134,6 +1150,11 @@ pub(crate) mod tests {
             ("scheme", Some("scheme")),
             ("elisp", Some("elisp")),
             ("emacs-lisp", Some("elisp")),
+            ("lisp", Some("commonlisp")),
+            ("racket", Some("racket")),
+            ("clj", Some("clojure")),
+            ("less", Some("less")),
+            ("phpdoc", Some("phpdoc")),
             ("md", Some("markdown")),
             ("markdown_inline", Some("markdown_inline")),
             ("bash", Some("bash")),
@@ -1450,6 +1471,9 @@ fn f() {}
             ("a.tsx", "interface I {}\nconst a = <div />;\n", "interface", face::KEYWORD),
             ("a.scm", "(define (sq x) \"s\") ; c\n", "sq", face::FUNCTION),
             ("a.el", "(defun f (x) (when x 1))\n", "when", face::KEYWORD),
+            ("a.lisp", "(defun f (x) (when x 1))\n", "when", face::KEYWORD),
+            ("a.rkt", "#lang racket\n(define (sq x) x)\n", "sq", face::FUNCTION),
+            ("a.clj", "(defn f [x] (when x :k))\n", ":k", face::CONSTANT),
             // 埋め込んだ Rust の色（埋め込む言語の文法は、裏で読み込む）
             ("a.md", "# 見出し\n\n```rust\nfn main() {}\n```\n", "fn", face::KEYWORD),
             ("a.sh", "local a=1\n", "local", face::KEYWORD),
@@ -1458,6 +1482,7 @@ fn f() {}
             ("a.css", ".box { color: red; }\n", "box", face::FUNCTION),
             ("a.cs", "class Greeter { void Run() {} }\n", "Greeter", face::TYPE),
             ("a.scss", ".nav { &:hover { color: $c; } }\n", "$c", face::ATTRIBUTE),
+            ("a.less", ".nav { &:hover { color: @c; } }\n", "@c", face::ATTRIBUTE),
             ("a.yaml", "name: ci # c\n", "name", face::TYPE),
             ("a.sql", "SELECT 1 FROM t;\n", "SELECT", face::KEYWORD),
             // 段落の中（埋め込んだ asciidoc_inline）の太字
@@ -1506,6 +1531,18 @@ fn f() {}
                     ("class", face::ATTRIBUTE),
                     ("\"i\"", face::STRING),
                     ("li", face::TYPE),
+                ],
+            ),
+            // PHP の `/** … */` の中の PHPDoc（`/* … */` は、ふつうのコメントのまま）
+            (
+                "a.php",
+                "<?php\n/**\n * 説明\n * @param int $n 数\n */\nfunction f($n) {}\n/* @return */\n",
+                &[
+                    ("@param", face::ATTRIBUTE),
+                    ("int", face::TYPE),
+                    ("説明", face::COMMENT),
+                    ("function", face::KEYWORD),
+                    ("@return", face::COMMENT),
                 ],
             ),
             // HTML の中の JavaScript と CSS。Markdown の中の CSS

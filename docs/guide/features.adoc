@@ -471,12 +471,12 @@ vterm の中で動かした syake を終えるには、`ESC`、`x` と押して 
 次の言語に、tree-sitter で色を付けます。
 
 [horizontal]
-プログラム:: Rust、Python、JavaScript、TypeScript（JSX、TSX も）、PHP、C#、Scheme、Emacs Lisp、シェル（bash、sh、zsh）、SQL
-Web:: HTML、CSS、SCSS
+プログラム:: Rust、Python、JavaScript、TypeScript（JSX、TSX も）、PHP、C#、Scheme、Racket、Common Lisp、Clojure、Emacs Lisp、シェル（bash、sh、zsh）、SQL
+Web:: HTML、CSS、SCSS、Less
 文書:: Markdown、AsciiDoc、LaTeX、Org
 データ:: TOML、JSON、YAML
 
-HTML の中の JavaScript や、Markdown のコードブロックなど、文書の中のほかの言語にも色が付きます。拡張子の無いファイルは、`+#!+` の行で言語を決めます。
+HTML の中の JavaScript、PHP のコメントの中の PHPDoc、Markdown のコードブロックなど、文書の中のほかの言語にも色が付きます。拡張子の無いファイルは、`+#!+` の行で言語を決めます。
 
 Org（`.org`）では、見出し、TODO、タグ、予定、リスト、表、強調、リンクに色が付き、`#+begin_src` のブロックにはその言語の色が付きます。
 

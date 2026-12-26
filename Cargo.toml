@@ -107,6 +107,10 @@ tree-sitter-typescript = "0.23"
 # Scheme（Steel の init.scm と同梱の拡張）と Emacs Lisp。Scheme の問い合わせは grammars/scheme に自分で書いた
 tree-sitter-scheme = "0.25"
 tree-sitter-elisp = "1.7"
+# Common Lisp、Racket、Clojure。どれも問い合わせは grammars/ の下に自分で書いた（emacs のモードの色の付け方に合わせる）
+tree-sitter-commonlisp = "0.4"
+tree-sitter-racket = "0.25"
+tree-sitter-clojure-orchard = "0.2"
 # Markdown。ブロックの文法と、段落の中（強調、コード、リンク）の文法の 2 つ。問い合わせは grammars/markdown* に自分で書いた
 tree-sitter-md = "0.5"
 # シェル（bash）、PHP（HTML の中に書くものと、PHP だけのもの）、HTML。bash と HTML の問い合わせは少し足した
@@ -125,6 +129,8 @@ tree-sitter-c-sharp = "0.25"
 tree-sitter-scss = { git = "https://github.com/tree-sitter-grammars/tree-sitter-scss", rev = "d7154f38270e84ed90ab269a14168a1386af525b" }
 tree-sitter-yaml = "0.7"
 tree-sitter-sequel = "0.3"
+# Less。問い合わせは文法のクレートのものが少ないので、足した
+tree-sitter-less = "1"
 # AsciiDoc（ブロックの文法と、段落の中の文法の 2 つ。cathaysia の tree-sitter-asciidoc。Apache-2.0）と LaTeX
 # （latex-lsp の tree-sitter-latex。上流は生成した parser.c を置いていないので、crates.io には codebook が出版したものを
 # 使う。MIT）。どちらも問い合わせは grammars/asciidoc*、grammars/latex に自分で書いた（上流の問い合わせは nvim の
