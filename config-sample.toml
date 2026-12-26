@@ -367,6 +367,9 @@
 # 表の左右に、preview_margin の内側でさらに空ける余白（桁）。0〜40
 # preview_table_margin = 2
 
+# 表の行の間にも罫線を引く。false なら、見出しの下だけに引く
+# preview_table_rules = true
+
 # mermaid のコードブロックを図にする（罫線の文字で描く。描けない図や、ウィンドウに収まらない図は、
 # コードのまま出す）
 # preview_mermaid = true

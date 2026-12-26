@@ -460,6 +460,7 @@ struct Writer<'a> {
     width: usize,
     /// 表の左右の余白（桁。本文の余白の内側）
     table_margin: usize,
+    table_rules: bool,
     m: Metrics,
     out: Rendered,
     line: usize,
@@ -524,13 +525,15 @@ pub(super) struct Opts {
     pub margins: Margins,
 }
 
-/// 左右の余白（桁。`markdown.preview_margin` と `markdown.preview_table_margin`）
+/// 左右の余白（桁。`markdown.preview_margin` と `markdown.preview_table_margin`）と、表の罫線
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Margins {
     /// 本文（表も図も）の左右
     pub body: usize,
     /// 表の左右（本文の余白の内側）
     pub table: usize,
+    /// 表の行の間に罫線を引く（`markdown.preview_table_rules`）
+    pub rules: bool,
 }
 
 /// 描いたときの大きさや出し方（変われば描き直す）
@@ -556,7 +559,7 @@ pub(super) struct ImageOpts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { doc: Doc::Markdown, mermaid: true, images: None, margins: Margins { body: 0, table: 2 } }
+        Self { doc: Doc::Markdown, mermaid: true, images: None, margins: Margins { body: 0, table: 2, rules: false } }
     }
 }
 
@@ -598,6 +601,7 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
         line_starts,
         width: width - body,
         table_margin: how.margins.table,
+        table_rules: how.margins.rules,
         m,
         out: Rendered::default(),
         line: 0,
@@ -1453,7 +1457,7 @@ impl Writer<'_> {
                 self.push(&v.to_string(), face::MARKUP);
                 self.newline();
             }
-            if *head && ri + 1 < n {
+            if (*head || self.table_rules) && ri + 1 < n {
                 self.begin_line();
                 self.push(&margin, face::NONE);
                 self.push(&border(1), face::MARKUP);
@@ -1664,8 +1668,11 @@ impl Editor {
     /// プレビューを出しているウィンドウの、中身の幅と、幅の決め方（最初に見つけたもの）
     /// 画像を出すなら、そのビューの端末のセルの画素（出さなければ None）
     fn preview_layout(&mut self, p: u32) -> Option<Layout> {
-        let margins =
-            Margins { body: self.global.markdown_preview_margin, table: self.global.markdown_preview_table_margin };
+        let margins = Margins {
+            body: self.global.markdown_preview_margin,
+            table: self.global.markdown_preview_table_margin,
+            rules: self.global.markdown_preview_table_rules,
+        };
         let ids: Vec<u32> = self.views.keys().copied().collect();
         for id in ids {
             let v = &self.views[&id];
@@ -1917,11 +1924,19 @@ mod tests {
         // 幅が曖昧な文字を 2 桁にする端末では、表は ASCII の罫線
         let out = render("| a |\n|---|\n| 1 |\n", 20, Metrics { tab: 8, cjk: true }, Opts::default());
         assert!(out.text.starts_with("  +--------------+\n  | a            |\n  +--------------+\n"), "{}", out.text);
+        // 行の間の罫線（折り返したセルの途中には引かない）
+        let opts = Opts { margins: Margins { body: 0, table: 0, rules: true }, ..Opts::default() };
+        let md = "| a | b |\n|---|---|\n| 1 | aaaaaaa bbbbbbb ccc |\n| 2 | y |\n";
+        assert_eq!(
+            render_with(md, 22, Metrics::default(), opts, &mut ImageCache::default()).text,
+            "┌───┬────────────────┐\n│ a │ b              │\n├───┼────────────────┤\n│ 1 │ aaaaaaa        │\n\
+             │   │ bbbbbbb ccc    │\n├───┼────────────────┤\n│ 2 │ y              │\n└───┴────────────────┘\n",
+        );
     }
 
     #[test]
     fn 左右の余白をあけ_表はその内側に描く() {
-        let how = |body, table| Opts { margins: Margins { body, table }, ..Opts::default() };
+        let how = |body, table| Opts { margins: Margins { body, table, rules: false }, ..Opts::default() };
         let md = "# T\n\naaa bbb ccc ddd eee fff ggg\n\n- x\n\n> q\n>\n> r\n\n---\n\n```\ncode\n```\n\n| a |\n|---|\n| 1 |\n";
         let out = render(md, 28, Metrics::default(), how(2, 3));
         assert_eq!(

@@ -374,6 +374,8 @@ settings! {
         "Left and right margins of the preview of a document (Markdown, AsciiDoc or LaTeX), in columns. In a narrow window they shrink so that the text keeps 20 columns";
     markdown_preview_table_margin: usize = 2, "markdown.preview_table_margin", Global, Check::Range(0, 40),
         "Extra left and right margins of tables in the preview of a document, inside markdown.preview_margin, in columns";
+    markdown_preview_table_rules: bool = true, "markdown.preview_table_rules", Global, Check::Any,
+        "Draw a line between the rows of tables in the preview of a document. With false, only under the header";
     markdown_preview_mermaid: bool = true, "markdown.preview_mermaid", Global, Check::Any,
         "Draw mermaid code blocks ([mermaid] blocks in AsciiDoc) as diagrams in the preview of a document (with line-drawing characters; diagrams that cannot be drawn or do not fit in the window stay as code)";
     markdown_preview_images: String = "auto".into(), "markdown.preview_images", Global, Check::OneOf(&["auto", "placeholder", "direct", "none"]),
