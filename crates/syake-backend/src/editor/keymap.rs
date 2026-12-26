@@ -139,10 +139,11 @@ commands! {
     MarkdownPreviewGotoSource = "markdown-preview-goto-source",
         "Show the place at point in the preview in the source buffer";
     Preview = "preview",
-        "Show a preview of the document (Markdown, AsciiDoc, LaTeX) in the next window (updated as you type; uses the markdown.preview_* settings)";
+        "Show a preview of the document (Markdown, AsciiDoc, LaTeX, Org) in the next window (updated as you type; uses the markdown.preview_* settings)";
     AsciidocPreview = "asciidoc-preview", "Show an AsciiDoc preview in the next window (same as M-x preview)";
     LatexPreview = "latex-preview",
         "Show a LaTeX preview in the next window (the shape of the text, not typeset; same as M-x preview)";
+    OrgPreview = "org-preview", "Show an Org preview in the next window (same as M-x preview)";
     PreviewToggleFollow = "preview-toggle-follow",
         "Toggle whether the preview follows point in the source buffer (same as markdown-preview-toggle-follow)";
     PreviewToggleSplit = "preview-toggle-split",

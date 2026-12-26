@@ -34,6 +34,7 @@ use syake_protocol::msg::face;
 
 mod asciidoc;
 mod latex;
+mod org;
 mod sink;
 
 use super::fill::{NO_END, NO_START, is_wide};
@@ -498,6 +499,7 @@ pub(super) enum Doc {
     Markdown,
     Asciidoc,
     Latex,
+    Org,
 }
 
 impl Doc {
@@ -507,6 +509,7 @@ impl Doc {
             "markdown" => Doc::Markdown,
             "asciidoc" => Doc::Asciidoc,
             "latex" => Doc::Latex,
+            "org" => Doc::Org,
             _ => return None,
         })
     }
@@ -629,8 +632,12 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
                 w.event(ev, range);
             }
         }
-        Doc::Asciidoc | Doc::Latex => {
-            let evs = if how.doc == Doc::Asciidoc { asciidoc::events(text) } else { latex::events(text) };
+        Doc::Asciidoc | Doc::Latex | Doc::Org => {
+            let evs = match how.doc {
+                Doc::Asciidoc => asciidoc::events(text),
+                Doc::Org => org::events(text),
+                _ => latex::events(text),
+            };
             for (ev, range) in evs {
                 w.event(ev, range);
             }
@@ -727,6 +734,14 @@ impl ImageSlots {
         self.pending.push(ImageMsg::Data { id, png: png.data.clone(), cols: n(png.cols), rows: n(png.rows), direct });
         id
     }
+}
+
+/// 行き先が手元の画像のファイルなら、名前（拡張子なし。Org の、説明の無いリンク）
+fn local_image_name(url: &str) -> Option<String> {
+    let name = url.rsplit(['/', '\\']).next()?;
+    let (stem, ext) = name.rsplit_once('.')?;
+    let image = ["png", "jpg", "jpeg", "svg", "gif", "webp"].iter().any(|e| ext.eq_ignore_ascii_case(e));
+    (image && !url.contains("://")).then(|| stem.to_string())
 }
 
 /// 画像のリンク先を、手元のファイルのパスにする（URL と data: は None。相対パスは `base` から。`%20` などは戻す）
@@ -1498,7 +1513,8 @@ impl Editor {
                 Some(Doc::Markdown) => "Markdown".into(),
                 Some(Doc::Asciidoc) => "AsciiDoc".into(),
                 Some(Doc::Latex) => "LaTeX".into(),
-                None => tr!("Markdown, AsciiDoc or LaTeX"),
+                Some(Doc::Org) => "Org".into(),
+                None => tr!("Markdown, AsciiDoc, LaTeX or Org"),
             };
             return Err(tr!("{name} is not a {what} buffer", name = src.name, what));
         }
@@ -2037,6 +2053,46 @@ mod tests {
 
     fn adoc(s: &str) -> Rendered {
         render(s, 40, Metrics::default(), Opts { doc: Doc::Asciidoc, ..Opts::default() })
+    }
+
+    fn org(s: &str) -> Rendered {
+        render(s, 40, Metrics::default(), Opts { doc: Doc::Org, ..Opts::default() })
+    }
+
+    #[test]
+    fn org_の見出しと段落と書式() {
+        let out = org(
+            "#+TITLE: 題\n#+AUTHOR: 人\n#+STARTUP: x\n# コメント\n\n* TODO [#A] 節 :a:b:\nSCHEDULED: <2026-12-30 Wed>\n:PROPERTIES:\n:CUSTOM_ID: s\n:END:\nこれは *太字 /斜め/* と =x= と +消す+ 。\\\\\n次の行 $x^2$ \\alpha{}線 x_{i} snake_case -- [fn:1] [fn:: 文中]\n** COMMENT 出さない\nx\n** 出さない :noexport:\n*** y\n* DONE 終わり\n[[https://a.b][名前]] [[*節]] <2026-12-30 Wed> https://c.d/。\n\n[fn:1] 注。\n",
+        );
+        assert_eq!(
+            out.text,
+            "題\n══\n\n人\n\nTODO [#A] 節 :a:b:\n───────────────────\n\nSCHEDULED: <2026-12-30 Wed>\n\nこれは 太字 斜め と x と 消す 。\n次の行 x² α線 xᵢ snake_case – [1] [*1]\n\nDONE 終わり\n───────────\n\n名前 *節 <2026-12-30 Wed> https://c.d/。\n\n[1] 注。\n\n[*1] 文中\n"
+        );
+        assert_eq!((face_of(&out, "太字"), face_of(&out, "名前")), (face::STRONG, face::LINK));
+        assert_eq!(out.links.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["https://a.b", "#*節", "https://c.d/"]);
+    }
+
+    #[test]
+    fn org_のリストと表とブロック() {
+        let out = org(
+            "- [X] 一\n  続き\n  1. 子\n  2. 子\n\n- [ ] 二\n- 語 :: 説明\n\n\n| a | 数 |\n|---+---|\n| x | 1 |\n#+TBLFM: x\n\n#+begin_src rust\n  fn a() {}\n  ,* b\n#+end_src\n#+BEGIN_QUOTE\n引用\n#+END_QUOTE\n: 等幅\n#+begin_comment\nx\n#+end_comment\n-----\n#+begin_x 閉じない\n",
+        );
+        assert!(out.text.starts_with("[x] 一続き\n    1. 子\n    2. 子\n[ ] 二\n• 語 — 説明\n"), "{}", out.text);
+        for s in ["fn a() {}", "* b", "引用", "等幅", "#+begin_x 閉じない"] {
+            assert!(out.text.contains(s), "{s}: {}", out.text);
+        }
+        assert!(!out.text.contains("comment") && !out.text.contains("TBLFM") && !out.text.contains(",*"));
+        let row = out.text.lines().find(|l| l.contains('x') && l.contains('1') && l.contains('│')).unwrap();
+        assert!(row.trim_end().ends_with("1 │"), "数の列は右に: {row}");
+    }
+
+    #[test]
+    fn 書きかけの_org_でも落ちない() {
+        let src = "#+TITLE: t\n* TODO [#A] x :a:\n:P:\nx\n:END:\n*b /i* ~c~ [[a][b]] [fn:: x [y]] [fn:n:d] <<t>> <2026-12-30 Wed> @@html:x@@ x^{2} $a$ \\[b\\] \\to \\\\\n- a\n  - [ ] b :: c\n\n    d\n1) x\n|a|b\n|-\n|<r>|\n|\n#+begin_src c\nd\n#+end_src\n#+begin_verse\nあ\n#+end_verse\n\\begin{align}\na\n\\end{align}\n: f\n[fn:n] z\n#+INCLUDE: a\n#+CAPTION: c\n[[./a.png]]\n";
+        for (i, _) in src.char_indices() {
+            let part = &src[..i];
+            assert!(std::panic::catch_unwind(|| org(part)).is_ok(), "{i} 文字目まで: {part:?}");
+        }
     }
 
     fn tex(s: &str) -> Rendered {

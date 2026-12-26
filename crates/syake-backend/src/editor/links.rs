@@ -190,6 +190,11 @@ fn source_links(doc: Option<Doc>, text: &str) -> Vec<(Range<usize>, String)> {
                 out.push((c.get(0).expect("ある").range(), latex_ref(&c[1])));
             }
         }
+        Some(Doc::Org) => {
+            for c in re!(r"\[\[([^\[\]\n]+)\](?:\[[^\]\n]*\])?\]").captures_iter(text) {
+                out.push((c.get(0).expect("ある").range(), org_url(c[1].trim())));
+            }
+        }
         None => {}
     }
     for r in bare_urls(text) {
@@ -210,6 +215,67 @@ pub(super) fn link_url(kind: LinkType, dest: &str) -> String {
 pub(super) fn xref_dest(id: &str, is_macro: bool) -> String {
     let id = id.trim();
     if id.contains('#') || (is_macro && id.contains('.')) { id.to_string() } else { format!("#{id}") }
+}
+
+/// Org のリンクの行き先（`file:a.org::*見出し`、`./a.png`、`#名前`、`*見出し`、`id:…`、見出しか `<<場所>>` の文字）を、
+/// ほかの文書と同じ形（パスと `#場所`）にする
+pub(super) fn org_url(dest: &str) -> String {
+    // URL の書き方と間違えないように
+    let quote = |s: &str| s.replace('%', "%25").replace('#', "%23").replace('?', "%3F");
+    let file = dest.strip_prefix("file:");
+    if file.is_none() && scheme_of(dest).is_some() && !dest.starts_with("id:") {
+        return dest.to_string();
+    }
+    let starts = |p: &[&str]| p.iter().any(|x| dest.starts_with(x));
+    let drive = re!(r"^[A-Za-z]:[/\\]").is_match(dest);
+    if file.is_none() && !drive && !starts(&["./", "../", "/", "~/", ".\\", "..\\"]) {
+        return format!("#{}", quote(dest));
+    }
+    let path = file.unwrap_or(dest);
+    let (path, place) = path.split_once("::").map_or((path, None), |(p, a)| (p, Some(a)));
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => std::env::home_dir().unwrap_or_default().join(rest).to_string_lossy().into_owned(),
+        None => path.to_string(),
+    };
+    let place = place.map(|a| if a.parse::<usize>().is_ok() { format!("#L{a}") } else { format!("#{}", quote(a)) });
+    quote(&path) + &place.unwrap_or_default()
+}
+
+/// Org の場所: `*見出し`、`#名前`（CUSTOM_ID の属性）、`id:…`（ID の属性）、`<<場所>>` か `#+NAME:` か見出し
+fn org_anchor(text: &str, id: &str) -> Option<usize> {
+    let words = crate::org::Words::of(text.lines());
+    let heads = crate::orgdoc::outline(text, &words);
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let title = |t: &str| {
+        let t = t.trim().to_lowercase();
+        heads.iter().find(|h| h.title.to_lowercase() == t).map(|h| starts[h.line])
+    };
+    // 属性の行と、その見出し
+    let property = |key: &str, value: &str| {
+        let line = text.lines().position(|l| {
+            let kv = l.trim().strip_prefix(':').and_then(|l| l.split_once(':'));
+            kv.is_some_and(|(k, v)| k.eq_ignore_ascii_case(key) && v.trim() == value)
+        })?;
+        Some(starts[heads.iter().rev().find(|h| h.line <= line).map_or(line, |h| h.line)])
+    };
+    if let Some(t) = id.strip_prefix('*') {
+        return title(t);
+    }
+    if let Some(t) = id.strip_prefix('#') {
+        return property("CUSTOM_ID", t);
+    }
+    if let Some(t) = id.strip_prefix("id:") {
+        return property("ID", t);
+    }
+    let target = text.find(&format!("<<{id}>>")).map(|i| text[..i].rfind('\n').map_or(0, |n| n + 1));
+    let named = || {
+        let name = |l: &str| {
+            let (k, v) = l.trim().split_once(':')?;
+            (k.eq_ignore_ascii_case("#+name") && v.trim() == id).then_some(())
+        };
+        text.lines().position(|l| name(l).is_some()).map(|n| starts[n])
+    };
+    target.or_else(named).or_else(|| title(id))
 }
 
 /// LaTeX の URL の中の `\%` などを戻す
@@ -332,6 +398,7 @@ fn anchor_pos(doc: Doc, text: &str, id: &str) -> Option<usize> {
             }
             None
         }
+        Doc::Org => org_anchor(text, id),
         Doc::Latex => re!(r"\\label\s*\{([^{}]*)\}").captures_iter(text).find(|c| c[1].trim() == id).map(|c| {
             let at = c.get(0).expect("ある").start();
             text[..at].rfind('\n').map_or(0, |i| i + 1)
@@ -549,6 +616,21 @@ mod tests {
                 (r"\cref{s:a,s:b}", "#s:a"),
             ])
         );
+        assert_eq!(
+            get(
+                Some(Doc::Org),
+                "[[https://a.b][x]] [[file:a b.org::*題 #1]] [[./c.rs::12]] [[*節]] [[#id]] [[id:x-1]] [[場所]]"
+            ),
+            want(&[
+                ("[[https://a.b][x]]", "https://a.b"),
+                ("[[file:a b.org::*題 #1]]", "a b.org#*題 %231"),
+                ("[[./c.rs::12]]", "./c.rs#L12"),
+                ("[[*節]]", "#*節"),
+                ("[[#id]]", "#%23id"),
+                ("[[id:x-1]]", "#id:x-1"),
+                ("[[場所]]", "#場所"),
+            ])
+        );
         assert_eq!(get(None, "// see http://x.y/z"), want(&[("http://x.y/z", "http://x.y/z")]));
     }
 
@@ -566,6 +648,10 @@ mod tests {
         assert_eq!((get("one"), get("two"), get("three"), get("_no")), (Some(3), Some(10), Some(13), None));
         assert_eq!((get("_見出し_1"), get("_first_step_go"), get("Z")), (Some(4), Some(11), Some(14)));
         assert_eq!(line(Doc::Latex, "a\n\\section{B}\\label{s:b}\n", "s:b"), Some(2));
+        let og = "* TODO A :x:\n:PROPERTIES:\n:CUSTOM_ID: a\n:ID: 1-2\n:END:\n* B\nx <<t>>\n#+NAME: tbl\n";
+        let get = |id| line(Doc::Org, og, id);
+        assert_eq!((get("*A"), get("b"), get("#a"), get("id:1-2")), (Some(1), Some(6), Some(1), Some(1)));
+        assert_eq!((get("t"), get("tbl"), get("*t"), get("no")), (Some(7), Some(8), None, None));
         assert_eq!(
             (line_of_fragment("L10-L20"), line_of_fragment("L3C1"), line_of_fragment("Lx")),
             (Some(10), Some(3), None)

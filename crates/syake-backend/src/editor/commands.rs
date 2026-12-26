@@ -747,6 +747,7 @@ impl Editor {
             MarkdownPreview => self.doc_preview(id, Some(super::preview::Doc::Markdown))?,
             AsciidocPreview => self.doc_preview(id, Some(super::preview::Doc::Asciidoc))?,
             LatexPreview => self.doc_preview(id, Some(super::preview::Doc::Latex))?,
+            OrgPreview => self.doc_preview(id, Some(super::preview::Doc::Org))?,
             Preview => self.doc_preview(id, None)?,
             MarkdownPreviewToggleFollow | PreviewToggleFollow => self.markdown_preview_toggle_follow(id)?,
             MarkdownPreviewToggleSplit | PreviewToggleSplit => self.markdown_preview_toggle_split(id)?,

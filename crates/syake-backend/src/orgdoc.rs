@@ -330,6 +330,11 @@ pub fn outline(text: &str, words: &Words) -> Vec<Headline> {
     out
 }
 
+/// 表のセルが数か（org-table-number-regexp に近い）
+pub fn is_number(s: &str) -> bool {
+    re!(r"^[<>]?[-+^.0-9]*[0-9][-+^.0-9eEdDx()%:,]*$").is_match(s)
+}
+
 /// 表の行を桁でそろえる（`width` は文字列の表示の幅）。数だけの列は右に寄せる。どの行も `|` で始まること
 pub fn format_table(text: &str, width: impl Fn(&str) -> usize) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
@@ -354,11 +359,10 @@ pub fn format_table(text: &str, width: impl Fn(&str) -> usize) -> Option<String>
     let col = |i: usize| rows.iter().flatten().map(move |r| cell(r, i));
     let widths: Vec<usize> = (0..ncol).map(|i| col(i).map(|c| width(&c)).max().unwrap_or(0).max(1)).collect();
     // 中身のある所の半分以上が数なら、数の列（org-table-number-fraction）
-    let number = |s: &str| re!(r"^[<>]?[-+^.0-9]*[0-9][-+^.0-9eEdDx()%:,]*$").is_match(s);
     let right: Vec<bool> = (0..ncol)
         .map(|i| {
             let (n, all) =
-                col(i).filter(|c| !c.is_empty()).fold((0, 0), |(n, a), c| (n + usize::from(number(&c)), a + 1));
+                col(i).filter(|c| !c.is_empty()).fold((0, 0), |(n, a), c| (n + usize::from(is_number(&c)), a + 1));
             n > 0 && n * 2 >= all
         })
         .collect();

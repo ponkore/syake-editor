@@ -1680,9 +1680,10 @@ impl Editor {
         } else if e.csv.is_some() {
             maps.push(("csv-mode".into(), &self.csv_keymap));
         } else if e.lang.is_some_and(|l| preview::Doc::of_lang(l.name).is_some()) {
+            if e.lang.is_some_and(|l| l.name == "org") {
+                maps.push(("org-mode".into(), &self.org_keymap));
+            }
             maps.push(("document".into(), &self.document_keymap));
-        } else if e.lang.is_some_and(|l| l.name == "org") {
-            maps.push(("org-mode".into(), &self.org_keymap));
         } else if e.lang.is_some_and(|l| l.name == "scheme") {
             maps.push(("scheme-mode".into(), &self.scheme_keymap));
         }

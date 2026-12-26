@@ -218,27 +218,9 @@ impl Painter<'_> {
         self.closes[m]
     }
 
-    /// 数式（`$x$`、`$$x$$`、`\(x\)`、`\[x\]`）。`$x$` は、金額と間違えないように、org と同じく前後の文字も見る
+    /// 数式
     fn math(&mut self, at: usize, rest: &str) -> Option<usize> {
-        let (open, close) =
-            [("$$", "$$"), ("\\(", "\\)"), ("\\[", "\\]"), ("$", "$")].into_iter().find(|p| rest.starts_with(p.0))?;
-        let body = &rest[open.len()..];
-        let n = body.find(close).filter(|n| *n > 0 && !body[..*n].contains("\n\n"))?;
-        let len = open.len() + n + close.len();
-        if open == "$" {
-            let (first, last) = (body.chars().next()?, body[..n].chars().next_back()?);
-            let before = self.text[..at].chars().next_back();
-            let after = rest[len..].chars().next();
-            let ok = !is_space(first)
-                && !is_space(last)
-                && !",.;".contains(first)
-                && !",.".contains(last)
-                && !before.is_some_and(|c| c == '$' || c.is_ascii_alphanumeric())
-                && !after.is_some_and(|c| c.is_ascii_alphanumeric());
-            if !ok {
-                return None;
-            }
-        }
+        let len = math_len(rest, self.text[..at].chars().next_back())?;
         self.fill(at..at + len, face::CONSTANT);
         Some(len)
     }
@@ -303,13 +285,37 @@ impl Painter<'_> {
     }
 }
 
+/// `s` の頭の数式（`$x$`、`$$x$$`、`\(x\)`、`\[x\]`）の長さ。`$x$` は、金額と間違えないように、org と同じく前後の
+/// 文字も見る（`before` は前の文字）
+pub fn math_len(s: &str, before: Option<char>) -> Option<usize> {
+    let (open, close) =
+        [("$$", "$$"), ("\\(", "\\)"), ("\\[", "\\]"), ("$", "$")].into_iter().find(|p| s.starts_with(p.0))?;
+    let body = &s[open.len()..];
+    let n = body.find(close).filter(|n| *n > 0 && !body[..*n].contains("\n\n"))?;
+    let len = open.len() + n + close.len();
+    if open == "$" {
+        let (first, last) = (body.chars().next()?, body[..n].chars().next_back()?);
+        let after = s[len..].chars().next();
+        let ok = !is_space(first)
+            && !is_space(last)
+            && !",.;".contains(first)
+            && !",.".contains(last)
+            && !before.is_some_and(|c| c == '$' || c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric());
+        if !ok {
+            return None;
+        }
+    }
+    Some(len)
+}
+
 /// 強調の外側の空白（日本語の文でよく使う、幅の無い空白も。org の手引きのやり方）
-fn is_space(c: char) -> bool {
+pub fn is_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{200b}'
 }
 
 /// `2026-12-25` で始まる
-fn is_date(s: &str) -> bool {
+pub fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 10
         && b[..10].iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
@@ -322,7 +328,7 @@ fn is_cookie(s: &str) -> bool {
 }
 
 /// 頭の URL の長さ（URL でなければ 0）。文の句読点は含めない
-fn url_len(s: &str) -> usize {
+pub fn url_len(s: &str) -> usize {
     let Some(scheme) = ["https://", "http://", "mailto:"].iter().find(|p| s.starts_with(**p)) else { return 0 };
     let end = s.find(|c: char| !c.is_ascii_graphic() || "<>[]\"".contains(c)).unwrap_or(s.len());
     let url = s[..end].trim_end_matches(|c| ".,;:!?'".contains(c));

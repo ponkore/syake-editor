@@ -8326,6 +8326,18 @@ fn org_の見出しを記号で見せる() {
 }
 
 #[test]
+fn org_のリンクを開き_プレビューを出す() {
+    let t = Tmp::new("org-links");
+    std::fs::write(t.path("b.org"), "x\n* 先\ny\n").unwrap();
+    let mut e = link_ed(&t, "a.org", "[[*節]] [[file:b.org::*先][b]]\n\n* 節\n本文\n");
+    assert!(e.buffer_by_name("*Preview: a.org*").is_some());
+    keys(&mut e, "o M-< C-c C-o");
+    assert_eq!(lc(&e), (2, 0));
+    keys(&mut e, "M-< C-s [ [ f RET C-c C-o");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("b.org", (1, 0)));
+}
+
+#[test]
 fn org_の_todo_と日付() {
     let (mut e, _t) = org_ed("* 仕事 [0/2]\n** TODO a\n** b :x:\n");
     keys(&mut e, "C-n C-c C-t");
@@ -8659,7 +8671,7 @@ fn preview_は_asciidoc_と_latex_も出し_言語ごとのコマンドはほか
     // 文書でなければ断る
     let mut e = ed("x\n");
     mx(&mut e, "preview");
-    assert!(echo(&e).contains("Markdown、AsciiDoc、LaTeX のどれか"), "{}", echo(&e));
+    assert!(echo(&e).contains("Markdown、AsciiDoc、LaTeX、Org のどれか"), "{}", echo(&e));
 }
 
 #[test]
