@@ -5029,6 +5029,68 @@ fn install_more(e: &mut Engine) {
     });
     e.register_fn("browse-url-command*", super::links::open_command);
 
+    // --- undo の履歴（見せ方とキーは、同梱の syake/undo-tree）
+    // 時点のハッシュのリスト（古い順）
+    e.register_fn("undo-states", |b: BufRef| {
+        with_ed(|ed, _| {
+            let b = ed.ext_buffer(b)?;
+            let states = ed.bufs.get_mut(&b).expect("確かめた").buf.undo_states();
+            let or_false = |n: Option<u64>| n.map_or(SteelVal::BoolV(false), |n| SteelVal::IntV(n as isize));
+            let hash = |s: syake_buffer::UndoState| {
+                let time = if s.time == 0 {
+                    SteelVal::BoolV(false)
+                } else {
+                    SteelVal::StringV(crate::autosave::clock(s.time).into())
+                };
+                symbol_hash(vec![
+                    ("id", SteelVal::IntV(s.id as isize)),
+                    ("parent", or_false(s.parent)),
+                    ("time", time),
+                    ("saved", SteelVal::BoolV(s.saved)),
+                    ("places", SteelVal::IntV(int(s.places))),
+                    ("added", SteelVal::StringV(s.added.head.into())),
+                    ("added-lines", SteelVal::IntV(int(s.added.lines))),
+                    ("removed", SteelVal::StringV(s.removed.head.into())),
+                    ("removed-lines", SteelVal::IntV(int(s.removed.lines))),
+                ])
+            };
+            Ok(states.into_iter().map(hash).collect::<Vec<_>>())
+        })
+    });
+    // いまの時点の番号
+    e.register_fn("undo-current", |b: BufRef| {
+        with_ed(|ed, _| {
+            let b = ed.ext_buffer(b)?;
+            Ok(ed.bufs.get_mut(&b).expect("確かめた").buf.undo_current() as isize)
+        })
+    });
+    // redo で移る時点（無ければ #f）
+    e.register_fn("undo-next", |b: BufRef, n: isize| {
+        with_ed(|ed, _| {
+            let next = ed.bufs[&ed.ext_buffer(b)?].buf.undo_next(n as u64);
+            Ok(next.map_or(SteelVal::BoolV(false), |n| SteelVal::IntV(n as isize)))
+        })
+    });
+    e.register_fn("undo-goto!", |b: BufRef, n: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let b = ed.ext_buffer(b)?;
+            let view = ctx.view.filter(|v| ed.views.contains_key(v));
+            ed.undo_goto(view, b, n as u64).map_err(|e| user_err(ctx, e))
+        })
+    });
+    // 時点 n からいまの内容への差分を、選んでいるウィンドウに見せる
+    e.register_fn("undo-diff!", |b: BufRef, n: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = view_of(ed, ctx)?;
+            let b = ed.ext_buffer(b)?;
+            ed.show_diff_of(id, b, DiffKind::Undo(n as u64)).map_err(|e| user_err(ctx, e))?;
+            ctx.buf = ed.views[&id].buf;
+            Ok(())
+        })
+    });
+
     // --- 変更の塊（どれを戻すかとキーは、同梱の syake/changes）
     e.register_type::<Change>("change?");
     e.register_fn("buffer-changes", |b: BufRef, base: SteelVal| {

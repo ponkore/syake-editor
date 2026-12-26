@@ -242,10 +242,32 @@ fn undo_で各まとまりの前のテキストに戻り_redo_で戻る() {
     }
     assert_eq!(b.redo(), None);
 
-    // 途中まで undo して、そこで編集したら、redo はできない
+    // 途中まで undo して、そこで編集したら、枝分かれする
     for _ in 0..10 {
         b.undo();
     }
     b.edit(0..0, "新しい編集");
     assert!(!b.can_redo());
+
+    // 枝を作りながら編集し、どの時点へも、でたらめな順に移れる
+    let mut seen = std::collections::HashMap::new();
+    for _ in 0..300 {
+        let states = b.undo_states();
+        if rng.below(3) == 0 {
+            let to = states[rng.below(states.len())].id;
+            b.undo_goto(to);
+            assert_eq!(b.undo_current(), to);
+        } else {
+            b.undo_boundary();
+            let (range, text) = random_edit(&b, &mut rng);
+            b.edit(range, &text);
+        }
+        let (now, text) = (b.undo_current(), b.text());
+        assert_eq!(*seen.entry(now).or_insert_with(|| text.clone()), text, "同じ時点は同じ内容");
+    }
+    for (id, text) in &seen {
+        assert_eq!(b.undo_text(*id).as_ref(), Some(text));
+        b.undo_goto(*id);
+        assert_eq!(b.text(), *text);
+    }
 }

@@ -50,6 +50,7 @@ impl Editor {
             DiffKind::File if e.file.is_none() => Err(tr!("{name} is not visiting a file", name = e.name)),
             DiffKind::File => Ok(e.buf.base_text()),
             DiffKind::Head => Ok(self.head_text(b)?.to_string()),
+            DiffKind::Undo(n) => super::diff::undo_text(e, n),
             DiffKind::Commit => Err(tr!("The changes of a commit cannot be undone here")),
         }
     }

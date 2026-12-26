@@ -369,7 +369,7 @@ fn 移動をはさむと_undo_は分かれ_ポイントは編集の前に戻る(
     typing(&mut e, 1, "!!");
     keys(&mut e, "C-a");
     typing(&mut e, 1, ">");
-    keys(&mut e, "C-e C-x u");
+    keys(&mut e, "C-e C-/");
     assert_eq!((text(&e), e.point(1)), ("hello!!\n".into(), 0));
     keys(&mut e, "C-/");
     assert_eq!((text(&e), e.point(1)), ("hello\n".into(), 5));
@@ -6180,7 +6180,7 @@ fn 拡張のコマンドを_m_x_とキーから呼び_1_回の_undo_で戻す() 
     e.keymap.set(&k, Some(keymap::Bound::from_name("dup-line"))).unwrap();
     keys(&mut e, "C-c d");
     assert_eq!(text(&e), "あいう\nあいう\nあいう\nxyz");
-    keys(&mut e, "C-x u");
+    keys(&mut e, "C-/");
     assert_eq!(text(&e), "あいう\nあいう\nxyz", "1 回の undo で、コマンドの編集をまとめて戻す");
     // describe-key と M-x の候補
     keys(&mut e, "C-h k C-c d");
@@ -6776,7 +6776,7 @@ fn 拡張のミニバッファとタイマーとプロセス() {
     typing(&mut e, 1, "鮭");
     keys(&mut e, "RET");
     assert_eq!(text(&e), "こんにちは 鮭");
-    keys(&mut e, "C-x u");
+    keys(&mut e, "C-/");
     assert_eq!(text(&e), "", "コールバックの編集も 1 回の undo で戻る");
     mx(&mut e, "pick");
     typing(&mut e, 1, "青");
@@ -9615,6 +9615,175 @@ fn 折り返さなくても差分と注記を出す() {
     assert_eq!(&rows[1..4], ["  あいうえおかきく", "  けこさし", "short"], "{rows:?}");
     keys(&mut e, "C-n");
     assert_eq!(cursor(&mut e), (0, 3));
+}
+
+/// 元の位置から `foo` と打って戻り、3 行を消した状態（枝が 2 つ）で、履歴を開く
+fn undo_ed() -> (Editor, Tmp) {
+    let (mut e, t) = ext_ed("a\nb\nc\nd\n", "");
+    e.resize(1, 70, 24);
+    keys(&mut e, "M-<");
+    typing(&mut e, 1, "X");
+    keys(&mut e, "C-e");
+    typing(&mut e, 1, "foo");
+    keys(&mut e, "C-/ M-< C-SPC C-n C-n C-n C-w C-x u");
+    (e, t)
+}
+
+/// 履歴の一覧（時刻は `T` にする）
+fn undo_rows(e: &Editor) -> Vec<String> {
+    let b = e.buffer_by_name("*undo-tree*").expect("一覧がある");
+    let re = regex::Regex::new(r"\d\d:\d\d:\d\d").unwrap();
+    let text = e.bufs[&b].buf.text();
+    text.lines().skip(3).map(|l| re.replace(l, "T").into_owned()).collect()
+}
+
+#[test]
+fn undo_の履歴を木で見せて移る() {
+    let (mut e, _t) = undo_ed();
+    assert_eq!(e.cur(1).name, "*undo-tree*");
+    let rows = undo_rows(&e);
+    assert_eq!(rows, ["● T  - 3 行 \"Xa\"  ← いま", "│ ○ T  + \"foo\"", "├─╯", "○ T  + \"X\"", "○ 始め  [保存]",],);
+    let src = e.buffer_by_name("t").unwrap();
+    let text = |e: &Editor| e.bufs[&src].buf.text();
+    let line = |e: &Editor| e.cur(1).buf.line_of(e.point(1));
+    assert_eq!((text(&e).as_str(), line(&e)), ("d\n", 3));
+    // 古い方へ。元のバッファもすぐ変わる
+    keys(&mut e, "n");
+    assert_eq!((text(&e).as_str(), line(&e)), ("Xa\nb\nc\nd\n", 6));
+    assert_eq!(undo_rows(&e)[3], "● T  + \"X\"  ← いま");
+    assert_eq!(undo_rows(&e)[0], "○ T  - 3 行 \"Xa\"");
+    keys(&mut e, "C-u 5 n");
+    assert_eq!(text(&e), "a\nb\nc\nd\n");
+    keys(&mut e, "n");
+    assert_eq!(echo(&e), "これより古い時点は無い");
+    // 新しい方へは、最後に通った枝へ
+    keys(&mut e, "p p");
+    assert_eq!(text(&e), "d\n");
+    keys(&mut e, "p");
+    assert_eq!(echo(&e), "これより新しい時点は無い");
+    // 隣の枝へ
+    keys(&mut e, "f");
+    assert_eq!((text(&e).as_str(), line(&e)), ("Xafoo\nb\nc\nd\n", 4));
+    keys(&mut e, "n p");
+    assert_eq!(text(&e), "Xafoo\nb\nc\nd\n", "通った枝へ進む");
+    keys(&mut e, "b");
+    assert_eq!(text(&e), "d\n");
+    // 分かれ目では、redo で進む枝の隣へ
+    keys(&mut e, "n f");
+    assert_eq!(text(&e), "Xafoo\nb\nc\nd\n");
+    keys(&mut e, "n b");
+    assert_eq!(text(&e), "d\n");
+    keys(&mut e, "l");
+    assert_eq!(text(&e), "a\nb\nc\nd\n");
+    keys(&mut e, "f");
+    assert_eq!(echo(&e), "ここに、ほかの枝は無い");
+    // C-g は、開いたときの内容に戻して閉じる（クライアントは優先の経路で送る）
+    e.keyboard_quit(1);
+    assert_eq!((e.cur(1).name.as_str(), text(&e).as_str()), ("t", "d\n"));
+    assert!(e.views[&1].wins.others.is_empty(), "分けたウィンドウは消す");
+    // 元のバッファの undo は、続きから
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "Xa\nb\nc\nd\n");
+}
+
+#[test]
+fn undo_の履歴の行を選ぶ_差分を見る() {
+    let (mut e, _t) = undo_ed();
+    let src = e.buffer_by_name("t").unwrap();
+    keys(&mut e, "d");
+    assert_eq!(echo(&e), "履歴を開いたときから変わっていない");
+    keys(&mut e, "f d");
+    assert_eq!(e.cur(1).name, "*diff t*");
+    let diff = e.cur(1).buf.text();
+    assert!(diff.contains("+Xafoo\n+b\n+c\n d\n"), "{diff}");
+    // 差分の u で、その変更を戻せる。q で元のバッファへ
+    keys(&mut e, "u");
+    assert_eq!(e.bufs[&src].buf.text(), "d\n");
+    keys(&mut e, "q");
+    assert_eq!(e.cur(1).name, "t");
+    // ほかで編集していたら、作り直してから動く
+    keys(&mut e, "C-x o g");
+    assert_eq!(undo_rows(&e).len(), 6, "{:?}", undo_rows(&e));
+    // 打ちかけやリージョンがあれば、C-g はそれをやめるだけ
+    keys(&mut e, "C-SPC");
+    e.keyboard_quit(1);
+    assert_eq!(e.cur(1).name, "*undo-tree*");
+    // ポイントを動かして RET
+    keys(&mut e, "M-> C-p RET");
+    assert_eq!((e.cur(1).name.as_str(), e.bufs[&src].buf.text().as_str()), ("t", "a\nb\nc\nd\n"));
+    // 履歴の無いバッファと、読み取り専用のバッファ
+    e.cur_mut(1).buf.clear_undo();
+    keys(&mut e, "C-x u");
+    assert_eq!(echo(&e), "t に undo の履歴は無い");
+    typing(&mut e, 1, "z");
+    e.cur_mut(1).read_only = true;
+    keys(&mut e, "C-x u n");
+    assert!(echo(&e).contains("読み取り専用"), "{}", echo(&e));
+    assert!(eval(&mut e, "(undo-goto! (get-buffer \"t\") 999)").contains("読み取り専用"));
+}
+
+/// 大きな履歴を開く速さと、移る速さ（`cargo test --release -- --ignored undo_の履歴の速さ --nocapture`）
+#[test]
+#[ignore]
+fn undo_の履歴の速さ() {
+    let (mut e, _t) = ext_ed("", "");
+    e.resize(1, 70, 40);
+    for i in 0..10_000 {
+        e.cur_mut(1).buf.edit(0..0, "x");
+        e.cur_mut(1).buf.undo_boundary();
+        if i % 7 == 0 {
+            e.cur_mut(1).buf.undo();
+        }
+    }
+    let at = std::time::Instant::now();
+    keys(&mut e, "C-x u");
+    let open = at.elapsed();
+    let at = std::time::Instant::now();
+    keys(&mut e, "n n n n n p p p p p");
+    println!("10000 個: 開く {open:?}、1 回移る {:?}", at.elapsed() / 10);
+    assert!(undo_rows(&e).len() > 1000);
+}
+
+#[test]
+fn undo_の履歴の絵() {
+    let (mut e, _t) = ext_ed("", "");
+    e.resize(1, 70, 40);
+    // 始めから 3 つの枝。2 つ目は長い
+    for s in ["1", "2", "3"] {
+        typing(&mut e, 1, s);
+        if s == "2" {
+            keys(&mut e, "RET");
+            typing(&mut e, 1, "2");
+            keys(&mut e, "C-/ C-/");
+        }
+        keys(&mut e, "C-/");
+    }
+    keys(&mut e, "C-x u");
+    let rows = undo_rows(&e);
+    assert_eq!(
+        rows,
+        [
+            "○ T  + \"3\"",
+            "│ ○ T  + \"2\"",
+            "│ ○ T  + (空白か改行)",
+            "│ ○ T  + \"2\"",
+            "│ │ ○ T  + \"1\"",
+            "├─┴─╯",
+            "● 始め  [保存]  ← いま",
+        ],
+    );
+    // 並べる数を減らしても、いまの時点までは並べる
+    keys(&mut e, "q");
+    for _ in 0..150 {
+        typing(&mut e, 1, "a");
+        keys(&mut e, "C-e");
+    }
+    eval(&mut e, "(use-mode undo-tree-mode (option limit 20))");
+    keys(&mut e, "C-x u");
+    let rows = undo_rows(&e);
+    assert_eq!((rows.len(), rows[0].as_str()), (102, "55 個の古い時点は並べていない"));
+    keys(&mut e, "C-u 1 5 0 n");
+    assert_eq!(undo_rows(&e).last().unwrap(), "● 始め  [保存]  ← いま", "並べていない時点へ移れば、並べ直す");
 }
 
 #[test]

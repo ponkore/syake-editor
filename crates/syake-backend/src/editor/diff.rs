@@ -32,6 +32,8 @@ pub(super) enum DiffKind {
     File,
     /// git の HEAD の内容 → いまの内容
     Head,
+    /// undo の履歴の、ある時点の内容 → いまの内容
+    Undo(u64),
     /// あるコミットでの変更（作り直すことは無い）
     Commit,
 }
@@ -185,6 +187,7 @@ impl Editor {
             DiffKind::Reviewed => e.reviewed_gen,
             DiffKind::File => e.file.as_ref().and_then(|f| f.disk_hash).unwrap_or(0),
             DiffKind::Head => e.git.as_ref().map_or(0, |g| g.base_gen),
+            DiffKind::Undo(n) => n,
             DiffKind::Commit => return Some((0, 0)),
         };
         Some((e.buf.version(), other))
@@ -197,7 +200,11 @@ impl Editor {
 
     /// 差分を作って見せる（C-x C-d、diff-buffer-with-file）。変更が無ければ、知らせるだけにする
     pub(super) fn show_diff(&mut self, id: u32, kind: DiffKind) -> Result<(), String> {
-        let source = self.diff_source(id);
+        self.show_diff_of(id, self.diff_source(id), kind)
+    }
+
+    /// バッファ `source` の差分を、選んでいるウィンドウに見せる
+    pub(super) fn show_diff_of(&mut self, id: u32, source: u32, kind: DiffKind) -> Result<(), String> {
         let e = &self.bufs[&source];
         if kind == DiffKind::File && e.file.is_none() {
             return Err(tr!("{name} is not visiting a file", name = e.name));
@@ -209,6 +216,7 @@ impl Editor {
             DiffKind::Reviewed => e.buf.differs_from_reviewed(),
             DiffKind::File => e.buf.is_modified(),
             DiffKind::Head => *self.head_text(source)? != *e.buf.text(),
+            DiffKind::Undo(n) => undo_text(e, n)? != e.buf.text(),
             DiffKind::Commit => true,
         };
         let from_source = self.diff_of(id).is_none_or(|d| d.kind != kind);
@@ -220,6 +228,7 @@ impl Editor {
                     when = reviewed_label(e)
                 ),
                 DiffKind::File => tr!("{name} has no unsaved changes", name = e.name),
+                DiffKind::Undo(_) => tr!("{name} is the same as in that state", name = e.name),
                 _ => tr!("{name} has not changed from HEAD ({head})", name = e.name, head = self.head_label(source)),
             };
             return Err(msg);
@@ -241,6 +250,15 @@ impl Editor {
             ),
             DiffKind::File => {
                 (e.buf.base_text(), tr!("{name}: unsaved changes", name = e.name), tr!("Disk"), tr!("Buffer"))
+            }
+            DiffKind::Undo(n) => {
+                let when = undo_label(e, n);
+                (
+                    undo_text(e, n).unwrap_or_default(),
+                    tr!("{name}: changes from an earlier state ({when})", name = e.name, when),
+                    when,
+                    tr!("Now"),
+                )
             }
             DiffKind::Head | DiffKind::Commit => {
                 let head = self.head_label(source);
@@ -360,6 +378,9 @@ impl Editor {
         if kind == DiffKind::Head {
             self.head_text(source)?;
         }
+        if let DiffKind::Undo(n) = kind {
+            undo_text(&self.bufs[&source], n)?;
+        }
         self.fill_diff(id, source, kind, false);
         Ok(())
     }
@@ -451,6 +472,19 @@ impl Editor {
         if let Some(b) = source.or_else(|| self.other_buffer(id, cur)) {
             self.switch_to(id, b);
         }
+    }
+}
+
+/// undo の履歴の、時点 `n` の内容
+pub(super) fn undo_text(e: &super::BufEntry, n: u64) -> Result<String, String> {
+    e.buf.undo_text(n).ok_or_else(|| tr!("That state is no longer in the undo history of {name}", name = e.name))
+}
+
+/// undo の履歴の、時点 `n` の時刻
+fn undo_label(e: &super::BufEntry, n: u64) -> String {
+    match e.buf.undo_time(n) {
+        None | Some(0) => tr!("the beginning"),
+        Some(ms) => crate::autosave::clock(ms),
     }
 }
 

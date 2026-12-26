@@ -83,6 +83,7 @@ mod snippet;
 mod tests;
 mod truncate;
 mod trust;
+mod undo;
 mod vc;
 mod vterm;
 mod window;
@@ -1758,6 +1759,12 @@ impl Editor {
         if self.vterm_quit(id) {
             return;
         }
+        // やめるものが無ければ、モードのキーの C-g（クライアントは C-g を、キーではなく優先の経路で送る）
+        if let Some(cmd) = self.mode_quit_command(id) {
+            self.ext.next = Some(cmd);
+            self.run_with(id, Cmd::ExtCommand, None);
+            return;
+        }
         let Some(v) = self.views.get_mut(&id) else { return };
         v.keys.clear();
         v.arg = None;
@@ -1786,6 +1793,28 @@ impl Editor {
         self.snippet_end(id);
         self.cur_mut(id).mark_active = false;
         self.echo(id, if had_mini { tr!("Quit (minibuffer)") } else { "Quit".into() });
+    }
+}
+
+impl Editor {
+    /// 打ちかけのものもリージョンも無いときに、いまのモードが C-g に割り当てている、拡張のコマンド
+    fn mode_quit_command(&self, id: u32) -> Option<String> {
+        let v = self.views.get(&id)?;
+        let e = &self.bufs[&v.buf];
+        let busy = !v.keys.is_empty()
+            || v.arg.is_some()
+            || v.meta
+            || v.quoted
+            || v.describing
+            || v.isearch.is_some()
+            || v.mini.is_some()
+            || e.mark_active;
+        let mode = self.ext.buffer_mode(e).filter(|_| !busy)?;
+        let key = [keymap::parse_key("C-g")];
+        self.ext.mode_chain(mode).into_iter().find_map(|m| match self.ext.mode_keymap(m)?.lookup(&key) {
+            Lookup::Ext(n) => Some(n.to_string()),
+            _ => None,
+        })
     }
 }
 

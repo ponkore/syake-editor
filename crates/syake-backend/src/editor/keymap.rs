@@ -406,7 +406,6 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-x C-x", Cmd::ExchangePointAndMark),
     ("C-x h", Cmd::MarkWholeBuffer),
     ("C-/", Cmd::Undo),
-    ("C-x u", Cmd::Undo),
     ("C-M-/", Cmd::UndoRedo),
     ("C-x C-f", Cmd::FindFile),
     ("C-x C-s", Cmd::SaveBuffer),
@@ -719,6 +718,8 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-x p r", "project-replace"),
     // 変更の塊を戻す（syake/changes。emacs の diff-hl と同じキー）
     ("C-x v n", "diff-hl-revert-hunk"),
+    // undo の履歴（syake/undo-tree。emacs の undo-tree と同じキー）
+    ("C-x u", "undo-tree"),
     // 長い行の折り返しと、横送り（syake/truncate）
     ("C-x x t", "toggle-truncate-lines"),
     ("C-x <", "scroll-left"),

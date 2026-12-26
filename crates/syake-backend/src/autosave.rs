@@ -59,6 +59,14 @@ pub fn ago(time_ms: u64) -> String {
     }
 }
 
+/// 時刻（[`now_ms`] の値）を、時計の形にする（`14:05:02`。今日でなければ `12-25 14:05`）
+pub fn clock(time_ms: u64) -> String {
+    use chrono::{Local, TimeZone};
+    let Some(t) = Local.timestamp_millis_opt(time_ms as i64).earliest() else { return String::new() };
+    let today = t.date_naive() == Local::now().date_naive();
+    t.format(if today { "%H:%M:%S" } else { "%m-%d %H:%M" }).to_string()
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }

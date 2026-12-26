@@ -6,7 +6,7 @@
 //!   位置と範囲の変換規則、版番号つきの編集ログ
 //! - [`anchor`] … Anchor（「オフセット ＋ 寄り方」）。位置の順に並べた配列で持つ
 //! - [`Snapshot`] … バックグラウンドの処理に渡すテキストと版。結果の位置は編集ログで現在の版に変換する
-//! - undo の記録（編集ログとは別に持つ。undo と redo を分ける方式）
+//! - undo の記録（編集ログとは別に持つ。戻ってから編集すると、枝分かれする）
 //! - 基準の内容（最後に読み込んだか保存した時点の内容。§5-14）。未保存の変更があるかの判断、
 //!   外部変更の 3-way マージの共通の祖先に使う
 //! - 確認済みの内容（利用者が最後に確認済みにした時点の内容。最初は読み込んだ時点）。「前回見た時点から」の
@@ -31,6 +31,7 @@ use crop::Rope;
 pub use anchor::{AnchorId, AnchorSet};
 pub use edit::{Bias, Edit, EditLog, Version};
 pub use guard::Sticky;
+pub use undo::{UndoState, UndoText};
 
 /// Anchor の集まりの番号。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -282,12 +283,14 @@ impl Buffer {
     /// いまの内容を基準の内容にする（読み込んだとき、保存したとき）。
     pub fn set_base(&mut self) {
         self.base = self.rope.clone();
+        self.history.mark_saved();
         self.modified_at.set(Some((self.version(), false)));
     }
 
     /// 基準の内容を `text` にする（外部の変更をマージしたとき。基準の内容はディスクの内容になる）。
     pub fn set_base_text(&mut self, text: &str) {
         self.base = Rope::from(text);
+        self.history.forget_saved();
         self.modified_at.set(None);
     }
 
@@ -346,32 +349,83 @@ impl Buffer {
 
     /// 1 まとまり戻す。戻したら、ポイントを置く位置を返す。戻すものが無ければ `None`。
     pub fn undo(&mut self) -> Option<usize> {
-        let g = self.history.pop_undo()?;
-        for c in g.changes.iter().rev() {
-            let r = c.start..c.start + c.new.len();
-            self.note_guard(&r, &c.old);
-            if let Some(x) = self.apply(r, &c.old) {
-                self.journal(&x);
-            }
-        }
-        let point = g.undo_point();
-        self.history.push_redo(g);
-        Some(point.min(self.len_bytes()))
+        let g = self.history.back()?;
+        Some(self.apply_group(&g, true))
     }
 
-    /// undo したまとまりをやり直す。やり直したら、ポイントを置く位置を返す。やり直すものが無ければ `None`。
+    /// undo したまとまりをやり直す（枝分かれしていれば、最後に通った枝へ）。やり直したら、ポイントを置く位置を返す。
+    /// やり直すものが無ければ `None`。
     pub fn redo(&mut self) -> Option<usize> {
-        let g = self.history.pop_redo()?;
-        for c in &g.changes {
-            let r = c.start..c.start + c.old.len();
-            self.note_guard(&r, &c.new);
-            if let Some(x) = self.apply(r, &c.new) {
+        let g = self.history.forward()?;
+        Some(self.apply_group(&g, false))
+    }
+
+    /// まとまりを取り消すか（`back`）、やり直す。ポイントを置く位置を返す
+    fn apply_group(&mut self, g: &undo::Group, back: bool) -> usize {
+        let mut step = |start: usize, old: &str, new: &str| {
+            let r = start..start + old.len();
+            self.note_guard(&r, new);
+            if let Some(x) = self.apply(r, new) {
                 self.journal(&x);
             }
+        };
+        if back {
+            g.changes.iter().rev().for_each(|c| step(c.start, &c.new, &c.old));
+        } else {
+            g.changes.iter().for_each(|c| step(c.start, &c.old, &c.new));
         }
-        let point = g.redo_point();
-        self.history.push_undo(g);
-        Some(point.min(self.len_bytes()))
+        let point = if back { g.undo_point() } else { g.redo_point() };
+        point.min(self.len_bytes())
+    }
+
+    /// 時点の一覧（古い順。区切っていない編集は、区切って含める）。
+    pub fn undo_states(&mut self) -> Vec<UndoState> {
+        self.history.boundary();
+        self.history.states()
+    }
+
+    /// 時点 `id` から redo で移る時点（最後に通った枝）。
+    pub fn undo_next(&self, id: u64) -> Option<u64> {
+        self.history.next(id)
+    }
+
+    /// 時点 `id` の時刻（[`UndoState::time`]）。
+    pub fn undo_time(&self, id: u64) -> Option<u64> {
+        self.history.time(id)
+    }
+
+    /// いまの時点の番号。
+    pub fn undo_current(&mut self) -> u64 {
+        self.history.boundary();
+        self.history.current()
+    }
+
+    /// 時点 `id` の内容にする。変えたら、ポイントを置く位置を返す。いまの時点か、記録に無い時点なら `None`。
+    pub fn undo_goto(&mut self, id: u64) -> Option<usize> {
+        let r = self.history.go(id)?;
+        let mut point = None;
+        for g in &r.back {
+            point = Some(self.apply_group(g, true));
+        }
+        for g in &r.forward {
+            point = Some(self.apply_group(g, false));
+        }
+        point
+    }
+
+    /// 時点 `id` の内容（バッファは変えない）。記録に無ければ `None`。
+    pub fn undo_text(&self, id: u64) -> Option<String> {
+        let r = self.history.route(id)?;
+        let mut rope = self.rope.clone();
+        // まだ区切っていない編集を戻してから、道のりをたどる
+        let open = self.history.open().iter().rev();
+        for c in open.chain(r.back.iter().flat_map(|g| g.changes.iter().rev())) {
+            rope.replace(c.start..c.start + c.new.len(), &c.old);
+        }
+        for c in r.forward.iter().flat_map(|g| &g.changes) {
+            rope.replace(c.start..c.start + c.old.len(), &c.new);
+        }
+        Some(rope.to_string())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -392,7 +446,7 @@ impl Buffer {
         self.history.limit = bytes;
     }
 
-    /// undo の記録のバイト数（redo の側は含まない）。
+    /// undo の記録のバイト数（すべての枝を含む）。
     pub fn undo_bytes(&self) -> usize {
         self.history.bytes()
     }
@@ -823,12 +877,53 @@ mod tests {
         assert!(b.can_redo());
         assert_eq!(b.redo(), Some(5), "ポイントは最後の編集の後ろへ");
         assert_eq!(b.text(), "abcde");
-        // 新しく編集すると redo はできなくなる
+        // 新しく編集すると、枝分かれする（redo の先は無い）
         b.edit(0..0, "z");
         assert!(!b.can_redo());
         assert_eq!(b.redo(), None);
         assert_eq!(b.undo(), Some(0));
         assert_eq!(b.text(), "abcde");
+    }
+
+    #[test]
+    fn 枝分かれしたほかの時点へ移る() {
+        let mut b = Buffer::from_text("a");
+        let put = |b: &mut Buffer, s: &str| {
+            b.undo_boundary();
+            b.edit(b.len_bytes()..b.len_bytes(), s);
+            b.undo_current()
+        };
+        let root = b.undo_current();
+        let x = put(&mut b, "x");
+        let y = put(&mut b, "y");
+        b.undo();
+        let z = put(&mut b, "z");
+        b.set_base();
+        assert_eq!(b.text(), "axz");
+        assert_eq!(b.undo_text(y).unwrap(), "axy");
+        assert_eq!(b.undo_text(root).unwrap(), "a");
+        assert_eq!((b.text().as_str(), b.undo_goto(z)), ("axz", None), "いまの時点へは動かない");
+        b.edit(0..0, "?");
+        assert_eq!(b.undo_text(y).unwrap(), "axy", "区切っていない編集があっても");
+        b.undo();
+        assert_eq!((b.undo_next(x), b.undo_next(y)), (Some(z), None));
+        assert_eq!(b.undo_goto(y), Some(3));
+        assert_eq!(b.text(), "axy");
+        assert!(b.is_modified());
+        assert_eq!(b.undo_goto(root), Some(1));
+        assert_eq!((b.redo(), b.redo(), b.redo()), (Some(2), Some(3), None));
+        assert_eq!(b.text(), "axy", "redo は最後に通った枝へ");
+        b.undo_goto(z);
+        assert!(!b.is_modified(), "保存した時点");
+        let s = b.undo_states();
+        assert_eq!(
+            s.iter().map(|s| (s.id, s.parent)).collect::<Vec<_>>(),
+            [(root, None), (x, Some(root)), (y, Some(x)), (z, Some(x)), (z + 1, Some(z))]
+        );
+        assert!(s[3].saved && s[3].current && !s[2].saved);
+        assert!(b.undo_goto(99).is_none() && b.undo_text(99).is_none());
+        b.set_base_text("other");
+        assert!(b.undo_states().iter().all(|s| !s.saved));
     }
 
     #[test]
