@@ -8,6 +8,9 @@
 //!   問い合わせる。差分の再解析（[`Highlighter::sync`]。編集スレッドで。続けて打てば 0.5 ms 前後だが、キーの間が
 //!   空くと CPU が遅い状態から始まるので数 ms かかる）は、描画を送った後に行う。ファイル全体の解析や問い合わせは、
 //!   キー入力のたびにはしない
+//! - 大きなファイルや、文法の苦手な書き方では、差分の再解析にも時間がかかる（2 MB の Rust で、書きかけの 1 文字に
+//!   1 秒など）。編集スレッドでは [`EDIT_BUDGET`] で打ち切り、続きは裏で行う（[`Syntax::pending`]）。裏でも
+//!   [`PARSE_BUDGET`] で終わらなければ、そのバッファの色付けをやめる
 //! - ハイライトの名前（`@keyword` など）は、いくつかの色の番号（[`face`]）にまとめる。同じノードに
 //!   いくつも名前が付いたら、問い合わせの中で先に書いた方を採る（色を付けない名前は数えない）。
 //!   入れ子になったら内側の色が勝つ
@@ -18,9 +21,11 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 use syake_i18n::tr;
 
 use syake_buffer::{Buffer, PointEdit, Snapshot, Version};
@@ -536,10 +541,26 @@ impl Grammar {
         Self::from_parts(language, &highlights, injections.as_deref()).map_err(|e| format!("{}: {e}", dir.display()))
     }
 
-    /// 全体を解析する
-    fn parse(&self, parser: &mut Parser, snap: &Snapshot) -> Result<Tree, String> {
+    /// 解析する（`old` があれば、それを使って差分だけ）。`budget` で終わらなければ None
+    fn parse<'a>(
+        &self,
+        parser: &mut Parser,
+        mut chunk: impl FnMut(usize) -> &'a [u8],
+        old: Option<&Tree>,
+        budget: Duration,
+    ) -> Result<Option<Tree>, String> {
         parser.set_language(&self.language).map_err(|e| e.to_string())?;
-        parser.parse_with_options(&mut |b, _| snap.chunk_at(b), None, None).ok_or_else(|| tr!("Cannot parse"))
+        let end = Instant::now() + budget;
+        let mut progress = |_: &tree_sitter::ParseState| {
+            if Instant::now() < end { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+        };
+        let opts = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
+        let tree = parser.parse_with_options(&mut |b, _| chunk(b), old, Some(opts));
+        if tree.is_none() {
+            // 打ち切った解析の続きから始めないように
+            parser.reset();
+        }
+        Ok(tree)
     }
 
     /// 範囲 `range` の、バイトごとの色の番号（埋め込みは含まない）
@@ -781,19 +802,33 @@ fn point_in(text: &[u8], at: usize) -> Point {
 /// 読み込んだ文法（言語ごとに 1 度だけ読み込む。読めなかったことも覚えておく）
 type Cell = Arc<OnceLock<Result<Arc<Grammar>, String>>>;
 
+/// 編集スレッドで、差分の再解析に使ってよい時間。超えたら裏で行う
+const EDIT_BUDGET: Duration = Duration::from_millis(50);
+/// 裏での 1 度の解析に使ってよい時間。超えたら、そのバッファの色付けをやめる
+const PARSE_BUDGET: Duration = Duration::from_secs(20);
+
 /// 裏のスレッドでの解析の結果
 pub struct Parsed {
     pub buf: u32,
     round: u64,
-    result: Result<(Arc<Grammar>, Tree), String>,
+    /// 構文木（None なら、時間がかかりすぎた）
+    result: Result<(Arc<Grammar>, Option<Tree>), String>,
+    /// 解析にかかった時間
+    took: Duration,
 }
 
 /// バッファの構文の状態
 pub struct Syntax {
     pub lang: &'static Lang,
+    buf: u32,
     /// 解析を始めるたびに変える（古い解析の結果を捨てるため）
     round: u64,
     state: State,
+    /// 差分の再解析に時間がかかるので、裏で行う
+    slow: bool,
+    /// 裏で差分の再解析をしている間の編集（済んだら、新しい構文木に当てる）。その間の色は、前の構文木の位置を
+    /// ずらして付ける
+    pending: Option<Vec<PointEdit>>,
     /// 埋め込んだ所の構文木
     inj: InjCache,
     /// Org の文書の TODO の語（読んだときの版と）
@@ -825,7 +860,10 @@ enum State {
         /// 編集を当てて位置をずらしただけで、まだ再解析していない
         stale: bool,
     },
+    /// 文法を読み込めなかった
     Failed,
+    /// 解析に時間がかかりすぎるので、やめた
+    TooSlow,
 }
 
 /// 構文のハイライトの全体（編集スレッドが持つ）
@@ -851,6 +889,8 @@ pub struct Highlighter {
     reported: HashSet<&'static str>,
     /// いま色を付けている Org の文書の TODO の語
     org: crate::org::Words,
+    /// 解析に使ってよい時間（編集スレッド、裏）
+    budgets: (Duration, Duration),
 }
 
 /// 実行ファイルのあるフォルダ。リンクはたどる（Homebrew は `bin/` にリンクを張り、macOS の `current_exe` は
@@ -883,7 +923,14 @@ impl Highlighter {
             wake: None,
             reported: HashSet::new(),
             org: Default::default(),
+            budgets: (EDIT_BUDGET, PARSE_BUDGET),
         }
+    }
+
+    /// テスト用: 解析に使ってよい時間（編集スレッド、裏）を変える
+    #[cfg(test)]
+    pub fn set_budgets(&mut self, edit: Duration, parse: Duration) {
+        self.budgets = (edit, parse);
     }
 
     /// 文法のライブラリの置き場所
@@ -931,22 +978,39 @@ impl Highlighter {
     /// バッファの解析を裏で始める。済んだら [`Highlighter::poll`] で受け取る
     pub fn start(&mut self, lang: &'static Lang, buf_id: u32, buf: &mut Buffer) -> Syntax {
         self.round += 1;
-        let round = self.round;
         // スナップショットから後の編集を溜めておき、解析が済んだら構文木に当てる
         buf.track_points(true);
-        let snap = buf.snapshot();
+        let mut syn = Syntax {
+            lang,
+            buf: buf_id,
+            round: self.round,
+            state: State::Loading,
+            slow: false,
+            pending: None,
+            inj: InjCache::default(),
+            org: None,
+        };
+        self.spawn(&mut syn, buf.snapshot(), None);
+        syn
+    }
+
+    /// 裏で解析する（`old` があれば、それを使って差分だけ）
+    fn spawn(&mut self, syn: &mut Syntax, snap: Snapshot, old: Option<Tree>) {
+        let (lang, buf, round) = (syn.lang, syn.buf, syn.round);
         let cell = self.grammars.entry(lang.grammar).or_default().clone();
         let dirs = self.dirs.clone();
         let tx = self.tx.clone();
         let wake = self.wake.clone();
+        let budget = self.budgets.1;
         self.jobs += 1;
         let job = move || {
             let g = cell.get_or_init(|| Grammar::load(lang.grammar, &dirs).map(Arc::new)).clone();
+            let at = Instant::now();
             let result = g.and_then(|g| {
-                let tree = g.parse(&mut Parser::new(), &snap)?;
+                let tree = g.parse(&mut Parser::new(), |b| snap.chunk_at(b), old.as_ref(), budget)?;
                 Ok((g, tree))
             });
-            let _ = tx.send(Parsed { buf: buf_id, round, result });
+            let _ = tx.send(Parsed { buf, round, result, took: at.elapsed() });
             if let Some(w) = wake {
                 w();
             }
@@ -954,7 +1018,6 @@ impl Highlighter {
         if let Err(e) = std::thread::Builder::new().name("syntax".into()).spawn(job) {
             log!("構文の解析のスレッドを作れない: {e}");
         }
-        Syntax { lang, round, state: State::Loading, inj: InjCache::default(), org: None }
     }
 
     /// 済んだ解析の結果（無ければ空）
@@ -986,10 +1049,23 @@ impl Highlighter {
             return Ok(false);
         }
         match p.result {
-            Ok((grammar, tree)) => {
-                syn.state = State::Ready { grammar, tree, stale: false };
+            Ok((grammar, Some(mut tree))) => {
+                // 裏で差分の再解析をしていた間の編集を、新しい構文木にも当てる
+                let edits = syn.pending.take().unwrap_or_default();
+                for e in &edits {
+                    tree.edit(&input_edit(e));
+                }
+                // 速く済むようになったら（書きかけの所を閉じたなど）、編集スレッドに戻す
+                syn.slow &= p.took > self.budgets.0;
+                syn.state = State::Ready { grammar, tree, stale: !edits.is_empty() };
                 self.sync(syn, buf);
                 Ok(true)
+            }
+            Ok((_, None)) => {
+                syn.state = State::TooSlow;
+                syn.pending = None;
+                buf.track_points(false);
+                Err(tr!("parsing takes too long"))
             }
             Err(e) => {
                 syn.state = State::Failed;
@@ -1009,20 +1085,40 @@ impl Highlighter {
             tree.edit(&input_edit(e));
         }
         *stale |= !edits.is_empty();
+        if let Some(p) = &mut syn.pending {
+            p.extend(edits);
+        }
     }
 
-    /// 溜まった編集を構文木に当てて、差分の再解析をする。再解析したら true
+    /// 溜まった編集を構文木に当てて、差分の再解析をする。再解析したら true。時間がかかるなら、裏で始めて false
+    /// （済んだら [`Highlighter::poll`] で受け取る）
     pub fn sync(&mut self, syn: &mut Syntax, buf: &mut Buffer) -> bool {
         self.shift(syn, buf);
-        let State::Ready { grammar, tree, stale } = &mut syn.state else { return false };
-        if !*stale || self.parser.set_language(&grammar.language).is_err() {
+        if syn.pending.is_some() {
             return false;
         }
-        *stale = false;
-        if let Some(t) = self.parser.parse_with_options(&mut |b, _| buf.chunk_at(b), Some(tree), None) {
-            *tree = t;
+        let State::Ready { grammar, tree, stale } = &mut syn.state else { return false };
+        if !*stale {
+            return false;
         }
-        true
+        if !syn.slow {
+            match grammar.parse(&mut self.parser, |b| buf.chunk_at(b), Some(tree), self.budgets.0) {
+                Ok(Some(t)) => {
+                    *tree = t;
+                    *stale = false;
+                    return true;
+                }
+                Ok(None) => syn.slow = true,
+                Err(_) => {
+                    *stale = false;
+                    return false;
+                }
+            }
+        }
+        let old = tree.clone();
+        syn.pending = Some(Vec::new());
+        self.spawn(syn, buf.snapshot(), Some(old));
+        false
     }
 
     /// 範囲 `range` の、バイトごとの色の番号（構文木がまだ無ければ None）。埋め込んだ所の色も重ねる
@@ -1201,6 +1297,11 @@ impl Syntax {
             }
         }
         Some(out)
+    }
+
+    /// 解析に時間がかかりすぎるので、やめた
+    pub fn too_slow(&self) -> bool {
+        matches!(self.state, State::TooSlow)
     }
 
     /// 文法を読み込めなかった
@@ -1600,6 +1701,41 @@ fn f() {}
         let part = h.highlight(&mut syn, &buf, r.clone()).unwrap();
         assert_eq!(part.len(), r.len());
         assert_eq!(part, all[r]);
+    }
+
+    #[test]
+    fn 差分の再解析に時間がかかれば_裏で行う() {
+        let mut h = rust_highlighter();
+        let mut buf = Buffer::from_text(&"fn a() { b(1); }\n".repeat(2000));
+        let mut syn = h.start(rust(), 1, &mut buf);
+        let done = |h: &mut Highlighter, syn: &mut Syntax, buf: &mut Buffer| {
+            for p in h.wait() {
+                h.finish(syn, p, buf).unwrap();
+            }
+        };
+        done(&mut h, &mut syn, &mut buf);
+        // 編集スレッドでは時間が足りない
+        h.set_budgets(Duration::ZERO, PARSE_BUDGET);
+        buf.edit(0..0, "struct S;\n");
+        assert!(!h.sync(&mut syn, &mut buf), "裏で始める");
+        assert!(syn.slow && syn.pending.is_some());
+        // その間の編集と色（前の構文木の位置をずらしたもの）
+        buf.edit(0..0, "// c\n");
+        assert!(!h.sync(&mut syn, &mut buf), "裏の解析は 1 つだけ");
+        let at = buf.text().find("fn").unwrap();
+        assert_eq!(h.highlight(&mut syn, &buf, at..at + 2).unwrap(), [face::KEYWORD; 2]);
+        while h.jobs > 0 {
+            done(&mut h, &mut syn, &mut buf);
+        }
+        let mut h2 = rust_highlighter();
+        let mut syn2 = h2.start(rust(), 2, &mut buf);
+        done(&mut h2, &mut syn2, &mut buf);
+        assert_eq!(syn.sexp(), syn2.sexp());
+        // 裏でも終わらなければ、やめる
+        h2.set_budgets(Duration::ZERO, Duration::ZERO);
+        let mut syn = h2.start(rust(), 3, &mut buf);
+        let p = h2.wait().pop().unwrap();
+        assert!(h2.finish(&mut syn, p, &mut buf).is_err() && syn.too_slow());
     }
 
     #[test]

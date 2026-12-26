@@ -360,6 +360,8 @@ settings! {
         "Auto-save after this number of edits, even while you keep editing";
     syntax: bool = true, "syntax.enabled", Global, Check::Any,
         "Highlight syntax with tree-sitter (only for languages that have a grammar)";
+    syntax_max_file_mib: u64 = 5, "syntax.max_file_mib", Global, Check::Range(1, 4096),
+        "Do not highlight a file larger than this (MiB). Highlighting uses about 50 times as much memory as the file";
     gutter_git: bool = true, "gutter.git", View, Check::Any,
         "Show a column at the left of lines for changes from HEAD of git (+ added, ~ changed, - removed), for files in a git repository";
     gutter_line_numbers: bool = false, "gutter.line_numbers", View, Check::Any,

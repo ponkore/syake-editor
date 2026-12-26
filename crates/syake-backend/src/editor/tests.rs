@@ -2658,6 +2658,37 @@ fn ファイルを開くと裏で解析し_色を付ける() {
 }
 
 #[test]
+fn 大きなファイルには色を付けず_長い行は見える所だけに付ける() {
+    let t = Tmp::new("hl-large");
+    let mut e = ed_rust();
+    // 1 行が 200 KB ほど（とても長い行の、途中を見せる）
+    let long = "fn a() { b(1); } ".repeat(12_000);
+    std::fs::write(t.path("long.rs"), format!("{long}\nfn z() {{}}\n")).unwrap();
+    open(&mut e, &t.path("long.rs"));
+    e.wait_syntax();
+    let kw = ("fn".to_string(), face::KEYWORD);
+    assert!(faces(&mut e, 0).contains(&kw));
+    keys(&mut e, "C-e");
+    assert!((0..6).any(|r| faces(&mut e, r).contains(&kw)), "行の末尾の辺りにも色が付く");
+    keys(&mut e, "M->");
+    let last: Vec<_> = (0..6).flat_map(|r| faces(&mut e, r)).collect();
+    assert!(last.contains(&("z".to_string(), face::FUNCTION)), "長い行の次の行にも: {last:?}");
+    // 設定より大きいファイル
+    e.global.syntax_max_file_mib = 1;
+    std::fs::write(t.path("big.rs"), "fn a() {}\n".repeat(120_000)).unwrap();
+    open(&mut e, &t.path("big.rs"));
+    e.wait_syntax();
+    assert!(faces(&mut e, 0).is_empty());
+    let m = e.bufs[&e.buffer_by_name(MESSAGES).unwrap()].buf.text();
+    assert!(m.contains("big.rs は 1 MiB より大きいので、色を付けない"), "{m}");
+    // 設定を変えると付く
+    e.global.syntax_max_file_mib = 5;
+    e.apply_syntax_setting();
+    e.wait_syntax();
+    assert!(faces(&mut e, 0).contains(&kw));
+}
+
+#[test]
 fn 編集すると差分の再解析で色が変わる() {
     let t = Tmp::new("hl-edit");
     let p = t.path("a.rs");

@@ -8,6 +8,7 @@
 use super::Editor;
 use crate::syntax::{self, Parsed};
 use syake_i18n::tr;
+use syake_protocol::msg::face;
 
 impl Editor {
     /// バッファの言語をファイル名から決め、変わったら構文の解析を始め直す
@@ -64,23 +65,38 @@ impl Editor {
     /// 設定と言語に合わせて、構文の解析を始めるか、やめる
     fn restart_syntax(&mut self, b: u32) {
         let enabled = self.global.syntax;
+        let max = self.global.syntax_max_file_mib;
         let Some(e) = self.bufs.get_mut(&b) else { return };
         e.syntax = None;
         e.buf.track_points(false);
-        if let Some(lang) = e.lang
-            && enabled
-            && self.highlighter.available(lang)
-        {
-            e.syntax = Some(self.highlighter.start(lang, b, &mut e.buf));
+        let Some(lang) = e.lang.filter(|l| enabled && self.highlighter.available(l)) else { return };
+        if e.buf.len_bytes() as u64 > max << 20 {
+            let msg = tr!(
+                "{name} is larger than {size} MiB, so it is not highlighted (syntax.max_file_mib)",
+                name = e.name,
+                size = max
+            );
+            self.syntax_notice(b, msg);
+            return;
+        }
+        e.syntax = Some(self.highlighter.start(lang, b, &mut e.buf));
+    }
+
+    /// 色を付けないことの知らせ（`*Messages*` と、そのバッファを見ているクライアントのエコー領域）
+    fn syntax_notice(&mut self, b: u32, msg: String) {
+        self.log_message(&msg);
+        for v in self.views.values_mut().filter(|v| v.shows(b)) {
+            v.echo = msg.clone();
         }
     }
 
-    /// 設定（syntax.enabled）を当てはめる
+    /// 設定（syntax.enabled、syntax.max_file_mib）を当てはめる
     pub(super) fn apply_syntax_setting(&mut self) {
         let ids: Vec<u32> = self.bufs.keys().copied().collect();
         for b in ids {
             let e = &self.bufs[&b];
-            if (self.global.syntax && e.lang.is_some()) != e.syntax.is_some() {
+            let small = e.buf.len_bytes() as u64 <= self.global.syntax_max_file_mib << 20;
+            if (self.global.syntax && small && e.lang.is_some()) != e.syntax.is_some() {
                 self.restart_syntax(b);
             }
         }
@@ -108,8 +124,14 @@ impl Editor {
     /// テスト用: 裏の解析がすべて済むまで待つ
     #[cfg(test)]
     pub(super) fn wait_syntax(&mut self) {
-        for p in self.highlighter.wait() {
-            self.finish_syntax(p);
+        loop {
+            let done = self.highlighter.wait();
+            if done.is_empty() {
+                return;
+            }
+            for p in done {
+                self.finish_syntax(p);
+            }
         }
     }
 
@@ -119,6 +141,12 @@ impl Editor {
         let Some(syn) = e.syntax.as_mut() else { return };
         let lang = syn.lang;
         let Err(err) = self.highlighter.finish(syn, p, &mut e.buf) else { return };
+        if syn.too_slow() {
+            let msg = tr!("Stopped highlighting {name} because parsing takes too long", name = e.name);
+            log!("{msg}");
+            self.syntax_notice(b, msg);
+            return;
+        }
         log!("{} の文法を読み込めない: {err}", lang.label);
         if !self.highlighter.report_once(lang) {
             return;
@@ -128,10 +156,38 @@ impl Editor {
             language = lang.label,
             error = err
         );
-        self.log_message(&msg);
-        for v in self.views.values_mut().filter(|v| v.shows(b)) {
-            v.echo = msg.clone();
+        self.syntax_notice(b, msg);
+    }
+
+    /// 画面に出る行（`top` から `last` の前まで）に、とても長い行（縮めた JavaScript など）があって、まとめて問い合わせると
+    /// 時間がかかる（1 MB で 0.1 秒くらい）なら、行ごとに、画面に見える辺りだけの範囲。無ければ None
+    fn long_line_windows(&self, id: u32, top: usize, last: usize) -> Option<Vec<std::ops::Range<usize>>> {
+        /// まとめて問い合わせてよい大きさ（バイト）と、1 行の中で問い合わせる大きさ
+        const ALL: usize = 64 << 10;
+        const LINE: usize = 16 << 10;
+        let v = &self.views[&id];
+        let b = &self.cur(id).buf;
+        if b.line_start(last) - b.line_start(top) <= ALL {
+            return None;
         }
+        // 折り返しの無い行は画面の 1 行なので、桁は横のずれ。折り返す行は、先頭の行だけが途中から見える
+        let (mut out, mut left) = (Vec::new(), ALL * 2);
+        for line in top..last {
+            let (s, e) = (b.line_start(line), b.line_start(line + 1));
+            let row = if line == top { v.top.row } else { 0 };
+            let from = if e - s > LINE && (row > 0 || v.hscroll > 0) {
+                s + self.byte_at(id, super::render::Top { line, row }, v.hscroll, e - s)
+            } else {
+                s
+            };
+            let mut to = e.min(from + LINE.min(left));
+            while !b.is_char_boundary(to) {
+                to -= 1;
+            }
+            left -= (to - from).min(left);
+            out.push(from..to);
+        }
+        Some(out)
     }
 
     /// 画面に見えている範囲の構文の色（範囲の先頭のオフセットと、バイトごとの色の番号）
@@ -140,6 +196,8 @@ impl Editor {
         let v = &self.views[&id];
         let (top, h) = (v.top.line, v.text_rows());
         let last = self.shown_end(id, h + 1);
+        let long = self.long_line_windows(id, top, last);
+        let v = &self.views[&id];
         let e = self.bufs.get_mut(&v.buf)?;
         // Markdown のプレビューは、描いたときの色（コードブロックは文法の色）
         if let Some(pv) = &mut e.preview {
@@ -152,6 +210,15 @@ impl Editor {
         // 論理行はどれも画面の 1 行以上を占めるので、画面に見える行はこの範囲に入る
         let start = e.buf.line_start(top);
         let end = e.buf.line_start(last);
+        // とても長い行があれば、画面に見える辺りだけ
+        if let Some(ranges) = long {
+            let mut faces = vec![face::NONE; end - start];
+            for r in ranges {
+                let part = self.highlighter.highlight(syn, &e.buf, r.clone())?;
+                faces[r.start - start..r.end - start].copy_from_slice(&part);
+            }
+            return Some((start, faces));
+        }
         Some((start, self.highlighter.highlight(syn, &e.buf, start..end)?))
     }
 }

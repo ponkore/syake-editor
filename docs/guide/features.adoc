@@ -476,7 +476,9 @@ Web:: HTML、CSS、SCSS、Less
 文書:: Markdown、AsciiDoc、LaTeX、Org
 データ:: TOML、JSON、YAML
 
-HTML の中の JavaScript、PHP のコメントの中の PHPDoc、Markdown のコードブロックなど、文書の中のほかの言語にも色が付きます。拡張子の無いファイルは、`+#!+` の行で言語を決めます。
+HTML の中の JavaScript、PHP のコメントの中の PHPDoc、Markdown のコードブロックなど、文書の中のほかの言語にも色が付きます。拡張子の無いファイルは、`+#!+` の行で言語を決めます。5 MiB より大きいファイルには色を付けません（設定の `syntax.max_file_mib`）。
+
+ほかの言語も、tree-sitter の文法を置けば足せます。xref:../extend/functions.adoc#define-language[言語を足す]をご覧ください。
 
 Org（`.org`）では、見出し、TODO、タグ、予定、リスト、表、強調、リンクに色が付き、`#+begin_src` のブロックにはその言語の色が付きます。
 
