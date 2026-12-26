@@ -2956,6 +2956,28 @@ fn install_windows(e: &mut Engine) {
     e.register_fn("window-height", |w: WinRef| {
         with_ed(|ed, ctx| Ok(ed.window_size(win_of(ed, ctx, w)?, w.win).map_or(0, |s| s.1)))
     });
+    // 長い行を折り返さずに描いているか
+    e.register_fn("window-truncates?", |w: WinRef| {
+        with_ed(|ed, ctx| {
+            let v = win_of(ed, ctx, w)?;
+            Ok(ed.in_window(v, w.win, |ed, v| ed.truncates(v)))
+        })
+    });
+    // 横のスクロール（左に隠れている桁の数。折り返していれば、いつも 0）
+    e.register_fn("window-hscroll", |w: WinRef| {
+        with_ed(|ed, ctx| {
+            let v = win_of(ed, ctx, w)?;
+            Ok(int(ed.in_window(v, w.win, |ed, v| if ed.truncates(v) { ed.views[&v].hscroll } else { 0 })))
+        })
+    });
+    // 横に送る。決まった桁（見えている行の右端より先へは送らない）を返す
+    e.register_fn("set-window-hscroll!", |w: WinRef, n: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = win_of(ed, ctx, w)?;
+            Ok(int(ed.in_window(v, w.win, |ed, v| ed.set_hscroll(v, n.max(0) as usize))))
+        })
+    });
     // (split-window! w 'below) / (split-window! w 'right): 分けて、新しいウィンドウを返す（選ぶものは変えない）
     e.register_fn("split-window!", |w: WinRef, side: SteelVal| {
         with_ed(|ed, ctx| {

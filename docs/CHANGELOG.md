@@ -20,6 +20,8 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 - 字下げの幅を決める `editor.indent_width` と、タブで字下げする `editor.indent_tabs` を加えました。`.editorconfig` があれば、そちらを優先します。
 - 拡張から、バッファの設定を読む `buffer-setting` と、そのバッファだけ変える `set-buffer-setting!` を加えました。`add-mode-hook!` には、言語の名前も書けます。
 - 文書のプレビューで、リンクをたどって開けるようにしました。`TAB` と `S-TAB` でリンクへ移り、`RET` で開き、`w` で行き先をコピーします。Web ページは OS の既定のアプリで、手元のファイルと見出しは syake の中で開きます。元の文書では `C-c C-o` で、ほかのファイルでは `M-x browse-url-at-point` で開けます。開き方は、拡張の `set-browse-url-function!` で変えられます。
+- 長い行を折り返さずに見せられるようにしました。`C-x x t`（`M-x toggle-truncate-lines`）で、いまのバッファだけ切り替えます。設定 `editor.truncate_lines` なら、いつも（`true`）か、左右に分けて幅が狭いウィンドウだけ（`"split"`）折り返しません。言語やモードごとにも変えられます。
+- 折り返していないときに、`C-x <` と `C-x >` で横に送れるようにしました。CSV でも使えます。拡張からは `window-hscroll` と `set-window-hscroll!` で使えます。
 
 ### 変更
 

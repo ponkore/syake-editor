@@ -153,6 +153,34 @@ impl SettingValue for Vec<String> {
     }
 }
 
+/// 長い行を折り返さないか（editor.truncate_lines）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Truncate {
+    Never,
+    Always,
+    /// 左右に分けて、端末より幅が狭いウィンドウだけ（emacs の truncate-partial-width-windows）
+    Split,
+}
+
+impl SettingValue for Truncate {
+    fn from_value(v: &Value, _check: Check) -> Result<Self, String> {
+        match (v.as_bool(), v.as_str()) {
+            (Some(on), _) => Ok(if on { Self::Always } else { Self::Never }),
+            (_, Some("split")) => Ok(Self::Split),
+            (_, Some(s)) => Err(tr!("Write true, false or \"split\" (found: {found})", found = format!("\"{s}\""))),
+            _ => Err(tr!("Write true, false or \"split\" (found: {found})", found = v.type_name())),
+        }
+    }
+    fn to_toml(&self) -> String {
+        match self {
+            Self::Never => "false",
+            Self::Always => "true",
+            Self::Split => "\"split\"",
+        }
+        .into()
+    }
+}
+
 /// 設定の一覧の 1 項目
 #[derive(Debug)]
 pub struct Spec {
@@ -220,6 +248,8 @@ settings! {
         "Use the mouse (click to set point and select a window, drag to select a region, drag a mode line or a dividing line to resize windows, and scroll with the wheel). To select text with the terminal itself, hold Shift";
     fill_column: usize = 70, "editor.fill_column", View, Check::Range(10, 1000),
         "Line width, in columns, when M-q fills a paragraph";
+    truncate_lines: Truncate = Truncate::Never, "editor.truncate_lines", View, Check::Any,
+        "Show each long line on one screen line instead of folding it (truncate-lines in emacs). The view scrolls sideways to keep point visible, and $ marks the side with more text. With \"split\", only in windows narrower than the terminal (split side by side). C-x x t changes it for one buffer";
     next_screen_context_lines: usize = 2, "editor.next_screen_context_lines", View, Check::Range(0, 100),
         "Number of lines kept from the previous screen when C-v / M-v turns a page (next-screen-context-lines in emacs)";
     scroll_error_top_bottom: bool = false, "editor.scroll_error_top_bottom", View, Check::Any,
@@ -409,6 +439,7 @@ pub const PER_MODE: &[&str] = &[
     "editor.show_paren",
     "editor.percent_match",
     "editor.fill_column",
+    "editor.truncate_lines",
     "gutter.git",
     "gutter.line_numbers",
     "completion.auto",

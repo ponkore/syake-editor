@@ -9489,6 +9489,134 @@ fn ドキュメントのコメントは_箇条書きを分け_コードの例を
     );
 }
 
+/// 100 桁の行（`0         1         2 …` と、10 桁ごとに番号）と、短い行
+fn long_ed(cols: u16) -> (Editor, Tmp) {
+    let long: String = (0..10).map(|i| format!("{i}123456789")).collect();
+    let (mut e, t) = ext_ed(&format!("{long}\nshort\n{long}\n"), "");
+    e.resize(1, cols, 8);
+    keys(&mut e, "M-<");
+    (e, t)
+}
+
+#[test]
+fn 折り返すかどうかを切り替える() {
+    let (mut e, _t) = long_ed(40);
+    assert!(screen_trim(&mut e)[0].ends_with('\\'), "始めは折り返す");
+    keys(&mut e, "C-x x t");
+    assert!(echo(&e).contains("長い行は端で切って見せる"), "{}", echo(&e));
+    let rows = screen_trim(&mut e);
+    assert_eq!(rows[0], "012345678911234567892123456789312345678$");
+    assert_eq!((rows[1].as_str(), rows[2].len()), ("short", 40));
+    // ポイントが見えるように、すべての行を横にずらす
+    keys(&mut e, "C-e");
+    let rows = screen_trim(&mut e);
+    assert!(rows[0].starts_with('$') && rows[0].ends_with("9123456789"), "{rows:?}");
+    assert_eq!(rows[1], "$");
+    let (x, y) = cursor(&mut e);
+    assert_eq!((x as usize, y), (rows[0].len(), 0));
+    // 次の論理行へ。見える所へ戻る
+    keys(&mut e, "C-n");
+    assert_eq!(screen_trim(&mut e)[1], "short");
+    assert_eq!(cursor(&mut e), (5, 1));
+    // もう一度で折り返す。数引数で決めることもできる
+    keys(&mut e, "C-x x t");
+    assert!(echo(&e).contains("長い行は折り返して見せる"));
+    assert!(screen_trim(&mut e)[0].ends_with('\\'));
+    keys(&mut e, "C-u 1 C-x x t C-u 1 C-x x t");
+    assert!(screen_trim(&mut e)[0].ends_with('$'));
+    keys(&mut e, "C-u 0 C-x x t");
+    assert!(screen_trim(&mut e)[0].ends_with('\\'));
+    // 折り返していれば、横には送れない
+    keys(&mut e, "C-x <");
+    assert!(echo(&e).contains("ここでは長い行を折り返している"), "{}", echo(&e));
+}
+
+#[test]
+fn 横に送る() {
+    let (mut e, _t) = long_ed(40);
+    keys(&mut e, "C-x x t C-u 1 0 C-x <");
+    let rows = screen_trim(&mut e);
+    assert_eq!(rows[0], "$123456789212345678931234567894123456789".chars().take(39).collect::<String>() + "$");
+    // ポイントは見える所へ動く
+    assert_eq!((e.point(1), cursor(&mut e)), (11, (1, 0)));
+    keys(&mut e, "C-f");
+    assert_eq!(eval(&mut e, "(window-hscroll (selected-window))"), "10", "見えていれば動かさない");
+    // 右端より先へは送らない
+    keys(&mut e, "C-x < C-x <");
+    assert!(screen_trim(&mut e)[0].ends_with("9123456789"));
+    keys(&mut e, "C-x <");
+    assert!(echo(&e).contains("右にはもう無い"), "{}", echo(&e));
+    keys(&mut e, "C-u 2 0 0 C-x >");
+    assert!(screen_trim(&mut e)[0].starts_with("0123"));
+    keys(&mut e, "C-x >");
+    assert!(echo(&e).contains("左にはもう無い"));
+    // 短い行にポイントがあっても、動くまでは送った所のまま
+    keys(&mut e, "M-< C-n C-x <");
+    assert!(screen_trim(&mut e)[0].starts_with("$9412"), "{:?}", screen_trim(&mut e));
+    assert_eq!(cursor(&mut e), (0, 1));
+    keys(&mut e, "C-b");
+    assert!(screen_trim(&mut e)[0].starts_with("0123"));
+    // 全角の文字の途中には置かない
+    let (mut e, _t) = ext_ed(&"あ".repeat(60), "");
+    e.resize(1, 40, 8);
+    keys(&mut e, "M-< C-x x t C-u 1 0 C-x <");
+    let h = eval(&mut e, "(window-hscroll (selected-window))");
+    assert_eq!((h.as_str(), e.point(1) % 3, cursor(&mut e)), ("10", 0, (2, 0)));
+}
+
+#[test]
+fn 分けたウィンドウだけ折り返さない() {
+    let (mut e, _t) = long_ed(80);
+    set(&mut e, "editor.truncate_lines = \"split\"");
+    assert!(screen_trim(&mut e)[0].ends_with('\\'));
+    keys(&mut e, "C-x 3");
+    let rows = screen_trim(&mut e);
+    assert_eq!(rows[0].matches('$').count(), 2, "{rows:?}");
+    // 横のスクロールは、ウィンドウごと
+    keys(&mut e, "C-e");
+    let rows = screen_trim(&mut e);
+    assert!(rows[0].starts_with('$') && rows[0].contains("|0123"), "{rows:?}");
+    // 上下に分けただけなら折り返す
+    keys(&mut e, "C-x 1 C-x 2 M-<");
+    assert!(screen_trim(&mut e)[0].ends_with('\\'));
+    // モードごとの設定
+    set(&mut e, "[mode.rust.editor]\ntruncate_lines = true");
+    let b = e.views[&1].buf;
+    e.cur_mut(1).lang = crate::syntax::detect(Path::new("a.rs"));
+    e.forget_local(b);
+    assert!(e.truncates(1));
+    let err = eval(&mut e, r#"(set-buffer-setting! (current-buffer) "editor.truncate_lines" "x")"#);
+    assert!(err.contains(r#"true、false、"split" のどれか"#), "{err}");
+}
+
+#[test]
+fn 折り返さなくても差分と注記を出す() {
+    let t = Tmp::new("truncate-overlay");
+    let long = |c: &str| c.repeat(60);
+    let (mut e, _) = opened(&t, "a.txt", &format!("{}\nb\n", long("x")));
+    e.ext_start_now(vec![]);
+    e.resize(1, 40, 10);
+    keys(&mut e, "C-c C-d M-< C-k");
+    typing(&mut e, 1, &long("y"));
+    keys(&mut e, "C-x x t M-<");
+    settle(&mut e);
+    let rows = screen_trim(&mut e);
+    assert_eq!(rows[0], format!("- {}$", "x".repeat(37)), "消した行も 1 行");
+    assert_eq!(rows[1], format!("+ {}$", "y".repeat(37)));
+    assert_eq!(cursor(&mut e), (2, 1));
+    keys(&mut e, "C-u 5 C-x <");
+    let rows = screen_trim(&mut e);
+    assert!(rows[0].starts_with("- $x") && rows[1].starts_with("+ $y"), "一緒にずれる: {rows:?}");
+    // 注記は折り返す
+    let (mut e, _t) = long_ed(20);
+    eval(&mut e, r#"(put-annotation! 0 4 "あいうえおかきくけこさし" 'dim 2)"#);
+    keys(&mut e, "C-x x t");
+    let rows = screen_trim(&mut e);
+    assert_eq!(&rows[1..4], ["  あいうえおかきく", "  けこさし", "short"], "{rows:?}");
+    keys(&mut e, "C-n");
+    assert_eq!(cursor(&mut e), (0, 3));
+}
+
 #[test]
 fn 長い注記は字下げして折り返す() {
     let (mut e, _t) = ext_ed("  ab\ncd", "");

@@ -383,7 +383,6 @@ impl Editor {
         let v = self.views.get_mut(&id).expect("ある");
         v.header = header;
         if !on {
-            v.hscroll = 0;
             return;
         }
         let (c, sep) = (e.csv.as_mut().expect("上で確かめた"), sep.expect("CSV なら決まる"));
@@ -448,16 +447,6 @@ impl Editor {
         let line = buf.line_of(offset);
         let byte = offset - buf.line_start(line);
         self.line_cells(b, line, m).iter().take_while(|c| c.byte < byte).map(|c| c.width).sum()
-    }
-
-    /// 横のスクロールを、ポイントの桁 `col` が見える所に合わせる（`cols` は本文の幅）
-    pub(super) fn hscroll_to(&mut self, id: u32, col: usize, cols: usize) {
-        let v = self.views.get_mut(&id).expect("ある");
-        let h = v.hscroll;
-        // 端の桁は `$` に使うことがある
-        if col < h + usize::from(h > 0) || col + 2 > h + cols {
-            v.hscroll = if col + 2 <= cols { 0 } else { col - cols / 2 };
-        }
     }
 
     /// モードラインの名前（`CSV F3` の F3 は、ポイントのある列の番号。emacs の csv-field-index-mode と同じ）

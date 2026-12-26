@@ -81,6 +81,7 @@ mod signature;
 mod snippet;
 #[cfg(test)]
 mod tests;
+mod truncate;
 mod trust;
 mod vc;
 mod vterm;
@@ -252,8 +253,11 @@ pub struct View {
     /// C-n / C-p で保つ列（表示上の桁）
     goal: Option<usize>,
     top: Top,
-    /// 横のスクロール（左に隠れている桁の数。折り返さずに描くバッファ（CSV）だけ）
+    /// 横のスクロール（左に隠れている桁の数。折り返さずに描くウィンドウだけ）
     hscroll: usize,
+    /// 横に送ったときのポイント。ここから動くまでは、ポイントが見えなくても、横のスクロールを合わせ直さない
+    /// （短い行にポイントがあっても、右の方を読めるように）
+    hscroll_held: Option<usize>,
     /// ウィンドウの上に、固定の見出しの行を出している（CSV。描く前に決める）
     header: bool,
     /// 前に送った画面。None なら次は全体を送る
@@ -687,6 +691,7 @@ impl Editor {
         v.goal = None;
         v.top = Top::default();
         v.hscroll = 0;
+        v.hscroll_held = None;
         v.isearch = None;
         v.replace = None;
         self.typing = None;
@@ -768,6 +773,7 @@ impl Editor {
             goal: None,
             top: Top::default(),
             hscroll: 0,
+            hscroll_held: None,
             header: false,
             last: None,
             drag: None,

@@ -136,20 +136,22 @@ struct Layout {
     words: Vec<std::ops::Range<usize>>,
 }
 
-/// 行の描き方: 幅で折り返すか、CSV の列をそろえて 1 行に描く（はみ出しは横のスクロールで見る）
+/// 行の描き方: 幅で折り返すか、1 行に描く（はみ出しは横のスクロールで見る）か
 #[derive(Clone, Copy)]
 struct How<'a> {
     cols: usize,
     m: Metrics,
     csv: Option<&'a super::csv::Fmt<'a>>,
+    /// 折り返さず、1 行に描く（CSV の列をそろえているときも）
+    cut: bool,
     /// 右端の桁まで使い、折り返しの `\` を出さない（埋め込みの端末のバッファ。端末と同じ所で折り返す）
     full: bool,
 }
 
 impl How<'_> {
-    /// [`Layout::new`] に渡す幅（右端の 1 桁を `\` のために空ける分を足す）
+    /// [`Layout::new`] に渡す幅（右端の 1 桁を `\` のために空ける分を足す）。折り返さないなら、限りなく
     fn wrap_cols(&self) -> usize {
-        self.cols + usize::from(self.full)
+        if self.cut { usize::MAX } else { self.cols + usize::from(self.full) }
     }
 }
 
@@ -462,7 +464,8 @@ impl Editor {
         let last = line + 1 == b.line_count();
         let m = self.metrics(id);
         let csv = self.csv_fmt(v.buf, m);
-        let how = How { cols: self.cols(id), m, csv: csv.as_ref(), full: self.is_vterm(v.buf) };
+        let how =
+            How { cols: self.cols(id), m, csv: csv.as_ref(), cut: self.truncates(id), full: self.is_vterm(v.buf) };
         let p = self.point(id);
         let point = (b.line_of(p) == line).then(|| p - b.line_start(line));
         let notes = self.notes(v.buf);
@@ -475,10 +478,17 @@ impl Editor {
         e.notes.as_ref().map(|n| n.by_line(&e.buf))
     }
 
+    /// 画面の行 `at` の、桁 `col` にある文字の、行の中の位置
+    pub(super) fn byte_at(&self, id: u32, at: Top, col: usize, line_len: usize) -> usize {
+        self.layout(id, at.line).byte_at(at.row, col, line_len)
+    }
+
     fn rows_of(&self, id: u32, line: usize) -> usize {
-        // 折り返さず、差分も重ねていなければ、いつも 1 行
+        // 折り返さず、差分も重ねず、注記も無ければ、いつも 1 行（CSV では注記を出さない）
         let v = &self.views[&id];
-        if self.bufs[&v.buf].overlay.is_none() && self.csv_fmt(v.buf, self.metrics(id)).is_some() {
+        let e = &self.bufs[&v.buf];
+        let one = |e: &super::BufEntry| e.notes.is_none() || self.csv_fmt(v.buf, self.metrics(id)).is_some();
+        if e.overlay.is_none() && self.truncates(id) && one(e) {
             return 1;
         }
         self.layout(id, line).rows()
@@ -824,10 +834,7 @@ impl Editor {
             self.recenter_if_needed(id, p);
         }
         let p = self.point(id);
-        if self.csv_fmt(self.views[&id].buf, self.metrics(id)).is_some() {
-            let (cols, (_, _, c)) = (self.cols(id), self.screen_pos(id, p));
-            self.hscroll_to(id, c, cols);
-        }
+        self.hscroll_sync(id, p);
         // Markdown のプレビューの画像の行（行の文字の後ろに、置き場の文字を置く）
         let (img_direct, img_rows) = self.preview_image_rows(id);
         let img_style = if img_direct { style::IMAGE_DIRECT } else { style::IMAGE };
@@ -843,9 +850,9 @@ impl Editor {
         let tcols = self.term_cols(id);
         let mt = self.metrics(id);
         let h = v.text_rows();
-        // CSV の列をそろえる（折り返さず、横にスクロールする）
+        // CSV の列をそろえる
         let csv = self.csv_fmt(v.buf, mt);
-        let how = How { cols, m: mt, csv: csv.as_ref(), full: self.is_vterm(v.buf) };
+        let how = How { cols, m: mt, csv: csv.as_ref(), cut: self.truncates(id), full: self.is_vterm(v.buf) };
         let hs = v.hscroll;
         // ガター。画面に入りうる行（折り返しが無ければ h 行）の印と blame を先に決める
         let gut = self.gutter(id);
@@ -1051,7 +1058,7 @@ impl Editor {
                 let r = match ro {
                     RowOf::Main(r) => r,
                     RowOf::Virt(vl, vr) => {
-                        out.push(virt_row(vl, vr, gut, cols, how.csv.map(|_| hs), mt, self.global.diff_refine));
+                        out.push(virt_row(vl, vr, gut, cols, how.cut.then_some(hs), mt, self.global.diff_refine));
                         continue;
                     }
                     RowOf::Note(nl, n, nr) => {
@@ -1094,7 +1101,7 @@ impl Editor {
                         _ => spans.push(Span { text: text.into(), style: st, face: f, attr: a }),
                     };
                 // 折り返さないなら、見えている桁だけ
-                let cut = how.csv.map(|_| super::csv::window(&lay.cells, hs, cols, mt));
+                let cut = how.cut.then(|| super::csv::window(&lay.cells, hs, cols, mt));
                 let shown_cells = cut.as_deref().unwrap_or(&lay.cells[range.clone()]);
                 for c in shown_cells {
                     let off = start + c.byte;

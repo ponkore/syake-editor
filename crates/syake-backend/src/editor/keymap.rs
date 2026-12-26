@@ -719,6 +719,10 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-x p r", "project-replace"),
     // 変更の塊を戻す（syake/changes。emacs の diff-hl と同じキー）
     ("C-x v n", "diff-hl-revert-hunk"),
+    // 長い行の折り返しと、横送り（syake/truncate）
+    ("C-x x t", "toggle-truncate-lines"),
+    ("C-x <", "scroll-left"),
+    ("C-x >", "scroll-right"),
     // キーバインドの一覧（syake/keyhelp）
     ("C-h b", "describe-bindings"),
     // いまのモードの説明（syake/help）
