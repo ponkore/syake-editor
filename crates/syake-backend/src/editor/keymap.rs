@@ -277,8 +277,8 @@ commands! {
     XrefNextLine = "xref-next-line", "Move to the next item in the list and show its place";
     XrefPrevLine = "xref-prev-line", "Move to the previous item in the list and show its place";
     DisplayLocalHelp = "display-local-help",
-        "Show help for the symbol at point (LSP hover) in a popup; press again for the full text in *lsp-help*";
-    CompletionAtPoint = "completion-at-point", "Show completions at point (LSP)";
+        "Show help for the symbol at point in a popup (from the language server; in Scheme, for the function); press again for the full text in *lsp-help*";
+    CompletionAtPoint = "completion-at-point", "Show completions at point (from the language server; in Scheme, the functions of syake and Steel)";
     CompletionAccept = "completion-accept", "Insert the selected completion (TAB / RET in the popup)";
     SnippetNextField = "snippet-next-field", "Go to the next field of the snippet (TAB while in the fields)";
     SnippetPrevField = "snippet-prev-field", "Go to the previous field of the snippet (S-TAB while in the fields)";
@@ -859,6 +859,8 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-h b", "describe-bindings"),
     // いまのモードの説明（syake/help）
     ("C-h m", "describe-mode"),
+    // 関数の説明（syake/help）
+    ("C-h f", "describe-function"),
     // 翻訳（syake/translate）
     ("C-c T t", "translate-dwim"),
     ("C-c T c", "translate-comments"),

@@ -11,6 +11,7 @@
 //! - 入れるもの: textEdit（無ければ insertText、ラベル）。範囲は、頼んだときの版から編集ログでいまの版に合わせ、
 //!   その後に打った文字も置き換える。additionalTextEdits（use の追加など）も当てる。スニペットなら欄を移り始める
 //!   （[`super::snippet`]）
+//! - Scheme のバッファでは、サーバーの代わりに、Steel の名前の一覧から候補を作る（[`super::steel_names`]）
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -242,6 +243,10 @@ fn parse_items(result: &Value, snap: &Snapshot, utf8: bool) -> (Vec<Item>, bool)
 }
 
 impl Popup {
+    fn new(buf: u32, snap: Snapshot, start: usize, items: Vec<Item>, incomplete: bool) -> Self {
+        Self { buf, snap, start, items, shown: Vec::new(), sel: 0, scroll: 0, incomplete }
+    }
+
     #[cfg(test)]
     pub(super) fn selected(&self) -> usize {
         self.sel
@@ -276,12 +281,18 @@ impl Editor {
     /// ポイントの前の単語の始まり
     fn word_start(&self, id: u32, p: usize) -> usize {
         let buf = self.buf(id);
+        let is_word = self.word_char(self.views[&id].buf);
         buf.chars_before(p).take_while(|(_, c)| is_word(*c)).last().map_or(p, |(o, _)| o)
     }
 
     /// M-TAB / C-M-i
     pub(super) fn completion_at_point(&mut self, id: u32) -> Result<(), String> {
         let b = self.views[&id].buf;
+        if self.steel_names_on(b) {
+            self.capf_close(id);
+            self.capf_steel(id, true);
+            return Ok(());
+        }
         if self.bufs[&b].lsp.is_none() {
             return Err(tr!("Completion is not available in {name} (no language server)", name = self.bufs[&b].name));
         }
@@ -295,9 +306,37 @@ impl Editor {
         Ok(())
     }
 
+    /// Scheme の名前の候補を出す（サーバーに頼まずに、すぐに作れる）
+    fn capf_steel(&mut self, id: u32, manual: bool) {
+        let (b, p) = (self.views[&id].buf, self.point(id));
+        let start = self.word_start(id, p);
+        let items = self
+            .steel_completions(id, !manual)
+            .into_iter()
+            .map(|(name, e, sort)| Item {
+                label_detail: e.args(&name),
+                annot: e.from.to_string(),
+                kind: e.kind,
+                filter: name.clone(),
+                sort,
+                new_text: name.clone(),
+                snippet: false,
+                edit: None,
+                extra: Vec::new(),
+                raw: Value::Null,
+                label: name,
+            })
+            .collect();
+        let snap = self.bufs.get_mut(&b).expect("ある").buf.snapshot();
+        self.capf_show(id, Popup::new(b, snap, start, items, false), manual);
+    }
+
     /// サーバーに頼む
     fn capf_request(&mut self, id: u32, trigger: Trigger) {
         let b = self.views[&id].buf;
+        if self.steel_names_on(b) {
+            return self.capf_steel(id, trigger == Trigger::Manual);
+        }
         let Some((key, _)) = self.capf_server(b) else { return };
         let key = key.clone();
         // 打った文字を先に送る
@@ -363,23 +402,20 @@ impl Editor {
             return true;
         }
         let (items, incomplete) = parse_items(result, &req.snap, req.utf8);
-        let start = req.snap_word_start();
+        let start = req.snap_word_start(self.word_char(req.buf));
+        self.capf_show(id, Popup::new(req.buf, req.snap, start, items, incomplete), manual);
+        true
+    }
+
+    /// 届いた候補を、小窓に出す
+    fn capf_show(&mut self, id: u32, popup: Popup, manual: bool) {
         // 頼み直したときは、選んでいた候補を保たない（候補が変わるので）
-        self.views.get_mut(&id).expect("ある").popup = Some(Popup {
-            buf: req.buf,
-            snap: req.snap,
-            start,
-            items,
-            shown: Vec::new(),
-            sel: 0,
-            scroll: 0,
-            incomplete,
-        });
+        self.views.get_mut(&id).expect("ある").popup = Some(popup);
         if !self.capf_refilter(id) {
             if manual {
                 self.echo(id, tr!("No completions"));
             }
-            return true;
+            return;
         }
         let p = self.views[&id].popup.as_ref().expect("上で作った");
         let single = (p.shown.len() == 1).then(|| p.items[p.shown[0].0].filter.clone());
@@ -392,7 +428,6 @@ impl Editor {
             }
             _ => {}
         }
-        true
     }
 
     /// 絞り込む文字（ポイントが、始まりと同じ行で単語の中にいなければ None）
@@ -406,7 +441,7 @@ impl Editor {
             return None;
         }
         let q = buf.slice(start..p);
-        q.chars().all(is_word).then_some(q)
+        q.chars().all(self.word_char(pop.buf)).then_some(q)
     }
 
     /// 打った文字で絞り込み直す（候補が無くなったら閉じて false）
@@ -426,7 +461,9 @@ impl Editor {
                 Some((score, i, if it.filter == it.label { ranges } else { Vec::new() }))
             })
             .collect();
-        hits.sort_by(|a, b| (a.0, &pop.items[a.1].sort, a.1).cmp(&(b.0, &pop.items[b.1].sort, b.1)));
+        // 打った文字と同じものを、いちばん上に
+        let key = |h: &(u8, usize, Vec<Range<usize>>)| (h.0, pop.items[h.1].filter != q);
+        hits.sort_by(|a, b| (key(a), &pop.items[a.1].sort, a.1).cmp(&(key(b), &pop.items[b.1].sort, b.1)));
         pop.shown = hits.into_iter().map(|(_, i, r)| (i, r)).collect();
         pop.sel = 0;
         pop.scroll = 0;
@@ -450,6 +487,7 @@ impl Editor {
         }
         let from = pop.snap.version();
         let p = self.point(id);
+        let is_word = self.word_char(b);
         let buf = &self.bufs[&b].buf;
         let log = buf.log();
         let lost = || tr!("The text changed too much after the completions were shown. Ask for them again");
@@ -614,7 +652,9 @@ impl Editor {
         let b = v.buf;
         let open = v.popup.as_ref().is_some_and(|p| p.buf == b);
         let typed = if cmd == Cmd::SelfInsert && changed { ch } else { None };
-        let triggers = self.capf_server(b).map(|(_, t)| t.to_vec());
+        let is_word = self.word_char(b);
+        let steel = self.steel_names_on(b).then(Vec::new);
+        let triggers = self.capf_server(b).map(|(_, t)| t.to_vec()).or(steel);
         let Some(triggers) = triggers else {
             if open || v.comp_at.is_some() || v.comp_req.is_some() {
                 self.capf_close(id);
@@ -769,7 +809,7 @@ impl Editor {
 
 impl Request {
     /// 頼んだ位置の前の単語の始まり（スナップショットの位置）
-    fn snap_word_start(&self) -> usize {
+    fn snap_word_start(&self, is_word: fn(char) -> bool) -> usize {
         let line = self.snap.line_of(self.point);
         let ls = self.snap.line_start(line);
         let before = self.snap.slice(ls..self.point);

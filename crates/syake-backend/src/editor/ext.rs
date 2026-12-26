@@ -600,6 +600,8 @@ pub struct Ext {
     required: BTreeSet<&'static str>,
     /// いまの Engine の世代（差し替えるたびに増やす）
     era: u64,
+    /// Scheme の名前の一覧（補完と説明。使うときに作る）
+    pub(super) names: Option<Arc<super::steel_names::Catalog>>,
     /// フック（名前 → 関数。いまの Engine のもの）
     hooks: BTreeMap<String, Vec<SteelVal>>,
     /// 動かすのを待っているフック（世代、ビュー、バッファ、名前、引数）
@@ -624,6 +626,17 @@ pub struct Ext {
 }
 
 impl Ext {
+    /// いまの Engine と、その世代（Steel を動かしている間は無い）
+    pub(super) fn steel_engine(&self) -> Option<(u64, &Engine)> {
+        self.engine.as_ref().map(|e| (self.era, e))
+    }
+
+    /// 読んだ init.scm（信頼していないものは除く）
+    pub(super) fn init_paths(&self) -> Vec<PathBuf> {
+        let untrusted = self.untrusted.as_ref().map(|u| &u.0);
+        self.files.iter().filter(|p| Some(*p) != untrusted).cloned().collect()
+    }
+
     /// モードのキー（そのバッファだけのキー）
     pub(super) fn mode_keymap(&self, mode: &str) -> Option<&Keymap> {
         self.modes.get(mode).map(|m| &m.keymap)
@@ -1315,6 +1328,10 @@ impl Editor {
             }
             _ => return Err(tr!("No command named {name}", name)),
         };
+        // 動かしている間は Engine を見られないので、名前の一覧を先に作っておく（2 度目からは、C-h f のときだけ新しくする）
+        if self.ext.names.is_none() || name == "describe-function" {
+            self.steel_catalog();
+        }
         self.ext.in_command = true;
         self.ext_run(Some(id), arg, move |e| e.call_function_with_args(func, Vec::new()).map(|_| ())).map_err(|e| {
             if e.full != e.short {
@@ -2779,7 +2796,7 @@ fn string_of(v: &SteelVal) -> Option<String> {
     }
 }
 
-fn is_function(f: &SteelVal) -> bool {
+pub(super) fn is_function(f: &SteelVal) -> bool {
     matches!(f, SteelVal::Closure(_) | SteelVal::FuncV(_) | SteelVal::BoxedFunction(_) | SteelVal::MutFunc(_))
 }
 
@@ -2954,6 +2971,28 @@ fn install_async(e: &mut Engine) {
             ed.ext.mini_act = Some(MiniAct::Quit);
             Ok(())
         })
+    });
+    // Scheme の名前（関数、マクロ、変数）の一覧: (名前 . 引数) のリスト（M-x describe-function が使う）
+    e.register_fn("function-names", || {
+        with_ed(|ed, _| {
+            let c = ed.steel_catalog();
+            let row = |(n, e): (&String, &super::steel_names::Entry)| {
+                let pair = [SteelVal::StringV(n.clone().into()), SteelVal::StringV(e.args(n).trim().into())];
+                SteelVal::ListV(pair.into_iter().collect())
+            };
+            Ok(SteelVal::ListV(c.entries.iter().map(row).collect()))
+        })
+    });
+    // 名前の説明（形と説明。飾りを外した文字列）。無ければ #f
+    e.register_fn("function-documentation", |name: String| {
+        with_ed(|ed, _| {
+            let c = ed.steel_catalog();
+            Ok(c.entries.get(&name).and_then(|e| e.markdown()).map(|md| super::hover::plain(&md)))
+        })
+    });
+    // ポイントの所の、説明のある名前。無ければ #f
+    e.register_fn("function-at-point", || {
+        with_ed(|ed, ctx| Ok(ctx.view.filter(|v| ed.views[v].buf == ctx.buf).and_then(|v| ed.steel_name_at_point(v))))
     });
     // ポイントの所の単語（ミニバッファに入れるときに使う。無ければ #f）
     e.register_fn("word-at-point", || {

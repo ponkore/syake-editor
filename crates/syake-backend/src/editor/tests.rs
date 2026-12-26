@@ -4944,6 +4944,80 @@ fn 補完の小窓の候補をクリックで入れる() {
 }
 
 #[test]
+fn scheme_の名前を補完する() {
+    let (mut e, _t) =
+        ext_ed("", ";; 2 倍にする\n(define (my-twice x) (* 2 x))\n(define-syntax my-when (syntax-rules () [(_ a) a]))");
+    mx(&mut e, "steel-interaction");
+    let labels = |e: &Editor| {
+        e.capf_view(1, 80, 20, Default::default()).map(|v| v.rows.iter().map(|r| spans_text(r)).collect::<Vec<_>>())
+    };
+    // 打っている間に出る（- や ! も 1 語）
+    typing(&mut e, 1, "(insert-s");
+    e.completion_tick(Instant::now() + std::time::Duration::from_secs(5));
+    let l = labels(&e).expect("自動で出る");
+    assert!(l[0].starts_with(" insert-styled! ") && l[0].contains("syake  fn"), "{l:?}");
+    keys(&mut e, "TAB");
+    assert!(text_of(&e).ends_with("(insert-styled!)"), "{}", text_of(&e));
+    // 自分の関数、Steel の関数、構文、式の中の変数
+    let mut try_ = |s: &str, want: &str| {
+        keys(&mut e, "C-x h DEL");
+        typing(&mut e, 1, s);
+        keys(&mut e, "C-M-i");
+        let l = labels(&e).unwrap_or_else(|| vec![text_of(&e)]);
+        assert!(l[0].contains(want), "{s}: {l:?}");
+    };
+    try_("(my-tw", "(my-twice");
+    try_("(string-app", "(string-append");
+    try_("(my-wh", "(my-when");
+    try_("(syntax-ru", "(syntax-rules");
+    try_("(let ([counter-a 1]) (+ counter-", "(+ counter-a");
+    try_("(define (hidden-one a) a)\n(hidden-", "\n(hidden-one");
+    // 同じ名前が、いちばん上
+    try_("(map", " map func lst . lsts");
+    // 文字列、コメント、定義する名前の所では、自動では出さない
+    for s in ["\"insert-s", ";; insert-s", "(define insert-s", "(define (insert-s"] {
+        keys(&mut e, "C-g C-x h DEL");
+        typing(&mut e, 1, s);
+        e.completion_tick(Instant::now() + std::time::Duration::from_secs(5));
+        assert_eq!(labels(&e), None, "{s}");
+    }
+}
+
+#[test]
+fn scheme_の関数の説明を出す() {
+    let (mut e, _t) = ext_ed("", ";; 2 倍にする\n(define (my-twice x) (* 2 x))");
+    mx(&mut e, "steel-interaction");
+    let mut help = |s: &str| {
+        keys(&mut e, "C-g C-x h DEL");
+        typing(&mut e, 1, s);
+        keys(&mut e, "C-g C-h .");
+        let v = e.hover_view(1, 80, 20, Default::default());
+        v.map(|v| v.rows.iter().map(|r| spans_text(r).trim().to_string()).collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default()
+    };
+    assert_eq!(help("(insert!"), "(insert! 文字列)\n\nポイントに入れます。ポイントは、入れた文字の後ろへ動きます。");
+    assert!(help("(insert! \"abc").starts_with("(insert! 文字列)"), "文字列の中では、呼んでいる関数");
+    assert_eq!(help("(my-twice 1"), "(my-twice x)\n\n2 倍にする");
+    assert!(help("(map").starts_with("(map func lst . lsts)\n\nApplies"), "{}", help("(map"));
+    assert_eq!(help("(caddar"), "(caddar _)");
+    assert_eq!(help(";; 上の説明\n(define (own-one a [b 1]) a)\n(own-one"), "(own-one a [b 1])\n\n上の説明");
+    assert_eq!(help("xyzzy"), "");
+    // 止まったら、形をエコー領域に
+    keys(&mut e, "C-x h DEL");
+    typing(&mut e, 1, "(insert! x ");
+    e.hover_tick(Instant::now() + std::time::Duration::from_secs(5));
+    assert_eq!(echo(&e), "(insert! 文字列)");
+    // C-h f（評価したばかりの関数も）
+    eval(&mut e, "(define (brand-new p q) p)");
+    keys(&mut e, "C-h f");
+    assert!(e.views[&1].mini.is_some());
+    typing(&mut e, 1, "brand-new");
+    keys(&mut e, "RET");
+    assert_eq!(text_of(&e), "brand-new\n\n(brand-new _ _)\n");
+    assert_eq!(eval(&mut e, "(function-documentation \"no-such\")"), "#false");
+}
+
+#[test]
 fn 補完の候補をすべてのカーソルに入れる() {
     let t = Tmp::new("capf-cursors");
     let (mut e, _sh) = lsp_opened(&t, "v\nv\nw\n", true);

@@ -585,6 +585,50 @@ impl Editor {
         Scan { text, toks, lo, extra: symbol_extra(lang), pairs, lisp: crate::syntax::is_lisp(lang) }
     }
 
+    // --- Scheme の名前の補完と説明（steel_names）のための、式の中の記号
+
+    /// `at` を囲んでいる式の、先頭の記号（`(insert! x|)` の `insert!`。無ければ None）
+    pub(super) fn form_head(&self, id: u32, at: usize) -> Option<String> {
+        let s = self.scan_around(id, at..at);
+        let open = s.up_backward(at - s.lo).ok()?;
+        let from = open + s.ch(open)?.len_utf8();
+        let n: usize = s.text[from..].chars().take_while(|c| s.is_symbol(*c)).map(char::len_utf8).sum();
+        (n > 0).then(|| s.text[from..from + n].to_string())
+    }
+
+    /// `at` を含む、いちばん外側の式の中の記号（文字列、コメント、数と、`skip` の所のものを除く。重なりなし）
+    pub(super) fn form_symbols(&self, id: u32, at: usize, skip: Option<&Range<usize>>) -> Vec<String> {
+        let s = self.scan_around(id, at..at);
+        let mut top = None;
+        while let Ok(o) = s.up_backward(top.unwrap_or(at - s.lo)) {
+            top = Some(o);
+        }
+        let Some(top) = top else { return Vec::new() };
+        let end = s.close_forward(top).unwrap_or(s.text.len());
+        let skip = skip.map(|r| r.start.saturating_sub(s.lo));
+        let mut out = Vec::new();
+        let mut from = None;
+        for (i, c) in s.text[top..end].char_indices().map(|(i, c)| (top + i, c)).chain([(end, ' ')]) {
+            let on = i < end && s.toks[i] == Tok::Code && s.is_symbol(c);
+            match (from, on) {
+                (None, true) => from = Some(i),
+                (Some(b), false) => {
+                    let w = &s.text[b..i];
+                    // 閉じていない式が次の行の頭の式まで続いて見えるときも、名前が少し増えるだけ
+                    if skip != Some(b) && w.chars().any(char::is_alphabetic) && !w.starts_with(|c: char| c.is_numeric())
+                    {
+                        out.push(w.to_string());
+                    }
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     // --- 括弧の構造編集（同梱の syake/structural-edit）のための、式の範囲
 
     /// `at` を囲んでいる、いちばん内側の対

@@ -6,6 +6,7 @@
 //!   小窓を出したまま、もう一度 C-h . を押すと、全文を `*lsp-help*` バッファに出す（長い説明を読むため）
 //! - 説明は markdown。コードの塊の囲み（```）を外し、`---` を区切りの線にし、文の中の飾り（`` ` ``、`**`、
 //!   リンク、逃がしの `\`）を外して見せる
+//! - Scheme のバッファでは、サーバーの代わりに、関数の一覧などから作る（[`super::steel_names`]）
 
 use std::time::{Duration, Instant};
 use syake_i18n::tr;
@@ -101,6 +102,13 @@ fn strip_inline(s: &str) -> String {
             '\\' if chars.get(i + 1).is_some_and(|n| n.is_ascii_punctuation()) => {
                 out.push(chars[i + 1]);
                 i += 2;
+                continue;
+            }
+            // `コード` の中は、そのまま（`*Messages*` の * も残す）
+            '`' if chars[i + 1..].contains(&'`') => {
+                let n = chars[i + 1..].iter().position(|&x| x == '`').expect("上で確かめた");
+                out.extend(&chars[i + 1..i + 1 + n]);
+                i += n + 2;
                 continue;
             }
             '`' => {}
@@ -202,6 +210,16 @@ fn md_lines(md: &str) -> Vec<Line> {
     out
 }
 
+/// 飾りを外した全文
+pub(super) fn plain(md: &str) -> String {
+    text_of(&md_lines(md))
+}
+
+fn text_of(lines: &[Line]) -> String {
+    let text = |l: &Line| if *l == Line::Rule { "----".to_string() } else { l.text().to_string() };
+    lines.iter().map(text).collect::<Vec<_>>().join("\n")
+}
+
 /// エコー領域に出す 1 行（最初の区切りの前の、最後のコードの塊の、impl や where でない最初の行。
 /// コードが無ければ最初の文）
 fn summary(md: &str) -> Option<String> {
@@ -252,17 +270,14 @@ impl Editor {
     pub(super) fn display_local_help(&mut self, id: u32) -> Result<(), String> {
         let v = &self.views[&id];
         if let Some(pop) = v.hover_popup.as_ref().filter(|p| p.buf == v.buf && p.point == self.point(id)) {
-            let text: String = pop
-                .lines
-                .iter()
-                .map(|l| match l {
-                    Line::Rule => "----".to_string(),
-                    l => l.text().to_string(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = text_of(&pop.lines);
             self.views.get_mut(&id).expect("ある").hover_popup = None;
             self.show_text(id, "*lsp-help*", &(text + "\n"));
+            return Ok(());
+        }
+        if self.steel_names_on(v.buf) {
+            let md = self.steel_doc_at_point(id).unwrap_or_default();
+            self.hover_show(id, &md, true);
             return Ok(());
         }
         let (rid, key, _) = self.lsp_point_request(id, "textDocument/hover", "hoverProvider", json!({}))?;
@@ -308,26 +323,32 @@ impl Editor {
                 return true;
             }
         };
-        if req.popup {
-            let lines = md_lines(&md);
+        self.hover_show(id, &md, req.popup);
+        true
+    }
+
+    /// 説明を、小窓（`popup`）か、エコー領域の 1 行に出す
+    fn hover_show(&mut self, id: u32, md: &str, popup: bool) {
+        if popup {
+            let lines = md_lines(md);
             if lines.is_empty() {
                 self.echo(id, tr!("No documentation"));
-                return true;
+                return;
             }
-            self.views.get_mut(&id).expect("ある").hover_popup =
-                Some(HoverPopup { buf: req.buf, point: req.point, lines });
-            return true;
+            let point = self.point(id);
+            let v = self.views.get_mut(&id).expect("ある");
+            v.hover_popup = Some(HoverPopup { buf: v.buf, point, lines });
+            return;
         }
         let v = self.views.get_mut(&id).expect("ある");
         if v.echo.is_empty()
             && v.mini.is_none()
             && v.popup.is_none()
             && v.hover_popup.is_none()
-            && let Some(s) = summary(&md)
+            && let Some(s) = summary(md)
         {
             v.echo = s;
         }
-        true
     }
 
     /// コマンドの後で: 小窓を閉じる（C-h . のほか）、止まったら説明を頼む時刻を決める
@@ -348,6 +369,12 @@ impl Editor {
             return;
         }
         let b = v.buf;
+        // Scheme では、式の中ならどこでも（呼んでいる関数の形を出す）
+        if self.steel_names_on(b) {
+            let delay = Duration::from_millis(self.local(id).hover_auto_delay_ms);
+            self.views.get_mut(&id).expect("ある").hover_at = Some(Instant::now() + delay);
+            return;
+        }
         let Some(doc) = self.bufs.get(&b).and_then(|e| e.lsp.as_ref()) else { return };
         if !self.servers.get(&doc.key).is_some_and(|s| s.has("hoverProvider")) {
             return;
@@ -370,6 +397,12 @@ impl Editor {
             self.views.iter().filter(|(_, v)| v.hover_at.is_some_and(|t| t <= now)).map(|(id, _)| *id).collect();
         for id in due {
             self.views.get_mut(&id).expect("ある").hover_at = None;
+            if self.steel_names_on(self.views[&id].buf) {
+                if let Some(md) = self.steel_doc_at_point(id) {
+                    self.hover_show(id, &md, false);
+                }
+                continue;
+            }
             if let Ok((rid, key, _)) = self.lsp_point_request(id, "textDocument/hover", "hoverProvider", json!({})) {
                 self.hover_set_req(id, rid, key, false);
             }

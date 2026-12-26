@@ -83,6 +83,7 @@ mod sexp;
 mod shell;
 mod signature;
 mod snippet;
+mod steel_names;
 #[cfg(test)]
 mod tests;
 mod truncate;
