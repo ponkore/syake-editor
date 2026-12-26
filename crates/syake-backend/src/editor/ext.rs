@@ -543,6 +543,8 @@ pub struct Ext {
     pure: bool,
     /// 色（`define-face!`。名前 → 色と飾り。いまの Engine のもの）
     ui_faces: HashMap<String, Attr>,
+    /// カーソルごとに動かす拡張のコマンド（`each-cursor-command!`）
+    pub(super) each_cursor: std::collections::HashSet<String>,
     /// モードラインを作る関数（`set-mode-line!`。無ければ組み込みのモードライン）
     mode_line: Option<SteelVal>,
     /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す。§5-8）
@@ -937,6 +939,7 @@ impl Editor {
         let old_lang_modes = std::mem::take(&mut self.ext.lang_modes);
         let old_mode_hooks = std::mem::take(&mut self.ext.mode_hooks);
         let old_faces = std::mem::take(&mut self.ext.ui_faces);
+        let old_each = std::mem::take(&mut self.ext.each_cursor);
         let old_mode_line = self.ext.mode_line.take();
         let old_filer_launcher = self.ext.filer_launcher.take();
         let old_migemo = self.ext.migemo.take();
@@ -1020,6 +1023,7 @@ impl Editor {
             self.ext.lang_modes = old_lang_modes;
             self.ext.mode_hooks = old_mode_hooks;
             self.ext.ui_faces = old_faces;
+            self.ext.each_cursor = old_each;
             self.ext.mode_line = old_mode_line;
             self.ext.filer_launcher = old_filer_launcher;
             self.ext.migemo = old_migemo;
@@ -1630,6 +1634,9 @@ const PRELUDE: &str = r#"
   (let ([url (open-link* l)])
     (when url (browse-url url))))
 
+;; カーソルを足す（マークを渡せば、そこまでを選んだ状態で）
+(define (add-cursor! pos . mark) (add-cursor* pos (if (null? mark) #f (car mark))))
+
 ;; ポイントの桁（表示の幅）
 (define (current-column) (column-at (point)))
 
@@ -1864,6 +1871,18 @@ fn install(e: &mut Engine) -> Result<(), String> {
             let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
             e.buf.move_anchor(syake_buffer::Buffer::MARKS, e.mark, p);
             e.mark_set = true;
+            Ok(())
+        })
+    });
+    // 範囲を選んだ状態にする
+    e.register_fn("activate-mark!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let e = ed.bufs.get_mut(&ctx.buf).expect("確かめた");
+            if !e.mark_set {
+                return Err(tr!("The mark is not set"));
+            }
+            (e.mark_active, e.rect_mark) = (true, false);
             Ok(())
         })
     });
@@ -2905,6 +2924,15 @@ fn win_of(ed: &Editor, ctx: &Ctx, w: WinRef) -> Result<u32, String> {
     Ok(v)
 }
 
+/// マルチカーソルを扱うビュー（いまのバッファを、選んでいるウィンドウに出していること）
+fn cursor_view(ed: &Editor, ctx: &Ctx) -> Result<u32, String> {
+    let v = view_of(ed, ctx)?;
+    if ed.views[&v].buf != ctx.buf {
+        return Err(tr!("Cursors can be used only in the buffer of the selected window"));
+    }
+    Ok(v)
+}
+
 fn install_windows(e: &mut Engine) {
     e.register_fn("selected-window", || {
         with_ed(|ed, ctx| {
@@ -3887,6 +3915,8 @@ pub(super) struct ModeLineInfo {
     pub git: Option<(String, usize, usize, usize)>,
     /// プロジェクトの名前（ルートのフォルダの名前。プロジェクトの外なら None）
     pub project: Option<String>,
+    /// マルチカーソルの数（1 つなら None）
+    pub cursors: Option<usize>,
     /// 選んでいるウィンドウか
     pub active: bool,
     /// モードラインの幅（桁）
@@ -3895,7 +3925,7 @@ pub(super) struct ModeLineInfo {
     pub default: String,
 }
 
-pub(super) const ML_ELEMENTS: &str = "state, modified?, read-only?, buffer-name, flags, position, line, column, coding, mode, minor-modes, lsp, lsp-name, errors, warnings, overlay, shell, git-branch, git-added, git-changed, git-removed, project, active?, width, default";
+pub(super) const ML_ELEMENTS: &str = "state, modified?, read-only?, buffer-name, flags, position, line, column, coding, mode, minor-modes, lsp, lsp-name, errors, warnings, overlay, shell, git-branch, git-added, git-changed, git-removed, project, cursors, active?, width, default";
 
 impl ModeLineInfo {
     fn get(&self, name: &str) -> Result<SteelVal, String> {
@@ -3924,6 +3954,7 @@ impl ModeLineInfo {
             "git-changed" => n(self.git.as_ref().map(|g| g.2)),
             "git-removed" => n(self.git.as_ref().map(|g| g.3)),
             "project" => s(&self.project),
+            "cursors" => n(self.cursors),
             "active?" | "active" => SteelVal::BoolV(self.active),
             "width" => SteelVal::IntV(self.width as isize),
             "default" => SteelVal::StringV(self.default.clone().into()),
@@ -5087,6 +5118,67 @@ fn install_more(e: &mut Engine) {
             let b = ed.ext_buffer(b)?;
             ed.show_diff_of(id, b, DiffKind::Undo(n as u64)).map_err(|e| user_err(ctx, e))?;
             ctx.buf = ed.views[&id].buf;
+            Ok(())
+        })
+    });
+
+    // --- マルチカーソル（どこに足すかとキーは、同梱の syake/multiple-cursors）
+    e.register_fn("cursor-count", || with_ed(|ed, ctx| Ok(int(ed.cursor_count(cursor_view(ed, ctx)?)))));
+    // ほかのカーソルの (ポイント マーク) のリスト（足した順。選んでいなければ、マークは #f）
+    e.register_fn("cursors", || {
+        with_ed(|ed, ctx| {
+            let or_false = |m: Option<usize>| m.map_or(SteelVal::BoolV(false), |m| SteelVal::IntV(int(m)));
+            let one = |(p, m)| SteelVal::ListV([SteelVal::IntV(int(p)), or_false(m)].into_iter().collect());
+            Ok(ed.other_cursors(cursor_view(ed, ctx)?).into_iter().map(one).collect::<Vec<_>>())
+        })
+    });
+    // add-cursor!（PRELUDE）の中身
+    e.register_fn("add-cursor*", |p: isize, m: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let id = cursor_view(ed, ctx)?;
+            let p = pos(ed, ctx.buf, p)?;
+            let m = match m {
+                SteelVal::IntV(m) => Some(pos(ed, ctx.buf, m)?),
+                _ => None,
+            };
+            ed.add_cursor(id, p, m).map_err(|e| user_err(ctx, e))
+        })
+    });
+    e.register_fn("push-cursor!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.push_cursor(cursor_view(ed, ctx)?).map_err(|e| user_err(ctx, e))
+        })
+    });
+    e.register_fn("pop-cursor!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            Ok(ed.pop_cursor(cursor_view(ed, ctx)?))
+        })
+    });
+    e.register_fn("clear-cursors!", || {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.clear_cursors(cursor_view(ed, ctx)?);
+            Ok(())
+        })
+    });
+    // いまのバッファの、同じ文字列の (始め 終わり) のリスト。語の途中のものを除くか
+    e.register_fn("buffer-matches", |text: String, word: bool| {
+        with_ed(|ed, ctx| {
+            let found = super::cursors::matches(&ed.bufs[&ctx.buf].buf.text(), &text, word);
+            Ok(found.into_iter().map(|r| vec![int(r.start), int(r.end)]).collect::<Vec<_>>())
+        })
+    });
+    // 拡張のコマンドを、カーソルごとに動かすか
+    e.register_fn("each-cursor-command!", |name: String, on: bool| {
+        with_ed(|ed, _| {
+            if on {
+                ed.ext.each_cursor.insert(name);
+            } else {
+                ed.ext.each_cursor.remove(&name);
+            }
             Ok(())
         })
     });

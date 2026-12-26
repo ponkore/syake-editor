@@ -67,6 +67,7 @@ pub const UI: &[(&str, u8, &str)] = &[
     ("prompt", style::PROMPT, "The minibuffer prompt"),
     ("dim", style::DIM, "Dimmed text (wrap marks, control characters, dim in extensions)"),
     ("region", style::REGION, "The region"),
+    ("multiple_cursor", style::CURSOR, "Multiple cursors: the other cursors"),
     ("isearch", style::MATCH, "Incremental search: the current match"),
     ("isearch_lazy", style::LAZY, "Incremental search: other matches (also highlight in extensions)"),
     ("isearch_fail", style::FAIL, "Incremental search: the part that was not found"),

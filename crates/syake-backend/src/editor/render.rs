@@ -911,6 +911,20 @@ impl Editor {
             (lp.min(lm)..=lp.max(lm), pc.min(mc), pc.max(mc))
         });
         let region = if rect.is_some() { None } else { region };
+        // マルチカーソルの、ほかのカーソルとリージョン（見えている範囲の分）
+        let (mut more_points, mut more_regions) = (Vec::new(), Vec::new());
+        if active && self.has_cursors(id) {
+            let vis = b.line_start(shown.start)..b.line_start(shown.end - 1) + b.line(shown.end - 1).len() + 1;
+            for (q, m) in self.other_cursors(id) {
+                if vis.contains(&q) {
+                    more_points.push(q);
+                }
+                let m = m.unwrap_or(q);
+                if m != q && m.min(q) < vis.end && m.max(q) > vis.start {
+                    more_regions.push(m.min(q)..m.max(q));
+                }
+            }
+        }
         let (found, lazy) = match (&v.replace, &v.isearch) {
             _ if !active => Default::default(),
             (Some(r), _) => r.highlight(),
@@ -1105,11 +1119,13 @@ impl Editor {
                 let shown_cells = cut.as_deref().unwrap_or(&lay.cells[range.clone()]);
                 for c in shown_cells {
                     let off = start + c.byte;
-                    let st = if found.as_ref().is_some_and(|rg| rg.contains(&off)) {
+                    let st = if more_points.contains(&off) {
+                        style::CURSOR
+                    } else if found.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::MATCH
                     } else if let Some(st) = paren_at(off) {
                         st
-                    } else if region.as_ref().is_some_and(|rg| rg.contains(&off)) || in_rect(c.byte) {
+                    } else if region.iter().chain(&more_regions).any(|rg| rg.contains(&off)) || in_rect(c.byte) {
                         style::REGION
                     } else if field.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::SNIPPET_FIELD
@@ -1147,7 +1163,13 @@ impl Editor {
                     push_attr(&c.text, st, f, a);
                 }
                 let mut push = |text: &str, st: u8, f: u8| push_attr(text, st, f, None);
-                let w: usize = shown_cells.iter().map(|c| c.width).sum();
+                let mut w: usize = shown_cells.iter().map(|c| c.width).sum();
+                // 行末のカーソル（折り返さずに、行末が見えていなければ出さない）
+                let eol = r + 1 == lay.rows.len() && more_points.contains(&(start + text.len()));
+                if eol && w < cols && (!how.cut || hs + w >= lay.cells.iter().map(|c| c.width).sum()) {
+                    push(" ", style::CURSOR, face::NONE);
+                    w += 1;
+                }
                 if r + 1 < lay.rows.len() && how.full {
                     // 続きは次の行（端末と同じく、印は出さない）
                 } else if r + 1 < lay.rows.len() {
@@ -1230,6 +1252,7 @@ impl Editor {
         let csv_label = self.csv_label(id);
         let mode_label = self.ext.buffer_label(e, e.ext_label.as_deref()).or(csv_label.as_deref());
         let minor_modes = self.ext.minor_labels(e);
+        let cursors = Some(self.cursor_count(id)).filter(|n| active && *n > 1);
         let lang = match (mode_label, &minor_modes) {
             (None, None) => String::new(),
             (l, m) => format!("  ({})", [l, m.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ")),
@@ -1237,6 +1260,7 @@ impl Editor {
         let lang = lang
             + &self.lsp_label(e.id).unwrap_or_default()
             + &self.overlay_label(e.id).unwrap_or_default()
+            + &cursors.map(|n| format!("  mc:{n}")).unwrap_or_default()
             + &self.comint_label(e.id).or_else(|| self.vterm_label(e.id)).unwrap_or_default();
         let position = self.position_label(id);
         // プロジェクトの名前は、emacs の project-mode-line と同じく後ろに
@@ -1277,6 +1301,7 @@ impl Editor {
                 shell: self.comint_label(bid).or_else(|| self.vterm_label(bid)).and_then(strip),
                 git: self.git_status(bid),
                 project: project.clone(),
+                cursors,
                 active,
                 width: tcols,
                 default: mode.trim_end().to_string(),

@@ -720,6 +720,13 @@ const DEFAULT_EXT: &[(&str, &str)] = &[
     ("C-x v n", "diff-hl-revert-hunk"),
     // undo の履歴（syake/undo-tree。emacs の undo-tree と同じキー）
     ("C-x u", "undo-tree"),
+    // マルチカーソル（syake/multiple-cursors。emacs の multiple-cursors の C-> は、多くの端末で届かない）
+    ("M-n", "mc/mark-next-like-this"),
+    ("M-p", "mc/mark-previous-like-this"),
+    ("C-x m s", "mc/skip-to-next-like-this"),
+    ("C-x m u", "mc/unmark-last"),
+    ("C-x m a", "mc/mark-all-like-this"),
+    ("C-x m l", "mc/edit-lines"),
     // 長い行の折り返しと、横送り（syake/truncate）
     ("C-x x t", "toggle-truncate-lines"),
     ("C-x <", "scroll-left"),

@@ -43,6 +43,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\syake\current\scheme\syake\calendar.scm" "
 | `scheme/syake/changes.scm` | `syake/changes` | 変更の塊を元に戻す（`C-x v n` と、差分の画面の `u`。§5-7）。差分を作ることと、戻すことは Rust |
 | `scheme/syake/browse-url.scm` | `syake/browse-url` | 文書のリンクをたどる、開く、写す（プレビューの `TAB` と `RET`、文書の `C-c C-o`。§5-9）。リンクを読むことと、手元のファイルを開くことは Rust |
 | `scheme/syake/truncate.scm` | `syake/truncate` | 長い行を折り返すかの切り替え（`C-x x t`）と、横送り（`C-x <`、`C-x >`。§4-6）。描くことと、ポイントに合わせて横にずらすことは Rust |
+| `scheme/syake/multiple-cursors.scm` | `syake/multiple-cursors` | マルチカーソルの足し方（`M-n`、`M-p`、`C-x m`。§5-1）。カーソルを持つことと、コマンドをカーソルごとに動かすことは Rust |
 | `scheme/syake/undo-tree.scm` | `syake/undo-tree` | undo の履歴の一覧（`C-x u`。§4-4-1）。履歴を持つことと、時点の間を移ることは Rust |
 | `scheme/syake/minibuffer.scm` | `syake/minibuffer` | ミニバッファの注記とキー（`M-x minibuffer-setup-keys`。§5-1） |
 | `scheme/syake/shell.scm` | `syake/shell` | シェルに重ねるモードと履歴（`M-x shell-mode`、`M-x shell-setup-keys`、`M-x shell-cd-here`。§5-6） |

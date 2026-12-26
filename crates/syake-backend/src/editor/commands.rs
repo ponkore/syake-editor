@@ -28,7 +28,7 @@ pub(super) fn word_class(c: char) -> u8 {
 }
 
 /// kill を続けたときに追記するコマンド
-fn is_kill(c: Option<Cmd>) -> bool {
+pub(super) fn is_kill(c: Option<Cmd>) -> bool {
     matches!(c, Some(Cmd::KillLine | Cmd::KillWord | Cmd::BackwardKillWord | Cmd::KillRegion | Cmd::KillRingSave))
 }
 
@@ -242,7 +242,11 @@ impl Editor {
     }
 
     /// kill した内容を、OS のクリップボードと端末のクリップボード（OSC 52）に書く（設定で切れる）
-    fn clipboard_out(&mut self, id: u32, text: String) {
+    pub(super) fn clipboard_out(&mut self, id: u32, text: String) {
+        // カーソルごとに kill している間は、つないだものを後で書く
+        if self.each_cursor {
+            return;
+        }
         if self.global.clipboard_os
             && let Some(msg) = self.clipboard.write(&text)
         {

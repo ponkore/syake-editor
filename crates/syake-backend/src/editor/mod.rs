@@ -43,6 +43,7 @@ mod comint;
 mod commands;
 pub(crate) mod complete;
 mod csv;
+mod cursors;
 mod diff;
 pub mod ext;
 pub mod filer;
@@ -261,6 +262,8 @@ pub struct View {
     hscroll_held: Option<usize>,
     /// ウィンドウの上に、固定の見出しの行を出している（CSV。描く前に決める）
     header: bool,
+    /// マルチカーソルの、主のカーソル（ポイント）のほか
+    cursors: cursors::Cursors,
     /// 前に送った画面。None なら次は全体を送る
     last: Option<Vec<Row>>,
     /// マウスでドラッグしているもの
@@ -403,6 +406,8 @@ pub struct Editor {
     kmacro: kmacro::Kmacro,
     /// yank-pop で次に使う kill ring の位置
     yank_idx: usize,
+    /// コマンドをカーソルごとに動かしている間
+    each_cursor: bool,
     /// 直前のコマンドが文字の入力なら、そのビューとバッファと、続けて入力した数
     typing: Option<(u32, u32, usize)>,
     /// ディレクトリの監視（テストでは None）
@@ -536,6 +541,7 @@ impl Editor {
             kill_ring: Vec::new(),
             kmacro: Default::default(),
             yank_idx: 0,
+            each_cursor: false,
             typing: None,
             watcher: None,
             default_dir,
@@ -776,6 +782,7 @@ impl Editor {
             hscroll: 0,
             hscroll_held: None,
             header: false,
+            cursors: Default::default(),
             last: None,
             drag: None,
             mouse_at: None,
@@ -1655,13 +1662,14 @@ impl Editor {
         let term_live = self.vterm_live(b);
         self.before_command(id, cmd);
         let point = self.point(id);
+        let others: Vec<usize> = self.other_cursors(id).into_iter().map(|c| c.0).collect();
         // 読み取り専用の範囲（buffer の guard）: コマンドの編集を確かめ、範囲を変えたなら、そのコマンドの編集を
         // すべて戻す（emacs の Text is read-only。途中までの編集も残さない）
         for e in self.bufs.values_mut() {
             e.buf.begin_guard();
         }
         // スニペットの欄の既定の文字を、打った文字で置き換える
-        let result = if self.snippet_before(id, cmd) { Ok(()) } else { self.exec(id, cmd, arg, ch) };
+        let result = if self.snippet_before(id, cmd) { Ok(()) } else { self.exec_all(id, cmd, arg, ch) };
         let mut hit = false;
         for e in self.bufs.values_mut() {
             hit |= e.buf.end_guard();
@@ -1669,6 +1677,7 @@ impl Editor {
         if hit {
             if self.views.get(&id).is_some_and(|v| v.buf == b) {
                 self.set_point(id, point);
+                self.move_cursors(id, &others);
             }
             self.kmacro_error();
             self.echo(id, read_only_text());
@@ -1696,8 +1705,14 @@ impl Editor {
         self.vterm_after_command(id, b, term_live);
         let changed = self.bufs.get(&b).is_some_and(|e| e.buf.version() != version);
         self.snippet_after(id);
-        self.capf_after_command(id, cmd, ch, changed);
-        self.signature_after_command(id, cmd, ch);
+        self.check_cursors(id);
+        // 補完と引数のヒントは、カーソルが 1 つのときだけ
+        if self.has_cursors(id) {
+            self.capf_close(id);
+        } else {
+            self.capf_after_command(id, cmd, ch, changed);
+            self.signature_after_command(id, cmd, ch);
+        }
         self.hover_after_command(id, cmd);
         // ポイントの所に診断があれば、エコー領域に出す
         self.echo_diagnostic_at_point(id);
@@ -1759,6 +1774,12 @@ impl Editor {
         if self.vterm_quit(id) {
             return;
         }
+        // カーソルがいくつもあれば、まずリージョンを解き、次に 1 つに戻す
+        if self.has_cursors(id) && self.nothing_to_quit(id) && self.quit_cursors(id) {
+            self.views.get_mut(&id).expect("ある").last_cmd = Some(Cmd::KeyboardQuit);
+            self.echo(id, tr!("Back to one cursor"));
+            return;
+        }
         // やめるものが無ければ、モードのキーの C-g（クライアントは C-g を、キーではなく優先の経路で送る）
         if let Some(cmd) = self.mode_quit_command(id) {
             self.ext.next = Some(cmd);
@@ -1797,18 +1818,18 @@ impl Editor {
 }
 
 impl Editor {
+    /// 打ちかけのもの（キー、数引数、検索、ミニバッファ）が無いか
+    fn nothing_to_quit(&self, id: u32) -> bool {
+        let v = &self.views[&id];
+        let typing = !v.keys.is_empty() || v.arg.is_some() || v.meta || v.quoted || v.describing;
+        !(typing || v.isearch.is_some() || v.mini.is_some())
+    }
+
     /// 打ちかけのものもリージョンも無いときに、いまのモードが C-g に割り当てている、拡張のコマンド
     fn mode_quit_command(&self, id: u32) -> Option<String> {
         let v = self.views.get(&id)?;
         let e = &self.bufs[&v.buf];
-        let busy = !v.keys.is_empty()
-            || v.arg.is_some()
-            || v.meta
-            || v.quoted
-            || v.describing
-            || v.isearch.is_some()
-            || v.mini.is_some()
-            || e.mark_active;
+        let busy = !self.nothing_to_quit(id) || e.mark_active;
         let mode = self.ext.buffer_mode(e).filter(|_| !busy)?;
         let key = [keymap::parse_key("C-g")];
         self.ext.mode_chain(mode).into_iter().find_map(|m| match self.ext.mode_keymap(m)?.lookup(&key) {

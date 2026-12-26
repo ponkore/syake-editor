@@ -9617,6 +9617,172 @@ fn 折り返さなくても差分と注記を出す() {
     assert_eq!(cursor(&mut e), (0, 3));
 }
 
+#[test]
+fn 同じ語にカーソルを足して編集する() {
+    let (mut e, _t) = ext_ed("foo foobar\n foo(foo);\nend foo\n", "");
+    e.resize(1, 60, 10);
+    keys(&mut e, "M-< C-f M-n");
+    assert_eq!((e.cursor_count(1), e.region(1).unwrap()), (1, 0..3), "まず語を選ぶ");
+    keys(&mut e, "M-n");
+    assert_eq!((e.region(1).unwrap(), echo(&e).as_str()), (12..15, "カーソルは 2 個"), "語の途中のものは選ばない");
+    // いまの所には残さずに次へ、最後に足したものを外す
+    keys(&mut e, "C-x m s M-n");
+    assert_eq!((e.region(1).unwrap(), e.other_cursors(1)), (26..29, vec![(3, Some(0)), (19, Some(16))]));
+    keys(&mut e, "M-n");
+    assert_eq!(echo(&e), "これより後ろには、同じものは無い");
+    keys(&mut e, "C-x m u");
+    assert_eq!((e.region(1).unwrap(), e.cursor_count(1)), (16..19, 2));
+    keys(&mut e, "M-n");
+    assert!(mode_line(&mut e).contains("mc:3"), "{}", mode_line(&mut e));
+    // ほかのカーソルは反転、範囲は色付き
+    let styled = |e: &mut Editor, st: u8| {
+        let (rows, _) = e.render(1).unwrap();
+        rows.iter().flatten().filter(|s| s.style == st).map(|s| s.text.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(styled(&mut e, style::CURSOR), [" ", ")"]);
+    assert_eq!(styled(&mut e, style::REGION), ["foo", "foo", "foo"]);
+    // 消して打つ
+    keys(&mut e, "C-w");
+    typing(&mut e, 1, "ba");
+    assert_eq!(text(&e), "ba foobar\n foo(ba);\nend ba\n");
+    assert_eq!(styled(&mut e, style::REGION).len(), 0);
+    keys(&mut e, "C-a M-f DEL");
+    assert_eq!(text(&e), "b foobar\n fo(ba);\nend ba\n".replace("end ba", "en ba"));
+    // undo は 1 回で、すべてのカーソルの分。カーソルも戻る
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "ba foobar\n foo(ba);\nend ba\n");
+    assert_eq!((e.point(1), e.other_cursors(1)), (23, vec![(2, None), (14, None)]));
+    typing(&mut e, 1, "!");
+    assert_eq!(text(&e), "ba! foobar\n foo!(ba);\nend! ba\n");
+    // C-g で 1 つに戻す（クライアントは優先の経路で送る）
+    e.keyboard_quit(1);
+    assert_eq!((e.cursor_count(1), echo(&e).as_str()), (1, "カーソルを 1 つに戻した"));
+    typing(&mut e, 1, "?");
+    assert_eq!(text(&e), "ba! foobar\n foo!(ba);\nend!? ba\n");
+}
+
+#[test]
+fn カーソルごとに_kill_して_yank_する() {
+    let (mut e, _t) = ext_ed("a1 x\nb22 x\nc x\n", "");
+    keys(&mut e, "M-< C-SPC C-n C-n C-n C-x m l");
+    assert_eq!((e.cursor_count(1), e.point(1)), (3, 11), "行の頭で終わっていれば、その行は含めない");
+    keys(&mut e, "M-d C-e");
+    keys(&mut e, "C-y");
+    assert_eq!(text(&e), " xa1\n xb22\n xc\n");
+    assert_eq!(e.kill_ring[0], "a1\nb22\nc");
+    // 続けて kill すれば、カーソルごとに足す
+    keys(&mut e, "C-a C-d");
+    keys(&mut e, "C-k C-k C-y");
+    assert_eq!(e.kill_ring[0], "xa1\nxb22\nxc\n");
+    assert_eq!(text(&e), "xa1\nxb22\nxc\n");
+    // 1 つに戻した後は、つないだものが入る。ほかで kill したものは、どのカーソルにも同じものが入る
+    keys(&mut e, "C-g M-> C-y");
+    assert_eq!(text(&e), "xa1\nxb22\nxc\nxa1\nxb22\nxc\n");
+    keys(&mut e, "M-< C-SPC C-n C-n C-x m l");
+    eval(&mut e, "(kill-new \"Z\")");
+    keys(&mut e, "C-y");
+    assert!(text(&e).starts_with("Zxa1\nZxb22\nxc\n"), "{}", text(&e));
+    keys(&mut e, "M-y");
+    assert!(
+        text(&e).starts_with("xa1\nxb22\nxc\nxa1\nxb22\nxc\nxa1") || text(&e).starts_with("xa1\nxb22\nxc\n"),
+        "{}",
+        text(&e)
+    );
+}
+
+#[test]
+fn カーソルを_1_つに戻すときとまとめるとき() {
+    let (mut e, _t) = ext_ed("ab\nabc\nab\n", "(define-command! \"star\" \"\" (lambda () (insert! \"*\")))");
+    keys(&mut e, "M-< C-x m a");
+    assert_eq!((e.cursor_count(1), e.region(1).unwrap()), (2, 0..2), "範囲が無ければ、ポイントの語の全部");
+    // C-g は、まず範囲を解く
+    keys(&mut e, "C-g");
+    assert_eq!((e.cursor_count(1), e.cur(1).mark_active), (2, false));
+    // 拡張のコマンドは 1 回だけ。決めれば、カーソルごとに
+    mx(&mut e, "star");
+    assert_eq!(text(&e), "ab*\nabc\nab\n");
+    eval(&mut e, "(each-cursor-command! \"star\" #t)");
+    mx(&mut e, "star");
+    assert_eq!(text(&e), "ab**\nabc\nab*\n");
+    // 同じ位置に来たら 1 つに
+    keys(&mut e, "M-<");
+    assert_eq!(e.cursor_count(1), 1);
+    // ほかのバッファかウィンドウへ移ったら 1 つに
+    keys(&mut e, "C-x m a C-x 2");
+    assert_eq!(e.cursor_count(1), 2);
+    keys(&mut e, "C-x o C-x o");
+    assert_eq!((e.cursor_count(1), e.views[&1].cursors_len()), (1, 0));
+    keys(&mut e, "C-g C-x m a C-x b * M e s s a g e s * RET");
+    assert_eq!((e.cur(1).name.as_str(), e.cursor_count(1)), ("*Messages*", 1));
+    keys(&mut e, "C-x b RET");
+    assert_eq!(e.cursor_count(1), 1);
+    // 1 つのカーソルができなくても、ほかでできればよい
+    let (mut e, _t) = ext_ed("a\nb", "");
+    keys(&mut e, "M-< C-SPC C-n C-e C-x m l");
+    assert_eq!(e.cursor_count(1), 2);
+    keys(&mut e, "C-f");
+    assert_eq!((e.point(1), e.other_cursors(1)), (3, vec![(2, None)]));
+    // 前の方へ足す。範囲を選んで始めれば、語の途中のものも
+    let (mut e, _t) = ext_ed("xay\nxa\n", "");
+    keys(&mut e, "M-> C-b C-SPC C-b M-p");
+    assert_eq!((e.region(1).unwrap(), e.point(1)), (1..2, 1), "ポイントは同じ側");
+    keys(&mut e, "M-p");
+    assert_eq!(echo(&e), "これより前には、同じものは無い");
+    keys(&mut e, "C-g C-g");
+    // 多すぎれば足さない
+    let (mut e, _t) = ext_ed(&"q\n".repeat(1200), "");
+    keys(&mut e, "M-< C-x m a");
+    assert_eq!((e.cursor_count(1), echo(&e).as_str()), (1, "カーソルが多すぎる（1000 個まで）"));
+}
+
+#[test]
+fn カーソルごとに括弧を補い_読み取り専用なら戻す() {
+    let t = Tmp::new("cursors-rs");
+    let (mut e, _) = opened(&t, "a.rs", "fn a\nfn b\n");
+    e.ext_start_now(vec![]);
+    e.resize(1, 60, 10);
+    keys(&mut e, "M-< C-e C-SPC C-n C-e C-x m l");
+    typing(&mut e, 1, "() {");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "x");
+    assert_eq!(text(&e), "fn a() {\n    x\n}\nfn b() {\n    x\n}\n", "対の補完と字下げ");
+    let before = (e.point(1), e.other_cursors(1));
+    // 1 つでも読み取り専用の所にかかれば、すべて戻す
+    eval(&mut e, "(put-read-only! 0 14)");
+    keys(&mut e, "DEL");
+    assert_eq!(text(&e), "fn a() {\n    x\n}\nfn b() {\n    x\n}\n");
+    assert_eq!((e.point(1), e.other_cursors(1)), before);
+    // Scheme から
+    assert_eq!(eval(&mut e, "(cursors)"), "((14 #false))");
+    eval(&mut e, "(begin (clear-cursors!) (goto-char! 0) (add-cursor! 5 3))");
+    assert_eq!(e.other_cursors(1), [(5, Some(3))]);
+    assert_eq!(eval(&mut e, "(buffer-matches \"fn\" #t)"), "((0 2) (17 19))");
+}
+
+/// カーソルが多いときの速さ（ふだんは走らせない）
+#[test]
+#[ignore]
+fn カーソルが多いときの速さ() {
+    let t = Tmp::new("cursors-many");
+    let (mut e, _) = opened(&t, "a.rs", &"let foo = bar(foo, 1);\n".repeat(500));
+    e.ext_start_now(vec![]);
+    e.resize(1, 100, 40);
+    keys(&mut e, "M-< M-f C-f");
+    let time = |e: &mut Editor, what: &str, k: &str| {
+        let at = std::time::Instant::now();
+        keys(e, k);
+        e.render(1);
+        println!("1000 個: {what} {:?}", at.elapsed());
+    };
+    time(&mut e, "足す", "C-x m a");
+    assert_eq!(e.cursor_count(1), 1000);
+    time(&mut e, "消す", "C-w");
+    time(&mut e, "打つ", "x");
+    time(&mut e, "括弧", "(");
+    time(&mut e, "動く", "C-f");
+    time(&mut e, "undo", "C-/");
+}
+
 /// 元の位置から `foo` と打って戻り、3 行を消した状態（枝が 2 つ）で、履歴を開く
 fn undo_ed() -> (Editor, Tmp) {
     let (mut e, t) = ext_ed("a\nb\nc\nd\n", "");

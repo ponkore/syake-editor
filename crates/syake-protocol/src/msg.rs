@@ -255,8 +255,10 @@ pub mod style {
     /// 差分の、加えた行と消した行の中の変わった所（背景に色を付ける。差分の画面と、差分を重ねる表示）
     pub const ADDED_WORD: u8 = 31;
     pub const REMOVED_WORD: u8 = 32;
+    /// マルチカーソルの、主のカーソルのほか（主のカーソルは、端末のカーソル）
+    pub const CURSOR: u8 = 33;
     /// スタイルの番号の数（[`super::Palette::styles`] の長さ）
-    pub const COUNT: usize = 33;
+    pub const COUNT: usize = 34;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
@@ -638,6 +640,7 @@ impl Palette {
         let mut styles = vec![Look::default(); style::COUNT];
         for (s, l) in [
             (style::MODE_LINE, Look::default().with_flags(REVERSE)),
+            (style::CURSOR, Look::default().with_flags(REVERSE)),
             (style::MODE_LINE_INACTIVE, Look::bg(i(8)).with_fg(i(7))),
             (style::ECHO, Look::fg(i(14))),
             (style::DIM, Look::fg(i(8))),
