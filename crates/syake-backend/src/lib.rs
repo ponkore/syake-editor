@@ -24,6 +24,7 @@ mod calc;
 mod clipboard;
 mod comint;
 mod config;
+mod config_edit;
 mod editor;
 mod ext;
 mod file;

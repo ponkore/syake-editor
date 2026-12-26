@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use super::{BufEntry, Editor};
 use crate::config::{self, Ctx, Settings};
+use crate::config_edit;
 use crate::file::EditorConfig;
 use syake_i18n::tr;
 use toml_edit::Value;
@@ -107,6 +108,48 @@ impl Editor {
         e.own_settings.extend(v);
         self.forget_local(b);
         Ok(())
+    }
+
+    /// 設定の値を、ユーザーの設定のファイルに書き込んで反映する（None なら消して、既定に戻す）。ほかの所（プロファイル、
+    /// プロジェクトの設定）で決めた値が勝って、端末 `term` での値が書いたとおりにならなければ false を返す
+    pub(super) fn save_setting(&mut self, term: Option<&str>, key: &str, v: Option<Value>) -> Result<bool, String> {
+        let mut want = Settings::default();
+        if let Some(v) = &v {
+            want.set(key, v)?;
+        }
+        let default = Settings::default().get(key).ok_or_else(|| tr!("There is no setting named {key}", key))?;
+        let path = self
+            .config_paths
+            .first()
+            .cloned()
+            .ok_or_else(|| tr!("The configuration files are not used (--no-init)"))?;
+        // 開いて直している途中なら、書き込むと食い違う
+        let editing = |e: &BufEntry| {
+            e.buf.is_modified() && e.file.as_ref().is_some_and(|f| super::files::same_file(&f.path, &path))
+        };
+        if let Some(e) = self.bufs.values().find(|e| editing(e)) {
+            return Err(tr!("{name} has unsaved changes (save it first)", name = e.name));
+        }
+        let src = match std::fs::read_to_string(&path) {
+            Ok(s) => Some(s),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(tr!("Cannot read {path}: {error}", path = self.show_path(&path), error = e)),
+        };
+        let old = src.clone().unwrap_or_else(config::template);
+        let new = match &v {
+            Some(v) => config_edit::set(&old, key, v)?,
+            None => config_edit::unset(&old, key, &default)?,
+        };
+        if new != old {
+            let dir = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+            dir.map_err(|e| e.to_string())
+                .and_then(|()| crate::file::write(&path, new.as_bytes()).map_err(|e| e.to_string()))
+                .map_err(|e| tr!("Cannot write {path}: {error}", path = self.show_path(&path), error = e))?;
+            self.check_config();
+            self.check_files();
+            self.update_watch();
+        }
+        Ok(self.config.resolve(&Ctx::for_term(term)).0.get(key) == want.get(key))
     }
 
     /// 当てはめたバッファの設定を捨てる（次に使うときに決め直す）

@@ -1404,6 +1404,37 @@ fn ext_metrics(ed: &Editor, ctx: &Ctx) -> super::render::Metrics {
 }
 
 /// 設定の値を Scheme の値にする
+/// 設定に書く値。文字列は、文字列の設定ならそのまま、ほかの設定なら TOML の書き方（`4`、`["a", "b"]`）として読む
+fn setting_value(key: &str, v: &SteelVal) -> Result<toml_edit::Value, String> {
+    Ok(match v {
+        SteelVal::BoolV(b) => (*b).into(),
+        SteelVal::IntV(n) => (*n as i64).into(),
+        SteelVal::StringV(s) => {
+            let text: toml_edit::Value = s.as_str().into();
+            let fits = |v: &toml_edit::Value| crate::config::Settings::default().set(key, v).is_ok();
+            match s.trim().parse::<toml_edit::Value>() {
+                Ok(v) if !fits(&text) && !v.is_str() => v,
+                _ => text,
+            }
+        }
+        SteelVal::ListV(l) => {
+            let items: Option<toml_edit::Array> = l
+                .iter()
+                .map(|x| match x {
+                    SteelVal::StringV(s) => Some(s.to_string()),
+                    _ => None,
+                })
+                .collect();
+            items.ok_or_else(|| tr!("The list must have only strings"))?.into()
+        }
+        _ => {
+            return Err(tr!(
+                "The value of a setting must be a number, a string, #t, #f, a list of strings or 'default"
+            ));
+        }
+    })
+}
+
 fn from_setting(v: &toml_edit::Value) -> SteelVal {
     use toml_edit::Value;
     match v {
@@ -1747,7 +1778,12 @@ fn install(e: &mut Engine) -> Result<(), String> {
                     "run-command works only in the buffer where the command was run (not after set-buffer!)"
                 ));
             }
-            ed.exec(id, cmd, None, None)
+            ed.exec(id, cmd, None, None)?;
+            // コマンドがバッファを替えたら、続きの処理もそのバッファで動かす（emacs と同じ）
+            if let Some(v) = ed.views.get(&id) {
+                ctx.buf = v.buf;
+            }
+            Ok(())
         })
     });
     e.register_fn("prefix-arg", || with_ed(|_, ctx| Ok(ctx.arg.map(|n| n as isize))));
@@ -3998,6 +4034,55 @@ fn install_modes(e: &mut Engine) {
                 _ => return Err(tr!("The value of a setting must be a number, a string, #t, #f or 'default")),
             };
             ed.set_own_setting(b, &key, v).map_err(|e| format!("{key}: {e}"))
+        })
+    });
+    // --- 設定の一覧と、設定のファイルの書き換え（見せ方とキーは、同梱の syake/customize）
+    e.register_fn("settings-list", || {
+        with_ed(|ed, ctx| {
+            let term = ctx.view.and_then(|id| ed.views.get(&id)?.term.term_program.clone());
+            let (now, origins) = ed.config.resolve(&crate::config::Ctx::for_term(term.as_deref()));
+            let def = crate::config::Settings::default();
+            let value = |s: &crate::config::Settings, key: &str| {
+                from_setting(&s.get(key).expect("一覧にある").parse().expect("設定の値は TOML で書ける"))
+            };
+            let strings =
+                |xs: Vec<String>| -> Vec<SteelVal> { xs.into_iter().map(|x| SteelVal::StringV(x.into())).collect() };
+            let one = |spec: &crate::config::Spec| {
+                use crate::config::Check;
+                let choices = match spec.check {
+                    Check::OneOf(xs) => strings(xs.iter().map(|x| x.to_string()).collect()),
+                    Check::Theme => strings(crate::theme::names(ed.theme_dir().as_deref())),
+                    Check::Coding { .. } => strings(crate::file::coding_names().into_iter().map(|c| c.0).collect()),
+                    // 真偽値のほかに "split" を書ける設定
+                    _ if def.clone().set(spec.key, &"split".into()).is_ok()
+                        && def.clone().set(spec.key, &true.into()).is_ok() =>
+                    {
+                        vec![SteelVal::BoolV(false), SteelVal::BoolV(true), SteelVal::StringV("split".into())]
+                    }
+                    _ => Vec::new(),
+                };
+                let origin = origins.iter().find(|(k, _)| *k == spec.key);
+                symbol_hash(vec![
+                    ("key", SteelVal::StringV(spec.key.into())),
+                    ("doc", SteelVal::StringV(syake_i18n::text(spec.doc).to_string().into())),
+                    ("value", value(&now, spec.key)),
+                    ("default", value(&def, spec.key)),
+                    ("origin", origin.map_or(SteelVal::BoolV(false), |(_, at)| SteelVal::StringV(at.as_str().into()))),
+                    ("choices", SteelVal::ListV(choices.into_iter().collect())),
+                ])
+            };
+            Ok(crate::config::SCHEMA.iter().map(one).collect::<Vec<_>>())
+        })
+    });
+    // 値を設定のファイルに書き込んで反映する（'default なら消す）。ほかの所で決めた値が勝っていれば #f
+    e.register_fn("save-setting!", |key: SteelVal, v: SteelVal| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let key = name_of(&key).ok_or_else(|| tr!("The name of a setting must be a string or a symbol"))?;
+            let default = matches!(&v, SteelVal::SymbolV(_)) && name_of(&v).as_deref() == Some("default");
+            let value = if default { None } else { Some(setting_value(&key, &v)?) };
+            let term = ctx.view.and_then(|id| ed.views.get(&id)?.term.term_program.clone());
+            ed.save_setting(term.as_deref(), &key, value).map_err(|e| user_err(ctx, format!("{key}: {e}")))
         })
     });
     e.register_fn("set-language-mode!", |lang: String, mode: SteelVal| {

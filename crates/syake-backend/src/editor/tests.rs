@@ -8314,6 +8314,97 @@ fn プレビューのリンクを端末に伝える() {
 }
 
 #[test]
+fn 画面の中で設定を変える() {
+    let (mut e, _t) = ext_ed("", "");
+    e.resize(1, 100, 200);
+    let t = Tmp::new("customize");
+    let conf = t.path("config.toml");
+    std::fs::write(&conf, "# 頭\n[editor]\ntab_width = 4 # 幅\n\n[mode.rust.editor]\ntab_width = 3\n").unwrap();
+    e.set_config_paths(vec![conf.clone()]);
+    let file = || std::fs::read_to_string(&conf).unwrap();
+    mx(&mut e, "customize");
+    assert_eq!(e.cur(1).name, "*Customize*");
+    let here = |e: &Editor| {
+        let (b, p) = (e.buf(1), e.point(1));
+        b.slice(p..b.line_end(b.line_of(p))).to_string()
+    };
+    assert!(here(&e).starts_with("▸ tab_width "), "{} / {}", echo(&e), text(&e));
+    assert!(here(&e).ends_with(" 4                         config.toml:3"), "{}", here(&e));
+    // 打って変える（後ろのコメントは残る）
+    keys(&mut e, "RET C-a C-k 2 RET");
+    assert_eq!(file(), "# 頭\n[editor]\ntab_width = 2 # 幅\n\n[mode.rust.editor]\ntab_width = 3\n");
+    assert_eq!((e.views[&1].settings.tab_width, echo(&e).as_str()), (2, "editor.tab_width は 2 になった"));
+    assert!(here(&e).contains(" 2 "), "{}", here(&e));
+    // 使えない値
+    keys(&mut e, "RET C-a C-k 9 9 RET");
+    assert!(echo(&e).starts_with("editor.tab_width: "), "{}", echo(&e));
+    assert!(file().contains("tab_width = 2 # 幅"));
+    // on と off
+    keys(&mut e, "n n RET");
+    assert!(
+        e.views[&1].settings.indent_tabs && file().contains("tab_width = 2 # 幅\nindent_tabs = true\n"),
+        "{}",
+        file()
+    );
+    // 説明
+    keys(&mut e, "TAB");
+    assert!(text(&e).contains("\n    既定は false\n"), "{}", text(&e));
+    keys(&mut e, "TAB d");
+    assert_eq!(echo(&e), "editor.indent_tabs は false になった");
+    assert!(!e.views[&1].settings.indent_tabs && !file().contains("indent_tabs"));
+    // 絞り込みと、決まった値
+    keys(&mut e, "/");
+    typing(&mut e, 1, "display.language\n");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "ja\n");
+    assert!(file().ends_with("\n[display]\nlanguage = \"ja\"\n"), "{}", file());
+    keys(&mut e, "/ C-a C-k RET");
+    typing(&mut e, 1, "/truncate_lines\n");
+    keys(&mut e, "RET");
+    typing(&mut e, 1, "true\n");
+    assert_eq!(e.views[&1].settings.truncate_lines, crate::config::Truncate::Always);
+    // 配列は TOML の書き方で
+    keys(&mut e, "/ C-a C-k RET");
+    typing(&mut e, 1, "/editor.pairs\n");
+    keys(&mut e, "RET C-a C-k");
+    typing(&mut e, 1, "[\"「」\"]\n");
+    assert!(file().contains("pairs = [\"「」\"]\n"), "{}", file());
+    // 変えたものだけ
+    keys(&mut e, "/ C-a C-k RET c");
+    let n = text(&e).lines().filter(|l| l.starts_with('▸')).count();
+    assert_eq!(n, 4, "{}", text(&e));
+    // 設定のファイルのその行へ
+    keys(&mut e, "o");
+    assert_eq!((e.cur(1).name.as_str(), here(&e).as_str()), ("config.toml", "tab_width = 2 # 幅"));
+    // 直している途中なら書き込まない
+    typing(&mut e, 1, "#");
+    let r = eval(&mut e, "(save-setting! \"editor.tab_width\" 5)");
+    assert!(r.contains("未保存") || echo(&e).contains("未保存"), "{r} / {}", echo(&e));
+    keys(&mut e, "C-_");
+    eval(&mut e, "(save-setting! \"editor.tab_width\" 5)");
+    assert!(file().contains("tab_width = 5 # 幅"));
+    assert_eq!(e.views[&1].settings.tab_width, 5);
+    assert!(text(&e).contains("tab_width = 5 # 幅"), "開いているバッファも読み直す");
+}
+
+#[test]
+fn 設定のファイルが無ければ雛形から作り_勝つ値があれば知らせる() {
+    let (mut e, _t) = ext_ed("", "");
+    let t = Tmp::new("customize-new");
+    let conf = t.path("sub/config.toml");
+    e.set_config_paths(vec![conf.clone()]);
+    assert_eq!(eval(&mut e, "(save-setting! \"editor.tab_width\" 'default)"), "#true");
+    assert!(!conf.exists(), "変わらなければ作らない");
+    assert_eq!(eval(&mut e, "(save-setting! 'colors.theme \"nord\")"), "#true");
+    let s = std::fs::read_to_string(&conf).unwrap();
+    assert!(s.contains("\n[colors]\n") && s.contains("\ntheme = \"nord\"\n") && s.contains("\n# [editor]\n"), "{s}");
+    let os = std::env::consts::OS;
+    std::fs::write(&conf, format!("[profile.x]\nwhen = {{ os = \"{os}\" }}\neditor.tab_width = 3\n")).unwrap();
+    e.check_config();
+    assert_eq!(eval(&mut e, "(save-setting! \"editor.tab_width\" 5)"), "#false");
+}
+
+#[test]
 fn latex_の文献へ移る() {
     let t = Tmp::new("cite-link");
     std::fs::write(t.path("r.bib"), "% x\n@book{k, author={Donald Knuth}, title={TeX}, year=1984}\n").unwrap();
