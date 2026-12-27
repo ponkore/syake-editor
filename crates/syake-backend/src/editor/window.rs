@@ -498,6 +498,29 @@ impl Editor {
         Ok(())
     }
 
+    /// バッファ `b` を出すために分けて作ったウィンドウを、どのビューのものも消す（選んでいるウィンドウは、できるだけ
+    /// 変えない）
+    pub(super) fn close_popped_windows(&mut self, b: u32) {
+        let ids: Vec<u32> = self.views.keys().copied().collect();
+        for id in ids {
+            let v = self.views.get_mut(&id).expect("ある");
+            let wins = &mut v.wins;
+            let gone: Vec<usize> =
+                wins.others.iter().filter(|(w, s)| s.buf == b && wins.popped.contains(w)).map(|(w, _)| *w).collect();
+            for w in gone {
+                let v = self.views.get_mut(&id).expect("ある");
+                v.wins.layout.remove(w).expect("分けてある");
+                v.wins.popped.remove(&w);
+                v.last = None;
+                let st = v.wins.others.remove(&w).expect("ある");
+                self.drop_window_state(st);
+            }
+            if self.views[&id].buf == b {
+                self.quit_popped_window(id);
+            }
+        }
+    }
+
     /// C-x 1: ほかのウィンドウをすべて消す
     pub(super) fn delete_other_windows(&mut self, id: u32) -> Result<(), String> {
         let v = self.views.get_mut(&id).expect("ある");

@@ -151,6 +151,8 @@ pub enum YesNo {
     KillModified(u32),
     /// プロセスが動いているバッファ（comint、埋め込みの端末）を閉じる
     KillProcess(u32),
+    /// 元の文書を閉じた後で、そのプレビューのバッファも閉じる
+    KillPreview(u32),
     /// 未保存のバッファを順に保存する（先頭が、いま尋ねているもの）
     SaveSome(Vec<u32>),
     /// 開いたファイルを自動保存から復元する
@@ -908,10 +910,20 @@ impl Editor {
             YesNo::Overwrite(b) if yes && self.bufs.contains_key(&b) => self.save_buffer(id, b, true),
             YesNo::WriteOver(b, p) if yes && self.views[&id].buf == b => self.write_file(id, p, true),
             YesNo::Overwrite(_) | YesNo::WriteOver(..) => self.echo(id, tr!("Not saved")),
-            YesNo::KillModified(b) if yes && self.bufs.contains_key(&b) => self.kill_buffer_now(b),
+            YesNo::KillModified(b) if yes && self.bufs.contains_key(&b) => self.kill_and_ask(id, b),
             YesNo::KillModified(_) => self.echo(id, tr!("Not killed")),
-            YesNo::KillProcess(b) if yes && self.bufs.contains_key(&b) => self.kill_buffer_now(b),
+            YesNo::KillProcess(b) if yes && self.bufs.contains_key(&b) => self.kill_and_ask(id, b),
             YesNo::KillProcess(_) => self.echo(id, tr!("Not killed")),
+            YesNo::KillPreview(b) => {
+                // 尋ねている間に、ほかの端末で閉じているかもしれない
+                let Some(name) = self.bufs.get(&b).map(|e| e.name.clone()) else { return };
+                if yes {
+                    self.close_popped_windows(b);
+                    self.kill_buffer_now(b);
+                } else {
+                    self.echo(id, tr!("{name} was kept", name));
+                }
+            }
             YesNo::Recover(b) if yes => self.recover(id, b),
             YesNo::Recover(_) => self.echo(
                 id,
@@ -958,7 +970,17 @@ impl Editor {
             let q = tr!("The terminal of {name} is running. Stop it and kill the buffer? (y / n) ", name = e.name);
             self.ask(id, q, YesNo::KillProcess(b));
         } else {
-            self.kill_buffer_now(b);
+            self.kill_and_ask(id, b);
+        }
+    }
+
+    /// バッファを閉じて、そのプレビューがあれば、それも閉じるかを尋ねる
+    fn kill_and_ask(&mut self, id: u32, b: u32) {
+        let preview = self.preview_of(b);
+        self.kill_buffer_now(b);
+        if let Some(e) = preview.and_then(|p| self.bufs.get(&p)) {
+            let (p, q) = (e.id, tr!("Kill {name} too? (y / n) ", name = e.name));
+            self.ask(id, q, YesNo::KillPreview(p));
         }
     }
 }

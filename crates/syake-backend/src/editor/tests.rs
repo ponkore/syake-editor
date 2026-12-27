@@ -9346,6 +9346,60 @@ fn markdown_preview_の分ける向きは設定で変えられ_markdown_でな�
 }
 
 #[test]
+fn 元の文書を閉じたら_プレビューも閉じるか尋ねる() {
+    let open = || {
+        let mut e = ed_md("# Title\n");
+        mx(&mut e, "preview");
+        let p = preview_win(&e).0;
+        (e, p)
+    };
+    // y なら、プレビューのために分けたウィンドウごと閉じる
+    let (mut e, p) = open();
+    keys(&mut e, "C-x k RET");
+    assert!(e.buffer_by_name("t").is_none(), "元は、答える前に閉じている");
+    assert!(screen(&mut e).last().unwrap().starts_with("*Preview: t* も閉じる？"), "{:?}", screen(&mut e));
+    keys(&mut e, "y");
+    assert!(!e.bufs.contains_key(&p));
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 1);
+    // n と C-g なら残る
+    for k in ["n", "C-g"] {
+        let (mut e, p) = open();
+        keys(&mut e, "C-x k RET");
+        keys(&mut e, k);
+        assert!(e.bufs.contains_key(&p), "{k}");
+        assert!(e.views[&1].mini.is_none(), "{k}");
+        assert_eq!(e.views[&1].wins.layout.leaves().len(), 2, "{k}");
+    }
+    // ウィンドウごと閉じるとき（C-x 4 0）も
+    let (mut e, p) = open();
+    keys(&mut e, "C-x 4 0");
+    assert!(e.buffer_by_name("t").is_none());
+    keys(&mut e, "y");
+    assert!(!e.bufs.contains_key(&p));
+    assert_eq!(e.views[&1].wins.layout.leaves().len(), 1);
+    // 未保存の変更があれば、それを先に尋ねる
+    let t = Tmp::new("kill-preview");
+    std::fs::write(t.path("a.md"), "# A\n").unwrap();
+    let mut e = ed("");
+    e.resize(1, 80, 20);
+    e.find_file(1, &t.path("a.md"), false);
+    mx(&mut e, "preview");
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-x k RET");
+    assert!(e.buffer_by_name("a.md").is_some());
+    keys(&mut e, "y");
+    assert!(e.buffer_by_name("a.md").is_none());
+    assert!(e.buffer_by_name("*Preview: a.md*").is_some());
+    keys(&mut e, "y");
+    assert!(e.buffer_by_name("*Preview: a.md*").is_none());
+    // プレビューの方を閉じるときは、尋ねない
+    let (mut e, p) = open();
+    keys(&mut e, "C-x o C-x k RET");
+    assert!(!e.bufs.contains_key(&p) && e.views[&1].mini.is_none());
+    assert!(e.buffer_by_name("t").is_some());
+}
+
+#[test]
 fn markdown_preview_は元のポイントに追従し_切り替えられる() {
     let md: String = (0..40).map(|i| format!("## H{i}\n\npara {i}\n\n")).collect();
     let mut e = ed_md(&md);

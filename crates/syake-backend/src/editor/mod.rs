@@ -737,12 +737,15 @@ impl Editor {
         self.vterm_shown(id);
     }
 
-    /// 別のバッファ（直前に表示していたもの、無ければ最近作ったもの）
+    /// 別のバッファ（直前に表示していたもの、無ければ最近作ったもの。文書のプレビューは、ほかに無いときだけ）
     fn other_buffer(&self, id: u32, except: u32) -> Option<u32> {
         let v = &self.views[&id];
         v.prev_buf
             .filter(|b| *b != except && self.bufs.contains_key(b))
-            .or_else(|| self.bufs.keys().rev().copied().find(|b| *b != except && self.bufs[b].name != MESSAGES))
+            .or_else(|| {
+                let plain = |b: &u32| self.bufs[b].name != MESSAGES && self.bufs[b].preview.is_none();
+                self.bufs.keys().rev().copied().find(|b| *b != except && plain(b))
+            })
             .or_else(|| self.bufs.keys().rev().copied().find(|b| *b != except))
     }
 
