@@ -4,6 +4,8 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 
 ## [未公開]
 
+## [0.6.0] - 2026-12-27
+
 ### 追加
 
 - Scheme の式を、書いた所で評価できるようにしました。`M-x steel-interaction` で開く `*steel*` では、式の後ろで `C-j` を打つと、値が次の行に入ります。`.scm` のファイルでは、`C-x C-e` でカーソルの前の式を、`C-M-x` で外側の式を評価します。`M-x eval-region` と `M-x eval-buffer` もあります。
@@ -173,7 +175,8 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 
 作業ごとの細かな記録は、[設計の記録の、以前の版の「改版履歴」](https://github.com/ponkore/syake-editor/blob/32db2a1/docs/concept-r4.md#13-改版履歴)にあります。
 
-[未公開]: https://github.com/ponkore/syake-editor/compare/v0.5.0...main
+[未公開]: https://github.com/ponkore/syake-editor/compare/v0.6.0...main
+[0.6.0]: https://github.com/ponkore/syake-editor/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/ponkore/syake-editor/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ponkore/syake-editor/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/ponkore/syake-editor/compare/v0.3.0...v0.3.1
