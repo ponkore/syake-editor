@@ -2,6 +2,7 @@
 
 Phase 0（`docs/concept-r4.md` §9）の技術検証。どれも 2026-12-14 に、macOS（M1 Max）と Windows（x86_64）で行った。
 
+- いまの作りは `docs/internals/` にまとめてある（入り口は `docs/internals/architecture.adoc`）。ここは、作り始める前の記録
 - 判断に使った数値は `docs/concept-r4.md` の付録 A にまとめてある。詳細は各スパイクの README と `results/` にある
 - 各 README の「concept-r3 §…」「構想書 §…」は r3 の節番号を指す。r4 も同じ番号を使っている
 - 各スパイクは独立した Cargo プロジェクト。`cargo run --release` などの実行方法は各 README にある

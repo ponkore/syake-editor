@@ -36,14 +36,70 @@ link:../CUSTOMIZE.md[CUSTOMIZE.md]::
 xref:internals/building.adoc[ソースからビルドする]::
 ビルド、テスト、配布物の作り方と、リポジトリの構成です。
 
-link:concept-r4.md[設計の記録]::
-決めたことと、その理由、計測の結果、作業の経緯をまとめた長い記録です。ソースコードのコメントにある「§5-6」のような番号は、この文書の節を指します。内容は、少しずつ上の文書へ移していく予定です。
-
 xref:internals/messages.adoc[メッセージと訳]::
 画面のメッセージの書き方と、訳の足し方です。
+
+xref:internals/releasing.adoc[版を出す]::
+新しい版を出す手順と、配布物の中身です。
 
 xref:internals/backlog.adoc[先送りにした作業]::
 まだ作っていないものと、始めるきっかけの一覧です。
 
+== 内部のしくみ
+
+いまの作りと、そうした理由の説明です。初めての方は、「全体のしくみ」からお読みください。
+
+xref:internals/architecture.adoc[全体のしくみ]::
+設計の原則、プロセスとスレッドの分け方、キーを打ってから画面に出るまでの流れ、ファイルの置き場所です。
+
+xref:internals/buffer.adoc[テキストと位置]::
+バッファ、編集しても動かない位置（Anchor）、undo です。
+
+xref:internals/files.adoc[ファイルの読み書き]::
+文字コード、保存、外部の変更の取り込み、自動保存です。
+
+xref:internals/extension.adoc[拡張のしくみ]::
+Scheme（Steel）の動かし方、モードとキー、設定です。関数、設定、コマンドの足し方もあります。
+
+xref:internals/syntax.adoc[色付けと言語]::
+tree-sitter による色付けと、同梱する言語の足し方です。
+
+xref:internals/lsp-git.adoc[LSP、git、検索]::
+裏で動かして、結果をバッファに重ねる機能です。
+
+xref:internals/terminal.adoc[シェルと端末]::
+`M-!`、`M-x shell`、`M-x vterm` と、シェル統合です。
+
+xref:internals/agent.adoc[エージェントとの連携]::
+端末のペインの操作、MCP、`$EDITOR` としての動きです。
+
+xref:internals/preview.adoc[プレビューと画像]::
+文書のプレビューと、端末への画像の出し方です。
+
+xref:internals/performance.adoc[速さとメモリ]::
+守っている目標、測り方、結果です。
+
+xref:internals/platforms.adoc[OS ごとの違い]::
+macOS、Windows、Linux で分けている所と、つまずいた所です。
+
+xref:internals/security.adoc[安全のためのしくみ]::
+接続口の守り方、プロジェクトの設定の信頼、外に送るものです。
+
+xref:internals/dependencies.adoc[ライブラリとライセンス]::
+おもなライブラリを選んだ理由と、使ってよいライセンスです。
+
+== 記録
+
+決めたときの記録です。いまの作りと違う所があります。
+
+link:concept-r4.md[設計の記録]::
+決めたことと、その理由、計測の結果、作業の経緯をまとめた長い記録です。ソースコードのコメントにある「§5-6」のような番号は、この文書の節を指します。
+
 link:../spikes/README.md[技術検証]::
 作り始める前に試したことの記録です。
+
+link:notes/steel-interrupt-from-tui.md[Steel を外から止める]::
+拡張を `C-g` で中断する方法を調べた記録です。
+
+link:notes/steel-minibuffer-and-shell.md[ミニバッファとシェルを Steel から変える]::
+拡張に任せる範囲を決めるときに調べた記録です。

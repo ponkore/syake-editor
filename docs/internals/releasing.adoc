@@ -1,0 +1,74 @@
+= 版を出す
+:toc: macro
+
+新しい版を出す手順と、配布物の作り方です。自分で書庫を作るだけなら、xref:building.adoc[ソースからビルドする]の「配布物を作る」をご覧ください。
+
+toc::[]
+
+== 手順
+
+. `Cargo.toml` の `version` を上げ、`cargo xtask licenses` を動かします。
+. link:../CHANGELOG.md[変更履歴]の「未公開」を、版と日付の見出しにします。
+. コミットして push し、CI が 3 つの OS で通るのを待ちます。
+. 配布物と、下書きの Release を作ります。15 分ほどかかります。
++
+[source,sh]
+----
+gh workflow run release.yml
+----
+. 下書きの文面を書いて公開します。公開したときに、タグが付きます。
+. Homebrew の tap と scoop の bucket は、1 日 1 回 Release を見に来て、自分で版を上げます。すぐに上げるときは、次のようにします。
++
+[source,sh]
+----
+gh workflow run update.yml -R ponkore/homebrew-tap
+gh workflow run update.yml -R ponkore/scoop-bucket
+----
+
+`+release.yml+` は、そのコミットの CI が通っていないときと、同じ版をもう公開しているときは、下書きを作らずに失敗します。`+-f draft=false+` を付けると、書庫を作るだけです。
+
+IMPORTANT: 一度公開した版の書庫は、差し替えないでください。Homebrew と scoop は SHA256 を確かめるので、入れられなくなります。直すときは、版を上げます。
+
+=== 出す前に確かめること
+
+* プロトコルを変えていれば、`+PROTO_VERSION+` が上がっているか（xref:architecture.adoc[全体のしくみ]の「版の確認」）
+* `cfg(windows)` の所を変えていれば、Windows の実機で動くか
+* 大きな変更があれば、速さとメモリ（xref:performance.adoc[速さとメモリ]）
+
+== 配布物の中身
+
+`cargo xtask dist` が、動かした OS と CPU の書庫を 1 つ作ります（`xtask/src/dist.rs`）。
+
+[cols="2,4"]
+|===
+|入れるもの |説明
+
+|`syake` |拡張、テーマ、訳などを埋め込んであります
+|`grammars/` |文法のライブラリです。`syake` の隣に無いと、色が付きません
+|`scheme/`、`themes/`、`messages/`、`icons.toml`、設定の見本 |使う人が、直すときの元にするものです。syake は読みません
+|README、ライセンス |`+THIRD_PARTY_LICENSES.md+` を含みます
+|`conpty.dll`、`x64/OpenConsole.exe` |Windows だけです。NuGet から取り、SHA256 と署名を確かめます
+|===
+
+=== 気を付けていること
+
+* *ビルドした環境のパスを残しません。* 何もしないと、ソースの場所などが、実行ファイルに 1,000 か所ほど残ります。Rust、C、リンカーのそれぞれに指定して消し、最後に、残っていないかを調べます。残っていれば失敗します。
+* *Windows では、VC++ のランタイムを静的に組み込みます。* 入っていない PC でも動くようにするためです。
+* *Linux では、古い環境（glibc 2.28）の Docker の中で作ります。* 作った環境より古い glibc では動かないためです。
+
+`cargo install` では配っていません。文法のライブラリが入らず、libghostty-vt のビルドに Zig も要るためです。
+
+== 入れ方ごとの違い
+
+`syake` は、文法のライブラリを自分の隣の `grammars/` から探します。リンクから起動されたら、**リンクをたどった先**の隣を見ます。どの入れ方でも、フォルダごと置いて、`syake` へのリンクだけを `PATH` の通った所に置きます。
+
+[cols="1,4"]
+|===
+|入れ方 |置き方
+
+|`scripts/install.sh`、`scripts/install.ps1` |版ごとのフォルダに置き、`current` というリンクを付け替えます。前の版は消しません
+|Homebrew |書庫をそのまま置く formula です。cask は、署名の検査を通す決まりなので使っていません
+|scoop |shim から起動します
+|===
+
+どれも、動いている syake は止めません。更新したら、`syake kill-all` で止めてもらいます。

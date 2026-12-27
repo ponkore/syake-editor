@@ -79,6 +79,8 @@ GitHub Actions でも、手動で動かすワークフロー（link:../../.githu
 
 == リポジトリの構成
 
+それぞれがどう動くかは、xref:architecture.adoc[全体のしくみ]をご覧ください。
+
 [cols="1,3"]
 |===
 |フォルダ |内容

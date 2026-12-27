@@ -153,5 +153,4 @@ CSV と TSV（§5-22）::
 
 == 文書
 
-* 設計の記録を分け、いまの作りの説明を `docs/internals/` に移すこと（§10-8）
 * README、`docs/`、`CUSTOMIZE.md`、`config-sample.toml` の英訳

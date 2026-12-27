@@ -1,0 +1,74 @@
+= ライブラリとライセンス
+:toc: macro
+
+使っているおもなライブラリと、それを選んだ理由、使ってよいライセンスの決まりです。
+
+toc::[]
+
+== おもなライブラリ
+
+版は、ルートの `Cargo.toml` の `[workspace.dependencies]` にまとめています。
+
+[cols="2,2,5"]
+|===
+|用途 |ライブラリ |理由と注意
+
+|テキスト |crop |位置をバイトで数えるので、設計に合います。予備は ropey です（xref:buffer.adoc[テキストと位置]）
+|拡張の言語 |steel-core |`C-g` ですぐに止められ、間違いの場所が分かりやすく出ます。依存は 160 ほど増えます
+|非同期 |tokio |接続を扱う所だけで使います。ほかはふつうのスレッドです
+|メッセージの形 |postcard |小さく、速く読み書きできます
+|端末への出力 |crossterm |クライアントだけが使います
+|端末の解釈 |libghostty-vt |Zig でソースからビルドします（`cargo xtask ghostty-vt`）
+|構文 |tree-sitter |文法は 1 つずつ動的ライブラリにします（xref:syntax.adoc[色付けと言語]）
+|git |gix |git のコマンドが無くても動きます。使う機能だけを有効にしています
+|差分 |imara-diff |外部の変更の取り込みと、差分の画面に使います
+|ファイルの監視 |notify |イベントは、確かめるきっかけにだけ使います
+|文字コード |encoding_rs、chardetng |日本語の文字コードの推測ができます
+|設定 |toml_edit |コメントを残したまま書き換えられます
+|HTTP |ureq、rustls（ring） |aws-lc-rs は、C と CMake が要るので避けました。証明書は OS のしくみで確かめます
+|プレビュー |pulldown-cmark、mmdflux、resvg |mermaid の図は mmdflux、画像は resvg で作ります
+|===
+
+=== 使っていないもの
+
+* *lsp-types*: LSP で使う項目が少ないので、JSON のまま読み書きします。
+* *portable-pty*: ConPTY の細かな指定に手が届きにくいので、`syake-pty` を使います。
+* *mimalloc*: 標準のアロケータで目標を満たしました。
+* *Zed の部品*: GPL です。
+
+[#licenses]
+== ライセンス
+
+本体は MIT です。依存に使えるライセンスは、次のとおりです。
+
+[cols="1,4"]
+|===
+|区分 |ライセンス
+
+|使えます |MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、Zlib、Unicode-3.0、CC0-1.0、BSL-1.0
+|条件付きで使えます |MPL-2.0。そのファイルを直して配ると、直した部分を公開する義務が生じます
+|使えません |GPL、AGPL、LGPL
+|===
+
+*GPL のコードは、写すことも、見ながら書き直すこともしません。* 考え方を参考にするだけにします。
+
+`cargo deny check` が、許していないライセンス、脆弱性の勧告、crates.io の外から取るものを調べます。設定は link:../../deny.toml[deny.toml] です。CI でも動きます。すべての OS の依存を 1 回で調べられるので、1 つの OS だけで動かしています。
+
+=== 表記の文書
+
+MIT や Apache-2.0 でも、配るときは著作権の表示が要ります。link:../../THIRD_PARTY_LICENSES.md[THIRD_PARTY_LICENSES.md] にまとめ、配布物に入れています。
+
+`cargo xtask licenses` が、Cargo の依存から作った部分に、`third-party/manual.md` を足して作ります。初めの行に、元にしたファイルのハッシュがあり、古ければ `cargo xtask dist` が失敗します。
+
+Cargo の外から入るものは、手で調べて `third-party/manual.md` に書きます。
+
+* libghostty-vt と、その中に入っている部品。*版を上げたら、静的ライブラリの中のオブジェクトの一覧を、前と比べてください。* 部品が増えていれば、表記も増やします。
+* Windows の配布物に入れる ConPTY
+* 取り込んだ文法のソース、テーマの配色など
+
+== 依存を足すとき
+
+. 要るかを考えます。クライアントに重いものを足さないでください。起動が遅くなります。
+. ルートの `Cargo.toml` に足し、使うクレートで `workspace = true` と書きます。
+. `cargo deny check` を動かします。
+. `cargo xtask licenses` を動かし、できたものもコミットします。
