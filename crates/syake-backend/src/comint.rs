@@ -10,7 +10,7 @@
 //! ロックの順番: 端末（`vt`）→ 知らせ（`info`）。端末のロックを持ったまま、知らせのロックを取ってよい
 //! （端末の知らせのコールバックは、端末のロックの中で呼ばれる）。逆はしない。
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -589,6 +589,9 @@ pub fn launch_terminal(argv: &[String], dir: &Path) -> std::io::Result<(Vec<OsSt
                 env.push(("SYAKE_USER_ZDOTDIR".into(), Some(u)));
             }
             env.push(("ZDOTDIR".into(), Some(dir.join("zsh").into())));
+            if cfg!(unix) && std::env::var_os("FPATH").is_some_and(|f| broken_fpath(&f)) {
+                env.push(("FPATH".into(), None));
+            }
             if login { vec![p, "-l".into(), "-i".into()] } else { vec![p, "-i".into()] }
         }
         ShellType::Bash => {
@@ -620,6 +623,13 @@ pub fn launch_terminal(argv: &[String], dir: &Path) -> std::io::Result<(Vec<OsSt
         ShellType::Other => vec![p],
     };
     Ok((argv, env))
+}
+
+/// 環境変数 `FPATH` のどのフォルダにも、zsh の標準の関数が無いか。Homebrew の `brew shellenv` は `FPATH` を export
+/// するので、zsh が更新されて前の版のフォルダが消えると、前から開いていた端末の `FPATH` は無いフォルダを指す。zsh は
+/// 受け継いだ `FPATH` を自分の既定より優先するので、そのまま渡すと `compinit` などが見つからない
+fn broken_fpath(fpath: &OsStr) -> bool {
+    !std::env::split_paths(fpath).any(|d| d.join("add-zsh-hook").is_file())
 }
 
 /// OSC 7 の URI（`file://ホスト/パス`）をパスにする。%XX は戻す
@@ -662,6 +672,22 @@ mod tests {
         assert_eq!(shell_type("CMD.EXE"), ShellType::Cmd);
         assert_eq!(shell_type(r"C:\scoop\shims\nyagos.exe"), ShellType::Nyagos);
         assert_eq!(shell_type("fish"), ShellType::Other);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 標準の関数が無い_fpath() {
+        let root = std::env::temp_dir().join(format!("syake-fpath-{}", std::process::id()));
+        let (site, functions, gone) = (root.join("site-functions"), root.join("functions"), root.join("gone"));
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(&functions).unwrap();
+        std::fs::write(functions.join("add-zsh-hook"), "").unwrap();
+        let broken = |dirs: &[&PathBuf]| broken_fpath(&std::env::join_paths(dirs).unwrap());
+        assert!(!broken(&[&site, &functions]));
+        assert!(!broken(&[&gone, &functions]), "無いフォルダが混ざっていても、標準の関数があれば残す");
+        assert!(broken(&[&site, &gone]), "更新で消えた版のフォルダ");
+        assert!(broken_fpath(OsStr::new("")));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
