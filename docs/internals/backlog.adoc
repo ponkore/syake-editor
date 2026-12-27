@@ -69,8 +69,8 @@ toc::[]
 |ネットワークドライブなどで、外部の変更を見落としたとき
 |§5-14、B3
 
-|Windows の一部の端末で `C-h` が効かない件
-|決めれば、すぐに始められます。`C-h` を 0x08 で送る端末（Rex など）では、syake に `C-DEL` として届き、ヘルプのキーが使えません。`C-DEL` を `C-h` とみなすと、本物の Ctrl + Backspace を区別できなくなるので、先に決めます。
+|Windows の Rex の端末で `C-h` が効かない件
+|Rex で困ったとき。`rex send-key` で送った `C-h` が、syake に `C-DEL` として届きます（Rex の画面で打ったときは未確認）。Windows Terminal と WezTerm では、`C-h` と Ctrl + Backspace が別のキーとして正しく届くので、`C-DEL` を `C-h` とみなすことはしません。
 |§5-2
 
 |実行ファイルの署名
