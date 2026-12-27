@@ -574,8 +574,10 @@ pub const PREVIEW_EXT_KEYS: &[(&str, &str)] = &[
     ("w", "preview-copy-link"),
 ];
 
-/// プレビューできる文書（Markdown、AsciiDoc、LaTeX）のキー（コマンドは同梱の拡張 `syake/browse-url`。emacs の
-/// markdown-mode に合わせる）
+/// プレビューできる文書（Markdown、AsciiDoc、LaTeX）のキー（emacs の markdown-mode に合わせる）
+pub const DOCUMENT_CMDS: &[(&str, Cmd)] = &[("C-c C-c p", Cmd::Preview)];
+
+/// 文書のキーのうち、拡張のコマンド（同梱の `syake/browse-url`）に割り当てるもの
 pub const DOCUMENT_KEYS: &[(&str, &str)] = &[("C-c C-o", "open-link-at-point")];
 
 /// Org のバッファのキー（コマンドは同梱の拡張 `syake/org`。emacs の org に合わせる）

@@ -38,6 +38,7 @@ syake の、使う人に関わる変更を版ごとにまとめています。�
 - `init.scm` などの `.scm` のファイルと `*steel*` で、関数の名前の補完と説明が使えるようになりました。候補は、言語サーバーの補完と同じ小窓に、打っている間に出ます（`C-M-i` でも出せます）。`C-h .` でカーソルの所の関数の説明を、`C-h f`（`M-x describe-function`）で名前を選んで説明を読めます。自分で書いた関数では、定義のすぐ上のコメントが説明になります。
 - Dockerfile、Vim script（`.vimrc` など）、差分（`.diff`、`.patch`）、ログ（`.log`）に色を付けるようにしました。Dockerfile の `RUN` の中は、シェルとして色が付きます。ログでは、日時、`ERROR` や `WARN`、例外、スタックトレースなどを見分けます。差分とログは、大きなファイルでも色が付きます。Markdown のコードブロックの中でも使えます。
 - 足した言語の文法を、`M-x install-language-grammar` で入れられるようにしました（emacs の `treesit-install-language-grammar` に当たるものです）。`define-language` に `(source "https://…")` と書いておくと、git で取ってきて、C のコンパイラーで作り、`~/.config/syake/grammars/` に置きます。開いているファイルには、すぐに色が付きます。
+- Markdown、AsciiDoc、LaTeX のファイルで、`C-c C-c p` を押すとプレビューが出るようにしました（`M-x preview` と同じです。キーは emacs の markdown-mode に合わせました）。
 
 ### 変更
 

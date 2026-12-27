@@ -9296,7 +9296,8 @@ fn preview_は_asciidoc_と_latex_も出し_言語ごとのコマンドはほか
     e.resize(1, 80, 20);
     mx(&mut e, "latex-preview");
     assert!(echo(&e).contains("LaTeX のバッファではない"), "{}", echo(&e));
-    mx(&mut e, "preview");
+    // キーは markdown-mode と同じ
+    keys(&mut e, "C-c C-c p");
     assert_eq!(preview_text(&e), "  題\n  ══\n\n  太字 の段落\n");
     // 打てば描き直す
     keys(&mut e, "M->");

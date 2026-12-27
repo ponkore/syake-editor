@@ -549,7 +549,7 @@ impl Editor {
             locs_keymap: Keymap::from_table(keymap::LOCS_KEYS),
             preview_keymap: Keymap::from_table(keymap::PREVIEW_KEYS).with_ext_table(keymap::PREVIEW_EXT_KEYS),
             csv_keymap: Keymap::from_ext_table(keymap::CSV_KEYS),
-            document_keymap: Keymap::from_ext_table(keymap::DOCUMENT_KEYS),
+            document_keymap: Keymap::from_table(keymap::DOCUMENT_CMDS).with_ext_table(keymap::DOCUMENT_KEYS),
             scheme_keymap: Keymap::from_ext_table(keymap::SCHEME_KEYS),
             org_keymap: Keymap::from_ext_table(keymap::ORG_KEYS),
             rect_keymap: Keymap::from_ext_table(keymap::RECT_MARK_KEYS),
