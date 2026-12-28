@@ -2,6 +2,7 @@
 //! （[`crate::grep`]）。文字列を尋ねる流れ、一覧（`*search*`）の表示とキーは、同梱の拡張 `scheme/syake/project-search.scm`。
 //!
 //! - 探し終わったら、結果を拡張の関数に渡す。C-g でやめたとき（とほかの検索を始めたとき）は呼ばない
+//! - 途中の結果を受け取る関数もあれば、見つかった分を 0.1 秒ごとに渡す。このときは、やめても、そこまでの結果を終わりの関数に渡す
 //! - 一致は、中身を見せない値（[`Match`]）として渡す。置き換えは、この値を `grep-replace!` に返して行う。場所と
 //!   置き換えた後の文字列を拡張に組み立てさせないので、拡張をどう書いても、下の確かめを必ず通る
 //! - 置き換えは、バッファの内容だけを変える（保存しない）。ファイルごとに 1 回の undo で戻せる。探した後に変わった行、
@@ -20,7 +21,7 @@ use super::replace::match_case;
 use super::search::{build_regex, expand_emacs, smart_fold, smart_fold_regex};
 use super::xref::short_path;
 use crate::file;
-use crate::grep::{self, Found, Replacer, Request};
+use crate::grep::{self, End, FileHits, Progress, Replacer, Request};
 
 /// 探すもの
 #[derive(Clone, Debug)]
@@ -36,17 +37,44 @@ pub(super) struct Query {
 }
 
 /// 探している途中の検索
+#[derive(Clone)]
 pub(super) struct SearchRun {
     view: u32,
     query: Query,
     /// 結果を渡す関数と、それを作った Engine の世代
     f: SteelVal,
+    /// 途中の結果を渡す関数と、それを呼んだか
+    progress: Option<SteelVal>,
+    told: bool,
     era: u64,
+    /// これまでに見つかったもの（ファイルごと）と、調べたファイルの数
+    found: Vec<(PathBuf, Vec<Match>)>,
+    searched: usize,
     /// 始めたときのバッファとポイント（終わるまでに動いていたら、拡張に知らせる）
     origin: (u32, usize),
 }
 
-/// 1 回の検索で見つかった行（[`Match`] で分け合う）
+impl SearchRun {
+    /// 届いたものを加えて、その一致を返す
+    fn add(&mut self, files: Vec<FileHits>, sep: char) -> Vec<Match> {
+        let root = scope(&self.query.root, &self.query.files).map_or(self.query.root.clone(), |s| s.0);
+        let mut hits = Hits { files: Vec::new(), lines: Vec::new(), added: Mutex::default() };
+        let mut found = Vec::new();
+        for f in files {
+            let path = root.join(&f.rel);
+            let label = short_path(&path, &self.query.root, sep);
+            found.push((f.rel, hits.lines.len()..hits.lines.len() + f.lines.len()));
+            hits.lines.extend(f.lines.into_iter().map(|l| (hits.files.len(), l)));
+            hits.files.push((path, label));
+        }
+        let hits = Arc::new(hits);
+        let all: Vec<Match> = (0..hits.lines.len()).map(|i| Match { hits: hits.clone(), i }).collect();
+        self.found.extend(found.into_iter().map(|(rel, r)| (rel, all[r].to_vec())));
+        all
+    }
+}
+
+/// 一度に届いた行（[`Match`] で分け合う。1 つのファイルは分かれない）
 #[derive(Debug)]
 struct Hits {
     /// ファイル（パスと、探したフォルダからの見せるパス）
@@ -66,6 +94,11 @@ pub struct Match {
 impl Match {
     fn get(&self) -> &(usize, grep::Line) {
         &self.hits.lines[self.i]
+    }
+
+    /// パスの順で前にあるか（同じファイルなら行の順）
+    pub(super) fn before(&self, other: &Match) -> bool {
+        (self.path(), self.found().line) < (other.path(), other.found().line)
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -103,7 +136,13 @@ pub(super) enum Attention {
 /// 拡張に渡す結果
 pub(super) struct Results {
     pub matches: Vec<Match>,
-    pub found: Found,
+    /// 初めからの、一致の数、一致のあるファイルの数、調べたファイルの数
+    pub count: usize,
+    pub files: usize,
+    pub searched: usize,
+    pub end: End,
+    /// 途中でやめた
+    pub stopped: bool,
     pub attention: Attention,
 }
 
@@ -146,8 +185,14 @@ impl Editor {
         Ok((re, fold))
     }
 
-    /// 探し始める。終わったら `f` に結果を渡す
-    pub(super) fn search_start(&mut self, id: u32, query: Query, f: SteelVal, era: u64) -> Result<(), String> {
+    /// 探し始める。終わったら `f` に結果を渡す。`progress` があれば、途中の結果も渡す
+    pub(super) fn search_start(
+        &mut self,
+        id: u32,
+        query: Query,
+        f: SteelVal,
+        progress: Option<SteelVal>,
+    ) -> Result<(), String> {
         let (re, fold) = self.search_regex(&query)?;
         let replace = query.to.clone().map(|to| -> Replacer {
             let regex = query.regex;
@@ -167,31 +212,89 @@ impl Editor {
         self.grep
             .start(Request { re, replace, root: dir, filter, buffers, coding })
             .map_err(|e| tr!("Cannot make a thread: {error}", error = e))?;
-        // ほかの画面で待っていた検索は止めた
-        if let Some(o) = old
-            && o.view != id
-        {
-            self.echo(o.view, tr!("Stopped searching"));
+        // 待っていた検索は止めた
+        if let Some(o) = old {
+            if o.view != id {
+                self.echo(o.view, tr!("Stopped searching"));
+            }
+            self.search_stop(o);
         }
         let origin = (self.views[&id].buf, self.point(id));
-        self.search_run = Some(SearchRun { view: id, query, f, era, origin });
+        self.search_run = Some(SearchRun {
+            view: id,
+            query,
+            f,
+            progress,
+            told: false,
+            era: self.ext.era,
+            found: Vec::new(),
+            searched: 0,
+            origin,
+        });
         Ok(())
     }
 
     /// 待っている検索をやめる（C-g と、拡張の `project-grep-cancel!`）
     pub(super) fn search_cancel(&mut self, id: u32) -> bool {
-        if self.search_run.as_ref().is_none_or(|r| r.view != id) {
-            return false;
-        }
-        self.search_run = None;
+        let Some(run) = self.search_run.take_if(|r| r.view == id) else { return false };
         self.grep.cancel();
+        self.search_stop(run);
         true
     }
 
-    /// 裏の検索が終わっていれば、結果を拡張に渡す
+    /// 途中の結果を渡していたなら、やめたことを後で知らせる（いまは拡張の中かもしれないので、起こしてもらってから呼ぶ）
+    fn search_stop(&mut self, run: SearchRun) {
+        if run.told {
+            self.search_stopped.push(run);
+            self.grep.wake();
+        }
+    }
+
+    /// 裏の検索から届いた結果を、拡張に渡す
     pub fn poll_search(&mut self) {
-        let Some(mut found) = self.grep.take() else { return };
-        let Some(run) = self.search_run.take() else { return };
+        for run in std::mem::take(&mut self.search_stopped) {
+            self.search_tell(&run, None, End::default(), true);
+        }
+        if let Some(p) = self.grep.poll() {
+            self.search_arrived(p);
+        }
+    }
+
+    pub(super) fn search_arrived(&mut self, p: Progress) {
+        let Some(mut run) = self.search_run.take() else { return };
+        let alive = self.views.contains_key(&run.view);
+        if !alive || run.era != self.ext.era {
+            // 画面が無くなったか、拡張を読み直したので、渡す先が無い
+            self.grep.cancel();
+            if alive {
+                self.echo(run.view, tr!("Canceled, because the extensions were reloaded"));
+            }
+            return;
+        }
+        run.searched = p.searched;
+        let new = run.add(p.files, self.path_sep());
+        // 途中の結果を 1 度でも渡したら、残りもすべて渡してから終える
+        let tell = run.progress.is_some() && (p.end.is_none() || run.told && !new.is_empty());
+        run.told |= tell;
+        match p.end {
+            None if tell => {
+                // 渡した先でやめたり、ほかの検索を始めたりできるように、戻してから呼ぶ
+                let call = run.clone();
+                self.search_run = Some(run);
+                self.search_tell(&call, Some(new), End::default(), false);
+            }
+            None => self.search_run = Some(run),
+            Some(end) => {
+                if tell {
+                    self.search_tell(&run, Some(new), End::default(), false);
+                }
+                self.search_tell(&run, None, end, false);
+            }
+        }
+    }
+
+    /// 結果を拡張に渡す。`new` があれば途中の結果、無ければ終わり（すべての一致をパスの順に）
+    fn search_tell(&mut self, run: &SearchRun, new: Option<Vec<Match>>, end: End, stopped: bool) {
         let id = run.view;
         let Some(v) = self.views.get(&id) else { return };
         let busy = v.mini.is_some() || v.isearch.is_some() || v.replace.is_some() || !v.keys.is_empty();
@@ -200,18 +303,19 @@ impl Editor {
             true => Attention::Idle,
             false => Attention::Moved,
         };
-        let sep = self.path_sep();
-        let root = scope(&run.query.root, &run.query.files).map_or(run.query.root.clone(), |s| s.0);
-        let mut hits = Hits { files: Vec::new(), lines: Vec::new(), added: Mutex::default() };
-        for f in &mut found.files {
-            let path = root.join(&f.rel);
-            let label = short_path(&path, &run.query.root, sep);
-            hits.lines.extend(std::mem::take(&mut f.lines).into_iter().map(|l| (hits.files.len(), l)));
-            hits.files.push((path, label));
-        }
-        let hits = Arc::new(hits);
-        let matches = (0..hits.lines.len()).map(|i| Match { hits: hits.clone(), i }).collect();
-        self.ext_search_done(id, run.era, run.f, Results { matches, found, attention });
+        let all = || run.found.iter().flat_map(|(_, m)| m);
+        let count = all().map(|m| m.found().count).sum();
+        let (f, matches) = match (new, &run.progress) {
+            (Some(new), Some(g)) => (g.clone(), new),
+            _ => {
+                let mut files: Vec<_> = run.found.iter().collect();
+                files.sort_by(|a, b| a.0.cmp(&b.0));
+                (run.f.clone(), files.into_iter().flat_map(|(_, m)| m.iter().cloned()).collect())
+            }
+        };
+        let (files, searched) = (run.found.len(), run.searched);
+        let r = Results { matches, count, files, searched, end, stopped, attention };
+        self.ext_search_tell(id, run.era, f, r);
     }
 
     /// 一致を置き換える（保存はしない）

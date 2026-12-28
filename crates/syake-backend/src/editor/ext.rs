@@ -599,7 +599,7 @@ pub struct Ext {
     /// autoload で読んだ同梱の拡張（Engine を作り直したら、また読む）
     required: BTreeSet<&'static str>,
     /// いまの Engine の世代（差し替えるたびに増やす）
-    era: u64,
+    pub(super) era: u64,
     /// Scheme の名前の一覧（補完と説明。使うときに作る）
     pub(super) names: Option<Arc<super::steel_names::Catalog>>,
     /// フック（名前 → 関数。いまの Engine のもの）
@@ -1782,7 +1782,8 @@ const PRELUDE: &str = r#"
   (list (minibuffer-option opts 'regex #f)
         (minibuffer-option opts 'to #f)
         (minibuffer-option opts 'root #f)
-        (minibuffer-option opts 'files #f)))
+        (minibuffer-option opts 'files #f)
+        (minibuffer-option opts 'progress #f)))
 
 ;; (completing-read "プロンプト: " 候補 f '(require-match . #f) ...)
 ;; 候補は "名前" でも ("名前" . "注記") でもよい
@@ -2764,7 +2765,7 @@ impl Editor {
     }
 
     /// プロジェクトを探し終わった（`project-grep` の関数に、結果のハッシュを渡す）
-    pub(super) fn ext_search_done(&mut self, id: u32, era: u64, f: SteelVal, r: Results) {
+    pub(super) fn ext_search_tell(&mut self, id: u32, era: u64, f: SteelVal, r: Results) {
         if era != self.ext.era {
             self.echo(id, tr!("Canceled, because the extensions were reloaded"));
             return;
@@ -2777,10 +2778,12 @@ impl Editor {
         let matches = r.matches.into_iter().map(|m| m.into_steelval().expect("Custom の型は値にできる"));
         let v = symbol_hash(vec![
             ("matches", SteelVal::ListV(matches.collect())),
-            ("count", SteelVal::IntV(int(r.found.matches))),
-            ("files", SteelVal::IntV(int(r.found.files.len()))),
-            ("skipped", SteelVal::IntV(int(r.found.skipped))),
-            ("limit", if r.found.truncated { SteelVal::IntV(int(grep::MAX_LINES)) } else { SteelVal::BoolV(false) }),
+            ("count", SteelVal::IntV(int(r.count))),
+            ("files", SteelVal::IntV(int(r.files))),
+            ("searched", SteelVal::IntV(int(r.searched))),
+            ("skipped", SteelVal::IntV(int(r.end.skipped))),
+            ("stopped", SteelVal::BoolV(r.stopped)),
+            ("limit", if r.end.truncated { SteelVal::IntV(int(grep::MAX_LINES)) } else { SteelVal::BoolV(false) }),
             ("state", SteelVal::SymbolV(state.into())),
         ]);
         self.ext_call(Some(id), None, f, vec![v], "project-grep");
@@ -2832,7 +2835,7 @@ fn styled(text: &str, marks: &[std::ops::Range<usize>], face: &SteelVal) -> Vec<
 
 /// 拡張の `project-grep` に渡されたもの（`root` が空なら、いまのバッファのプロジェクトか、フォルダ）
 fn grep_query(ed: &Editor, ctx: &Ctx, text: String, q: &[SteelVal]) -> Result<Query, String> {
-    let [regex, to, root, files] = q else { return Err(tr!("Wrong options for project-grep")) };
+    let [regex, to, root, files, _] = q else { return Err(tr!("Wrong options for project-grep")) };
     let root = match text_opt(root).filter(|r| !r.is_empty()) {
         Some(r) => ed.ext_path(ctx, &r),
         None => {
@@ -3324,6 +3327,28 @@ fn install_windows(e: &mut Engine) {
             let b = ed.in_window(v, w.win, |ed, v| ed.views[&v].buf);
             let p = pos(ed, b, p)?;
             ed.in_window(v, w.win, |ed, v| ed.set_point(v, p));
+            Ok(())
+        })
+    });
+    // 見えている初めの行の頭（emacs の window-start）
+    e.register_fn("window-start", |w: WinRef| {
+        with_ed(|ed, ctx| {
+            let v = win_of(ed, ctx, w)?;
+            Ok(ed.in_window(v, w.win, |ed, v| {
+                let (v, b) = (&ed.views[&v], &ed.bufs[&ed.views[&v].buf].buf);
+                int(b.line_start(v.top.line.min(b.line_count() - 1)))
+            }))
+        })
+    });
+    e.register_fn("set-window-start!", |w: WinRef, p: isize| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let v = win_of(ed, ctx, w)?;
+            let b = ed.in_window(v, w.win, |ed, v| ed.views[&v].buf);
+            let line = ed.bufs[&b].buf.line_of(pos(ed, b, p)?);
+            ed.in_window(v, w.win, |ed, v| {
+                ed.views.get_mut(&v).expect("ある").top = super::render::Top { line, row: 0 };
+            });
             Ok(())
         })
     });
@@ -6046,8 +6071,12 @@ fn install_more(e: &mut Engine) {
                 return Err(tr!("{name} needs a function", name = "project-grep"));
             }
             let q = grep_query(ed, ctx, text, &opts)?;
-            let era = ed.ext.era;
-            ed.search_start(id, q, f, era).map_err(|e| user_err(ctx, e))
+            // 途中の結果を受け取る関数（無ければ、終わってからまとめて渡す）
+            let g = opts.last().filter(|g| !matches!(g, SteelVal::BoolV(false))).cloned();
+            if g.as_ref().is_some_and(|g| !is_function(g)) {
+                return Err(tr!("{name} needs a function", name = "progress"));
+            }
+            ed.search_start(id, q, f, g).map_err(|e| user_err(ctx, e))
         })
     });
     e.register_fn("project-grep-check*", |text: String, opts: Vec<SteelVal>| {
@@ -6068,6 +6097,7 @@ fn install_more(e: &mut Engine) {
     e.register_fn("grep-match-line", |m: Match| int(m.line() + 1));
     e.register_fn("grep-match-column", |m: Match| int(m.found().chars + 1));
     e.register_fn("grep-match-count", |m: Match| int(m.found().count));
+    e.register_fn("grep-match-before?", |a: Match, b: Match| a.before(&b));
     // ファイルと行の中身が同じなら、同じ文字列（探し直しても、同じ行かを見分ける）
     e.register_fn("grep-match-key", |m: Match| format!("{:016x} {}", m.found().hash, m.path().display()));
     e.register_fn("grep-match-text", |m: Match, face: SteelVal| styled(&m.found().text, &m.found().marks, &face));

@@ -46,7 +46,7 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 
 == Rust で定義している関数
 
-全部で 337 個です。
+全部で 340 個です。
 
 === コマンドと知らせ
 
@@ -681,6 +681,12 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 `+WinRef, BufRef+`
 |出しているバッファです
 
+|`+(window-start w)+` +
+`+(set-window-start! w pos)+`
+|`+WinRef+` +
+`+WinRef, isize+`
+|ウィンドウに見えている初めの行の、頭の位置です
+
 |`+(window-point w)+` +
 `+(set-window-point! w pos)+`
 |`+WinRef+` +
@@ -995,6 +1001,10 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 |`+(grep-match-point m)+`
 |`+Match+`
 |いまのバッファをそのファイルとみなして、最初の一致の位置を返します
+
+|`+(grep-match-before? a b)+`
+|`+Match, Match+`
+|`a` が `b` より前に並ぶなら `+#t+` です（パスの順。同じファイルなら行の順）
 
 |`+(grep-match-key m)+`
 |`+Match+`

@@ -13061,6 +13061,162 @@ fn 検索の途中でやめるか_ほかのことをしていれば_画面を変
     assert_eq!((e.cur(1).name.as_str(), echo(&e).as_str()), ("a.rs", "zzz は見つからない"));
 }
 
+/// 検索を始めて、裏の検索は止める（途中の結果は、[`arrive`] で渡す）
+fn search_by_hand(e: &mut Editor, text: &str) {
+    keys(e, "C-x p g");
+    typing(e, 1, &format!("{text}\n"));
+    e.grep.cancel();
+}
+
+fn arrive(e: &mut Editor, files: &[(&str, &str)], searched: usize, end: bool) {
+    let files = files.iter().map(|(name, text)| crate::grep::hits(name, text, "foo")).collect();
+    e.search_arrived(crate::grep::Progress { files, searched, end: end.then(Default::default) });
+}
+
+#[test]
+fn 検索の途中でも_見つかった分から一覧に足す() {
+    let t = Tmp::new("search-stream");
+    let mut e = search_project(&t);
+    search_by_hand(&mut e, "foo");
+    // 見つかるまでは、画面を変えない
+    arrive(&mut e, &[], 10, false);
+    assert_eq!(e.cur(1).name, "a.rs");
+    assert!(e.buffer_by_name("*search*").is_none());
+    arrive(&mut e, &[("m/b.txt", "foo\nx\nfoo 2")], 20, false);
+    assert_eq!(e.cur(1).name, "*search*");
+    assert_eq!(text(&e), "検索: foo（2 件、1 ファイル）  検索中… 20 ファイル\nm/b.txt\n  1:1: foo\n  3:1: foo 2\n");
+    assert_eq!(lc(&e), (2, 0));
+    // 前と後ろに足す。動かしていなければ、ポイントは最初の項目
+    arrive(&mut e, &[("a.rs", "foo a"), ("m/a.txt", "foo ma"), ("z.txt", "foo z")], 30, false);
+    let list = "a.rs\n  1:1: foo a\nm/a.txt\n  1:1: foo ma\nm/b.txt\n  1:1: foo\n  3:1: foo 2\nz.txt\n  1:1: foo z\n";
+    assert_eq!(text(&e), format!("検索: foo（5 件、4 ファイル）  検索中… 30 ファイル\n{list}"));
+    assert_eq!(lc(&e), (2, 0));
+    // 色も合っている
+    let of_line = |e: &Editor, l| styles(e, l..l + 1).into_iter().map(|s| s.0).collect::<Vec<_>>();
+    assert_eq!((of_line(&e, 1), of_line(&e, 6)), (vec!["a.rs".to_string()], vec!["foo".to_string()]));
+    // 動かした後は、その項目に留まる（桁も）。印も、その項目のまま
+    keys(&mut e, "C-n C-n C-n C-n d C-p C-f C-f C-f");
+    assert!(text(&e).contains("\nx 1:1: foo\n  3:1: foo 2\n"), "{}", text(&e));
+    let at = |e: &Editor| (text(e).lines().nth(lc(e).0).unwrap().to_string(), lc(e).1);
+    assert_eq!(at(&e), ("x 1:1: foo".to_string(), 3));
+    arrive(&mut e, &[("b.rs", "foo b"), ("m/c.txt", "foo mc")], 40, false);
+    assert_eq!(at(&e), ("x 1:1: foo".to_string(), 3));
+    let marked = list.replace("  1:1: foo\n", "x 1:1: foo\n");
+    // 終わると、題から途中の印が消える。残りも足される
+    arrive(&mut e, &[("zz.txt", "foo zz")], 50, true);
+    let want = marked
+        .replace("m/a.txt\n", "b.rs\n  1:1: foo b\nm/a.txt\n")
+        .replace("z.txt\n", "m/c.txt\n  1:1: foo mc\nz.txt\n");
+    assert_eq!(text(&e), format!("検索: foo（8 件、7 ファイル）\n{want}zz.txt\n  1:1: foo zz\n"));
+    assert_eq!(at(&e), ("x 1:1: foo".to_string(), 3));
+    assert_eq!(echo(&e), "foo が 8 件見つかった");
+    assert!(e.search_run.is_none());
+    // 項目の番号は届いた順でも、n と RET は見えている順
+    std::fs::write(t.path("b.rs"), "foo b\n").unwrap();
+    keys(&mut e, "M-< C-n C-n n");
+    assert_eq!(at(&e).0, "  1:1: foo b");
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "b.rs");
+}
+
+#[test]
+fn 一覧に足しても_見えている所を保つ() {
+    let t = Tmp::new("search-stream-top");
+    let mut e = search_project(&t);
+    search_by_hand(&mut e, "foo");
+    arrive(&mut e, &[("m.txt", &"foo\n".repeat(60))], 1, false);
+    keys(&mut e, "M->");
+    e.frame(1);
+    keys(&mut e, "C-p C-p");
+    let seen = |e: &Editor| {
+        let top = e.views[&1].top.line;
+        (text(e).lines().nth(top).unwrap().to_string(), lc(e).0 - top)
+    };
+    let before = seen(&e);
+    assert!(e.views[&1].top.line > 10, "{before:?}");
+    arrive(&mut e, &[("a.txt", "foo\nfoo"), ("z.txt", "foo")], 2, false);
+    e.frame(1);
+    assert_eq!(seen(&e), before);
+}
+
+#[test]
+fn 途中でやめても_そこまでの一覧を残す() {
+    let t = Tmp::new("search-stream-quit");
+    let mut e = search_project(&t);
+    // C-g
+    search_by_hand(&mut e, "foo");
+    arrive(&mut e, &[("a.rs", "foo a")], 7, false);
+    keys(&mut e, "C-g");
+    e.poll_search();
+    assert_eq!(text(&e), "検索: foo（1 件、1 ファイル）  途中でやめた（7 ファイルまで）\na.rs\n  1:1: foo a\n");
+    assert_eq!(echo(&e), "検索をやめた（ここまでに 1 件）");
+    // 続きが届いても、足さない
+    arrive(&mut e, &[("b.rs", "foo")], 8, true);
+    assert!(!text(&e).contains("b.rs"));
+    // ほかの検索を始めた。前の一覧は、次の一致が見つかるまで残る
+    keys(&mut e, "C-x 1");
+    search_by_hand(&mut e, "foo");
+    arrive(&mut e, &[("a.rs", "foo a")], 7, false);
+    search_by_hand(&mut e, "bar");
+    e.poll_search();
+    assert!(text(&e).contains("途中でやめた") && echo(&e).contains("bar を探している"), "{} / {}", text(&e), echo(&e));
+    arrive(&mut e, &[], 9, true);
+    assert!(text(&e).starts_with("検索: foo（1 件") && echo(&e).contains("bar は見つからない"), "{}", echo(&e));
+    // 一覧のバッファを閉じたら、やめる
+    search_by_hand(&mut e, "foo");
+    arrive(&mut e, &[("a.rs", "foo a")], 7, false);
+    keys(&mut e, "C-x k RET");
+    assert!(e.buffer_by_name("*search*").is_none());
+    arrive(&mut e, &[("b.rs", "foo")], 8, false);
+    assert!(e.search_run.is_none());
+    e.poll_search();
+    assert!(e.buffer_by_name("*search*").is_none());
+}
+
+#[test]
+fn 途中の結果が届いたとき_ほかのことをしていれば_画面を変えない() {
+    let t = Tmp::new("search-stream-busy");
+    let mut e = search_project(&t);
+    search_by_hand(&mut e, "foo");
+    keys(&mut e, "C-n");
+    arrive(&mut e, &[("a.rs", "foo a")], 7, false);
+    arrive(&mut e, &[("b.rs", "foo b")], 8, false);
+    assert_eq!(e.cur(1).name, "a.rs");
+    assert!(buf_text(&e, "*search*").contains("検索中… 8 ファイル"));
+    arrive(&mut e, &[], 9, true);
+    assert_eq!(e.cur(1).name, "a.rs");
+    assert_eq!(echo(&e), "foo が 2 件見つかった（*search* に出した）");
+    // 置き換えは、そろってから出す
+    keys(&mut e, "C-x p r");
+    typing(&mut e, 1, "foo\nbar\n");
+    e.grep.cancel();
+    arrive(&mut e, &[("a.rs", "foo a")], 7, false);
+    assert!(buf_text(&e, "*search*").starts_with("検索: foo（2 件"));
+    assert!(e.search_run.is_some());
+}
+
+#[test]
+fn 少しずつ足した一覧は_一度に作った一覧と同じになる() {
+    let t = Tmp::new("search-stream-same");
+    let mut e = search_project(&t);
+    for i in 0..200 {
+        std::fs::create_dir_all(t.path(&format!("d-{}", i % 9))).unwrap();
+        std::fs::create_dir_all(t.path(&format!("d/{}", i % 5))).unwrap();
+        std::fs::write(t.path(&format!("d-{}/{i}.txt", i % 9)), "foo\nbar foo\n").unwrap();
+        std::fs::write(t.path(&format!("d/{}/{i}.txt", i % 5)), "foo\n").unwrap();
+    }
+    e.grep.set_tick(std::time::Duration::ZERO);
+    keys(&mut e, "C-x p g");
+    typing(&mut e, 1, "foo\n");
+    search_wait(&mut e);
+    let streamed = text(&e);
+    assert!(streamed.starts_with("検索: foo（605 件、402 ファイル）\n"), "{}", &streamed[..80]);
+    // g は、そろってから一度に作る
+    keys(&mut e, "g");
+    search_wait(&mut e);
+    assert!(text(&e) == streamed);
+}
+
 #[test]
 fn フォルダを選んで検索する() {
     let t = Tmp::new("search-rgrep");

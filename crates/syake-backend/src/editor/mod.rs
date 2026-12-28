@@ -511,6 +511,8 @@ pub struct Editor {
     /// プロジェクト全体の検索（C-x p g。裏のスレッドで探す）と、待っているもの
     pub(crate) grep: crate::grep::GrepJobs,
     search_run: Option<psearch::SearchRun>,
+    /// 途中でやめたので、そのことを拡張に知らせるもの
+    search_stopped: Vec<psearch::SearchRun>,
     /// MCP の保存の承認を待っているもの（届いた順）
     approvals: Vec<mcp::Approval>,
     next_approval: u64,
@@ -615,6 +617,7 @@ impl Editor {
             shell_runs: HashMap::new(),
             grep: Default::default(),
             search_run: None,
+            search_stopped: Vec::new(),
             approvals: Vec::new(),
             next_approval: 0,
             term: Default::default(),

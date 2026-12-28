@@ -1,7 +1,8 @@
 //! フォルダの下のファイルをまとめて探す（`M-x project-search`）。外部の rg は呼ばず、ripgrep の部品（ignore クレート）で
 //! ファイルをたどり、regex クレートで探す。
 //!
-//! - 裏のスレッドで動かし、終わったら結果を溜めて編集スレッドを起こす。動かすのは 1 つだけ（新しく始めたら前のものは止める）
+//! - 裏のスレッドで動かし、見つけたものを溜めて、[`TICK`] ごとと、終わったときに編集スレッドを起こす。動かすのは 1 つだけ
+//!   （新しく始めたら前のものは止める）
 //! - `.gitignore`、`.ignore`、git の全体の除外の設定に合うファイルと、`.git`、バイナリファイルは除く。`.` で始まるファイルは探す。
 //!   シンボリックリンクはたどらない
 //! - 開いているファイルは、バッファの内容（スナップショット）を探す（未保存の変更も、文字コードの指定も効く）
@@ -12,8 +13,9 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ignore::overrides::Override;
 use ignore::{WalkBuilder, WalkState};
@@ -27,6 +29,8 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// 一覧に出す行の数の上限
 pub const MAX_LINES: usize = 10_000;
+/// 途中の結果を渡す間隔
+const TICK: Duration = Duration::from_millis(100);
 /// これより大きいファイルは探さない
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// 一覧に出す 1 行の長さ（文字の数）の上限と、一致がそれより後ろにあるときに前に残す長さ
@@ -87,25 +91,56 @@ pub struct FileHits {
     pub lines: Vec<Line>,
 }
 
-/// 結果（ファイルはパスの順）
+/// 前に受け取ってから見つかったもの
 #[derive(Debug, Default)]
-pub struct Found {
+pub struct Progress {
+    /// 一致のあるファイル（この中ではパスの順。1 つのファイルは、分けずに渡す）
     pub files: Vec<FileHits>,
-    /// 一致の数
-    pub matches: usize,
+    /// 初めからの、調べたファイルの数
+    pub searched: usize,
+    /// 終わったなら、そのようす
+    pub end: Option<End>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct End {
     /// 読めなかったか、大きすぎて探さなかったファイルの数
     pub skipped: usize,
     /// 行の数が上限を超えたので、途中でやめた
     pub truncated: bool,
 }
 
+/// 動いている検索と、その途中の結果
 #[derive(Default)]
+struct Job {
+    stop: AtomicBool,
+    /// 途中の結果を渡すときになった
+    due: AtomicBool,
+    searched: AtomicUsize,
+    out: Mutex<(Vec<FileHits>, Option<End>)>,
+}
+
+impl Job {
+    fn take(&self) -> Progress {
+        let (mut files, end) = {
+            let mut out = self.out.lock().expect("毒されない");
+            (std::mem::take(&mut out.0), out.1.take())
+        };
+        files.sort_by(|a, b| a.rel.cmp(&b.rel));
+        Progress { files, searched: self.searched.load(Ordering::Relaxed), end }
+    }
+}
+
 pub struct GrepJobs {
     wake: Option<Wake>,
-    done: Arc<Mutex<Vec<(u64, Found)>>>,
-    /// 動いているものと、止める印
-    running: Option<(u64, Arc<AtomicBool>)>,
-    next: u64,
+    running: Option<Arc<Job>>,
+    tick: Duration,
+}
+
+impl Default for GrepJobs {
+    fn default() -> Self {
+        GrepJobs { wake: None, running: None, tick: TICK }
+    }
 }
 
 impl GrepJobs {
@@ -113,40 +148,59 @@ impl GrepJobs {
         self.wake = Some(w);
     }
 
-    /// 探し始める（前のものは止める）
-    pub fn start(&mut self, req: Request) -> std::io::Result<()> {
-        self.cancel();
-        self.next += 1;
-        let job = self.next;
-        let stop = Arc::new(AtomicBool::new(false));
-        let (done, wake, st) = (self.done.clone(), self.wake.clone(), stop.clone());
-        std::thread::Builder::new().name("search".into()).spawn(move || {
-            let r = run(&req, &st);
-            // 開いているファイルのスナップショットを、結果を渡す前に手放す
-            drop(req);
-            done.lock().expect("毒されない").push((job, r));
-            if let Some(w) = wake {
-                w();
-            }
-        })?;
-        self.running = Some((job, stop));
-        Ok(())
+    /// 途中の結果を渡す間隔を変える（テスト用）
+    #[cfg(test)]
+    pub fn set_tick(&mut self, tick: Duration) {
+        self.tick = tick;
     }
 
-    /// 止める（結果は捨てる）
-    pub fn cancel(&mut self) {
-        if let Some((_, stop)) = self.running.take() {
-            stop.store(true, Ordering::Relaxed);
+    /// 編集スレッドを起こす
+    pub fn wake(&self) {
+        if let Some(w) = &self.wake {
+            w();
         }
     }
 
-    /// 終わっていれば、その結果（止めたものは除く）
-    pub fn take(&mut self) -> Option<Found> {
-        let all = std::mem::take(&mut *self.done.lock().expect("毒されない"));
-        let job = self.running.as_ref()?.0;
-        let found = all.into_iter().find(|(j, _)| *j == job)?.1;
-        self.running = None;
-        Some(found)
+    /// 探し始める（前のものは止める）
+    pub fn start(&mut self, req: Request) -> std::io::Result<()> {
+        self.cancel();
+        let job = Arc::new(Job::default());
+        let (j, wake, tick) = (job.clone(), self.wake.clone(), self.tick);
+        std::thread::Builder::new().name("search".into()).spawn(move || {
+            let wake = || {
+                if let Some(w) = &wake {
+                    w();
+                }
+            };
+            let end = run(&req, &j, tick, &wake);
+            // 開いているファイルのスナップショットを、結果を渡す前に手放す
+            drop(req);
+            j.out.lock().expect("毒されない").1 = Some(end);
+            wake();
+        })?;
+        self.running = Some(job);
+        Ok(())
+    }
+
+    /// 止める（まだ渡していない結果は捨てる）
+    pub fn cancel(&mut self) {
+        if let Some(job) = self.running.take() {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// 渡すときになったか、終わっていれば、前に受け取ってから見つかったもの（止めたものは除く）
+    pub fn poll(&mut self) -> Option<Progress> {
+        let job = self.running.as_ref()?;
+        let due = job.due.swap(false, Ordering::Relaxed);
+        if !due && job.out.lock().expect("毒されない").1.is_none() {
+            return None;
+        }
+        let p = job.take();
+        if p.end.is_some() {
+            self.running = None;
+        }
+        Some(p)
     }
 }
 
@@ -159,10 +213,10 @@ fn fold_case(path: &Path) -> PathBuf {
     if cfg!(windows) { path.to_string_lossy().to_lowercase().into() } else { path.to_path_buf() }
 }
 
-/// `root` の下のファイルを探す
-pub fn run(req: &Request, stop: &AtomicBool) -> Found {
+/// `root` の下のファイルを探して、`job` に溜める。`tick` ごとに `wake` を呼ぶ
+fn run(req: &Request, job: &Job, tick: Duration, wake: &(dyn Fn() + Sync)) -> End {
     let root = syake_protocol::project::canonical(&req.root);
-    let files: Mutex<Vec<FileHits>> = Mutex::default();
+    let (started, tick, told) = (Instant::now(), tick.as_millis() as u64, AtomicU64::new(0));
     let (lines, skipped, truncated) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
     let mut walk = WalkBuilder::new(&root);
     // git のリポジトリでなくても .gitignore を読む
@@ -176,8 +230,13 @@ pub fn run(req: &Request, stop: &AtomicBool) -> Found {
     walk.threads(std::thread::available_parallelism().map_or(1, |n| n.get()).min(8));
     walk.build_parallel().run(|| {
         Box::new(|entry| {
-            if stop.load(Ordering::Relaxed) || truncated.load(Ordering::Relaxed) {
+            if job.stop.load(Ordering::Relaxed) || truncated.load(Ordering::Relaxed) {
                 return WalkState::Quit;
+            }
+            let (now, last) = (started.elapsed().as_millis() as u64, told.load(Ordering::Relaxed));
+            if now >= last + tick && told.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                job.due.store(true, Ordering::Relaxed);
+                wake();
             }
             let Ok(entry) = entry else {
                 skipped.fetch_add(1, Ordering::Relaxed);
@@ -187,6 +246,7 @@ pub fn run(req: &Request, stop: &AtomicBool) -> Found {
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 return WalkState::Continue;
             }
+            job.searched.fetch_add(1, Ordering::Relaxed);
             let text = match req.buffers.get(&fold_case(path)) {
                 Some(s) => Some(s.text()),
                 None => match read(path, entry.metadata().map_or(0, |m| m.len()), &req.re, req.coding) {
@@ -208,19 +268,18 @@ pub fn run(req: &Request, stop: &AtomicBool) -> Found {
             }
             if !found.is_empty() {
                 let rel = path.strip_prefix(&root).unwrap_or(path).to_path_buf();
-                files.lock().expect("毒されない").push(FileHits { rel, lines: found });
+                job.out.lock().expect("毒されない").0.push(FileHits { rel, lines: found });
             }
             WalkState::Continue
         })
     });
-    let mut files = files.into_inner().expect("毒されない");
-    files.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Found {
-        matches: files.iter().flat_map(|f| &f.lines).map(|l| l.count).sum(),
-        files,
-        skipped: skipped.into_inner(),
-        truncated: truncated.into_inner(),
-    }
+    End { skipped: skipped.into_inner(), truncated: truncated.into_inner() }
+}
+
+/// 1 つのファイルの一致（テスト用）
+#[cfg(test)]
+pub fn hits(rel: &str, text: &str, re: &str) -> FileHits {
+    FileHits { rel: rel.into(), lines: find_lines(text, &Regex::new(re).expect("正しい"), None) }
 }
 
 /// ファイルを読む。一致が無いかバイナリなら None、読めないか大きすぎれば Err
@@ -368,7 +427,7 @@ mod tests {
     }
 
     /// `ファイル:行:桁` の並び（行は 1 から）
-    fn list(f: &Found) -> Vec<String> {
+    fn list(f: &Progress) -> Vec<String> {
         let rel = |p: &Path| p.to_string_lossy().replace('\\', "/");
         f.files
             .iter()
@@ -376,8 +435,14 @@ mod tests {
             .collect()
     }
 
-    fn go(r: &Request) -> Found {
-        run(r, &AtomicBool::new(false))
+    fn go(r: &Request) -> Progress {
+        let job = Job::default();
+        let end = run(r, &job, TICK, &|| ());
+        Progress { end: Some(end), ..job.take() }
+    }
+
+    fn matches(f: &Progress) -> usize {
+        f.files.iter().flat_map(|f| &f.lines).map(|l| l.count).sum()
     }
 
     #[test]
@@ -393,7 +458,7 @@ mod tests {
         t.write("bin", b"foo\0foo");
         let f = go(&t.req("foo"));
         assert_eq!(list(&f), [".github/ci.yml:1:0", "a/z.txt:1:2", "b.txt:2:0"]);
-        assert_eq!((f.matches, f.skipped, f.truncated), (4, 0, false));
+        assert_eq!((matches(&f), f.searched, f.end), (4, 5, Some(End::default())));
         // 絞り込み。.gitignore で除いたものは、指定しても出さない
         let mut r = t.req("foo");
         let root = syake_protocol::project::canonical(&t.0);
@@ -458,14 +523,46 @@ mod tests {
         let t = Tmp::new("limit");
         t.write("a.txt", "foo\n".repeat(MAX_LINES + 5));
         let f = go(&t.req("foo"));
-        assert!(f.truncated);
-        assert_eq!(f.matches, MAX_LINES);
-        assert!(run(&t.req("foo"), &AtomicBool::new(true)).files.is_empty());
+        assert!(f.end.unwrap().truncated);
+        assert_eq!(matches(&f), MAX_LINES);
+        let job = Job { stop: true.into(), ..Default::default() };
+        run(&t.req("foo"), &job, TICK, &|| ());
+        assert!(job.take().files.is_empty());
         let mut j = GrepJobs::default();
         j.start(t.req("foo")).unwrap();
         j.cancel();
         std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(j.take().is_none());
+        assert!(j.poll().is_none());
+    }
+
+    #[test]
+    fn 途中の結果を_重ならずに渡す() {
+        let t = Tmp::new("stream");
+        for i in 0..300 {
+            t.write(&format!("d{}/{i:03}.txt", i % 7), "foo\nbar\nfoo\n");
+        }
+        let mut j = GrepJobs::default();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let w = woken.clone();
+        j.set_wake(Arc::new(move || {
+            w.fetch_add(1, Ordering::Relaxed);
+        }));
+        j.set_tick(Duration::ZERO);
+        j.start(t.req("foo")).unwrap();
+        let (mut all, mut searched, until) = (Vec::new(), 0, Instant::now() + Duration::from_secs(20));
+        loop {
+            assert!(Instant::now() < until, "検索が終わらない");
+            let Some(p) = j.poll() else { continue };
+            assert!(p.searched >= searched && p.files.is_sorted_by(|a, b| a.rel < b.rel));
+            searched = p.searched;
+            all.extend(p.files);
+            if p.end.is_some() {
+                break;
+            }
+        }
+        assert!(j.poll().is_none() && woken.load(Ordering::Relaxed) > 1);
+        all.sort_by(|a, b| a.rel.cmp(&b.rel));
+        assert_eq!((searched, all), (300, go(&t.req("foo")).files));
     }
 
     #[test]

@@ -3,6 +3,9 @@
 ;;; ファイルを探すこと（裏のスレッド）と、ファイルを安全に置き換えることは Rust が受け持つ（project-grep と
 ;;; grep-replace!）。尋ねる流れ、一覧（*search*）の並べ方と色、キーは、このファイルで決めている。
 ;;;
+;;; 時間のかかる検索では、見つかった分から一覧に足していく（ps-progress）。並びはいつもパスの順。置き換えるもの（C-x p r）と
+;;; 探し直し（g）は、そろってから一度に見せる。C-g でやめると、そこまでの一覧が残る。
+;;;
 ;;;   C-x p g   探す文字列を尋ねて、一致した行を *search* に並べる。何も打たなければ、リージョンかポイントの語
 ;;;   C-x p r   置き換えた後の文字列も尋ねて、変更前と変更後の行を並べる
 ;;;   M-x rgrep 探すフォルダを尋ねて、その下を探す（プロジェクトの外でもよい）。一覧の r で置き換えられる
@@ -33,13 +36,21 @@
 
 (define ps-buffer-name "*search*")
 
-;; いまの一覧: 探したもの（'text 'regex 'root 'files 'to 'dir のハッシュ。'dir は、フォルダを選んで探したか）、一致、行（0 から）ごとの一致の番号（ファイルの
-;; 見出しは 'file、題は #f）、印（番号 → 'off か 'done）、題
+;; いまの一覧: 探したもの（'text 'regex 'root 'files 'to 'dir のハッシュ。'dir は、フォルダを選んで探したか）、一致（届いた順）、
+;; ファイルごとの一致の番号のリスト（見せる順）、行（0 から）ごとの一致の番号（ファイルの見出しは 'file、題は #f）、
+;; 印（番号 → 'off か 'done）、題
 (define ps-query #f)
 (define ps-matches (vector))
+(define ps-groups '())
 (define ps-rows (vector))
 (define ps-marks (hash))
 (define ps-title '())
+;; 最後に始めた検索の番号と、いま一覧に足している検索の番号（無ければ #f）、その一覧をウィンドウに出したか、
+;; 出したときにポイントを置いた行（動かしていなければ、足した後も最初の項目に置く）
+(define ps-run 0)
+(define ps-live #f)
+(define ps-shown #f)
+(define ps-home #f)
 ;; 尋ねている途中のもの（M-r で読み直すため。'regex 'narrow 'replace 'dir 'word のハッシュ）
 (define ps-asking #f)
 
@@ -162,15 +173,62 @@
 
 ;; 探し始める。refresh なら、いまの一覧を作り直す（ポイントと、外した印を保つ）
 (define (ps-start! q refresh)
-  (apply project-grep (hash-ref q 'text) (lambda (r) (ps-done q refresh r)) (ps-options q))
+  (set! ps-run (+ ps-run 1))
+  (let ([run ps-run])
+    (apply project-grep (hash-ref q 'text) (lambda (r) (ps-done run q refresh r))
+           ;; 見つかった分から見せるのは、新しく探すときだけ
+           (if (or refresh (hash-ref q 'to))
+               (ps-options q)
+               (cons (cons 'progress (lambda (r) (ps-progress run q (hash-insert r 'searching #t)))) (ps-options q)))))
   (message (tr "Searching for {text}…" 'text (hash-ref q 'text))))
 
-(define (ps-done q refresh r)
+;; ミニバッファなどを使っている間は、邪魔をしないように *Messages* だけに残す
+(define (ps-say r text) ((if (equal? (hash-ref r 'state) 'busy) log-message message) text))
+
+;; 途中の結果が届いた。初めの一致で一覧を作り、後は足していく
+(define (ps-progress run q r)
+  (cond
+    [(not (equal? ps-live run))
+     (when (> (hash-ref r 'count) 0)
+       (ps-fill! q r #f)
+       (set! ps-live run)
+       (set! ps-shown #f))]
+    ;; 一覧のバッファを閉じたら、もう見ないので、やめる
+    [(not (get-buffer ps-buffer-name)) (project-grep-cancel!)]
+    [else (ps-add! r)])
+  (ps-show-live! run r))
+
+;; 足している一覧を、まだ出していなければ出す（ほかのことをしていれば、画面は変えない）
+(define (ps-show-live! run r)
+  (when (and (equal? ps-live run) (not ps-shown) (equal? (hash-ref r 'state) 'idle))
+    (set! ps-shown #t)
+    (ps-pop!)))
+
+(define (ps-done run q refresh r)
+  (cond
+    [(equal? ps-live run) (ps-finish! run q r)]
+    ;; 途中でやめて、見せるものも無かった
+    [(hash-ref r 'stopped) #f]
+    [else (ps-done-at-once q refresh r)]))
+
+;; 足してきた一覧を仕上げる（一致はすべて届いている。題を直して、知らせる）
+(define (ps-finish! run q r)
+  (when (get-buffer ps-buffer-name)
+    (ps-add! (hash-insert r 'matches '()))
+    (ps-show-live! run r))
+  (set! ps-live #f)
+  ;; 次の検索を始めたためにやめたのなら、その知らせを消さない
+  (when (= run ps-run)
+    (let ([n (hash-ref r 'count)] [text (hash-ref q 'text)])
+      (ps-say r (cond [(hash-ref r 'stopped) (tr "Stopped searching ({n} matches so far)" 'n n)]
+                      [ps-shown (tr "{n} matches for {text}" 'n n 'text text)]
+                      [else (tr "{n} matches for {text} (in {buffer})" 'n n 'text text 'buffer ps-buffer-name)])))))
+
+(define (ps-done-at-once q refresh r)
   (let* ([n (hash-ref r 'count)]
          [text (hash-ref q 'text)]
          [state (hash-ref r 'state)]
-         ;; ミニバッファなどを使っている間は、邪魔をしないように *Messages* だけに残す
-         [say (if (equal? state 'busy) log-message message)])
+         [say (lambda (text) (ps-say r text))])
     (cond
       [(and (= n 0) (not refresh)) (say (tr "No matches for {text}" 'text text))]
       [(and (not refresh) (not (equal? state 'idle)))
@@ -188,7 +246,11 @@
 (define (ps-pop!)
   (unless (equal? (buffer-name (current-buffer)) ps-buffer-name) (pop-to-other-window!))
   (switch-to-buffer! (get-buffer-create ps-buffer-name))
-  (goto-char! (line-start (or (ps-find-row 1 (lambda (v) (number? v))) 1))))
+  (set! ps-home (ps-first-line))
+  (goto-char! (line-start ps-home)))
+
+;; 最初の項目の行
+(define (ps-first-line) (or (ps-find-row 1 number?) 1))
 
 ;; ---------------------------------------------------------------------------
 ;; 描く
@@ -203,6 +265,8 @@
     (set! ps-query q)
     (set! ps-title (ps-title-lines q r))
     (set! ps-matches (list->vector (hash-ref r 'matches)))
+    (set! ps-groups (ps-group (ps-indexes)))
+    (set! ps-live #f)
     (set! ps-marks (hash))
     (unless (hash-empty? off)
       (for-each (lambda (i) (when (hash-contains? off (grep-match-key (ps-match i))) (ps-set-mark! i 'off)))
@@ -232,6 +296,10 @@
          [files (hash-ref r 'files)]
          [files-in (hash-ref q 'files)]
          ;; フォルダを選んで探したなら、その場所も見せる
+         [searched (hash-ref r 'searched)]
+         [note (cond [(hash-ref r 'stopped) (tr "  Stopped after {n} files" 'n searched)]
+                     [(hash-try-get r 'searching) (tr "  Searching… {n} files so far" 'n searched)]
+                     [else ""])]
          [scope (if (hash-ref q 'dir)
                     (trim (string-append (abbreviate-file-name (hash-ref q 'root)) "  " files-in))
                     files-in)]
@@ -242,7 +310,7 @@
                   (tr "Regexp search: {text} ({n} matches, {files} files)" 'text text 'n n 'files files)]
                  [else (tr "Search: {text} ({n} matches, {files} files)" 'text text 'n n 'files files)])])
     (append
-     (list (if (equal? scope "") head (string-append head (tr " in {files}" 'files scope))))
+     (list (string-append head (if (equal? scope "") "" (tr " in {files}" 'files scope)) note))
      (if to
          (list (tr "SPC: replace and go on, n: skip, !: replace the rest, C-c C-c: replace all")
                (tr "d: exclude / include, r: change the replacement, C-c C-k: quit"))
@@ -275,28 +343,51 @@
                    (list "\n")))
          '()))))
 
+;; 一致の番号を、ファイルごとに分ける（同じファイルのものは続いている）
+(define (ps-group is)
+  (let loop ([is is] [label #f] [group '()] [groups '()])
+    (let ([close (lambda () (if (null? group) groups (cons (reverse group) groups)))])
+      (if (null? is)
+          (reverse (close))
+          (let ([l (grep-match-label (ps-match (car is)))])
+            (if (equal? l label)
+                (loop (cdr is) label (cons (car is) group) groups)
+                (loop (cdr is) l (list (car is)) (close))))))))
+
+;; 1 つのファイルの、見出しと項目。逆の順に acc の前に足す（ps-group-rows も同じ）
+(define (ps-group-pieces group acc)
+  (let loop ([is group] [acc (cons "\n" (cons (list (grep-match-label (ps-match (car group))) 'heading) acc))])
+    (if (null? is) acc (loop (cdr is) (ps-prepend (ps-pieces (car is)) acc)))))
+
+(define (ps-group-rows group acc)
+  (let ([two (ps-planning?)])
+    (let loop ([is group] [acc (cons 'file acc)])
+      (cond [(null? is) acc]
+            [two (loop (cdr is) (cons (car is) (cons (car is) acc)))]
+            [else (loop (cdr is) (cons (car is) acc))]))))
+
+;; ファイルの並び groups を、f で逆の順に acc の前に足す
+(define (ps-fold-groups f groups acc)
+  (if (null? groups) acc (ps-fold-groups f (cdr groups) (f (car groups) acc))))
+
+(define (ps-title-pieces) (map (lambda (l) (string-append l "\n")) ps-title))
+
+(define (ps-set-rows!)
+  (set! ps-rows (list->vector (reverse (ps-fold-groups ps-group-rows ps-groups (map (lambda (l) #f) ps-title))))))
+
+(define (ps-windows b) (filter (lambda (w) (equal? (window-buffer w) b)) (window-list)))
+
 ;; 描き直す。出しているウィンドウのポイントは、(place いまの行) の行の頭に置く
 (define (ps-draw! b place)
   (let ([windows (map (lambda (w) (cons w (with-current-buffer b (line-number-at-pos (window-point w)))))
-                      (filter (lambda (w) (equal? (window-buffer w) b)) (window-list)))])
+                      (ps-windows b))])
     (with-current-buffer b
       (set-buffer-read-only! b #f)
       (delete-region! (point-min) (point-max))
       (clear-faces!)
       (goto-char! 0)
-      (let loop ([is (ps-indexes)]
-                 [file #f]
-                 [pieces (reverse (map (lambda (l) (string-append l "\n")) ps-title))]
-                 [rows (map (lambda (l) #f) ps-title)])
-        (if (null? is)
-            (begin
-              (set! ps-rows (list->vector (reverse rows)))
-              (insert-styled! (reverse pieces)))
-            (let* ([i (car is)] [label (grep-match-label (ps-match i))])
-              (if (equal? label file)
-                  (loop (cdr is) file (ps-prepend (ps-pieces i) pieces)
-                        (if (ps-planning?) (cons i (cons i rows)) (cons i rows)))
-                  (loop is label (cons "\n" (cons (list label 'heading) pieces)) (cons 'file rows))))))
+      (ps-set-rows!)
+      (insert-styled! (reverse (ps-fold-groups ps-group-pieces ps-groups (reverse (ps-title-pieces)))))
       (set-buffer-read-only! b #t)
       (set-buffer-modified! b #f))
     (for-each (lambda (w)
@@ -307,6 +398,72 @@
 ;; items を逆の順に acc の前に足す
 (define (ps-prepend items acc)
   (if (null? items) acc (ps-prepend (cdr items) (cons (car items) acc))))
+
+;; 届いた一致を、一覧のパスの順の所に足して、題を直す。どのウィンドウも、ポイントのある項目と、見えている所を保つ
+(define (ps-add! r)
+  (let* ([b (get-buffer ps-buffer-name)]
+         [base (vector-length ps-matches)]
+         [new (hash-ref r 'matches)]
+         [titles (length ps-title)])
+    (unless (null? new)
+      (set! ps-matches (list->vector (append (vector->list ps-matches) new))))
+    ;; places: 足す行（いまの番号）と、そこに足すファイル。後ろの行から順に並ぶ
+    (let* ([merged (ps-merge (ps-group (range base (vector-length ps-matches))) (+ titles 1))]
+           [places (cdr merged)]
+           [windows (map (lambda (w) (ps-window-place b w)) (ps-windows b))])
+      (set! ps-groups (car merged))
+      (set! ps-title (ps-title-lines ps-query r))
+      (with-current-buffer b
+        (set-buffer-read-only! b #f)
+        (for-each (lambda (p)
+                    (goto-char! (line-start (car p)))
+                    (insert-styled! (reverse (ps-group-pieces (cdr p) '()))))
+                  places)
+        (delete-region! (point-min) (line-start (+ titles 1)))
+        (goto-char! 0)
+        (insert-styled! (ps-title-pieces))
+        (set-buffer-read-only! b #t)
+        (set-buffer-modified! b #f))
+      (ps-set-rows!)
+      (let ([moved (lambda (line)
+                     (if (<= line titles)
+                         line
+                         (+ line
+                            (- (length ps-title) titles)
+                            (apply + (map (lambda (p) (if (<= (car p) line) (length (ps-group-rows (cdr p) '())) 0))
+                                          places)))))]
+            [home ps-home])
+        (set! ps-home (ps-first-line))
+        (for-each (lambda (w) (ps-restore-window! b w home moved)) windows)))))
+
+;; ウィンドウの、ポイントの行と桁、見えている初めの行
+(define (ps-window-place b w)
+  (with-current-buffer b
+    (let* ([p (window-point w)] [line (line-number-at-pos p)])
+      (list w line (- p (line-start line)) (line-number-at-pos (window-start w))))))
+
+;; 足した後の位置に戻す。最初の項目から動かしていなければ、足した後の最初の項目に置く
+(define (ps-restore-window! b place home moved)
+  (let* ([w (car place)]
+         [line (cadr place)]
+         [col (caddr place)]
+         [top (cadddr place)]
+         [stay (and (equal? line home) (= col 0))]
+         [line (if stay ps-home (moved line))])
+    (set-window-point! w (with-current-buffer b (min (+ (line-start line) col) (line-end line))))
+    (unless (or stay (= (moved top) top))
+      (set-window-start! w (with-current-buffer b (line-start (moved top)))))))
+
+;; いまの並び（ps-groups）に、ファイルの並び new を混ぜる。(混ぜた並び . ((行 . ファイル) …)) を返す。line は最初のファイルの行
+(define (ps-merge new line)
+  (let ([first (lambda (group) (ps-match (car group)))])
+    (let loop ([old ps-groups] [new new] [line line] [acc '()] [places '()])
+      (cond
+        [(null? new) (cons (append (reverse acc) old) places)]
+        [(or (null? old) (grep-match-before? (first (car new)) (first (car old))))
+         (loop old (cdr new) line (cons (car new) acc) (cons (cons line (car new)) places))]
+        [else
+         (loop (cdr old) new (+ line (length (ps-group-rows (car old) '()))) (cons (car old) acc) places)]))))
 
 ;; すべてを描き直す（行の数は変わらない）
 (define (ps-redraw!) (ps-draw! (current-buffer) (lambda (line) line)))
