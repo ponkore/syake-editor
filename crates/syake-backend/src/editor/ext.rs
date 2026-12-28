@@ -1908,6 +1908,12 @@ fn install(e: &mut Engine) -> Result<(), String> {
     });
     e.register_fn("buffer-modified?", |b: BufRef| with_ed(|ed, _| Ok(ed.bufs[&ed.ext_buffer(b)?].buf.is_modified())));
     // 最近表示した順（emacs と同じ。C-x b の候補の順）
+    e.register_fn("recent-files", || {
+        with_ed(|ed, ctx| {
+            let files = ed.recent_files(ctx.view);
+            Ok(files.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<String>>())
+        })
+    });
     e.register_fn("buffer-list", || {
         with_ed(|ed, _| {
             let mut ids: Vec<u32> = ed.bufs.keys().copied().collect();

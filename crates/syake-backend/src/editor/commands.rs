@@ -688,6 +688,7 @@ impl Editor {
                 let prompt = if other { "Find file in other window: " } else { "Find file: " };
                 self.read(id, prompt, &initial, None, Read::FindFile(other));
             }
+            RecentFile => self.recent_file(id)?,
             SaveBuffer => {
                 let b = self.views[&id].buf;
                 self.save_buffer(id, b, false);

@@ -211,6 +211,7 @@ commands! {
     UndoRedo = "undo-redo", "Redo what was undone";
     // ファイルとバッファ
     FindFile = "find-file", "Open a file";
+    RecentFile = "recent-file", "Open one of the files you used recently, in any project";
     SaveBuffer = "save-buffer", "Save the buffer";
     WriteFile = "write-file", "Save under another name";
     SaveSomeBuffers = "save-some-buffers", "Save modified buffers, asking about each one";
@@ -415,6 +416,8 @@ const DEFAULT: &[(&str, Cmd)] = &[
     ("C-/", Cmd::Undo),
     ("C-M-/", Cmd::UndoRedo),
     ("C-x C-f", Cmd::FindFile),
+    // emacs の C-x C-r（find-file-read-only）は作らないので、最近使ったファイルに使う
+    ("C-x C-r", Cmd::RecentFile),
     ("C-x C-s", Cmd::SaveBuffer),
     ("C-x C-w", Cmd::WriteFile),
     ("C-x s", Cmd::SaveSomeBuffers),

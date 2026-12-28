@@ -11,6 +11,7 @@
 //! - [`minibuf`] … ミニバッファ（文字列の入力、y / n）
 //! - [`complete`] … ミニバッファの completion（vertico ＋ orderless 相当）
 //! - [`isearch`] … インクリメンタルサーチ
+//! - [`recent`] … 最近使ったファイル（C-x C-r）
 //! - [`replace`] … 尋ねながら置き換える（M-%）
 //! - [`search`] … 文字列の検索
 //! - [`files`] … ファイルを開く・保存する、外部変更（§5-14）
@@ -72,6 +73,7 @@ mod paren;
 mod pipe;
 mod preview;
 mod psearch;
+mod recent;
 mod rename;
 mod render;
 mod replace;
@@ -446,6 +448,12 @@ pub struct Editor {
     history_loaded: std::collections::HashSet<String>,
     /// ミニバッファの履歴のフォルダ（lib.rs が設定する。テストでは無いか、一時的なフォルダ）
     pub(crate) minibuffer_history_dir: Option<PathBuf>,
+    /// 最近使ったファイル（古い順。まだ読んでいなければ None）
+    recent: Option<Vec<String>>,
+    /// 最近使ったファイルを残すファイル（lib.rs が設定する。テストでは無いか、一時的なファイル）
+    pub(crate) recent_file: Option<PathBuf>,
+    /// いまは最近使ったファイルに数えない（`--wait` のファイルを開いている間）
+    recent_hold: bool,
     /// 自動保存（テストでは None のことが多い）
     pub autosave: Option<AutoSave>,
     /// バッファを表示するたびに増やす（BufEntry::shown_at）
@@ -576,6 +584,9 @@ impl Editor {
             history: HashMap::new(),
             history_loaded: std::collections::HashSet::new(),
             minibuffer_history_dir: None,
+            recent: None,
+            recent_file: None,
+            recent_hold: false,
             autosave: None,
             tick: 0,
             search_ring: [Vec::new(), Vec::new()],
@@ -737,6 +748,7 @@ impl Editor {
         self.csv_sync(id);
         self.recenter_if_needed(id, p);
         self.vterm_shown(id);
+        self.note_recent(id, b);
     }
 
     /// 別のバッファ（直前に表示していたもの、無ければ最近作ったもの。文書のプレビューは、ほかに無いときだけ）

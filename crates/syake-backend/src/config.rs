@@ -369,6 +369,8 @@ settings! {
         "Delete the spaces and tabs at the ends of lines when saving (trim_trailing_whitespace in .editorconfig comes first). In Markdown they can mean a line break, so set it for each language with [mode]";
     large_file_mib: u64 = file::LARGE_FILE >> 20, "files.large_file_mib", Global, Check::Range(1, 1 << 20),
         "Ask before opening a file larger than this (MiB)";
+    recent_max: usize = 200, "files.recent_max", Global, Check::Range(0, 10_000),
+        "Number of recently used files to keep for C-x C-r (like recentf-max-saved-items in emacs; 0 keeps none). All projects share the list";
     autosave: bool = true, "autosave.enabled", Global, Check::Any,
         "Auto-save unsaved changes";
     autosave_idle_secs: u64 = crate::autosave::IDLE.as_secs(), "autosave.idle_secs", Global, Check::Range(1, 3600),

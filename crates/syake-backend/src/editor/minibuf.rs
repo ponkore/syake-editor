@@ -23,7 +23,7 @@ use super::{Editor, MESSAGES};
 use crate::file::{self, Coding};
 
 /// 履歴をファイルに残さない種類（そのときの候補から選ぶだけで、次に起動したときには意味が無いもの）
-const TRANSIENT: &[&str] = &["xref", "conflict", "shell-history", "pane", "send-target", "coding"];
+const TRANSIENT: &[&str] = &["xref", "conflict", "shell-history", "pane", "send-target", "coding", "recent-file"];
 
 /// 履歴をメモリに残す数（`minibuffer.history_size` がこれより小さくても、メモリにはこれだけ残す）
 const MEM_MAX: usize = 100;
@@ -34,6 +34,8 @@ pub enum Read {
     /// ファイルを開く（true なら、ほかのウィンドウで）
     FindFile(bool),
     WriteFile,
+    /// 最近使ったファイル（候補のパス。新しい順）
+    RecentFile(Vec<String>),
     SwitchBuffer(Switch),
     KillBuffer,
     GotoLine,
@@ -96,6 +98,7 @@ impl Read {
     pub(super) fn history_key(&self) -> &str {
         match self {
             Read::FindFile(_) | Read::WriteFile => "file",
+            Read::RecentFile(_) => "recent-file",
             Read::SwitchBuffer(_) | Read::KillBuffer => "buffer",
             Read::GotoLine => "line",
             Read::Command => "command",
@@ -120,6 +123,7 @@ impl Read {
     pub(super) fn category(&self) -> &str {
         match self {
             Read::FindFile(_) | Read::WriteFile => "file",
+            Read::RecentFile(_) => "recent-file",
             Read::SwitchBuffer(_) | Read::KillBuffer => "buffer",
             Read::GotoLine => "line",
             Read::Command => "command",
@@ -294,6 +298,10 @@ impl Editor {
         let hist = self.history.get(kind.history_key()).map(Vec::as_slice).unwrap_or(&[]);
         let comp = match kind {
             Read::FindFile(_) | Read::WriteFile => Comp::files(),
+            // 新しい順のまま見せる
+            Read::RecentFile(fs) => {
+                Comp::new(Source::Choices, fs.iter().map(|f| Cand::new(f, "")).collect(), true, &[])
+            }
             Read::SwitchBuffer(_) | Read::KillBuffer => {
                 let cur = self.views[&id].buf;
                 let mut ids: Vec<u32> = self.bufs.keys().copied().collect();
@@ -820,6 +828,12 @@ impl Editor {
                     return;
                 }
                 self.find_file(id, &p, false);
+            }
+            Read::RecentFile(_) => {
+                if !text.is_empty() {
+                    let p = self.expand_path(id, &text);
+                    self.find_file(id, &p, false);
+                }
             }
             Read::WriteFile => {
                 if text.is_empty() {

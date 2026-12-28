@@ -450,6 +450,69 @@ fn m_x_で名前からコマンドを実行する() {
 }
 
 #[test]
+fn 最近使ったファイルから選んで開く() {
+    let t = Tmp::new("recent");
+    for n in ["a.txt", "b.txt", "c.txt", "msg.txt"] {
+        std::fs::write(t.path(n), n).unwrap();
+    }
+    let store = t.path("recent-files");
+    let start = || {
+        let mut e = ed("");
+        e.recent_file = Some(store.clone());
+        e
+    };
+    let shown = |e: &Editor| -> Vec<String> {
+        let c = e.views[&1].mini.as_ref().unwrap().comp.as_ref().unwrap();
+        (0..c.shown.len()).map(|i| c.cand(i).text.rsplit(['/', '\\']).next().unwrap().to_string()).collect()
+    };
+    let mut e = start();
+    keys(&mut e, "C-x C-r");
+    assert_eq!(echo(&e), "最近使ったファイルは無い");
+    for n in ["a.txt", "b.txt", "c.txt"] {
+        e.find_file(1, &t.path(n), false);
+    }
+    // 新しい順。いま表示しているものは最後
+    keys(&mut e, "C-x C-r");
+    assert_eq!(shown(&e), ["b.txt", "a.txt", "c.txt"]);
+    assert!(echo_line(&mut e).contains("最近使ったファイル: "), "{}", echo_line(&mut e));
+    keys(&mut e, "RET");
+    assert_eq!(e.cur(1).name, "b.txt", "RET だけなら、1 つ前のファイル");
+    // C-x b で戻っても、いちばん新しいものになる
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "a.txt\n");
+    keys(&mut e, "C-x C-r");
+    assert_eq!(shown(&e), ["b.txt", "c.txt", "a.txt"]);
+    // 打って絞り込む
+    typing(&mut e, 1, "c.t");
+    assert_eq!(shown(&e), ["c.txt"]);
+    keys(&mut e, "C-g");
+    // --wait で開いたファイルは残さない
+    e.open_file(1, &t.path("msg.txt"), true);
+    assert_eq!(e.cur(1).name, "msg.txt");
+    keys(&mut e, "C-x C-r");
+    assert_eq!(shown(&e), ["a.txt", "b.txt", "c.txt"]);
+    keys(&mut e, "C-g");
+    // 次に起動したときも出る。消えたファイルは出さない
+    std::fs::remove_file(t.path("b.txt")).unwrap();
+    let mut e = start();
+    keys(&mut e, "C-x C-r");
+    assert_eq!(shown(&e), ["a.txt", "c.txt"]);
+    keys(&mut e, "C-n RET");
+    assert_eq!(text(&e), "c.txt");
+    // 残す数。0 なら残さない
+    e.global.recent_max = 1;
+    keys(&mut e, "C-x C-r");
+    assert_eq!(shown(&e), ["c.txt"]);
+    assert_eq!(std::fs::read_to_string(&store).unwrap().lines().count(), 1, "多すぎれば書き直す");
+    keys(&mut e, "C-g");
+    e.global.recent_max = 0;
+    e.find_file(1, &t.path("a.txt"), false);
+    assert_eq!(std::fs::read_to_string(&store).unwrap().lines().count(), 1);
+    keys(&mut e, "C-x C-r");
+    assert_eq!(echo(&e), "最近使ったファイルを残していない（files.recent_max が 0）");
+}
+
+#[test]
 fn ミニバッファの履歴をファイルに残し_次に起動したときに使う() {
     let t = Tmp::new("mini-hist");
     // 前に動かしたときに残したもの（多すぎれば、古いものを捨てて書き直す）

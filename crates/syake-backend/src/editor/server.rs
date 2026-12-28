@@ -38,6 +38,11 @@ impl View {
     pub(super) fn waiting(&self) -> bool {
         !self.wait.is_empty()
     }
+
+    /// `path` を `--wait` で開いて、待っているか
+    pub(super) fn waits_for(&self, path: &Path) -> bool {
+        self.wait.iter().any(|w| same_file(&w.path, path))
+    }
 }
 
 impl Editor {
@@ -51,7 +56,9 @@ impl Editor {
             return;
         }
         let existed = self.buffer_of_path(path).is_some();
+        self.recent_hold = true;
         self.find_file(id, path, false);
+        self.recent_hold = false;
         let opened = self.buffer_of_path(path).is_some();
         let done = self.keymap.keys_for(Cmd::ServerEdit).unwrap_or_else(|| "M-x server-edit".into());
         let v = self.views.get_mut(&id).expect("上で確かめた");

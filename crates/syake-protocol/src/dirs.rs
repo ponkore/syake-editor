@@ -73,6 +73,11 @@ pub fn minibuffer_history_dir() -> PathBuf {
     state_dir().join("minibuffer-history")
 }
 
+/// 最近使ったファイルの一覧（C-x C-r）。
+pub fn recent_files_file() -> PathBuf {
+    state_dir().join("recent-files")
+}
+
 /// 信頼したプロジェクトの設定（§5-10）。
 pub fn trust_file() -> PathBuf {
     state_dir().join("trust.toml")

@@ -526,6 +526,7 @@ impl Editor {
         self.set_language(b);
         self.git_attach(b);
         self.lsp_attach(b);
+        self.note_recent(id, b);
         self.save_buffer(id, b, true);
         self.update_watch();
     }

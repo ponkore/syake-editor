@@ -1639,6 +1639,9 @@ impl Editor {
             Source::Buffers => {
                 shown.map(|x| self.buffer_by_name(&x.text).and_then(|b| self.buffer_icon(icons, b))).collect()
             }
+            _ if matches!(r, super::minibuf::Read::RecentFile(_)) => {
+                shown.map(|x| icons.file(&x.text).cloned()).collect()
+            }
             _ => {
                 let i = icons.kind(r.category())?;
                 shown.map(|_| Some(i.clone())).collect()
