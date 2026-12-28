@@ -7856,6 +7856,10 @@ fn バッファの一覧を出し_印を付けて消す() {
     keys(&mut e, "C-x C-b");
     assert_eq!(e.cur(1).name, "*Buffer List*", "{}", echo(&e));
     assert!(e.cur(1).read_only);
+    // 作り直しても、差分は出さない
+    keys(&mut e, "g C-x C-d");
+    assert_eq!(e.cur(1).name, "*Buffer List*");
+    assert_eq!(echo(&e), "*Buffer List* の差分は出さない（ファイルの無い、読み取り専用のバッファ）");
     let lines: Vec<String> = text(&e).lines().map(|l| l.trim_end().to_string()).collect();
     assert_eq!(lines[0], " CRM Buffer                 Size Mode             File");
     // 最近表示した順。いまのバッファに . 、日本語の名前の幅をそろえる

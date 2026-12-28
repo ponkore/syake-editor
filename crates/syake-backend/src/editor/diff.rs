@@ -209,6 +209,13 @@ impl Editor {
         if kind == DiffKind::File && e.file.is_none() {
             return Err(tr!("{name} is not visiting a file", name = e.name));
         }
+        // プログラムが作り直すバッファ（*Buffer List* など）の差分は、見ても仕方がない
+        if kind == DiffKind::Reviewed && e.file.is_none() && e.read_only {
+            return Err(tr!(
+                "Changes are not shown in {name} (it is a read-only buffer without a file)",
+                name = e.name
+            ));
+        }
         if kind == DiffKind::Head {
             self.head_text(source)?;
         }
