@@ -297,7 +297,6 @@ commands! {
     NegativeArgument = "negative-argument", "Prefix argument (negative)";
     WhatCursorPosition = "what-cursor-position", "Show the character and position at point";
     // 設定
-    DescribeSettings = "describe-settings", "List the settings and their current values";
     FindConfigFile = "find-config-file", "Open your settings file (starting from a template if there is none)";
     FindProjectConfigFile = "find-project-config-file",
         "Open the project's settings file (starting from a template if there is none)";

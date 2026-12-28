@@ -1765,6 +1765,8 @@ const PRELUDE: &str = r#"
 
 ;; プロジェクトのファイルを裏で探し、終わったら f に結果のハッシュを渡す（C-g でやめたら呼ばない）:
 ;;   (project-grep "文字列" f '(regex . #t) '(to . "置き換えた後") '(root . "フォルダ") '(files . "*.rs"))
+;; 設定の一覧。バッファを渡すと、そのバッファで効いている値も入れる
+(define (settings-list . b) (settings-list* b))
 (define (project-grep text f . opts) (project-grep* text f (grep-options opts)))
 ;; 探さずに、正規表現と範囲の書き方だけを確かめる（誤っていれば user-error）
 (define (project-grep-check text . opts) (project-grep-check* text (grep-options opts)))
@@ -4182,10 +4184,13 @@ fn install_modes(e: &mut Engine) {
         })
     });
     // --- 設定の一覧と、設定のファイルの書き換え（見せ方とキーは、同梱の syake/customize）
-    e.register_fn("settings-list", || {
+    e.register_fn("settings-list*", |b: Vec<BufRef>| {
         with_ed(|ed, ctx| {
             let term = ctx.view.and_then(|id| ed.views.get(&id)?.term.term_program.clone());
             let (now, origins) = ed.config.resolve(&crate::config::Ctx::for_term(term.as_deref()));
+            // バッファを渡したら、そのバッファで効いている値（モードごとの値、editorconfig、バッファだけの値）も
+            let b = b.first().map(|b| ed.ext_buffer(*b)).transpose()?;
+            let local = b.map(|b| ed.resolve_settings(term.as_deref(), &ed.bufs[&b]));
             let def = crate::config::Settings::default();
             let value = |s: &crate::config::Settings, key: &str| {
                 from_setting(&s.get(key).expect("一覧にある").parse().expect("設定の値は TOML で書ける"))
@@ -4206,17 +4211,57 @@ fn install_modes(e: &mut Engine) {
                     }
                     _ => Vec::new(),
                 };
-                let origin = origins.iter().find(|(k, _)| *k == spec.key);
+                let origin = |origins: &[(&str, String)]| match origins.iter().find(|(k, _)| *k == spec.key) {
+                    Some((_, at)) => SteelVal::StringV(at.as_str().into()),
+                    None => SteelVal::BoolV(false),
+                };
+                let symbol = |s: &str| SteelVal::SymbolV(s.into());
+                let range = match spec.check {
+                    Check::Range(lo, hi) => vec![SteelVal::IntV(lo as isize), SteelVal::IntV(hi as isize)],
+                    _ => Vec::new(),
+                };
+                let scopes = [
+                    ("terminal", spec.scope == crate::config::Scope::View),
+                    ("mode", crate::config::PER_MODE.contains(&spec.key)),
+                ];
+                let trust = match spec.check {
+                    Check::Program => symbol("program"),
+                    Check::Guarded => symbol("safety"),
+                    _ => SteelVal::BoolV(false),
+                };
+                let (here, here_origins) = local.as_ref().map_or((&now, &origins), |(s, o)| (s, o));
                 symbol_hash(vec![
                     ("key", SteelVal::StringV(spec.key.into())),
                     ("doc", SteelVal::StringV(syake_i18n::text(spec.doc).to_string().into())),
                     ("value", value(&now, spec.key)),
                     ("default", value(&def, spec.key)),
-                    ("origin", origin.map_or(SteelVal::BoolV(false), |(_, at)| SteelVal::StringV(at.as_str().into()))),
+                    ("origin", origin(&origins)),
+                    ("buffer-value", value(here, spec.key)),
+                    ("buffer-origin", origin(here_origins)),
                     ("choices", SteelVal::ListV(choices.into_iter().collect())),
+                    ("range", SteelVal::ListV(range.into_iter().collect())),
+                    ("color", SteelVal::BoolV(matches!(spec.check, Check::Color))),
+                    ("scopes", SteelVal::ListV(scopes.iter().filter(|s| s.1).map(|s| symbol(s.0)).collect())),
+                    ("trust", trust),
                 ])
             };
             Ok(crate::config::SCHEMA.iter().map(one).collect::<Vec<_>>())
+        })
+    });
+    // 設定を決めているもの: 読むファイルと、当てはめる条件（OS、端末、バッファの言語とモード）
+    e.register_fn("settings-context", |b: BufRef| {
+        with_ed(|ed, ctx| {
+            let b = ed.ext_buffer(b)?;
+            let text = |s: &str| SteelVal::StringV(s.into());
+            let term = ctx.view.and_then(|id| ed.views.get(&id)?.term.term_program.clone());
+            let modes = ed.mode_names(&ed.bufs[&b]);
+            let file = |p: &std::path::PathBuf| text(&p.to_string_lossy());
+            Ok(symbol_hash(vec![
+                ("os", text(std::env::consts::OS)),
+                ("terminal", term.map_or(SteelVal::BoolV(false), |t| text(&t))),
+                ("modes", SteelVal::ListV(modes.iter().map(|m| text(m)).collect())),
+                ("files", SteelVal::ListV(ed.config_paths.iter().map(file).collect())),
+            ]))
         })
     });
     // 値を設定のファイルに書き込んで反映する（'default なら消す）。ほかの所で決めた値が勝っていれば #f

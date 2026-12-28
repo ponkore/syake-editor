@@ -1,7 +1,7 @@
 //! 設定（TOML。docs/concept-r4.md §4-6）。
 //!
 //! - 読むファイル: ユーザーの設定（`<設定のフォルダ>/config.toml`）→ プロジェクトの設定（`<ルート>/.syake/config.toml`）
-//! - 設定の一覧（[`SCHEMA`]）を唯一の情報源にする。検証、既定値、説明（describe-settings）、雛形をここから作る
+//! - 設定の一覧（[`SCHEMA`]）を唯一の情報源にする。検証、既定値、説明（M-x customize）、雛形をここから作る
 //! - 検証に通らない設定は、どれも当てはめない（エラーの位置を `ファイル:行:桁` で示し、それまでの設定のままにする）
 //! - プロファイル: `[profile.<名前>]` に `when = { os = "windows", term = "wezterm" }` と設定を書く。
 //!   当てはめる順は、ユーザーの基本の設定 → 条件に合うユーザーのプロファイル → プロジェクトの基本の設定 →
@@ -512,7 +512,7 @@ pub fn check_local(key: &str, v: &Value) -> Result<&'static str, String> {
 }
 
 fn not_per_mode(key: &str) -> String {
-    tr!("{key} cannot be changed for each mode (M-x describe-settings shows the settings that can)", key)
+    tr!("{key} cannot be changed for each mode (TAB on a setting in M-x customize shows whether it can)", key)
 }
 
 pub fn spec(key: &str) -> Option<&'static Spec> {
@@ -963,7 +963,7 @@ pub fn template() -> String {
             "Settings of syake-editor. Remove the # at the beginning of a line to enable it. Saving applies them at once"
         ),
         tr!("(if there is an error, nothing is applied and the previous settings are kept)."),
-        tr!("M-x describe-settings shows all the settings and their current values.")
+        tr!("M-x customize lists all the settings with their current values, and changes them.")
     );
     let mut section = "";
     for s in SCHEMA {
@@ -1112,11 +1112,11 @@ mod tests {
         assert_eq!(
             errors(&[p]),
             [
-                "2:1: editor.mouse は、モードごとには変えられない（変えられる設定は M-x describe-settings で見られる）",
+                "2:1: editor.mouse は、モードごとには変えられない（変えられるかどうかは、M-x customize の TAB の説明で見られる）",
                 "3:13: editor.tab_width: 1 から 16 までの整数を書く（99 が書いてある）",
                 "4:1: キーバインドは、ここではモードごとに書けない（init.scm の use-mode か define-mode を使う）",
                 "8:8: when に color という条件は無い（os、term、mode）",
-                "10:1: search.migemo は、モードごとには変えられない（変えられる設定は M-x describe-settings で見られる）",
+                "10:1: search.migemo は、モードごとには変えられない（変えられるかどうかは、M-x customize の TAB の説明で見られる）",
                 "13:8: mode.toml は表（[mode.toml]）にする",
             ]
         );

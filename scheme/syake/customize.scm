@@ -5,10 +5,11 @@
 ;;;
 ;;;   RET / e   値を変える（on と off は切り替え、決まった値は選ぶ、ほかは打つ）
 ;;;   d         既定に戻す（設定のファイルから消す）
-;;;   TAB       説明と既定値を出す、しまう       n / p   次（前）の設定
+;;;   TAB       説明、既定値、範囲、変えられる所を出す、しまう       n / p   次（前）の設定
 ;;;   /         名前と説明で絞り込む（空で戻す） c       変えたものだけを出す（戻す）
 ;;;   o         設定のファイルのその行を開く     g       読み直す             q   閉じる
 ;;;
+;;; 開く前にいたバッファで効いている値（[mode.<名前>]、.editorconfig、そのバッファだけの値）が違えば、並べて見せる。
 ;;; [mode.<名前>] と [profile.<名前>]、キーの割り当ては、ここでは変えられない（M-x find-config-file で書く）。
 
 (provide customize-show)
@@ -25,6 +26,8 @@
 ;; 絞り込み（空なら無し）と、変えたものだけか
 (define cz-filter "")
 (define cz-changed-only #f)
+;; 開く前にいたバッファ（そこで効いている値も見せる）
+(define cz-origin #f)
 
 ;; 値の見せ方（TOML に近い形）
 (define (cz-show v)
@@ -59,8 +62,11 @@
 
 (define (cz-changed? s) (not (equal? (hash-ref s 'value) (hash-ref s 'default))))
 
+;; 開く前にいたバッファでは、値が違うか
+(define (cz-differs? s) (not (equal? (hash-ref s 'buffer-value) (hash-ref s 'value))))
+
 (define (cz-listed? s)
-  (and (or (not cz-changed-only) (hash-ref s 'origin))
+  (and (or (not cz-changed-only) (hash-ref s 'origin) (cz-differs? s))
        (or (equal? cz-filter "")
            (string-contains? (hash-ref s 'key) cz-filter)
            (string-contains? (string-downcase (hash-ref s 'doc)) cz-filter))))
@@ -84,23 +90,54 @@
                      (if (cz-changed? s) (list value 'string) value)
                      (cz-spaces (- 24 (string-width value)))
                      (list (string-append "  " (or origin (tr "default"))) 'dim)
-                     "\n")])
-    (if open
-        (cons 3 (append head
-                        (list (list (string-append "    " (hash-ref s 'doc) "\n") 'comment)
-                              (list (string-append "    " (tr "Default: {value}" 'value (cz-show (hash-ref s 'default)))
-                                                   (if (null? (hash-ref s 'choices))
-                                                       ""
-                                                       (string-append "  " (tr "Choices: {choices}" 'choices
-                                                                               (cz-show (hash-ref s 'choices)))))
-                                                   "\n")
-                                    'comment))))
-        (cons 1 head))))
+                     "\n")]
+         [here (if (cz-differs? s)
+                   (list (list (string-append "    "
+                                              (tr "In {name}: {value} ({origin})"
+                                                  'name (buffer-name cz-origin)
+                                                  'value (cz-show (hash-ref s 'buffer-value))
+                                                  'origin (or (hash-ref s 'buffer-origin) (tr "default")))
+                                              "\n")
+                               'info))
+                   '())]
+         [more (if open
+                   (map (lambda (l) (list (string-append "    " l "\n") 'comment))
+                        (filter (lambda (l) (not (equal? l "")))
+                                (list (hash-ref s 'doc) (cz-values s) (cz-scopes s) (cz-trust s))))
+                   '())])
+    (cons (+ 1 (length here) (length more)) (append head here more))))
+
+;; 既定値と、書ける値
+(define (cz-values s)
+  (let ([choices (hash-ref s 'choices)] [range (hash-ref s 'range)])
+    (string-append (tr "Default: {value}" 'value (cz-show (hash-ref s 'default)))
+                   (cond [(not (null? choices)) (string-append "  " (tr "Choices: {choices}" 'choices (cz-show choices)))]
+                         [(not (null? range)) (string-append "  " (tr "Range: {lo} to {hi}" 'lo (car range) 'hi (cadr range)))]
+                         [(hash-ref s 'color)
+                          (string-append "  " (tr "\"#rrggbb\", or a 256-color number from \"0\" to \"255\""))]
+                         [else ""]))))
+
+;; 設定のファイルの、基本の設定のほかに書ける所（無ければ空）
+(define (cz-scopes s)
+  (let ([terminal (member 'terminal (hash-ref s 'scopes))] [mode (member 'mode (hash-ref s 'scopes))])
+    (cond [(and terminal mode) (tr "Terminal profiles and [mode.<name>] can change it")]
+          [terminal (tr "Terminal profiles can change it")]
+          [mode (tr "[mode.<name>] can change it")]
+          [else ""])))
+
+;; プロジェクトの設定に書いたとき、信頼が要るか（要らなければ空）
+(define (cz-trust s)
+  (case (hash-ref s 'trust)
+    [(program) (tr "It runs a program, so a value in the project configuration is used only when you trust it")]
+    [(safety) (tr "It affects safety, so a value in the project configuration is used only when you trust it")]
+    [else ""]))
 
 ;; 一覧を描き直して、設定 `key` の行（無ければ最初の設定）にポイントを置く
 (define (cz-draw! b key)
-  (set! cz-settings (settings-list))
-  (let loop ([ls (filter cz-listed? cz-settings)] [sec ""] [line 5] [rows (hash)] [lines (hash)]
+  ;; 開く前にいたバッファが消えていれば、この一覧のバッファの値で見せる
+  (unless (and cz-origin (buffer-live? cz-origin)) (set! cz-origin b))
+  (set! cz-settings (settings-list cz-origin))
+  (let loop ([ls (filter cz-listed? cz-settings)] [sec ""] [line (+ cz-header-lines 1)] [rows (hash)] [lines (hash)]
                                                   [out (list (cz-header))])
     (if (null? ls)
         (begin
@@ -116,21 +153,40 @@
           (loop (cdr ls) here (+ at (car p)) (cz-add-rows rows k at (car p)) (hash-insert lines k at)
                 (cons (cdr p)
                       (if new (cons (list "\n" (list (string-append "[" here "]\n") 'heading)) out) out))))))
-  (goto-char! (line-start (or (and key (hash-try-get cz-lines key)) (min 7 (line-count))))))
+  (goto-char! (line-start (or (and key (hash-try-get cz-lines key)) (min (+ cz-header-lines 3) (line-count))))))
 
 (define (cz-add-rows rows key at n)
   (if (= n 0) rows (cz-add-rows (hash-insert rows (+ at (- n 1)) key) key at (- n 1))))
 
+;; cz-header の行の数
+(define cz-header-lines 7)
+
+;; 値を決めているもの（端末、開く前にいたバッファ、読むファイル）
+(define (cz-context)
+  (let* ([c (settings-context cz-origin)]
+         [modes (hash-ref c 'modes)]
+         [files (map (lambda (f) (string-append (abbreviate-file-name f) (if (path-exists? f) "" (tr " (none)"))))
+                     (hash-ref c 'files))]
+         [name (buffer-name cz-origin)])
+    (string-append
+     (tr "OS: {os}  Terminal (TERM_PROGRAM): {term}" 'os (hash-ref c 'os) 'term (or (hash-ref c 'terminal) (tr "(unknown)")))
+     "\n"
+     (if (null? modes) (tr "Buffer: {name}" 'name name) (tr "Buffer: {name}  Modes: {modes}" 'name name 'modes (string-join modes (tr ", "))))
+     "\n"
+     (if (null? files) (tr "(no configuration file is used)") (tr "Files to read: {files}" 'files (string-join files (tr ", "))))
+     "\n")))
+
 (define (cz-header)
   (list (list (tr "Settings") 'heading)
         (cond [(not (equal? cz-filter "")) (tr "  (only those with \"{text}\")" 'text cz-filter)]
-              [cz-changed-only (tr "  (only those in the configuration files)")]
+              [cz-changed-only (tr "  (only the changed ones)")]
               [else ""])
         "\n"
         (list (string-append (tr "RET: change  d: back to the default  TAB: description  /: filter  c: changed only") "\n"
                              (tr "o: open the configuration file  g: refresh  q: close") "\n"
                              (tr "Changes are written to config.toml at once.") "\n")
-              'comment)))
+              'comment)
+        (list (cz-context) 'dim)))
 
 (define (cz-write! b pieces)
   (set-buffer-read-only! b #f)
@@ -142,7 +198,8 @@
   (set-buffer-modified! b #f))
 
 (define (customize-show)
-  (let ([b (get-buffer-create cz-buffer-name)])
+  (let ([cur (current-buffer)] [b (get-buffer-create cz-buffer-name)])
+    (unless (equal? cur b) (set! cz-origin cur))
     (set! cz-filter "")
     (set! cz-changed-only #f)
     (switch-to-buffer! b)
@@ -234,7 +291,7 @@
                    (set! cz-filter (string-downcase (trim x)))
                    (cz-refresh! #f))
                  (cons 'initial cz-filter)))
-  (cmd customize-changed "c" "List only the settings in the configuration files, or all of them"
+  (cmd customize-changed "c" "List only the changed settings, or all of them"
     (cz-check!)
     (set! cz-changed-only (not cz-changed-only))
     (cz-refresh! #f))

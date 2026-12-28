@@ -843,7 +843,6 @@ impl Editor {
             }
 
             // --- 設定 ---
-            DescribeSettings => self.describe_settings(id),
             FindConfigFile | FindProjectConfigFile => {
                 let i = if cmd == FindConfigFile { 0 } else { 1 };
                 let Some(p) = self.config_paths.get(i).cloned() else {

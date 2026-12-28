@@ -2606,14 +2606,6 @@ fn 設定のファイルを開くと雛形を入れ_保存すれば読む() {
     e.cur_mut(1).buf.edit(at..at + 2, "");
     save(&mut e);
     assert_eq!(e.views[&1].settings.tab_width, 4, "保存したら読み直す");
-    // 一覧
-    keys(&mut e, "M-x");
-    typing(&mut e, 1, "describe-settings");
-    keys(&mut e, "RET");
-    let s = text(&e);
-    assert!(s.contains("editor.tab_width = 4    （config.toml:"), "{s}");
-    assert!(s.contains("editor.kill_ring_max = 120    （既定）"), "{s}");
-    assert!(e.cur(1).read_only);
 }
 
 // ---------------------------------------------------------------------------
@@ -6084,14 +6076,35 @@ fn モードごとの設定より_editorconfig_を優先する() {
     assert_eq!(get(&e), (0, true, 5), "タブとだけ書いてあれば、1 段はタブ 1 つ");
     e.find_file(1, &t.path("c.css"), false);
     assert_eq!(get(&e), (6, false, 5));
-    // どこで決めたかを見せる
+    // どこで決めたかを、設定の一覧に見せる
+    e.ext_start_now(vec![t.path("init.scm")]);
     e.find_file(1, &t.path("a.js"), false);
-    keys(&mut e, "M-x");
-    typing(&mut e, 1, "describe-settings\n");
+    mx(&mut e, "customize");
     let s = text(&e);
-    assert!(s.contains("バッファ: a.js  モード: javascript"), "{s}");
-    assert!(s.contains("editor.indent_width = 3    （.editorconfig）"), "{s}");
-    assert!(s.contains("editor.indent_tabs = true    （config.toml:3）"), "{s}");
+    assert!(s.contains("\nバッファ: a.js  モード: javascript\n"), "{s}");
+    let lines: Vec<String> = s.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    let after = |head: &str| {
+        let i = lines.iter().position(|l| l.starts_with(head)).unwrap_or_else(|| panic!("{head}: {s}"));
+        (lines[i].as_str(), lines[i + 1].as_str())
+    };
+    assert_eq!(after("▸ indent_width "), ("▸ indent_width 6 config.toml:2", "a.js では 3（.editorconfig）"));
+    let (tabs, next) = after("▸ indent_tabs ");
+    assert_eq!(tabs, "▸ indent_tabs true config.toml:3");
+    assert!(next.starts_with("▸ "), "同じ値なら並べない: {next}");
+    // 行と設定の対応は、並べた行があってもずれない
+    keys(&mut e, "M-< C-s i n d e n t _ t a b s RET TAB");
+    let s = text(&e);
+    assert!(s.contains("\n    既定は false\n    端末のプロファイルと [mode.<名前>] で変えられる\n"), "{s}");
+    keys(&mut e, "TAB M-< C-s a . j s SPC で RET TAB");
+    let s = text(&e);
+    assert!(s.contains("\n    既定は 8  範囲は 1〜16\n"), "{s}");
+    // 一覧から開き直しても、元のバッファのまま。元のバッファを消したら、並べない
+    mx(&mut e, "customize");
+    assert!(text(&e).contains("a.js では 3"), "{}", text(&e));
+    let b = *e.bufs.iter().find(|(_, x)| x.name == "a.js").unwrap().0;
+    e.kill_buffer_now(b);
+    keys(&mut e, "g");
+    assert!(!text(&e).contains("a.js"), "{}", text(&e));
 }
 
 #[test]
@@ -8372,7 +8385,8 @@ fn ヘッダーラインの見本はファイルの場所を出す() {
     // 新しいファイルと、ファイルでないバッファ
     open(&mut e, &t.path("repo/new.txt"));
     assert_eq!(spans_text(&e.render(1).unwrap().0[0]).trim_end(), " repo › new.txt");
-    mx(&mut e, "describe-settings");
+    mx(&mut e, "customize");
+    assert_eq!(e.cur(1).name, "*Customize*");
     assert!(!spans_text(&e.render(1).unwrap().0[0]).contains('›'));
 }
 
@@ -8618,6 +8632,7 @@ fn 画面の中で設定を変える() {
     // 説明
     keys(&mut e, "TAB");
     assert!(text(&e).contains("\n    既定は false\n"), "{}", text(&e));
+    assert!(text(&e).contains("\n読むファイル: "), "{}", text(&e));
     keys(&mut e, "TAB d");
     assert_eq!(echo(&e), "editor.indent_tabs は false になった");
     assert!(!e.views[&1].settings.indent_tabs && !file().contains("indent_tabs"));
