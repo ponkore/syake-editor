@@ -159,6 +159,8 @@ pub enum YesNo {
     KillPreview(u32),
     /// 未保存のバッファを順に保存する（先頭が、いま尋ねているもの）
     SaveSome(Vec<u32>),
+    /// 空にして保存したファイルを消す（C-x s の途中なら、まだ尋ねていないバッファも）
+    DeleteEmpty(u32, Vec<u32>),
     /// 開いたファイルを自動保存から復元する
     Recover(u32),
     /// 未保存の変更を捨てて読み直す（文字コードの指定があれば、その文字コードで）
@@ -938,6 +940,17 @@ impl Editor {
                     self.echo(id, tr!("{name} was kept", name));
                 }
             }
+            YesNo::DeleteEmpty(b, rest) => {
+                if yes {
+                    self.delete_empty(id, b);
+                } else if let Some(f) = self.bufs.get(&b).and_then(|e| e.file.as_ref()) {
+                    self.echo(id, tr!("Saved {path}", path = self.show_path(&f.path)));
+                }
+                // C-x s の続き
+                if !rest.is_empty() && self.views.get(&id).is_some_and(|v| v.mini.is_none()) {
+                    self.ask_save_next(id, rest);
+                }
+            }
             YesNo::Recover(b) if yes => self.recover(id, b),
             YesNo::Recover(_) => self.echo(
                 id,
@@ -953,6 +966,13 @@ impl Editor {
                 let b = rest.remove(0);
                 if yes && self.bufs.contains_key(&b) {
                     self.save_buffer(id, b, false);
+                    // 空のファイルを消すか尋ねていれば、その後で続ける
+                    if let Some(Kind::YesNo(YesNo::DeleteEmpty(_, left))) =
+                        self.views.get_mut(&id).and_then(|v| v.mini.as_mut()).map(|m| &mut m.kind)
+                    {
+                        *left = rest;
+                        return;
+                    }
                     // 上書きを尋ねていれば、そちらを先に答えてもらう
                     if self.views.get(&id).is_some_and(|v| v.mini.is_some()) {
                         return;
@@ -989,7 +1009,7 @@ impl Editor {
     }
 
     /// バッファを閉じて、そのプレビューがあれば、それも閉じるかを尋ねる
-    fn kill_and_ask(&mut self, id: u32, b: u32) {
+    pub(super) fn kill_and_ask(&mut self, id: u32, b: u32) {
         let preview = self.preview_of(b);
         self.kill_buffer_now(b);
         if let Some(e) = preview.and_then(|p| self.bufs.get(&p)) {

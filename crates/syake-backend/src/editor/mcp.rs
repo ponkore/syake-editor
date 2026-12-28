@@ -460,7 +460,10 @@ impl Editor {
         if e.buf.is_modified() {
             reply(Err(tr!("Could not save the file: {reason}", reason = self.views[&view].echo)));
         } else {
-            reply(Ok(json!({ "saved": true, "message": self.views[&view].echo }).to_string()));
+            // 空のファイルを消すか尋ねていれば、保存の知らせは消えている
+            let e = &self.views[&view].echo;
+            let msg = if e.is_empty() { tr!("Saved {path}", path = name) } else { e.clone() };
+            reply(Ok(json!({ "saved": true, "message": msg }).to_string()));
         }
     }
 

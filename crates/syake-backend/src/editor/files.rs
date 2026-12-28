@@ -488,8 +488,40 @@ impl Editor {
                     self.check_config();
                     self.update_watch();
                 }
+                // 空にして保存したら、ファイルを消すか尋ねる（--wait のファイルは、頼んだプログラムが後で読む）
+                if self.global.delete_empty
+                    && self.bufs.get(&b).is_some_and(|e| e.buf.is_empty())
+                    && !self.views.values().any(|v| v.waits_for(&path))
+                {
+                    let name = &self.bufs[&b].name;
+                    let q = tr!("{name} is empty. Delete the file and kill the buffer? (y / n) ", name);
+                    self.ask(id, q, YesNo::DeleteEmpty(b, Vec::new()));
+                }
             }
             Err(err) => self.echo(id, tr!("Cannot save {path}: {error}", path = self.show_path(&path), error = err)),
+        }
+    }
+
+    /// 空にして保存したファイルを消して、バッファを閉じる。尋ねている間に、バッファかファイルに何か書かれていれば消さない
+    pub(super) fn delete_empty(&mut self, id: u32, b: u32) {
+        let Some(e) = self.bufs.get(&b) else { return };
+        let Some(f) = &e.file else { return };
+        let path = f.path.clone();
+        let shown = self.show_path(&path);
+        let disk = std::fs::read(&path).ok().map(|bytes| file::hash(&bytes));
+        if !e.buf.is_empty() || disk.is_none() || disk != f.disk_hash {
+            let name = e.name.clone();
+            self.echo(id, tr!("{name} was not deleted, because it has changed since it was saved", name));
+            return;
+        }
+        if let Err(err) = std::fs::remove_file(&path) {
+            self.echo(id, tr!("Cannot delete {path}: {error}", path = shown, error = err));
+            return;
+        }
+        self.kill_and_ask(id, b);
+        // プレビューも閉じるか尋ねていなければ、知らせる
+        if self.views.get(&id).is_some_and(|v| v.mini.is_none()) {
+            self.echo(id, tr!("Deleted {path}", path = shown));
         }
     }
 

@@ -450,6 +450,68 @@ fn m_x_で名前からコマンドを実行する() {
 }
 
 #[test]
+fn 空にして保存したら_ファイルを消すか尋ねる() {
+    let t = Tmp::new("delete-empty");
+    let open = |e: &mut Editor, n: &str| {
+        std::fs::write(t.path(n), "x\n").unwrap();
+        e.find_file(1, &t.path(n), false);
+    };
+    let clear = "C-x h C-w";
+    let mut e = ed("");
+    // 既定では尋ねない
+    open(&mut e, "a.txt");
+    keys(&mut e, clear);
+    keys(&mut e, "C-x C-s");
+    assert!(e.views[&1].mini.is_none());
+    assert_eq!(std::fs::read(t.path("a.txt")).unwrap(), b"");
+    e.global.delete_empty = true;
+    // 空でなければ尋ねない
+    typing(&mut e, 1, "y");
+    keys(&mut e, "C-x C-s");
+    assert!(e.views[&1].mini.is_none());
+    // n なら、空のファイルを残す
+    keys(&mut e, clear);
+    keys(&mut e, "C-x C-s");
+    assert!(echo_line(&mut e).starts_with("a.txt は空。ファイルを消して"), "{}", echo_line(&mut e));
+    keys(&mut e, "n");
+    assert!(echo(&e).ends_with("a.txt を保存した"), "{}", echo(&e));
+    assert_eq!((e.cur(1).name.as_str(), t.path("a.txt").exists()), ("a.txt", true));
+    // y なら、消して閉じる
+    typing(&mut e, 1, "z");
+    keys(&mut e, "C-x C-s");
+    keys(&mut e, clear);
+    keys(&mut e, "C-x C-s y");
+    assert!(!t.path("a.txt").exists());
+    assert!(e.buffer_by_name("a.txt").is_none());
+    assert!(echo(&e).ends_with("a.txt を消した"), "{}", echo(&e));
+    // 尋ねている間に、外部で書かれていれば消さない
+    open(&mut e, "b.txt");
+    keys(&mut e, clear);
+    keys(&mut e, "C-x C-s");
+    std::fs::write(t.path("b.txt"), "agent").unwrap();
+    keys(&mut e, "y");
+    assert_eq!(std::fs::read(t.path("b.txt")).unwrap(), b"agent");
+    assert_eq!(echo(&e), "b.txt は、保存した後で変わったので消さなかった");
+    // C-x s の途中でも尋ね、その後で残りを続ける
+    let mut e = ed("");
+    e.global.delete_empty = true;
+    for n in ["c.txt", "d.txt"] {
+        open(&mut e, n);
+        keys(&mut e, clear);
+    }
+    keys(&mut e, "C-x s y y y y");
+    assert!(!t.path("c.txt").exists() && !t.path("d.txt").exists(), "{}", echo(&e));
+    assert!(e.views[&1].mini.is_none());
+    // --wait で開いたファイルでは尋ねない
+    std::fs::write(t.path("msg"), "x").unwrap();
+    e.open_file(1, &t.path("msg"), true);
+    keys(&mut e, clear);
+    keys(&mut e, "C-x C-s");
+    assert!(e.views[&1].mini.is_none());
+    assert!(t.path("msg").exists());
+}
+
+#[test]
 fn 最近使ったファイルから選んで開く() {
     let t = Tmp::new("recent");
     for n in ["a.txt", "b.txt", "c.txt", "msg.txt"] {
