@@ -2812,6 +2812,42 @@ fn 設定のファイルを開くと雛形を入れ_保存すれば読む() {
     assert_eq!(e.views[&1].settings.tab_width, 4, "保存したら読み直す");
 }
 
+#[test]
+fn 拡張のファイルを開くと雛形を入れる() {
+    let (mut e, t) = ext_ed("", "");
+    let dir = t.path("conf/syake");
+    e.set_config_paths(vec![dir.join("config.toml"), t.path("project/config.toml")]);
+    let open = |e: &mut Editor| {
+        keys(e, "M-x");
+        typing(e, 1, "find-init-file\n");
+    };
+    open(&mut e);
+    assert_eq!(e.cur(1).file.as_ref().unwrap().path, dir.join("init.scm"));
+    assert!(text(&e).starts_with(";;; init.scm\n;;;\n;;; Scheme で書く"), "{}", text(&e));
+    assert!(echo(&e).contains("雛形を入れた"), "{}", echo(&e));
+    save(&mut e);
+    assert!(dir.join("init.scm").exists(), "フォルダが無くても保存できる: {}", echo(&e));
+    // 見本のコメントを外せば、そのまま動く
+    let sample: String =
+        text(&e).lines().skip_while(|l| !l.starts_with(";; (")).map(|l| l[3..].to_string() + " ").collect();
+    eval(&mut e, &sample);
+    // もうあれば、そのまま開く
+    keys(&mut e, "C-x k RET");
+    std::fs::write(dir.join("init.scm"), "(define x 1)\n").unwrap();
+    open(&mut e);
+    assert_eq!(text(&e), "(define x 1)\n");
+    // 雛形のコマンドは使える
+    keys(&mut e, "C-x b");
+    typing(&mut e, 1, "t\n");
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "insert-rule\n");
+    assert_eq!(text(&e), "----\n");
+    // 設定を読まずに起動していれば、開かない
+    e.set_config_paths(Vec::new());
+    open(&mut e);
+    assert!(echo(&e).contains("設定のファイルを使っていない"), "{}", echo(&e));
+}
+
 // ---------------------------------------------------------------------------
 // 構文のハイライト（手順 10）
 // ---------------------------------------------------------------------------
