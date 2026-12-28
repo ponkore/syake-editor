@@ -295,7 +295,10 @@ fn read(path: &Path, len: u64, re: &Regex, coding: Option<Coding>) -> Result<Opt
             if bytes.contains(&b'\r') { Cow::Owned(s.replace("\r\n", "\n")) } else { Cow::Borrowed(s) }
         }
         _ => {
-            let mut ec = EditorConfig::for_path(path);
+            // BOM があれば文字コードは決まっている。.editorconfig は上のフォルダまで読みに行くので、要るときだけ調べる
+            // （BOM の付いたファイルが何千もあると、検索の時間の半分近くになる）
+            let bom = encoding_rs::Encoding::for_bom(&bytes).is_some();
+            let mut ec = if bom { EditorConfig::default() } else { EditorConfig::for_path(path) };
             ec.charset = ec.charset.or(coding.map(|c| (c.charset, c.bom)));
             Cow::Owned(file::decode(&bytes, &ec).text)
         }
@@ -505,6 +508,20 @@ mod tests {
         let cols = [n - 3, n - 1, n, n + 1].into_iter().enumerate().map(|(i, c)| format!("c{i}.txt:1:{c}"));
         let want: Vec<_> = ["b.txt:2:0".to_string()].into_iter().chain(cols).collect();
         assert_eq!(list(&go(&t.req("foo"))), want);
+    }
+
+    #[test]
+    fn 文字コードの指定より_bom_が優先する() {
+        let t = Tmp::new("bom");
+        t.write(".editorconfig", "root = true\n[*]\ncharset = latin1\n");
+        t.write("utf8.txt", "\u{feff}x\r\n設定\r\n");
+        let utf16: Vec<u8> = "\u{feff}x\r\n設定\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        t.write("utf16.txt", utf16);
+        // BOM が無ければ、指定のとおりに読む（Shift_JIS とは推測しない）
+        t.write("sjis.txt", encoding_rs::SHIFT_JIS.encode("これは日本語の文章です。\n設定\n").0);
+        assert_eq!(list(&go(&t.req("^設定$"))), ["utf16.txt:2:0", "utf8.txt:2:0"]);
+        t.write(".editorconfig", "root = true\n");
+        assert_eq!(list(&go(&t.req("^設定$"))), ["sjis.txt:2:0", "utf16.txt:2:0", "utf8.txt:2:0"]);
     }
 
     #[test]
