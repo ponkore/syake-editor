@@ -19,7 +19,7 @@ use encoding_rs::Encoding;
 pub const LARGE_FILE: u64 = 64 * 1024 * 1024;
 
 /// バイナリファイルの判定で見る先頭のバイト数
-const SNIFF: usize = 8000;
+pub const SNIFF: usize = 8000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Charset {

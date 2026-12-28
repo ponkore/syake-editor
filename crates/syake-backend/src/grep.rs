@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -227,10 +228,7 @@ fn read(path: &Path, len: u64, re: &Regex, coding: Option<Coding>) -> Result<Opt
     if len > MAX_FILE {
         return Err(());
     }
-    let bytes = std::fs::read(path).map_err(|_| ())?;
-    if file::looks_binary(&bytes) {
-        return Ok(None);
-    }
+    let Some(bytes) = read_text(path, len).map_err(|_| ())? else { return Ok(None) };
     // ほとんどのファイルは UTF-8 なので、写さずに確かめる。ほかの文字コードらしいものは、開くときと同じに読む
     // （ESC は ISO-2022-JP、先頭の EF、FE、FF は BOM かもしれない）
     let text = match std::str::from_utf8(&bytes) {
@@ -244,6 +242,21 @@ fn read(path: &Path, len: u64, re: &Regex, coding: Option<Coding>) -> Result<Opt
         }
     };
     Ok(re.is_match(&text).then(|| text.into_owned()))
+}
+
+/// ファイルの中身。バイナリなら None（先頭だけを読んで見分ける。画像などの大きなファイルを、すべて読まずに済む）
+fn read_text(path: &Path, len: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut f = std::fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(len.min(file::SNIFF as u64) as usize);
+    f.by_ref().take(file::SNIFF as u64).read_to_end(&mut bytes)?;
+    if file::looks_binary(&bytes) {
+        return Ok(None);
+    }
+    if bytes.len() == file::SNIFF {
+        bytes.reserve(len as usize - file::SNIFF.min(len as usize) + 1);
+        f.read_to_end(&mut bytes)?;
+    }
+    Ok(Some(bytes))
 }
 
 /// 一致のある行をすべて（長さ 0 の一致は除く）
@@ -410,6 +423,23 @@ mod tests {
         assert_eq!(list(&go(&t.req("設定$"))), ["bom.txt:1:0", "bom.txt:2:1", "crlf.txt:1:0"]);
         // 行をまたがない
         assert!(go(&t.req(r"設定\s+x")).files.is_empty());
+    }
+
+    #[test]
+    fn バイナリは先頭で見分け_長いファイルは最後まで探す() {
+        let t = Tmp::new("sniff");
+        let n = file::SNIFF;
+        // 先頭の NUL はバイナリ。それより後ろの NUL は、開くときと同じくテキスト
+        t.write("a.bin", [vec![b'x'; n - 1], vec![0], b"\nfoo".to_vec()].concat());
+        t.write("b.txt", [vec![b'x'; n], b"\nfoo\0".to_vec()].concat());
+        // ちょうど境目にまたがる一致
+        for (i, len) in [n - 3, n - 1, n, n + 1].into_iter().enumerate() {
+            t.write(&format!("c{i}.txt"), [vec![b'x'; len], b"foo".to_vec()].concat());
+        }
+        t.write("empty.txt", "");
+        let cols = [n - 3, n - 1, n, n + 1].into_iter().enumerate().map(|(i, c)| format!("c{i}.txt:1:{c}"));
+        let want: Vec<_> = ["b.txt:2:0".to_string()].into_iter().chain(cols).collect();
+        assert_eq!(list(&go(&t.req("foo"))), want);
     }
 
     #[test]
