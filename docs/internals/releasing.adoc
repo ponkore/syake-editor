@@ -31,7 +31,7 @@ IMPORTANT: 一度公開した版の書庫は、差し替えないでください
 
 === 出す前に確かめること
 
-* プロトコルを変えていれば、`+PROTO_VERSION+` が上がっているか（xref:architecture.adoc[全体のしくみ]の「版の確認」）
+* プロトコルを変えていれば、`+PROTO_VERSION+` が上がり、xref:protocol.adoc#changes[版ごとの変更]に書いてあるか
 * `cfg(windows)` の所を変えていれば、Windows の実機で動くか
 * 大きな変更があれば、速さとメモリ（xref:performance.adoc[速さとメモリ]）
 

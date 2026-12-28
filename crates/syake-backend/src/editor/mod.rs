@@ -53,6 +53,8 @@ mod fill;
 mod folds;
 mod highlight;
 mod history;
+#[cfg(test)]
+mod host_api;
 mod hover;
 mod indent;
 mod isearch;

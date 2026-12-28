@@ -11,6 +11,8 @@
 //! このクレートは syake-buffer と syake-backend に依存しない（クライアントから使うため）。
 
 pub mod dirs;
+#[cfg(test)]
+mod doc_tests;
 pub mod endpoint;
 pub mod frame;
 pub mod handshake;

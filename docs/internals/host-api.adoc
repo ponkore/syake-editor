@@ -1,0 +1,1531 @@
+= ホスト API の一覧
+:toc:
+:toclevels: 3
+
+拡張の Scheme（Steel）から呼べる関数のうち、**Rust で定義しているもの**の一覧です。どの関数が Rust にあり、どんな型の引数を受けるかを確かめるための文書です。
+
+登録しているのは、`crates/syake-backend/src/editor/ext.rs` の `+register_fn+` です。名前で検索すると、中身が見つかります。
+
+== 読み方
+
+* 使い方、省ける引数、戻り値は、xref:../extend/functions.adoc[Scheme の関数一覧]にあります。この文書の「働き」は、その説明の最初の文です。並べ方も同じです。
+* 名前の末尾が `*` のものは、Scheme の関数やマクロの中身です。引数を省けるようにするなどの理由で、`ext.rs` の `PRELUDE` で包んでいます。拡張からは、包んだほうを使ってください。
+* Scheme だけで定義している関数は、<<prelude,最後の節>>にまとめています。同梱の拡張（`scheme/syake/`）の関数は、この文書には入っていません。
+
+引数の型は、Rust の関数が受け取る型です。違う型の値を渡すと、エラーになります。
+
+[cols="1,3"]
+|===
+|型 |Scheme の値
+
+|`isize` |整数です。位置や行の番号に使います。範囲と文字の境界は、関数の中で確かめます
+|`usize` |0 以上の整数です
+|`bool` |`+#t+` か `+#f+` です
+|`char` |文字です（`+#\a+`）
+|`String` |文字列です
+|`Vec<…>` |リストです
+|`SteelVal` |どの値も受け取ります。関数や、`+#f+` を渡せる引数に使い、中身は関数の中で確かめます
+|`BufRef` |バッファです
+|`WinRef` |ウィンドウです
+|`AnchorRef` |Anchor です
+|`Link`、`Change`、`Match` |リンク、変更の塊、検索の一致です。それぞれ `links`、`buffer-changes`、`project-grep` などが返します
+|===
+
+== 一覧を直す
+
+この下の表は、`ext.rs` と `functions.adoc` から作っています。手では直さず、関数を足したり消したりしたら、次のコマンドで作り直してください。合っていなければ、テストが失敗します。
+
+[source,sh]
+----
+SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
+----
+
+関数を足す手順は、xref:extension.adoc[拡張のしくみ]の「関数を足す」にあります。
+
+// ここから下は自動で作る（crates/syake-backend/src/editor/host_api.rs）
+
+== Rust で定義している関数
+
+全部で 336 個です。
+
+=== コマンドと知らせ
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(define-command! 名前 説明 f)+`
+|`+String, String, SteelVal+`
+|`M-x` から呼べるコマンドを作ります
+
+|`+(run-command 名前)+`
+|`+String+`
+|組み込みのコマンドを実行します（例: `(run-command "save-buffer")`）
+
+|`+(prefix-arg)+`
+|なし
+|コマンドに付けた数引数です（`C-u` だけなら 4）
+
+|`+(message 値)+`
+|`+SteelVal+`
+|画面の一番下（エコー領域）に出します
+
+|`+(log-message 値)+`
+|`+SteelVal+`
+|画面には出さずに、`+*Messages*+` にだけ残します
+
+|`+(user-error 文字列)+`
+|`+String+`
+|操作できない理由を知らせて、コマンドを終わらせます
+
+|`+(set-prefix-name! キー 名前)+`
+|`+String, String+`
+|続けて打てるキーの一覧（設定の `+which_key.enabled+`）に出す、まとまりの名前を付けます（例: `+(set-prefix-name! "C-c n" "メモ")+`）
+
+|`+(command-doc 名前)+`
+|`+String+`
+|コマンドの説明です
+
+|`+(tr* source args)+`
+|`+String, Vec<SteelVal>+`
+|`tr` の中身です
+
+|`+(ui-language)+`
+|なし
+|画面の言語です（`"en"` か `"ja"`）
+
+|`+(key-bindings b)+`
+|`+BufRef+`
+|そのバッファで効くキーを、`(キー コマンド 表の名前 効いているか)` のリストで返します
+|===
+
+=== バッファ
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(current-buffer)+`
+|なし
+|いまのバッファです
+
+|`+(set-buffer! b)+`
+|`+BufRef+`
+|いまのバッファを変えます
+
+|`+(switch-to-buffer! b)+`
+|`+BufRef+`
+|いまのウィンドウに出します
+
+|`+(find-file! パス)+`
+|`+String+`
+|ファイルを開いて、いまのウィンドウに出します
+
+|`+(find-file-noselect パス)+`
+|`+String+`
+|ファイルを、画面には出さずに開いて、そのバッファを返します
+
+|`+(save-buffer! b)+`
+|`+BufRef+`
+|保存します
+
+|`+(get-buffer 名前)+`
+|`+String+`
+|その名前のバッファです
+
+|`+(get-buffer-create 名前)+`
+|`+String+`
+|その名前のバッファです
+
+|`+(kill-buffer! b)+`
+|`+BufRef+`
+|閉じます
+
+|`+(buffer-list)+`
+|なし
+|すべてのバッファを、最近出した順に返します
+
+|`+(recent-files)+`
+|なし
+|最近使ったファイル（`C-x C-r` の候補）のパスのリストを、新しい順に返します
+
+|`+(other-buffer)+`
+|なし
+|`C-x b` で既定になるバッファです
+
+|`+(buffer? 値)+` +
+`+(buffer-live? b)+`
+|`+SteelVal+` +
+`+BufRef+`
+|バッファかどうか、まだ閉じられていないかを調べます
+
+|`+(buffer-name b)+` +
+`+(buffer-file-name b)+`
+|`+BufRef+` +
+`+BufRef+`
+|バッファの名前と、ファイルのパスです
+
+|`+(buffer-modified? b)+`
+|`+BufRef+`
+|保存していない変更があるかを調べます
+
+|`+(set-buffer-modified! b #f)+`
+|`+BufRef, bool+`
+|変更の印を外します
+
+|`+(buffer-language b)+` +
+`+(set-buffer-language! b 言語)+`
+|`+BufRef+` +
+`+BufRef, SteelVal+`
+|言語の名前です（`"rust"` など。言語の名前）
+
+|`+(buffer-read-only? b)+` +
+`+(set-buffer-read-only! b 真偽)+`
+|`+BufRef+` +
+`+BufRef, bool+`
+|読み取り専用かを調べ、変えます
+
+|`+(buffer-disable-undo! b)+`
+|`+BufRef+`
+|元に戻すための記録をやめます
+|===
+
+=== 位置と範囲
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(point)+` +
+`+(goto-char! pos)+`
+|なし +
+`+isize+`
+|ポイント（カーソル）の位置です
+
+|`+(point-min)+` +
+`+(point-max)+`
+|なし +
+なし
+|バッファの始まり（0）と終わりの位置です
+
+|`+(forward-chars pos 数)+`
+|`+isize, isize+`
+|`pos` から、文字の数だけ進んだ位置を返します
+
+|`+(mark)+` +
+`+(set-mark! pos)+`
+|なし +
+`+isize+`
+|マークの位置です
+
+|`+(region-active?)+`
+|なし
+|範囲を選んでいるかを調べます
+
+|`+(region-beginning)+` +
+`+(region-end)+`
+|なし +
+なし
+|マークとポイントのうち、前のほうと後ろのほうの位置です
+
+|`+(activate-mark!)+` +
+`+(deactivate-mark!)+`
+|なし +
+なし
+|マークとポイントの間を、選んだ状態にします
+
+|`+(rectangle-mark-active?)+`
+|なし
+|矩形を選んでいるか（`C-x SPC`）を調べます
+
+|`+(goal-column)+`
+|なし
+|`C-n`、`C-p` で上下に動くときに保っている桁です
+|===
+
+==== 行と桁
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(line-count)+`
+|なし
+|行の数です
+
+|`+(line-number-at-pos pos)+`
+|`+isize+`
+|その位置の行の番号です
+
+|`+(line-start 行)+` +
+`+(line-end 行)+`
+|`+isize+` +
+`+isize+`
+|行の番号から、行頭と行末の位置を返します
+
+|`+(line-beginning-position)+` +
+`+(line-end-position)+`
+|なし +
+なし
+|ポイントのある行の、行頭と行末の位置です
+
+|`+(column-at pos)+`
+|`+isize+`
+|ポイントの桁と、その位置の桁です
+
+|`+(pos-at-column 行 桁)+`
+|`+isize, isize+`
+|その行の、その桁の位置です
+|===
+
+==== 編集しても付いてくる位置（Anchor）
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(make-anchor pos)+` +
+`+(make-anchor-after pos)+`
+|`+isize+` +
+`+isize+`
+|Anchor を作ります
+
+|`+(anchor-pos a)+` +
+`+(anchor-buffer a)+`
+|`+AnchorRef+` +
+`+AnchorRef+`
+|いまの位置と、バッファです
+
+|`+(move-anchor! a pos)+` +
+`+(delete-anchor! a)+`
+|`+AnchorRef, isize+` +
+`+AnchorRef+`
+|動かします
+
+|`+(anchor? 値)+`
+|`+SteelVal+`
+|Anchor かどうかを調べます
+|===
+
+=== 文字を読む、変える
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(buffer-string)+` +
+`+(buffer-substring start end)+`
+|なし +
+`+isize, isize+`
+|バッファの全体と、範囲の文字列です
+
+|`+(char-after pos)+` +
+`+(char-before pos)+`
+|`+isize+` +
+`+isize+`
+|その位置の後ろと前の文字です
+
+|`+(word-at-point)+`
+|なし
+|ポイントの所の単語です
+
+|`+(function-names)+`
+|なし
+|Scheme の関数、マクロ、変数の一覧です
+
+|`+(function-documentation 名前)+`
+|`+String+`
+|関数の形と説明の文字列です
+
+|`+(function-at-point)+`
+|なし
+|ポイントの所にある関数の名前です
+
+|`+(insert! 文字列)+`
+|`+String+`
+|ポイントに入れます
+
+|`+(delete-region! start end)+` +
+`+(replace-region! start end 文字列)+`
+|`+isize, isize+` +
+`+isize, isize, String+`
+|範囲を消します
+
+|`+(kill-new 文字列)+`
+|`+String+`
+|`C-y` で貼り付けられるようにします
+
+|`+(current-kill)+`
+|なし
+|`C-y` で貼り付ける文字列です
+
+|`+(comment-ranges start end)+`
+|`+isize, isize+`
+|範囲に掛かるコメントを、`(始まり 終わり)` のリストで返します
+|===
+
+==== 読み取り専用の範囲
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(put-read-only! start end)+` +
+`+(remove-read-only! start end)+`
+|`+isize, isize+` +
+`+isize, isize+`
+|範囲を読み取り専用にします
+
+|`+(clear-read-only!)+`
+|なし
+|バッファの中のものを、すべて外します
+
+|`+(read-only-at? pos)+`
+|`+isize+`
+|その位置が読み取り専用かを調べます
+
+|`+(inhibit-read-only?)+` +
+`+(set-inhibit-read-only! 真偽)+`
+|なし +
+`+bool+`
+|上の構文が使っているものです
+|===
+
+=== 探す
+
+==== バッファの中
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(search-forward 正規表現)+` +
+`+(search-backward 正規表現)+`
+|`+String+` +
+`+String+`
+|見つけた所の端へポイントを動かし、その位置を返します
+
+|`+(looking-at? 正規表現)+`
+|`+String+`
+|ポイントのすぐ後ろが合うかを調べます
+
+|`+(match-beginning n)+` +
+`+(match-end n)+` +
+`+(match-string n)+`
+|`+isize+` +
+`+isize+` +
+`+isize+`
+|最後に合った所の、`n` 番目のグループの始まり、終わり、文字列です
+
+|`+(regex-quote 文字列)+`
+|`+String+`
+|記号の働きを消して、そのままの文字として探せる正規表現にします
+|===
+
+==== 文字列の中
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(regex-match 正規表現 文字列)+`
+|`+String, String+`
+|最初に合った所の、グループのリストです
+
+|`+(regex-match-all 正規表現 文字列)+`
+|`+String, String+`
+|合った所のすべてを、同じ形のリストにして返します
+
+|`+(regex-replace-all 正規表現 文字列 置き換え)+`
+|`+String, String, String+`
+|合った所をすべて置き換えます
+|===
+
+==== ローマ字での検索
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(set-isearch-migemo-function! f)+`
+|`+SteelVal+`
+|`C-s` で打った文字列を受け取って、正規表現を返す関数を決めます
+|===
+
+=== フック
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(add-hook! 名前 f)+`
+|`+SteelVal, SteelVal+`
+|決まった時に動く関数を足します
+|===
+
+=== モード
+
+==== モードの関数
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(define-mode* name label clauses toggle)+`
+|`+SteelVal, SteelVal, Vec<SteelVal>, SteelVal+`
+|`define-mode`、`define-minor-mode` の中身です
+
+|`+(toggle-minor-mode* mode)+`
+|`+SteelVal+`
+|`define-minor-mode` の中身です
+
+|`+(use-mode* name clauses)+`
+|`+SteelVal, Vec<SteelVal>+`
+|`use-mode` の中身です
+
+|`+(define-options* group items)+`
+|`+SteelVal, Vec<SteelVal>+`
+|`define-options` の中身です
+
+|`+(option-ref モード 名前)+` +
+`+(option-set! モード 名前 値)+`
+|`+SteelVal, SteelVal+` +
+`+SteelVal, SteelVal, SteelVal+`
+|設定を読みます
+
+|`+(set-minor-mode! b 名前 on)+` +
+`+(minor-modes b)+`
+|`+BufRef, SteelVal, bool+` +
+`+BufRef+`
+|重ねるモードを、バッファに付けるか（`+#t+`）、外します（`+#f+`）
+
+|`+(set-global-minor-mode! 名前 on)+`
+|`+SteelVal, bool+`
+|`global` を書いたモードを、すべてのバッファに付けるか、外します
+
+|`+(mode-info 名前 項目)+`
+|`+SteelVal, SteelVal+`
+|モードの項目を読みます
+
+|`+(define-mode! 名前 表示名 キー)+`
+|`+String, String, Vec<Vec<String>>+`
+|キーと表示名だけのモードを作る関数です
+
+|`+(set-buffer-mode! b 名前)+` +
+`+(buffer-mode b)+`
+|`+BufRef, SteelVal+` +
+`+BufRef+`
+|バッファにモードを付けます
+
+|`+(define-language* name label clauses)+`
+|`+SteelVal, SteelVal, Vec<SteelVal>+`
+|`define-language` の中身です
+
+|`+(custom-languages)+`
+|なし
+|`define-language` で足した言語のリストです
+
+|`+(install-grammar! 文法 URL 版 フォルダ f)+`
+|`+SteelVal, String, SteelVal, SteelVal, SteelVal+`
+|文法を取ってきて作り、`~/.config/syake/grammars/` に置きます
+
+|`+(set-language-server! 言語 コマンド)+`
+|`+String, SteelVal+`
+|言語サーバーのコマンドを、`+'("clojure-lsp")+` のように、引数と合わせたリストで決めます
+
+|`+(set-language-mode! 言語 名前)+`
+|`+String, SteelVal+`
+|その言語のバッファに、いつもモードを付けます（`define-mode` の `language` と同じです）
+
+|`+(add-mode-hook! 名前 f)+`
+|`+SteelVal, SteelVal+`
+|バッファがそのモードになったときに、バッファを渡して動かします
+
+|`+(buffer-setting b 設定)+` +
+`+(set-buffer-setting! b 設定 値)+`
+|`+BufRef, SteelVal+` +
+`+BufRef, SteelVal, SteelVal+`
+|設定（`"editor.tab_width"` など）の、バッファで効いている値を読みます
+
+|`+(settings-list* b)+`
+|`+Vec<BufRef>+`
+|`settings-list` の中身です
+
+|`+(settings-context b)+`
+|`+BufRef+`
+|設定を決めているものです
+
+|`+(save-setting! 設定 値)+`
+|`+SteelVal, SteelVal+`
+|設定の値を、コメントを残したまま `config.toml` に書き込んで、反映します
+
+|`+(buffer-mode-name b)+`
+|`+BufRef+`
+|画面に見せるモードの名前です（`"Rust"`、`"Shell"` など）
+
+|`+(set-buffer-mode-line-name! b 文字列)+`
+|`+BufRef, SteelVal+`
+|モードラインに出す名前を、そのバッファだけ変えます
+|===
+
+=== ミニバッファ
+
+==== 尋ねる
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(read-string* prompt f initial default history category keymap)+`
+|`+String, SteelVal, String, SteelVal, String, String, SteelVal+`
+|`read-string` の中身です
+
+|`+(completing-read* prompt cands f initial default require_match history category)+`
+|`+String, Vec<SteelVal>, SteelVal, String, SteelVal, bool, String, String+`
+|`completing-read` の中身です
+
+|`+(y-or-n-p プロンプト f)+`
+|`+String, SteelVal+`
+|y か n で尋ね、`+#t+` か `+#f+` を `f` に渡します
+|===
+
+==== 見た目とキーを変える
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(set-annotation-function! カテゴリ f)+`
+|`+SteelVal, SteelVal+`
+|候補の右に出す注記を作ります
+
+|`+(set-minibuffer-keymap! カテゴリ モード)+`
+|`+SteelVal, SteelVal+`
+|`define-mode!` で作ったモードのキーを、そのミニバッファで使います
+|===
+
+==== 開いているミニバッファを扱う
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(minibuffer-active?)+`
+|なし
+|ミニバッファが開いているかを調べます（y か n で尋ねているときは `+#f+`）
+
+|`+(minibuffer-prompt)+` +
+`+(minibuffer-category)+`
+|なし +
+なし
+|プロンプトとカテゴリです
+
+|`+(minibuffer-contents)+` +
+`+(set-minibuffer-contents! 文字列)+`
+|なし +
+`+String+`
+|いまの入力です
+
+|`+(minibuffer-point)+` +
+`+(set-minibuffer-point! n)+`
+|なし +
+`+usize+`
+|入力の中のカーソルの位置（先頭からのバイト）です
+
+|`+(minibuffer-candidates)+` +
+`+(minibuffer-selected)+`
+|なし +
+なし
+|絞り込んだ後の候補のリストと、選んでいる候補です
+
+|`+(minibuffer-select! n)+`
+|`+SteelVal+`
+|`n` 番目（0 から）の候補を選びます
+
+|`+(minibuffer-exit!)+` +
+`+(minibuffer-exit-input!)+` +
+`+(minibuffer-quit!)+`
+|なし +
+なし +
+なし
+|`RET`、`M-RET`（打った入力のまま決める）、`C-g` と同じです
+|===
+
+=== ウィンドウ
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(selected-window)+` +
+`+(window-list)+`
+|なし +
+なし
+|選んでいるウィンドウと、すべてのウィンドウです
+
+|`+(window-live? w)+`
+|`+WinRef+`
+|まだあるかを調べます
+
+|`+(select-window! w)+`
+|`+WinRef+`
+|選びます
+
+|`+(window-buffer w)+` +
+`+(set-window-buffer! w b)+`
+|`+WinRef+` +
+`+WinRef, BufRef+`
+|出しているバッファです
+
+|`+(window-point w)+` +
+`+(set-window-point! w pos)+`
+|`+WinRef+` +
+`+WinRef, isize+`
+|そのウィンドウのポイントです
+
+|`+(window-width w)+` +
+`+(window-height w)+`
+|`+WinRef+` +
+`+WinRef+`
+|幅と高さです
+
+|`+(window-truncates? w)+`
+|`+WinRef+`
+|長い行を折り返さずに見せているなら `+#t+` です
+
+|`+(window-hscroll w)+` +
+`+(set-window-hscroll! w 桁)+`
+|`+WinRef+` +
+`+WinRef, isize+`
+|横にずらしている桁の数です
+
+|`+(split-window! w 向き)+`
+|`+WinRef, SteelVal+`
+|`'below`（上下）か `'right`（左右）に分けて、新しいウィンドウを返します
+
+|`+(delete-window! w)+` +
+`+(delete-other-windows! w)+`
+|`+WinRef+` +
+`+WinRef+`
+|閉じます
+
+|`+(display-buffer b)+`
+|`+BufRef+`
+|ほかのウィンドウにバッファを出して、そのウィンドウを返します
+
+|`+(pop-to-buffer! b)+`
+|`+BufRef+`
+|ほかのウィンドウにバッファを出して、そこへ移ります
+
+|`+(pop-to-other-window!)+`
+|なし
+|ほかのウィンドウへ移ります
+
+|`+(xref-push-point!)+`
+|なし
+|いまの場所を、`M-,` で戻る場所として覚えます
+
+|`+(get-buffer-window b)+`
+|`+BufRef+`
+|バッファを出しているウィンドウです
+|===
+
+=== 色と注記
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(put-face! start end 色)+` +
+`+(clear-faces!)+`
+|`+isize, isize, SteelVal+` +
+なし
+|範囲に色を付けます
+
+|`+(remove-faces! start end)+`
+|`+isize, isize+`
+|範囲に重なる色を外します
+
+|`+(insert-styled! リスト)+`
+|`+Vec<SteelVal>+`
+|色の付いた文字を、まとめて入れます
+
+|`+(define-face! 名前 文字の色 背景 飾り)+`
+|`+SteelVal, SteelVal, SteelVal, Vec<SteelVal>+`
+|色に名前を付けます
+
+|`+(put-annotation! start end 文字列 色 字下げ)+`
+|`+isize, isize, String, SteelVal, isize+`
+|範囲の終わりの行の下に、バッファの中身ではない行を出します
+
+|`+(remove-annotations! start end)+`
+|`+isize, isize+`
+|範囲に重なる注記を消し、消した数を返します
+
+|`+(fold-lines! 見出しの行 終わりの行)+` +
+`+(unfold-lines! 始めの行 終わりの行)+`
+|`+isize, isize+` +
+`+isize, isize+`
+|見出しの行の下から終わりの行までを隠し、見出しの行の終わりに `…` を出します（折りたたみ）
+
+|`+(line-folded? 行)+` +
+`+(line-hidden? 行)+`
+|`+isize+` +
+`+isize+`
+|下を隠している見出しの行か、隠れている行かを調べます
+
+|`+(reveal-line! 行)+`
+|`+isize+`
+|その行を隠している折りたたみを、すべて開きます
+|===
+
+==== テーマとアイコン
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(theme-names)+` +
+`+(current-theme)+`
+|なし +
+なし
+|使えるテーマの名前のリストと、いまのテーマの名前です
+
+|`+(load-theme! 名前)+`
+|`+String+`
+|その端末だけ、テーマを変えます
+
+|`+(theme-file 名前)+` +
+`+(theme-template 名前 元のテーマ)+`
+|`+String+` +
+`+String, String+`
+|自分のテーマのファイルのパスと、ひな形の文字列です
+
+|`+(nerd-font-available?)+`
+|なし
+|アイコンを出す設定になっているかを調べます
+
+|`+(file-icon 名前)+` +
+`+(buffer-icon b)+`
+|`+String+` +
+`+BufRef+`
+|ファイルとバッファのアイコンを、`(文字 色)` で返します
+|===
+
+=== モードライン
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(set-mode-line! f)+`
+|`+SteelVal+`
+|モードラインを作る関数を決めます
+
+|`+(mode-line-element 名前)+`
+|`+SteelVal+`
+|モードラインの要素を読みます
+
+|`+(set-header-line! f)+`
+|`+SteelVal+`
+|ウィンドウの上に出す行（ヘッダーライン）を作る関数を決めます
+
+|`+(set-buffer-header-line! b 部品)+`
+|`+BufRef, SteelVal+`
+|そのバッファだけのヘッダーラインを決めます
+
+|`+(force-mode-line-update!)+`
+|なし
+|モードラインとヘッダーラインを、次に描くときに作り直します
+|===
+
+=== プログラム、時間、HTTP
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(run-process '(プログラム 引数 …) f)+`
+|`+Vec<String>, SteelVal+`
+|動かして、終わったら `f` に出力と終了コードを渡します
+
+|`+(start-process* argv filter sentinel env)+`
+|`+Vec<String>, SteelVal, SteelVal, SteelVal+`
+|`start-process` の中身です
+
+|`+(kill-process! n)+` +
+`+(process-live? n)+`
+|`+isize+` +
+`+isize+`
+|上の 2 つが返した番号のプログラムを止めます
+
+|`+(run-at-time 秒 f)+` +
+`+(cancel-timer! n)+`
+|`+SteelVal, SteelVal+` +
+`+isize+`
+|指定した秒の後に `f` を動かし、番号を返します
+
+|`+(http-request メソッド URL ヘッダー 本文 秒 f)+`
+|`+String, String, SteelVal, SteelVal, SteelVal, SteelVal+`
+|要求を送り、`f` に状態の番号と本文を渡します
+
+|`+(http-cancel! n)+` +
+`+(http-live? n)+`
+|`+isize+` +
+`+isize+`
+|要求の結果を捨てます（送った要求は取り消せません）
+|===
+
+==== 1 行ずつ問い合わせるプログラム
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(pipe-process-open '(プログラム 引数 …))+`
+|`+Vec<String>+`
+|動かして、番号を返します
+
+|`+(pipe-process-query* n line ms)+`
+|`+isize, String, isize+`
+|`pipe-process-query` の中身です
+
+|`+(pipe-process-live? n)+` +
+`+(pipe-process-close! n)+`
+|`+isize+` +
+`+isize+`
+|動いているかを調べます
+|===
+
+=== ファイルと環境
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(read-file パス)+`
+|`+String+`
+|ファイルの中身（UTF-8）です
+
+|`+(expand-file-name パス)+`
+|`+String+`
+|`+~+` や相対パスを、絶対パスにします
+
+|`+(abbreviate-file-name パス)+`
+|`+String+`
+|画面に見せる短いパスです
+
+|`+(file-name-nondirectory パス)+`
+|`+String+`
+|パスの最後の名前です
+
+|`+(default-directory)+` +
+`+(project-root)+` +
+`+(backend-project-root)+`
+|なし +
+なし +
+なし
+|いまのウィンドウのフォルダ、そのフォルダのプロジェクトのルート、バックエンドを起動したプロジェクトのルートです
+
+|`+(executable-find 名前)+`
+|`+String+`
+|`PATH` からプログラムを探します
+
+|`+(getenv 名前)+`
+|`+String+`
+|環境変数です
+
+|`+(system-type)+`
+|なし
+|`"macos"`、`"linux"`、`"windows"` などです
+|===
+
+==== プロジェクト全体を探して、置き換える
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(project-grep* text f opts)+`
+|`+String, SteelVal, Vec<SteelVal>+`
+|`project-grep` の中身です
+
+|`+(project-grep-check* text opts)+`
+|`+String, Vec<SteelVal>+`
+|`project-grep-check` の中身です
+
+|`+(project-grep-cancel!)+`
+|なし
+|探している途中のものをやめます
+
+|`+(grep-replace! 一致のリスト)+`
+|`+Vec<Match>+`
+|一致した行を置き換えます
+
+|`+(grep-match? 値)+`
+|`+SteelVal+`
+|検索の一致かどうかを調べます
+
+|`+(grep-match-file m)+` +
+`+(grep-match-label m)+`
+|`+Match+` +
+`+Match+`
+|ファイルのパスと、探したフォルダからの短いパスです
+
+|`+(grep-match-line m)+` +
+`+(grep-match-column m)+`
+|`+Match+` +
+`+Match+`
+|行と、最初の一致の桁です
+
+|`+(grep-match-count m)+`
+|`+Match+`
+|その行にある一致の数です
+
+|`+(grep-match-text m 色)+` +
+`+(grep-match-replacement m 色)+`
+|`+Match, SteelVal+` +
+`+Match, SteelVal+`
+|その行と、置き換えた後の行です
+
+|`+(grep-match-point m)+`
+|`+Match+`
+|いまのバッファをそのファイルとみなして、最初の一致の位置を返します
+
+|`+(grep-match-key m)+`
+|`+Match+`
+|ファイルと行の中身が同じなら、同じになる文字列です
+|===
+
+==== 変更の塊を読んで、元に戻す
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(buffer-changes バッファ 相手)+`
+|`+BufRef, SteelVal+`
+|変更の塊のリストを、前から順に返します
+
+|`+(change-revert! 塊のリスト)+`
+|`+Vec<Change>+`
+|塊を元の内容に戻します
+
+|`+(diff-line-changes バッファ 行)+`
+|`+BufRef, usize+`
+|差分の画面の行（1 から）が表す変更のリストです
+
+|`+(diff-change-line? バッファ 行)+`
+|`+BufRef, usize+`
+|差分の画面の行が、変更の行か `@@` の行なら `+#t+` です
+
+|`+(diff-overlay-base バッファ)+`
+|`+BufRef+`
+|`C-c C-d` で重ねている差分の相手（`+'head+` か `+'reviewed+`）です
+
+|`+(change? 値)+`
+|`+SteelVal+`
+|変更の塊かどうかを調べます
+
+|`+(change-kind c)+`
+|`+Change+`
+|`added`（加えた）、`changed`（変えた）、`removed`（消した）のどれかのシンボルです
+
+|`+(change-first-line c)+` +
+`+(change-last-line c)+`
+|`+Change+` +
+`+Change+`
+|最初と最後の行（1 から）です
+
+|`+(change-start c)+` +
+`+(change-end c)+`
+|`+Change+` +
+`+Change+`
+|いまの内容での範囲です
+
+|`+(change-old-text c)+`
+|`+Change+`
+|元の内容です
+|===
+
+==== マルチカーソル
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(cursor-count)+`
+|なし
+|カーソルの数です
+
+|`+(cursors)+`
+|なし
+|主のカーソルのほかの位置を、足した順に `(ポイント マーク)` のリストで返します
+
+|`+(add-cursor* p m)+`
+|`+isize, SteelVal+`
+|`add-cursor!` の中身です
+
+|`+(push-cursor!)+`
+|なし
+|主のカーソルと同じ所に、選んでいる範囲も含めてカーソルを足します
+
+|`+(pop-cursor!)+`
+|なし
+|最後に足したカーソルを外し、主のカーソルをその所へ戻します
+
+|`+(clear-cursors!)+`
+|なし
+|主のカーソルだけにします
+
+|`+(buffer-matches 文字列 語だけ)+`
+|`+String, bool+`
+|バッファの中の同じ文字列を、前から順に `(始め 終わり)` のリストで返します
+
+|`+(each-cursor-command! コマンドの名前 on)+`
+|`+String, bool+`
+|拡張のコマンドを、カーソルごとに動かすか（`+#t+`）、1 回だけ動かすか（`+#f+`）を決めます
+|===
+
+==== 括弧の構造を読む
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(enclosing-pair pos)+`
+|`+isize+`
+|位置を囲んでいる、いちばん内側の対です
+
+|`+(next-item pos)+` +
+`+(previous-item pos)+`
+|`+isize+` +
+`+isize+`
+|次、前の項目を `(始め 終わり)` で返します
+
+|`+(forward-sexp-end pos)+` +
+`+(backward-sexp-start pos)+`
+|`+isize+` +
+`+isize+`
+|`C-M-f`、`C-M-b` で移る位置です
+
+|`+(pair-of 文字)+`
+|`+String+`
+|文字を開きか閉じに持つ対を `(開き 閉じ)` で返します
+
+|`+(line-indentation 行)+` +
+`+(wanted-indentation 行)+`
+|`+isize+` +
+`+isize+`
+|行の字下げの桁と、`TAB` を押したときの桁です
+
+|`+(shift-lines! 始めの行 終わりの行 桁)+`
+|`+isize, isize, isize+`
+|行の字下げを、まとめてずらします
+
+|`+(read-key! プロンプト コマンドの名前)+`
+|`+String, String+`
+|次に打つ文字を待ちます
+
+|`+(typed-key)+`
+|なし
+|`read-key!` で待っていた文字です
+|===
+
+==== Org の文書を読む
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(org-headlines b)+`
+|`+BufRef+`
+|見出しを前から順に、ハッシュのリストで返します
+
+|`+(org-todo-keywords b)+`
+|`+BufRef+`
+|TODO の語の並びです
+
+|`+(org-read-date 文字列)+`
+|`+String+`
+|`2026-12-30`、`12/30`、`+3`、`fri`、`明日 15:00` のように打った日付を、`"2026-12-30 Wed 15:00"` の形で返します
+
+|`+(org-shift-stamp 文字列)+`
+|`+String+`
+|日付の印（`<2026-12-30 Wed +1w>` など）の繰り返しを、1 回分進めたものを返します
+
+|`+(org-move-stamp 位置 数 by-field)+`
+|`+isize, isize, bool+`
+|その位置にある日付の印を動かしたものを、`(始め 終わり 文字列)` で返します
+
+|`+(org-agenda-files)+`
+|なし
+|予定を集めるファイルのパスです
+
+|`+(org-agenda-entries ファイル 始め 終わり)+`
+|`+Vec<String>, String, String+`
+|`"2026-12-21"` から `"2026-12-27"` までのような期間の予定を、日付と時刻の順に返します
+
+|`+(org-todo-entries ファイル)+`
+|`+Vec<String>+`
+|済んでいない TODO のある見出しを、優先度の順に返します
+
+|`+(org-date-add 日付 日数)+`
+|`+String, isize+`
+|`"2026-12-30"` の何日か後（負の数なら前）を、`"2027-01-02 Sat"` の形で返します
+
+|`+(org-format-table 文字列)+`
+|`+String+`
+|表の行を、桁でそろえた文字列にします
+|===
+
+==== 計算する
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(calc-eval 式 数のリスト 角度)+`
+|`+String, Vec<String>, SteelVal+`
+|式を計算します
+
+|`+(calc-apply 名前 数のリスト 角度)+`
+|`+String, Vec<String>, SteelVal+`
+|`"+"`、`"sqrt"` のような名前の演算を行います
+
+|`+(calc-format 数 基数 桁数 区切り 形 小数の桁数)+`
+|`+String, usize, usize, bool, String, usize+`
+|見せる文字列にします
+|===
+
+==== マウスとメニュー
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(mouse-window)+` +
+`+(mouse-position)+`
+|なし +
+なし
+|押した所のウィンドウと、そのバッファでの位置です
+
+|`+(mouse-set-point!)+`
+|なし
+|押した所のウィンドウを選び、ポイントを移します
+
+|`+(popup-menu! リスト)+`
+|`+Vec<Vec<String>>+`
+|メニューを出します
+
+|`+(lsp-connected? b)+`
+|`+BufRef+`
+|LSP のサーバーにつながっているかを調べます
+|===
+
+==== undo の履歴をたどる
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(undo-states b)+`
+|`+BufRef+`
+|時点のリストを、古い順に返します
+
+|`+(undo-current b)+`
+|`+BufRef+`
+|いまの時点の番号です
+
+|`+(undo-next b 番号)+`
+|`+BufRef, isize+`
+|その時点から redo で進む時点の番号です
+
+|`+(undo-goto! b 番号)+`
+|`+BufRef, isize+`
+|その時点の内容にして、`+#t+` を返します
+
+|`+(undo-diff! b 番号)+`
+|`+BufRef, isize+`
+|その時点からいまの内容までの差分を、選んでいるウィンドウに見せます
+|===
+
+==== リンクを読んで、開く
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(links バッファ)+`
+|`+BufRef+`
+|リンクのリストを、前から順に返します
+
+|`+(link-at バッファ 位置)+`
+|`+BufRef, isize+`
+|位置にあるリンクです
+
+|`+(link? 値)+`
+|`+SteelVal+`
+|リンクかどうかを調べます
+
+|`+(link-url l)+`
+|`+Link+`
+|行き先です
+
+|`+(link-start l)+` +
+`+(link-end l)+`
+|`+Link+` +
+`+Link+`
+|リンクの範囲です
+
+|`+(open-link* l)+`
+|`+Link+`
+|`open-link!` の中身です
+
+|`+(browse-url-check* url)+`
+|`+String+`
+|`browse-url` の中身です
+
+|`+(browse-url-command* url)+`
+|`+String+`
+|`browse-url` の中身です
+|===
+
+=== 文字列
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(string-width 文字列)+`
+|`+String+`
+|画面での幅です
+
+|`+(base64-encode 文字列)+`
+|`+String+`
+|base64 にします
+
+|`+(json-quote 文字列)+` +
+`+(shell-quote 文字列)+`
+|`+String+` +
+`+String+`
+|JSON の文字列と、sh に渡す 1 つの語の形にします
+
+|`+(xml-parse 文字列)+`
+|`+String+`
+|XML を `(名前 ((属性 値) …) 子 …)` の形にします
+|===
+
+=== シェル（M-x shell）
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(start-shell! 新しく)+`
+|`+bool+`
+|シェルを出して、バッファを返します
+
+|`+(shell-buffer? b)+` +
+`+(comint-running? b)+`
+|`+BufRef+` +
+`+BufRef+`
+|シェルのバッファか、シェルが動いているかを調べます
+
+|`+(comint-program b)+` +
+`+(comint-directory b)+` +
+`+(comint-exit-code b)+`
+|`+BufRef+` +
+`+BufRef+` +
+`+BufRef+`
+|シェルのプログラム（パス）、いまのフォルダ、終了コードです
+
+|`+(comint-history b)+`
+|`+BufRef+`
+|入力の履歴を、古い順に返します
+
+|`+(comint-input)+` +
+`+(set-comint-input! 文字列)+` +
+`+(comint-send-input)+`
+|なし +
+`+String+` +
+なし
+|打っている途中の入力です
+
+|`+(comint-send-string b 文字列)+`
+|`+BufRef, String+`
+|文字列をそのまま送ります
+
+|`+(comint-send-control b 文字)+`
+|`+BufRef, char+`
+|Ctrl とその文字を送ります
+|===
+
+=== 端末（M-x vterm）
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(start-terminal! 名前 コマンド フォルダ 閉じるか)+`
+|`+String, SteelVal, SteelVal, SteelVal+`
+|端末を開いて、バッファを返します
+
+|`+(terminal-shells)+`
+|なし
+|設定にあるシェルの一覧です
+
+|`+(terminal-buffer? b)+` +
+`+(terminal-running? b)+`
+|`+BufRef+` +
+`+BufRef+`
+|端末のバッファか、コマンドが動いているかを調べます
+
+|`+(terminal-command b)+` +
+`+(terminal-title b)+` +
+`+(terminal-directory b)+` +
+`+(terminal-exit-code b)+`
+|`+BufRef+` +
+`+BufRef+` +
+`+BufRef+` +
+`+BufRef+`
+|コマンド、タイトル、いまのフォルダ、終了コードです
+
+|`+(terminal-mode b)+` +
+`+(set-terminal-mode! モード)+`
+|`+BufRef+` +
+`+String+`
+|キーの扱いです
+
+|`+(terminal-send-string b 文字列)+` +
+`+(terminal-paste b 文字列)+`
+|`+BufRef, String+` +
+`+BufRef, String+`
+|文字列をそのまま送ります
+
+|`+(terminal-send-key b キー)+`
+|`+BufRef, String+`
+|キーを送ります
+|===
+
+=== キーボードマクロ
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(execute-kbd-macro* spec count)+`
+|`+String, isize+`
+|`execute-kbd-macro` の中身です
+
+|`+(last-kbd-macro)+` +
+`+(set-last-kbd-macro! キー)+`
+|なし +
+`+String+`
+|最後に記録したマクロです
+
+|`+(kbd-macro-ring)+` +
+`+(set-kbd-macro-ring! リスト)+`
+|なし +
+`+Vec<String>+`
+|それより前のマクロを、新しい順に並べたリストです
+
+|`+(kbd-macro-recording?)+`
+|なし
+|記録しているところかを調べます
+|===
+
+=== CSV と TSV
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(csv-separator b)+` +
+`+(set-csv-separator! b 文字列)+`
+|`+BufRef+` +
+`+BufRef, SteelVal+`
+|区切りの文字です
+
+|`+(csv-align? b)+` +
+`+(set-csv-align! b 真偽)+`
+|`+BufRef+` +
+`+BufRef, bool+`
+|列をそろえて見せるかです
+
+|`+(csv-header? b)+` +
+`+(set-csv-header! b 真偽)+`
+|`+BufRef+` +
+`+BufRef, bool+`
+|1 行目を見出しとして扱うかです
+
+|`+(csv-fields 行)+`
+|`+isize+`
+|いまのバッファの行の項目を、`(始まり 終わり)` のリストで返します
+|===
+
+=== ファイラーと外側の端末
+
+[cols="5,4,6"]
+|===
+|関数 |引数の型 |働き
+
+|`+(set-filer-launcher! f)+`
+|`+SteelVal+`
+|ファイラーの出し方を決める関数です
+
+|`+(filer-run* command cancel)+`
+|`+Vec<String>, SteelVal+`
+|`filer-run` の中身です
+
+|`+(filer-run-pane* command cancel)+`
+|`+Vec<String>, SteelVal+`
+|`filer-run-pane` の中身です
+
+|`+(filer-env)+` +
+`+(filer-wrap-env '(プログラム 引数 …))+`
+|なし +
+`+Vec<String>+`
+|ファイラーに渡す環境変数と、それを付けて動かす形にしたコマンドです
+
+|`+(term-kind)+` +
+`+(term-pane)+`
+|なし +
+なし
+|syake を動かしている端末（`"tmux"`、`"rex"`、`"wezterm"`）と、そのペインの番号です
+
+|`+(term-env 名前)+`
+|`+String+`
+|その端末の環境変数です（`TMUX`、`+WEZTERM_PANE+` など、端末に関わるものだけ）
+|===
+
+[#prelude]
+== Scheme で定義している関数
+
+`ext.rs` の `PRELUDE` にある 25 個です。Rust の関数を組み合わせたもので、上の表には入っていません。
+
+* `with-current-buffer`
+* `with-inhibit-read-only`
+* `save-excursion`
+* `define-mode`
+* `define-minor-mode`
+* `use-mode`
+* `define-language`
+* `define-options`
+* `start-process`
+* `tr`
+* `set-browse-url-function!`
+* `browse-url`
+* `open-link!`
+* `set-context-menu!`
+* `add-cursor!`
+* `current-column`
+* `execute-kbd-macro`
+* `filer-run`
+* `filer-run-pane`
+* `pipe-process-query`
+* `read-string`
+* `settings-list`
+* `project-grep`
+* `project-grep-check`
+* `completing-read`

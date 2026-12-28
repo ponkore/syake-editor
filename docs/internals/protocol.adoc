@@ -1,0 +1,531 @@
+= syake プロトコル
+:toc:
+:toclevels: 3
+
+クライアント（端末の画面）とバックエンド（編集の本体）が話す、メッセージの決まりです。いまの版の全体を説明し、<<changes,最後の節>>に、版ごとの変更を書き足していきます。
+
+プロトコルの版は **30** です。syake の版（0.6.0 など）とは別の番号です。
+
+ソースは `crates/syake-protocol` にあります。
+
+[cols="1,3"]
+|===
+|ファイル |中身
+
+|`handshake.rs` |初めに交換する 8 バイトと、プロトコルの版
+|`frame.rs` |メッセージの送り方
+|`msg.rs` |メッセージと、その中で使う型
+|`image.rs` |画像を置く文字の決まり
+|`endpoint.rs` |接続口（Unix ドメインソケットと名前付きパイプ）
+|===
+
+どのバックエンドにつなぐかと、接続口の作りは、xref:architecture.adoc[全体のしくみ]にあります。接続口は本人だけが使えるので、プロトコルには認証がありません（xref:security.adoc[安全のためのしくみ]）。
+
+== つなぐ
+
+=== 初めの 8 バイト
+
+つながったら、まずクライアントが 8 バイトを送り、バックエンドも同じ形の 8 バイトを返します。
+
+[cols="1,1,3"]
+|===
+|位置 |長さ |中身
+
+|0 |4 |目印の `SYKE`（ASCII）
+|4 |4 |プロトコルの版（符号なし 32 ビット、リトルエンディアン）
+|===
+
+目印が違えば、syake ではないものとして切ります。
+
+=== 版が同じとき
+
+続けて、<<framing,メッセージ>>をやりとりします。版の番号が 1 つでも違えば、メッセージは使えません。古い版に合わせて話すしくみは、ありません。
+
+=== 版が違うとき
+
+バックエンドが受け付けるのは、1 バイトの終了の要求（`0x01`）だけです。受け取ると、保存していない変更を自動保存してから終わります。編集を始めるときのクライアントは、使う人に尋ねてからこれを送り、新しいバックエンドを起動します。`syake kill` は、尋ねずに送ります。
+
+IMPORTANT: 初めの 8 バイトと、この 1 バイトは、版が変わっても変えません。変えると、更新した後の syake から、動いている古いバックエンドを止められなくなります。
+
+[#framing]
+== メッセージの送り方
+
+1 つのメッセージは、長さと中身です。
+
+[cols="1,1,3"]
+|===
+|位置 |長さ |中身
+
+|0 |4 |中身のバイト数（符号なし 32 ビット、リトルエンディアン）
+|4 |上の数 |https://postcard.jamesmunns.com/wire-format[postcard] で書いたメッセージ
+|===
+
+中身は 16 MiB までです。超える長さが届いたら、壊れているとみなして切ります。
+
+postcard は、型の名前や項目の名前を書きません。
+
+* `u16`、`u32`、`u64` は、7 ビットずつに分けた可変長です。`u8` と `bool` は 1 バイトです。
+* 文字列とリストは、長さの後に中身が続きます。`char` は、1 文字の文字列と同じ形です。
+* `Option` は、無ければ `0`、あれば `1` と中身です。
+* enum は、上から数えた番号（0 から）の後に、中身が続きます。
+* struct は、項目を上から順に並べただけです。
+
+たとえば `C-g` のキーを送る `+Key { seq: 42, ev: C-g, shift: false }+` は、次の 12 バイトです。
+
+----
+08 00 00 00  02 2a 00 01 67 01 00 00
+----
+
+初めの 4 バイトが長さです。続けて、`Key` の番号 2、`seq` の 42、`Char` の番号 0、1 バイトの文字 `g`、`ctrl`、`alt`、`shift` が並びます。
+
+このため、**項目や番号を途中に足すと、後ろがすべてずれます**。ずれても、読む側はエラーにならずに、違う値として読むことがあります。版を必ず上げるのは、このためです。
+
+== 流れ
+
+=== 編集の画面
+
+[source,text]
+----
+クライアント                               バックエンド
+  8 バイト                        ──▶
+                                  ◀──      8 バイト
+  Hello（端末の情報）             ──▶
+  Open（渡されたファイルごとに）  ──▶
+                                  ◀──      HelloOk
+                                  ◀──      Palette、Mouse（要るときだけ）
+                                  ◀──      Frame（画面全体）
+  Key { seq: 1 }                  ──▶
+                                  ◀──      Frame（変わった行、ack: 1）
+  …
+  Detach                          ──▶      接続を切る。バックエンドは残る
+----
+
+* クライアントは、答えを待たずに送り続けます。`HelloOk` を待つ必要もありません。
+* `Hello` より前に送った操作（`Open`、`Key` など）は、捨てられます。
+* 色（`Palette`）、マウスを使うか（`Mouse`）、画像（`ImageData`）は、それを使う `Frame` より先に届きます。
+* バックエンドが落ちて接続が切れたら、クライアントは起動し直して、`Hello` からやり直します。
+
+=== 番号（`seq` と `ack`）
+
+キー、貼り付け、マウス、`C-g` には、クライアントが 1 から順に番号を付けます。`Frame` の `ack` は、そのうちどこまで処理したかです。
+
+1 つの操作に 1 つの `Frame` が返るわけではありません。溜まった操作をまとめて処理し、画面は 1 回だけ送ります。
+
+=== 中断（`C-g`）
+
+クライアントは `C-g` を、`Key` ではなく `Interrupt` で送ります。バックエンドは、編集スレッドの空きを待たずに、動いているコマンドを止めます（xref:architecture.adoc[全体のしくみ]の「中断」）。
+
+`Frame` の `keys` が `TermRaw` の間だけは、`C-g` もふつうの `Key` で送ります。
+
+=== ファイラー
+
+. バックエンドが `RunFiler` を送ります。
+. クライアントは画面を明け渡して、ファイラーを動かします。
+. 終わったら、選んだファイルを `FilerDone` で返し、続けて `Resize` を送ります。バックエンドは、画面全体を描き直します。
+
+=== 終わりを待つ（`--wait`）
+
+`Open` の `wait` を立てて開いたファイルの編集が、すべて終わると、`WaitDone` が届きます。クライアントは `Detach` を送って終わります。
+
+=== `Hello` の要らない呼び出し
+
+次のものは、画面を持たずに、つないですぐに送れます。
+
+* `Stats`: `syake list` と `syake start` が使います。答えは `S2C` の `Stats` です。
+* `Shutdown`: `syake kill` などが使います。答えは `Bye` です。
+* `Mcp`: `syake mcp` が使います。答えは `McpResult` です（xref:agent.adoc[エージェントとの連携]）。
+
+== メッセージの一覧
+
+番号は、postcard で書くときの enum の番号です。
+
+=== クライアントからバックエンドへ（`C2S`）
+
+[cols="1,6,8"]
+|===
+|番号 |メッセージ |説明
+
+|0
+|`+Hello { version: String, pid: u32, term: TermInfo }+`
+|名乗ります。`version` は syake の版、`pid` はクライアントのプロセスの番号です。`HelloOk` が返ります
+
+|1
+|`+Open { path: String, wait: bool }+`
+|ファイルを開きます。`path` は絶対パスです。`wait` なら、編集が終わったときに `WaitDone` を返します
+
+|2
+|`+Key { seq: u64, ev: KeyEv, shift: bool }+`
+|キーです。`shift` は、矢印などの文字ではないキーに Shift が付いていたかです
+
+|3
+|`+Paste { seq: u64, text: String }+`
+|端末からの貼り付けです。埋め込みの端末のときだけ使います
+
+|4
+|`+Interrupt { seq: u64 }+`
+|`C-g` です。`Interrupted` が返ります
+
+|5
+|`+Mouse { seq: u64, ev: MouseEv }+`
+|マウスの操作です。`S2C` の `Mouse` で使うと言われたときだけ送ります
+
+|6
+|`+Resize { cols: u16, rows: u16 }+`
+|端末の大きさが変わりました
+
+|7
+|`+Command { seq: u64, name: String, arg: u64 }+`
+|名前でコマンドを動かします。いまは、試験用の `debug-busy`（`arg` ミリ秒だけ CPU を使う）だけです
+
+|8
+|`+Stats+`
+|状態を尋ねます。`Hello` は要りません
+
+|9
+|`+Shutdown+`
+|バックエンドを終わらせます。`Hello` は要りません。`Bye` が返ります
+
+|10
+|`+Detach+`
+|接続を終えます。バックエンドは残ります。`C-x C-c` は、`--wait` でなければ、キーを送る代わりにこれを送ります
+
+|11
+|`+Focus+`
+|端末がフォーカスを得ました。ファイルが外で変わっていないかを確かめるきっかけです
+
+|12
+|`+FilerDone { paths: Vec<String>, error: Option<String> }+`
+|ファイラーが終わりました。`paths` は選んだファイル（選ばなければ空）、`error` は起動できなかった理由です
+
+|13
+|`+Mcp { req: u64, tool: String, args: String }+`
+|MCP の道具を呼びます。`Hello` は要りません。`args` は JSON の文字列です。同じ `req` の `McpResult` が返ります
+|===
+
+=== バックエンドからクライアントへ（`S2C`）
+
+[cols="1,6,8"]
+|===
+|番号 |メッセージ |説明
+
+|0
+|`+HelloOk { version: String, client_id: u32, pid: u32 }+`
+|`Hello` の答えです。`client_id` は、バックエンドの中でのこのクライアントの番号です
+
+|1
+|`+Frame(Frame)+`
+|画面です
+
+|2
+|`+Interrupted { seq: u64, busy: bool, busy_ms: u64 }+`
+|`Interrupt` の答えです。`busy` は動いているコマンドを止めたか、`busy_ms` はそのコマンドが動いていた時間です
+
+|3
+|`+Stats(Stats)+`
+|`C2S` の `Stats` の答えです
+
+|4
+|`+Bye+`
+|バックエンドが終わります。クライアントも終わります
+
+|5
+|`+WaitDone { aborted: bool }+`
+|`wait` で開いたファイルの編集が、すべて終わりました。`aborted` なら取りやめたので、クライアントは 0 でない終了コードで終わります
+
+|6
+|`+RunFiler { program: String, start: String, env: Vec<(String, String)> }+`
+|ファイラーを、このクライアントの端末で動かします。`start` は始める場所、`env` は足す環境変数です。`FilerDone` を返します
+
+|7
+|`+Palette(Palette)+`
+|番号と色の対応です。届くまでは、既定の色を使います
+
+|8
+|`+Mouse { enabled: bool }+`
+|マウスを使うかです。届くまでは、使わないものとして動きます
+
+|9
+|`+SetClipboard { text: String }+`
+|文字列を、端末のクリップボードに書きます（OSC 52）
+
+|10
+|`+McpResult { req: u64, ok: bool, text: String }+`
+|`Mcp` の答えです。`ok` でなければ、`text` は失敗の理由です
+
+|11
+|`+ImageData { id: u8, png: Vec<u8>, cols: u16, rows: u16, direct: bool }+`
+|画像を端末に送ります。`cols` と `rows` は、画像を置く桁と行の数です。`direct` なら、送るだけにして、描くときにその場に置きます
+
+|12
+|`+ImageDelete { id: u8 }+`
+|送った画像を、端末から消します
+|===
+
+[#types]
+== 型
+
+=== キーとマウス
+
+[source,rust]
+----
+enum Key {
+    Char(char), Enter, Backspace, Tab, Left, Right, Up, Down, PageUp,
+    PageDown, Home, End, Esc, Delete, BackTab, Insert, F(u8),
+    Mouse { button: u8, clicks: u8 }, Wheel(Wheel), Shift(Special),
+}
+struct KeyEv { key: Key, ctrl: bool, alt: bool }
+enum Special {
+    Enter, Backspace, Left, Right, Up, Down, PageUp, PageDown, Home, End,
+    Delete, Insert, F(u8),
+}
+enum Wheel { Up, Down, Left, Right }
+struct MouseEv {
+    kind: MouseKind,
+    button: u8,
+    x: u16,
+    y: u16,
+    ctrl: bool,
+    alt: bool,
+}
+enum MouseKind { Down, Drag, Up, Wheel(Wheel) }
+----
+
+* `KeyEv` の `ctrl` と `alt` は、`C-` と `M-` です。
+* `Key` の `F` は、`F1` が 1 です。
+* `Key` の `Mouse` と `Wheel` と `Shift` は、バックエンドがキーの割り当てを引くときに使う形です。クライアントは、マウスとホイールを `C2S` の `Mouse` で、Shift を `C2S` の `Key` の `shift` で送ります。
+* `MouseEv` の `x` と `y` は、端末の桁と行です（0 から）。`button` は、0 が左、1 が中、2 が右です。`Key` の `Mouse` の `button` は 1 から数えるので、気を付けてください。
+
+=== 端末の情報
+
+[source,rust]
+----
+struct TermInfo {
+    cols: u16,
+    rows: u16,
+    term_program: Option<String>,
+    colorterm: Option<String>,
+    env: Vec<(String, String)>,
+    image: ImageCaps,
+}
+struct ImageCaps { placeholder: bool, direct: bool, cell: (u16, u16) }
+----
+
+* `term_program` と `colorterm` は、環境変数 `+TERM_PROGRAM+` と `COLORTERM` です。
+* `env` は、端末やペインを見分ける環境変数です。送るのは、`msg.rs` の `+TERM_ENV_VARS+` にあるもののうち、設定されているものだけです。
+* `ImageCaps` は、画像の出し方です。`placeholder` は kitty graphics の置き場の文字を使えるか、`direct` はその場に置けるか、`cell` は 1 文字分の画素数（幅、高さ。分からなければ 0）です。
+
+=== 画面
+
+[source,rust]
+----
+struct Frame {
+    ack: u64,
+    full: bool,
+    cursor: (u16, u16),
+    look: CursorLook,
+    keys: KeyMode,
+    rows: Vec<(u16, Row)>,
+}
+enum CursorLook { Default, Hidden, Block, Bar, Underline }
+enum KeyMode { Editor, Term, TermRaw }
+type Row = Vec<Span>;
+struct Span {
+    text: String,
+    style: u8,
+    face: u8,
+    attr: Option<Attr>,
+    link: Option<String>,
+}
+struct Attr { fg: Option<Rgb>, bg: Option<Rgb>, flags: u8 }
+----
+
+`Frame`::
+`full` なら画面全体で、`rows` にすべての行が入ります。そうでなければ、変わった行だけです。`rows` の組は、行の番号（0 から）と中身です。`cursor` は桁と行です。変わった行が無くても、カーソルや `ack` だけが変われば届きます。
+
+`KeyMode`::
+キーの行き先です。`Term` は埋め込みの端末で、クライアントはブラケットペーストを有効にして、貼り付けを `Paste` で送ります（macOS と Linux）。`TermRaw` は、さらに `C-g` と `C-x C-c` も、ただのキーとして送ります。
+
+`Span`::
+同じ見た目の文字の並びです。`style` と `face` は、<<colors,色の番号>>です。`attr` は、拡張などが直に決めた色と飾りです。`link` は、リンクの行き先（http、https、mailto）です。
+
+`Attr`::
+`flags` は、次の数の和です。
+
+[cols="1,3,6"]
+|===
+|数 |名前 |使う所
+
+|1 |`+BOLD+` |太字
+|2 |`+ITALIC+` |斜体
+|4 |`+UNDERLINE+` |下線
+|8 |`+REVERSE+` |反転
+|16 |`+STRIKE+` |打ち消し線
+|32 |`+DIM+` |暗い文字
+|===
+
+[#colors]
+=== 色
+
+[source,rust]
+----
+struct Palette { faces: Vec<Look>, styles: Vec<Look> }
+struct Look {
+    fg: Option<Rgb>,
+    bg: Option<Rgb>,
+    underline: Option<Rgb>,
+    flags: u8,
+}
+enum Rgb { Rgb(u8, u8, u8), Index(u8) }
+----
+
+画面の行には、色ではなく番号を入れます。番号と色の対応（`Palette`）は、既定の色と違うときの初めと、テーマが変わったときにだけ送ります。`faces` と `styles` は、それぞれ `face` と `style` の番号の順に並んだ色です。
+
+クライアントは、次の順に重ねて色を決めます。後のものが、決めている所だけを上書きします。
+
+. 文字の色（`style` の 0 番）
+. 構文の色（`face`）
+. 画面の色（`style`）
+. `Span` の `attr`
+
+`Rgb` の `Index` は、256 色の番号です。`Look` の `flags` は、`Attr` の `flags` と同じ数です。
+
+==== 画面の色（`style`）
+
+[cols="1,3,6"]
+|===
+|番号 |名前 |使う所
+
+|0 |`+TEXT+` |ふつうの文字。すべての文字の下の色です
+|1 |`+MODE_LINE+` |選んでいるウィンドウのモードライン
+|2 |`+ECHO+` |エコー領域
+|3 |`+DIM+` |折り返しの印、制御文字など
+|4 |`+REGION+` |リージョン
+|5 |`+PROMPT+` |ミニバッファのプロンプト
+|6 |`+MATCH+` |検索の、いまの一致
+|7 |`+LAZY+` |検索の、ほかの一致
+|8 |`+SELECTED+` |ミニバッファの、選んでいる候補
+|9 |`+CAND_MATCH+` |候補の中の、入力と一致した文字
+|10 |`+SELECTED_MATCH+` |選んでいる候補の中の、入力と一致した文字
+|11 |`+FAIL+` |検索の、見つからない部分
+|12 |`+ADDED_LINE+` |差分を重ねる表示の、加えた行
+|13 |`+REMOVED_LINE+` |差分を重ねる表示の、消した行
+|14 |`+UNDERLINE_ERROR+` |診断の下線（エラー）
+|15 |`+UNDERLINE_WARNING+` |診断の下線（警告）
+|16 |`+UNDERLINE_INFO+` |診断の下線（情報とヒント）
+|17 |`+POPUP+` |補完の小窓
+|18 |`+POPUP_SELECTED+` |小窓の、選んでいる候補
+|19 |`+POPUP_ANNOT+` |小窓の、右の説明
+|20 |`+POPUP_MATCH+` |小窓の、一致した文字
+|21 |`+POPUP_SELECTED_MATCH+` |小窓の、選んでいる候補の中の、一致した文字
+|22 |`+SNIPPET_FIELD+` |スニペットの、いまの欄
+|23 |`+GUTTER+` |ガター（行の左の帯）
+|24 |`+GUTTER_NUMBER+` |ガターの行番号
+|25 |`+GUTTER_CURRENT+` |ポイントのある行の行番号
+|26 |`+MODE_LINE_INACTIVE+` |選んでいないウィンドウのモードラインと、左右に分けたウィンドウの区切り
+|27 |`+PAREN_MATCH+` |対応する括弧
+|28 |`+PAREN_MISMATCH+` |対応しない括弧
+|29 |`+IMAGE+` |画像を置く所（置き場の文字）。`face` は画像の ID です
+|30 |`+IMAGE_DIRECT+` |画像をその場に置く所。`face` は画像の ID です
+|31 |`+ADDED_WORD+` |差分の加えた行の中の、変わった所
+|32 |`+REMOVED_WORD+` |差分の消した行の中の、変わった所
+|33 |`+CURSOR+` |マルチカーソルの、主のカーソルのほか
+|===
+
+==== 構文の色（`face`）
+
+[cols="1,3,6"]
+|===
+|番号 |名前 |使う所
+
+|0 |`+NONE+` |色なし
+|1 |`+COMMENT+` |コメント
+|2 |`+STRING+` |文字列、文字
+|3 |`+KEYWORD+` |キーワード、`self` など
+|4 |`+FUNCTION+` |関数、メソッド
+|5 |`+TYPE+` |型、モジュール、JSON のキー
+|6 |`+CONSTANT+` |定数、数、真偽値、エスケープ
+|7 |`+ATTRIBUTE+` |属性、ラベル、マクロ
+|8 |`+DIFF_ADDED+` |差分の、加えた行
+|9 |`+DIFF_REMOVED+` |差分の、消した行
+|10 |`+DIFF_HUNK+` |差分の、変更の塊の見出し（`@@`）
+|11 |`+DIFF_HEADER+` |差分の、ファイルの見出し
+|12 |`+DIAG_ERROR+` |診断のエラー
+|13 |`+DIAG_WARNING+` |診断の警告
+|14 |`+DIAG_INFO+` |診断の情報とヒント
+|15 |`+HEADING+` |文書の見出し（1 段目）
+|16 |`+STRONG+` |太字
+|17 |`+EMPHASIS+` |斜体
+|18 |`+LINK+` |リンク
+|19 |`+STRIKE+` |打ち消し
+|20 |`+MARKUP+` |文書の印（見出しの `#`、リストの `-` など）
+|21 |`+HEADING_2+` |見出し（2 段目）
+|22 |`+HEADING_3+` |見出し（3 段目）
+|23 |`+HEADING_4+` |見出し（4 段目）
+|24 |`+HEADING_5+` |見出し（5 段目）
+|25 |`+HEADING_6+` |見出し（6 段目）
+|===
+
+=== 画像
+
+画像は、`ImageData` で PNG を先に送り、置く場所は `Frame` の行の中で伝えます。
+
+* `style` が `IMAGE` か `+IMAGE_DIRECT+` の `Span` が、画像を置く所です。文字は、置き場の文字（U+10EEEE）に、画像の中の行と桁を表す結合文字を 2 つ付けたものです。画像の ID は、`face` に入れます。
+* ID は 1 から 255 までです。使い直すときは、先に `ImageDelete` が届きます。
+
+くわしくは、xref:preview.adoc#images[画像]にあります。
+
+=== 状態
+
+[source,rust]
+----
+struct Stats {
+    pid: u32,
+    proto: u32,
+    version: String,
+    project: String,
+    clients: u32,
+    lines: u64,
+    uptime_ms: u64,
+    rss: u64,
+}
+----
+
+`proto` はプロトコルの版、`version` は syake の版です。`project` は、プロジェクトのルートです（プロジェクトなしなら空）。`rss` は、使っているメモリのバイト数です。
+
+[#change]
+== プロトコルを変える
+
+次のどれかをしたら、版を上げます。
+
+* メッセージや型に、項目や種類を足す、消す、並べ替える、型を変える。
+* 色の番号や、`flags` の数を変える、足す。
+* 形は同じでも、意味や順番の約束を変える。
+
+MCP の道具を足すだけなら、上げません。`Mcp` の `args` は JSON の文字列なので、形が変わらないためです。
+
+手順は次のとおりです。
+
+. `msg.rs` を変えます。
+. `handshake.rs` の `+PROTO_VERSION+` を 1 つ上げます。まだ公開していない版の中で何度も変えるときも、そのたびに上げます。手元で動いているバックエンドと食い違わないようにするためです。
+. この文書の表と型を直し、冒頭の版の番号を変えます。
+. <<changes,版ごとの変更>>の先頭に、節を足します。
+
+この文書がソースと合っていなければ、テスト（`crates/syake-protocol/src/doc_tests.rs`）が失敗します。確かめるのは、版の番号、メッセージ、型、色の番号です。
+
+[#changes]
+== 版ごとの変更
+
+新しいものを上に書きます。1 つの版は、次の形です。前の版との差だけを書いてください。
+
+[source,asciidoc]
+----
+=== 版 31（syake 0.7.0）
+
+* 追加: `S2C` の 14 番に `Bell` を足しました。端末のベルを鳴らします。
+* 変更: `Frame` の `cursor` を、カーソルが無いときのために `Option` にしました。
+* 削除: `C2S` の `Command` を消しました。後ろの番号が 1 つずつずれます。
+----
+
+=== 版 30（syake 0.6.0）
+
+この文書の始まりの版です。これより前の変更は、書いていません。

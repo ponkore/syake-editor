@@ -51,7 +51,7 @@ Steel の VM は、命令を 1 つ進めるごとに中断の印を見ます。`
 
 == ホスト API
 
-拡張から呼べる関数は、`editor/ext.rs` で登録しています。一覧は xref:../extend/functions.adoc[Scheme の関数一覧]です。
+拡張から呼べる関数は、`editor/ext.rs` で登録しています。使い方の一覧は xref:../extend/functions.adoc[Scheme の関数一覧]、Rust で定義しているものと引数の型の一覧は xref:host-api.adoc[ホスト API の一覧]です。
 
 === 決まりごと
 
@@ -66,6 +66,7 @@ Steel の VM は、命令を 1 つ進めるごとに中断の印を見ます。`
 
 . `editor/ext.rs` の `+register_fn+` で登録します。引数を省けるようにするなど、包む形が要るものは、名前の末尾に `*` を付けて登録し、`PRELUDE`（Scheme で書いた部分）で包みます。
 . xref:../extend/functions.adoc[functions.adoc] の表に 1 行足します。登録したものと表が合わなければ、テストが失敗します。この表は、`C-h f` の説明と補完の小窓にも使います。
+. xref:host-api.adoc[host-api.adoc] の表を、`SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api` で作り直します。
 . `editor/tests.rs` にテストを足します。
 
 === 速さ

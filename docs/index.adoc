@@ -61,6 +61,12 @@ xref:internals/files.adoc[ファイルの読み書き]::
 xref:internals/extension.adoc[拡張のしくみ]::
 Scheme（Steel）の動かし方、モードとキー、設定です。関数、設定、コマンドの足し方もあります。
 
+xref:internals/host-api.adoc[ホスト API の一覧]::
+Scheme から呼べる関数のうち、Rust で定義しているものと、その引数の型です。
+
+xref:internals/protocol.adoc[syake プロトコル]::
+クライアントとバックエンドのメッセージの形と順番、版ごとの変更です。
+
 xref:internals/syntax.adoc[色付けと言語]::
 tree-sitter による色付けと、同梱する言語の足し方です。
 

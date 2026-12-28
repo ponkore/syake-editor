@@ -93,7 +93,9 @@ macOS と Linux は Unix ドメインソケット、Windows は名前付きパ�
 
 版が違えば、バックエンドは 1 バイトの終了の要求だけを受け付けます。版が変わっても形を変えないのは、この 8 バイトと 1 バイトだけです。これで、新しいクライアントから古いバックエンドを止められます。
 
-IMPORTANT: `msg.rs` のメッセージや、色の番号を変えたら、`handshake.rs` の `+PROTO_VERSION+` を 1 つ上げてください。postcard は、形が違うことに気付かずに読んでしまうことがあります。
+メッセージの形、順番、版ごとの変更は、xref:protocol.adoc[syake プロトコル]にあります。
+
+IMPORTANT: `msg.rs` のメッセージや、色の番号を変えたら、`handshake.rs` の `+PROTO_VERSION+` を 1 つ上げ、xref:protocol.adoc#change[プロトコルの文書]を直してください。postcard は、形が違うことに気付かずに読んでしまうことがあります。
 
 == スレッド
 

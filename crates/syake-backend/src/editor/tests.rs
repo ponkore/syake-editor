@@ -12580,12 +12580,15 @@ fn 英語では拡張のバッファに日本語が混ざらない() {
 
 /// 訳を確かめるコード（`crates/*/src` と `scheme/`。テストだけのファイルは除く）
 fn source_files() -> Vec<PathBuf> {
+    const TEST_ONLY: &[&str] = &["tests.rs", "host_api.rs", "doc_tests.rs"];
     fn files(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
             if p.is_dir() {
                 files(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs" || x == "scm") && p.file_name().unwrap() != "tests.rs" {
+            } else if p.extension().is_some_and(|x| x == "rs" || x == "scm")
+                && !TEST_ONLY.contains(&p.file_name().unwrap().to_str().unwrap())
+            {
                 out.push(p);
             }
         }
@@ -12672,7 +12675,7 @@ fn コードに日本語の文を書いていない() {
     const DATA: &[&str] = &["NO_START", "NO_END", "PRELUDE", "WEEKDAYS_JA", "WEEKDAY_ENDS", "DAY_WORDS_JA"];
     // ログにだけ出すもの
     const LOG_ONLY: &[&str] = &["common.rs", "conpty.rs"];
-    let test_mod = regex::Regex::new(r"\n#\[cfg\(test\)\]\n(?:#\[.*\]\n)?(?:pub\(crate\) )?mod ").unwrap();
+    let test_mod = regex::Regex::new(r"\n#\[cfg\(test\)\]\n(?:#\[.*\]\n)?(?:pub\(crate\) )?mod \w+ \{").unwrap();
     let mut bad = Vec::new();
     for f in source_files() {
         let src = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
