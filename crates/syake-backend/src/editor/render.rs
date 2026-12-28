@@ -85,6 +85,25 @@ pub(super) struct Cell {
     /// 行の中のバイトのオフセット
     pub(super) byte: usize,
     pub(super) dim: bool,
+    /// バッファに無い文字（置き換えの文字列を読んでいる間に見せる、置き換えた後の文字列）。`byte` は、挟んだ位置
+    pub(super) ins: bool,
+}
+
+/// 表示の単位の並びに、バッファに無い文字列を挟む（(行の中の位置, 文字列)。前から順に）
+fn insert_text(cells_: Vec<Cell>, ins: &[(usize, String)], m: Metrics) -> Vec<Cell> {
+    let mut out = Vec::with_capacity(cells_.len());
+    let mut rest = ins.iter().peekable();
+    let mut put = |out: &mut Vec<Cell>, upto: usize| {
+        while let Some((at, s)) = rest.next_if(|(at, _)| *at <= upto) {
+            out.extend(cells(s, m).into_iter().map(|c| Cell { byte: *at, dim: false, ins: true, ..c }));
+        }
+    };
+    for c in cells_ {
+        put(&mut out, c.byte);
+        out.push(c);
+    }
+    put(&mut out, usize::MAX);
+    out
 }
 
 /// 行を表示の単位に分ける（タブの展開、制御文字、幅）
@@ -94,14 +113,14 @@ pub(super) fn cells(line: &str, m: Metrics) -> Vec<Cell> {
     for (byte, c) in line.char_indices() {
         let cell = if c == '\t' {
             let n = m.tab - col % m.tab;
-            Cell { text: " ".repeat(n), width: n, byte, dim: false }
+            Cell { text: " ".repeat(n), width: n, byte, dim: false, ins: false }
         } else if c.is_control() {
             let caret = char::from_u32((c as u32 ^ 0x40) & 0x7F).unwrap_or('?');
-            Cell { text: format!("^{caret}"), width: 2, byte, dim: true }
+            Cell { text: format!("^{caret}"), width: 2, byte, dim: true, ins: false }
         } else {
             // 私用領域（Nerd Font のアイコン）は、幅が曖昧な文字を 2 桁にする端末でも 1 桁（WezTerm、kitty など）
             let w = if m.cjk && !is_private(c) { c.width_cjk() } else { c.width() };
-            Cell { text: c.to_string(), width: w.unwrap_or(0), byte, dim: false }
+            Cell { text: c.to_string(), width: w.unwrap_or(0), byte, dim: false, ins: false }
         };
         col += cell.width;
         out.push(cell);
@@ -207,9 +226,12 @@ impl How<'_> {
     }
 
     /// バッファの行の表示（列をそろえた CSV のほか）
-    fn lay(&self, text: &str) -> Layout {
+    fn lay(&self, text: &str, ins: &[(usize, String)]) -> Layout {
         let mut cells = cells(text, self.m);
         draw_bullet(&mut cells, text, self.bullets, self.m);
+        if !ins.is_empty() {
+            cells = insert_text(cells, ins, self.m);
+        }
         Layout::of(cells, self.wrap_cols(), self.word)
     }
 }
@@ -289,7 +311,8 @@ enum RowOf<'a> {
 }
 
 impl Disp {
-    /// 行 `line`（中身は `text`）の表示。`virt` は重ねる差分、`point` は行の中のポイント（この行にあれば）
+    /// 行 `line`（中身は `text`）の表示。`virt` は重ねる差分、`point` は行の中のポイント（この行にあれば）、`ins` は
+    /// 行の中に挟む文字列（CSV の列をそろえているときは挟まない）
     fn new(
         text: &str,
         line: usize,
@@ -297,11 +320,12 @@ impl Disp {
         how: How,
         (virt, notes): (Option<&Virt>, Option<&ByLine>),
         point: Option<usize>,
+        ins: &[(usize, String)],
     ) -> Self {
         let lay = |l: &OldLine| {
             let lay = match how.csv {
                 Some(f) => Layout::aligned(&l.text, usize::MAX - 1, f, None),
-                None => how.lay(&l.text),
+                None => how.lay(&l.text, &[]),
             };
             Layout { words: l.words.clone(), ..lay }
         };
@@ -309,7 +333,7 @@ impl Disp {
         let post = virt.filter(|_| last).map_or_else(Vec::new, |v| v.after_last.iter().map(lay).collect());
         let main = match how.csv {
             Some(f) => Layout::aligned(text, line, f, point),
-            None => how.lay(text),
+            None => how.lay(text, ins),
         };
         // CSV は 1 行に 1 つの画面の行と決めているので、注記は出さない
         let notes = notes.filter(|_| how.csv.is_none()).and_then(|n| n.get(&line)).map_or_else(Vec::new, |ns| {
@@ -540,7 +564,8 @@ impl Editor {
         let p = self.point(id);
         let point = (b.line_of(p) == line).then(|| p - b.line_start(line));
         let notes = self.notes(v.buf);
-        Disp::new(&b.line(line), line, last, how, (virt.as_deref(), notes.as_deref()), point)
+        let ins = self.replace_inserts(id, line);
+        Disp::new(&b.line(line), line, last, how, (virt.as_deref(), notes.as_deref()), point, &ins)
     }
 
     /// バッファの見出しに見せる記号（Org でなければ、空）
@@ -796,6 +821,7 @@ impl Editor {
         self.views.get(&id)?;
         self.isearch_sync(id);
         self.replace_sync(id);
+        self.replace_preview_sync(id);
         // completion の候補の行（選んでいる候補が見えるように、表示の先頭も直す）
         let v = self.views.get_mut(&id).expect("ある");
         let avail = super::complete::available_rows(v.term.rows as usize);
@@ -847,6 +873,7 @@ impl Editor {
         let v = &self.views[&id];
         let note = match v.isearch.as_ref().and_then(|is| is.note()) {
             Some(n) if v.echo.is_empty() => Some(format!("  [{n}]")),
+            None if v.echo.is_empty() => self.replace_note(id).map(|n| format!("  [{n}]")),
             _ => (!v.echo.is_empty()).then(|| format!("  [{}]", v.echo.lines().next().unwrap_or(""))),
         };
         match &v.mini {
@@ -1094,8 +1121,11 @@ impl Editor {
             let start = b.line_start(line);
             let disp = {
                 let point = (point_line == line).then(|| p - start);
-                Disp::new(&text, line, line + 1 == total, how, (virt.as_deref(), notes.as_deref()), point)
+                let ins = self.replace_inserts(id, line);
+                Disp::new(&text, line, line + 1 == total, how, (virt.as_deref(), notes.as_deref()), point, &ins)
             };
+            // 置き換えの文字列を読んでいる間の、この行の一致
+            let to_replace = self.replace_hits(id, start..start + text.len());
             let lay = &disp.main;
             let added = virt.as_ref().is_some_and(|v| v.is_added(line));
             // 加えた行は、背景に色を付ける（スタイルの番号を変える）
@@ -1231,10 +1261,14 @@ impl Editor {
                 let shown_cells = cut.as_deref().unwrap_or(&lay.cells[range.clone()]);
                 for c in shown_cells {
                     let off = start + c.byte;
-                    let st = if more_points.contains(&off) {
+                    let st = if c.ins {
+                        style::ADDED_WORD
+                    } else if more_points.contains(&off) {
                         style::CURSOR
                     } else if found.as_ref().is_some_and(|rg| rg.contains(&off)) {
                         style::MATCH
+                    } else if to_replace.iter().any(|rg| rg.contains(&off)) {
+                        style::LAZY
                     } else if let Some(st) = paren_at(off) {
                         st
                     } else if region.iter().chain(&more_regions).any(|rg| rg.contains(&off)) || in_rect(c.byte) {
@@ -1259,7 +1293,7 @@ impl Editor {
                         plain
                     };
                     let f = match face_at(off) {
-                        _ if c.dim => face::NONE,
+                        _ if c.dim || c.ins => face::NONE,
                         // 拡張の色は構文の色に勝つ（emacs のオーバーレイと同じ）
                         _ if ext_face_at(off).is_some() => ext_face_at(off).expect("上で確かめた"),
                         face::NONE => line_face,

@@ -13,6 +13,9 @@
 //! - C-M-%: 正規表現で置き換える（emacs の query-replace-regexp）。置き換えた後の文字列では、`\&` が一致全体、
 //!   `\1`〜`\9` がその番号の括弧、`\\` が `\` になる。長さ 0 の一致（`^` など）も置き換え、その後は 1 文字進めて探す。
 //!   前回の組と履歴は、文字列と正規表現で分ける
+//! - 文字列を読んでいる間、打つたびに、置き換える範囲の一致に色を付け、一致の数を出す。置き換えた後の文字列を
+//!   読んでいる間は、一致のすぐ後ろに、置き換えた後の文字列も見せる（emacs の anzu-query-replace と同じ。[`Preview`]）。
+//!   見せるだけで、バッファは変えない
 
 use std::ops::Range;
 use syake_i18n::tr;
@@ -21,7 +24,7 @@ use syake_buffer::{Bias, Version};
 use syake_protocol::msg::{Key, KeyEv};
 
 use super::Editor;
-use super::minibuf::Read;
+use super::minibuf::{Kind, Read};
 use super::search::{Pattern, smart_fold, smart_fold_regex};
 
 /// 置き換えの途中の状態
@@ -67,6 +70,37 @@ impl Replace {
         let lazy = (self.regex || !self.from.contains('\n')).then(|| self.pattern());
         (Some(self.cur.clone()), lazy)
     }
+}
+
+/// これより広い範囲では、一致を数えずに、見えている所の近くだけを探す（打つたびに探すので）
+const PREVIEW_MAX: usize = 8 << 20;
+/// 広すぎる範囲で探す長さ（表示の先頭から）
+const PREVIEW_NEAR: usize = 256 << 10;
+/// 1 行に挟む、置き換えた後の文字列の数の上限（とても長い行のため）
+const PREVIEW_LINE_MAX: usize = 1000;
+
+/// 一致を探し直すかを決めるもの
+#[derive(Clone, PartialEq, Eq)]
+struct Scan {
+    buf: u32,
+    version: Version,
+    from: String,
+    regex: bool,
+    fold: bool,
+    range: Range<usize>,
+    /// 範囲が広すぎて、`range` を見えている所の近くに狭めた
+    near: bool,
+}
+
+/// 置き換えの文字列を読んでいる間に見せるもの
+pub struct Preview {
+    scan: Scan,
+    /// 探すもの（正規表現が書きかけなら、その理由）
+    pattern: Result<Pattern, String>,
+    /// 一致（前から順に）
+    hits: Vec<Range<usize>>,
+    /// 置き換えた後の文字列（まだ読んでいなければ None）
+    to: Option<String>,
 }
 
 /// 置き換えた後の文字列を、一致の大文字と小文字に合わせる（区別しないとき、置き換えた後の文字列が小文字だけなら）
@@ -119,6 +153,110 @@ impl Editor {
         self.read(id, prompt, "", None, Read::ReplaceTo(from, regex));
     }
 
+    /// 置き換える範囲（始まりと、リージョンの終わり。リージョンが無ければ、ポイントからバッファの末尾まで）
+    fn replace_scope(&self, id: u32) -> (usize, Option<usize>) {
+        let p = self.point(id);
+        match self.mark(id).filter(|_| self.cur(id).mark_active && self.cur(id).mark_set) {
+            Some(m) => (m.min(p), Some(m.max(p))),
+            None => (p, None),
+        }
+    }
+
+    /// 大文字と小文字を区別しないか
+    fn replace_fold(&self, from: &str, regex: bool) -> bool {
+        match self.global.case_fold.as_str() {
+            "ignore" => true,
+            "respect" => false,
+            _ if regex => smart_fold_regex(from),
+            _ => smart_fold(from),
+        }
+    }
+
+    /// 読んでいる途中の、置き換える文字列、置き換えた後の文字列（まだなら None）、正規表現か
+    fn replace_reading(&self, id: u32) -> Option<(&str, Option<&str>, bool)> {
+        let m = self.views.get(&id)?.mini.as_ref()?;
+        match &m.kind {
+            Kind::Read(Read::ReplaceFrom(regex)) => Some((&m.text, None, *regex)),
+            Kind::Read(Read::ReplaceTo(from, regex)) => Some((from, Some(&m.text), *regex)),
+            _ => None,
+        }
+    }
+
+    /// 打っている文字列に、見せる一致を合わせる（描く前に呼ぶ。探すものと範囲が同じなら、探し直さない）
+    pub(super) fn replace_preview_sync(&mut self, id: u32) {
+        let new = self.replace_reading(id).filter(|r| !r.0.is_empty()).map(|(from, to, regex)| {
+            let v = &self.views[&id];
+            let b = &self.bufs[&v.buf].buf;
+            let (start, end) = self.replace_scope(id);
+            let mut range = start..end.unwrap_or(b.len_bytes());
+            let near = range.len() > PREVIEW_MAX;
+            if near {
+                let top = b.line_start(v.top.line.min(b.line_count() - 1)).clamp(range.start, range.end);
+                let stop = b.line_start(b.line_of((top + PREVIEW_NEAR).min(range.end)));
+                range = top..stop.max(top);
+            }
+            let fold = self.replace_fold(from, regex);
+            let scan = Scan { buf: v.buf, version: b.version(), from: from.to_string(), regex, fold, range, near };
+            (scan, to.map(str::to_string))
+        });
+        let Some((scan, to)) = new else {
+            if let Some(v) = self.views.get_mut(&id) {
+                v.replace_preview = None;
+            }
+            return;
+        };
+        if let Some(p) = self.views.get_mut(&id).and_then(|v| v.replace_preview.as_mut()).filter(|p| p.scan == scan) {
+            p.to = to;
+            return;
+        }
+        let pattern =
+            if scan.regex { Pattern::regex(&scan.from, scan.fold) } else { Ok(Pattern::new(&scan.from, scan.fold)) };
+        let b = &self.bufs[&scan.buf].buf;
+        let hits = pattern.as_ref().map_or_else(|_| Vec::new(), |p| p.matches_between(b, scan.range.clone()));
+        self.views.get_mut(&id).expect("ある").replace_preview = Some(Preview { scan, pattern, hits, to });
+    }
+
+    /// 選んでいる（描いている）ウィンドウのバッファに見せるもの。読み終えていれば、描く前でも見せない
+    fn replace_preview(&self, id: u32) -> Option<&Preview> {
+        let v = self.views.get(&id)?;
+        let p = v.replace_preview.as_ref().filter(|p| p.scan.buf == v.buf)?;
+        (self.replace_reading(id).is_some() && self.bufs[&v.buf].buf.version() == p.scan.version).then_some(p)
+    }
+
+    /// 範囲 `r` にかかる一致
+    pub(super) fn replace_hits(&self, id: u32, r: Range<usize>) -> &[Range<usize>] {
+        let Some(p) = self.replace_preview(id) else { return &[] };
+        let i = p.hits.partition_point(|m| m.end <= r.start);
+        let j = p.hits.partition_point(|m| m.start < r.end);
+        &p.hits[i..j.max(i)]
+    }
+
+    /// 行 `line` に挟む、置き換えた後の文字列（一致の終わりの、行の中の位置と、文字列）
+    pub(super) fn replace_inserts(&self, id: u32, line: usize) -> Vec<(usize, String)> {
+        let Some(p) = self.replace_preview(id) else { return Vec::new() };
+        let (Some(to), Ok(pattern)) = (p.to.as_deref().filter(|t| !t.is_empty()), &p.pattern) else {
+            return Vec::new();
+        };
+        let b = &self.cur(id).buf;
+        let start = b.line_start(line);
+        let end = start + b.line(line).len();
+        let i = p.hits.partition_point(|m| m.end < start);
+        let n = p.hits[i..].partition_point(|m| m.end <= end).min(PREVIEW_LINE_MAX);
+        let ms = &p.hits[i..i + n];
+        let texts = pattern.expand_all(b, ms, to);
+        ms.iter().zip(texts).map(|(m, t)| (m.end - start, match_case(&b.slice(m.clone()), &t, p.scan.fold))).collect()
+    }
+
+    /// 入力の後ろに出す知らせ（一致の数か、正規表現が書きかけの理由）
+    pub(super) fn replace_note(&self, id: u32) -> Option<String> {
+        let p = self.replace_preview(id)?;
+        match &p.pattern {
+            Err(e) => Some(tr!("Incomplete regular expression: {error}", error = e)),
+            Ok(_) if p.scan.near => None,
+            Ok(_) => Some(tr!("{n} matches", n = p.hits.len())),
+        }
+    }
+
     /// 置き換えを始める（リージョンがあればその中、無ければポイントから末尾まで）
     pub(super) fn replace_start(&mut self, id: u32, from: String, to: String, regex: bool) {
         if self.cur(id).read_only {
@@ -128,20 +266,8 @@ impl Editor {
         }
         self.replace_last[regex as usize] = Some((from.clone(), to.clone()));
         let p = self.point(id);
-        let region = (self.cur(id).mark_active && self.cur(id).mark_set).then(|| {
-            let m = self.mark(id).expect("上で確かめた");
-            m.min(p)..m.max(p)
-        });
-        let (from_pos, end) = match &region {
-            Some(r) => (r.start, Some(r.end)),
-            None => (p, None),
-        };
-        let fold = match self.global.case_fold.as_str() {
-            "ignore" => true,
-            "respect" => false,
-            _ if regex => smart_fold_regex(&from),
-            _ => smart_fold(&from),
-        };
+        let (from_pos, end) = self.replace_scope(id);
+        let fold = self.replace_fold(&from, regex);
         if regex && let Err(e) = Pattern::regex(&from, fold) {
             self.echo(id, tr!("Invalid regular expression: {error}", error = e));
             return;

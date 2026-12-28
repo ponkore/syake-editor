@@ -145,6 +145,46 @@ impl Pattern {
         expand_emacs(&caps, to)
     }
 
+    /// 範囲 `r` の一致を、前から順にすべて（1 つずつ置き換えていくときと同じ進み方。長さ 0 の一致も含み、その後は
+    /// 1 文字進める）。正規表現では、`r` の行の先頭から、`r` の終わりの行の末尾までを見る
+    pub fn matches_between(&self, b: &Buffer, r: Range<usize>) -> Vec<Range<usize>> {
+        if self.is_empty() || r.is_empty() && !matches!(self, Self::Regex(_)) {
+            return Vec::new();
+        }
+        let Self::Regex(re) = self else {
+            return self.find_all_in(&b.slice(r.clone())).map(|m| r.start + m.start..r.start + m.end).collect();
+        };
+        let base = b.line_start(b.line_of(r.start));
+        let hay = b.slice(base..line_after(b, r.end));
+        let mut out = Vec::new();
+        let mut at = r.start - base;
+        while let Some(m) = re.find_at(&hay, at).filter(|m| base + m.end() <= r.end) {
+            out.push(base + m.start()..base + m.end());
+            at = match hay[m.end()..].chars().next() {
+                _ if !m.is_empty() => m.end(),
+                Some(c) => m.end() + c.len_utf8(),
+                None => break,
+            };
+        }
+        out
+    }
+
+    /// [`Pattern::expand`] を、並んだ一致についてまとめて行う（見せるだけなので、最後の一致の行の末尾までしか見ない）
+    pub fn expand_all(&self, b: &Buffer, ms: &[Range<usize>], to: &str) -> Vec<String> {
+        let (Self::Regex(re), Some(first), Some(last)) = (self, ms.first(), ms.last()) else {
+            return vec![to.to_string(); ms.len()];
+        };
+        if !to.contains('\\') {
+            return vec![to.to_string(); ms.len()];
+        }
+        let base = b.line_start(b.line_of(first.start));
+        let hay = b.slice(base..line_after(b, last.end));
+        let one = |m: &Range<usize>| {
+            re.captures_at(&hay, m.start - base).map_or_else(|| to.to_string(), |c| expand_emacs(&c, to))
+        };
+        ms.iter().map(one).collect()
+    }
+
     fn match_at(&self, b: &Buffer, at: usize) -> Option<usize> {
         self.prefix_len(b.chars_from(at).map(|(_, c)| c)).map(|n| at + n)
     }
@@ -211,6 +251,12 @@ impl Pattern {
         }
         best
     }
+}
+
+/// `at` の行の、次の行の先頭（最後の行ならバッファの末尾）
+fn line_after(b: &Buffer, at: usize) -> usize {
+    let next = b.line_of(at) + 1;
+    if next < b.line_count() { b.line_start(next) } else { b.len_bytes() }
 }
 
 /// emacs の置き換えの書き方（`\&` は一致全体、`\1`〜`\9` はその番号の括弧、`\\` は `\`）を展開する

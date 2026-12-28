@@ -250,7 +250,7 @@ impl Fmt<'_> {
                 let hidden = fs.get(keep).map_or(r.end, |c| c.byte);
                 if !point.is_some_and(|p| p > hidden && p <= r.end) {
                     fs.truncate(keep);
-                    fs.push(Cell { text: "…".into(), width: dots, byte: hidden, dim: true });
+                    fs.push(Cell { text: "…".into(), width: dots, byte: hidden, dim: true, ins: false });
                 }
             }
             col += fs.iter().map(|c| c.width).sum::<usize>();
@@ -259,7 +259,13 @@ impl Fmt<'_> {
                 let next = self.starts.get(k + 1).copied().unwrap_or(0);
                 let pad = next.saturating_sub(col + self.rule_w);
                 let width = pad + self.rule_w;
-                out.push(Cell { text: format!("{}{}", " ".repeat(pad), self.rule), width, byte: r.end, dim: true });
+                out.push(Cell {
+                    text: format!("{}{}", " ".repeat(pad), self.rule),
+                    width,
+                    byte: r.end,
+                    dim: true,
+                    ins: false,
+                });
                 col += width;
             }
         }
@@ -272,7 +278,7 @@ pub(super) fn window(cs: &[Cell], from: usize, cols: usize, m: Metrics) -> Vec<C
     let end: usize = cs.iter().map(|c| c.width).sum();
     let lo = from + usize::from(from > 0);
     let hi = from + cols - usize::from(end > from + cols);
-    let mark = |byte: usize| Cell { text: "$".into(), width: 1, byte, dim: true };
+    let mark = |byte: usize| Cell { text: "$".into(), width: 1, byte, dim: true, ins: false };
     let mut out = Vec::new();
     if from > 0 && end > 0 {
         out.push(mark(0));
@@ -288,7 +294,7 @@ pub(super) fn window(cs: &[Cell], from: usize, cols: usize, m: Metrics) -> Vec<C
             out.push(c.clone());
         } else if z > lo && a < hi {
             // 境目にかかる（列の間の空白、タブ、全角の文字）
-            let mut cell = Cell { text: String::new(), width: 0, byte: c.byte, dim: c.dim };
+            let mut cell = Cell { text: String::new(), width: 0, byte: c.byte, dim: c.dim, ins: c.ins };
             let mut at = a;
             for p in cells(&c.text, m) {
                 let (s, e) = (at, at + p.width);

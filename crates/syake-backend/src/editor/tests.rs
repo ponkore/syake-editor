@@ -1997,6 +1997,85 @@ fn 置き換えはリージョンの中だけ_ほかのキーと_c_g_で終え�
 }
 
 #[test]
+fn 置き換えの文字列を打つたびに_一致と置き換えた後を見せる() {
+    let src = "foo x Foo\nab foo\nfoo\n";
+    let mut e = ed(src);
+    let body = |e: &mut Editor| -> Vec<String> {
+        e.resize(1, 60, 8);
+        screen_trim(e)[..3].to_vec()
+    };
+    // 置き換える文字列: 一致に色を付け、数を出す
+    keys(&mut e, "M-%");
+    assert_eq!(styled(&mut e, style::LAZY), [""; 0]);
+    typing(&mut e, 1, "fo");
+    assert_eq!(styled(&mut e, style::LAZY), ["fo|Fo", "fo", "fo"]);
+    assert_eq!(echo_line(&mut e), "置き換える文字列: fo  [4 か所]");
+    typing(&mut e, 1, "o");
+    assert_eq!(styled(&mut e, style::LAZY), ["foo|Foo", "foo", "foo"]);
+    // 置き換えた後の文字列: 一致のすぐ後ろに見せる（大文字と小文字は一致に合わせる）。バッファは変えない
+    typing(&mut e, 1, "\nb");
+    assert_eq!(body(&mut e), ["foob x FooB", "ab foob", "foob"]);
+    typing(&mut e, 1, "ar");
+    assert_eq!(body(&mut e), ["foobar x FooBar", "ab foobar", "foobar"]);
+    assert_eq!(styled(&mut e, style::ADDED_WORD), ["bar|Bar", "bar", "bar"]);
+    keys(&mut e, "DEL");
+    assert_eq!(body(&mut e), ["fooba x FooBa", "ab fooba", "fooba"]);
+    assert_eq!(text(&e), src);
+    // 決めたら、尋ねる一致の色だけにする
+    keys(&mut e, "RET");
+    assert_eq!(body(&mut e), ["foo x Foo", "ab foo", "foo"]);
+    typing(&mut e, 1, "!");
+    assert_eq!(text(&e), "ba x Ba\nab ba\nba\n");
+    // C-g でやめたら消す
+    keys(&mut e, "C-/ M-< M-%");
+    typing(&mut e, 1, "foo\nzz");
+    assert_eq!(body(&mut e)[0], "foozz x FooZz");
+    keys(&mut e, "C-g");
+    assert_eq!(body(&mut e), ["foo x Foo", "ab foo", "foo"]);
+    assert_eq!(styled(&mut e, style::LAZY), [""; 0]);
+    // リージョンの中だけ。リージョンが無ければポイントから後ろだけ
+    keys(&mut e, "M-< C-SPC C-e M-%");
+    typing(&mut e, 1, "foo\nz");
+    assert_eq!(body(&mut e), ["fooz x FooZ", "ab foo", "foo"]);
+    keys(&mut e, "C-g M-< C-n C-n M-%");
+    typing(&mut e, 1, "foo\nz");
+    assert_eq!(body(&mut e), ["foo x Foo", "ab foo", "fooz"]);
+}
+
+#[test]
+fn 正規表現の置き換えも打つたびに見せる() {
+    let mut e = ed("f(1, 2) g(3, 4)\nx\n");
+    let body = |e: &mut Editor| -> Vec<String> {
+        e.resize(1, 80, 8);
+        screen_trim(e)[..3].to_vec()
+    };
+    keys(&mut e, "C-M-%");
+    // 書きかけなら理由を知らせる
+    typing(&mut e, 1, "(\\w");
+    assert!(echo_line(&mut e).contains("[正規表現が書きかけ: "), "{}", echo_line(&mut e));
+    typing(&mut e, 1, ")\\((\\d), (\\d)\\)");
+    assert!(echo_line(&mut e).ends_with("  [2 か所]"), "{}", echo_line(&mut e));
+    // 括弧の中を使った、置き換えた後の文字列
+    typing(&mut e, 1, "\n\\1[\\3 \\2]");
+    assert_eq!(body(&mut e), ["f(1, 2)f[2 1] g(3, 4)g[4 3]", "x", ""]);
+    // 長さ 0 の一致（行の先頭）。数は、実際に置き換える数と同じ
+    keys(&mut e, "C-g C-M-%");
+    typing(&mut e, 1, "^");
+    assert!(echo_line(&mut e).ends_with("  [3 か所]"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "\n> ");
+    assert_eq!(body(&mut e), ["> f(1, 2) g(3, 4)", "> x", ">"]);
+    typing(&mut e, 1, "\n!");
+    assert_eq!((text(&e).as_str(), echo(&e).as_str()), ("> f(1, 2) g(3, 4)\n> x\n> ", "3 個置き換えた"));
+    // 挟んだ文字で折り返しの行が増えても、続きの行がずれない
+    let mut e = ed("aaaaaaaaaa\nend\n");
+    e.resize(1, 20, 8);
+    keys(&mut e, "M-%");
+    typing(&mut e, 1, "a\nbb");
+    let s = screen_trim(&mut e);
+    assert_eq!(&s[..3], ["abbabbabbabbabbabba\\", "bbabbabbabb", "end"], "{s:?}");
+}
+
+#[test]
 fn 検索の途中の_m_パーセントは検索の文字列を置き換える() {
     let mut e = ed("foo bar foo\n");
     keys(&mut e, "C-s");

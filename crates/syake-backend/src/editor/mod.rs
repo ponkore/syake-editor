@@ -327,6 +327,8 @@ pub struct View {
     last_input: u64,
     /// 尋ねながら置き換えている途中（M-%）
     replace: Option<replace::Replace>,
+    /// 置き換えの文字列を読んでいる間に見せる、一致と、置き換えた後の文字列
+    replace_preview: Option<replace::Preview>,
     /// エコー領域
     pub echo: String,
     /// 直前に表示していたバッファ（C-x b の既定値）
@@ -846,6 +848,7 @@ impl Editor {
             wins: window::Windows::default(),
             last_input: 0,
             replace: None,
+            replace_preview: None,
             echo: String::new(),
             prev_buf: None,
             settings,
