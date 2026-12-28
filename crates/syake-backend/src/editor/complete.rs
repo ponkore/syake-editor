@@ -56,6 +56,8 @@ pub struct Comp {
     pub source: Source,
     /// 候補から選ばなければならない（入力そのものは選べない）
     pub require_match: bool,
+    /// Files: フォルダだけを候補にする
+    pub dirs_only: bool,
     cands: Vec<Cand>,
     /// Files: 候補を読んだディレクトリ（入力のうち、最後の区切りまで）
     dir_part: Option<String>,
@@ -148,6 +150,7 @@ impl Comp {
         Self {
             source,
             require_match,
+            dirs_only: false,
             cands,
             dir_part: None,
             shown: Vec::new(),
@@ -186,6 +189,7 @@ impl Comp {
             let dir_part = split_dir(input).0;
             if self.dir_part.as_deref() != Some(dir_part) {
                 let mut cands = read_dir(&expand_dir(dir_part, default_dir));
+                cands.retain(|c| c.is_dir || !self.dirs_only);
                 sort_by_history(&mut cands, hist, |c| format!("{dir_part}{}", c.text));
                 self.cands = cands;
                 self.dir_part = Some(dir_part.to_string());

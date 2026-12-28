@@ -1,10 +1,12 @@
-;;; syake/project-search — プロジェクト全体の検索と置き換え（C-x p g、C-x p r）
+;;; syake/project-search — プロジェクト全体の検索と置き換え（C-x p g、C-x p r）と、フォルダを選んでの検索（M-x rgrep）
 ;;;
 ;;; ファイルを探すこと（裏のスレッド）と、ファイルを安全に置き換えることは Rust が受け持つ（project-grep と
 ;;; grep-replace!）。尋ねる流れ、一覧（*search*）の並べ方と色、キーは、このファイルで決めている。
 ;;;
 ;;;   C-x p g   探す文字列を尋ねて、一致した行を *search* に並べる。何も打たなければ、リージョンかポイントの語
 ;;;   C-x p r   置き換えた後の文字列も尋ねて、変更前と変更後の行を並べる
+;;;   M-x rgrep 探すフォルダを尋ねて、その下を探す（プロジェクトの外でもよい）。一覧の r で置き換えられる
+;;;   C-r       （尋ねている間に）前に打ったものから選ぶ
 ;;;   M-r       （尋ねている間に）文字列と正規表現を切り替える
 ;;;   C-u       を付けると、探す範囲（フォルダか *.rs など）も尋ねる。プロジェクトの外では、いつも尋ねる
 ;;;
@@ -27,18 +29,18 @@
 ;;;   (require "syake/project-search")
 ;;;   (define-command! "list-todo" "TODO を一覧にする" (lambda () (project-search "TODO|FIXME" #t)))
 
-(provide project-search project-replace)
+(provide project-search project-replace directory-search)
 
 (define ps-buffer-name "*search*")
 
-;; いまの一覧: 探したもの（'text 'regex 'root 'files 'to のハッシュ）、一致、行（0 から）ごとの一致の番号（ファイルの
+;; いまの一覧: 探したもの（'text 'regex 'root 'files 'to 'dir のハッシュ。'dir は、フォルダを選んで探したか）、一致、行（0 から）ごとの一致の番号（ファイルの
 ;; 見出しは 'file、題は #f）、印（番号 → 'off か 'done）、題
 (define ps-query #f)
 (define ps-matches (vector))
 (define ps-rows (vector))
 (define ps-marks (hash))
 (define ps-title '())
-;; 尋ねている途中のもの（M-r で読み直すため。'regex 'narrow 'replace 'word のハッシュ）
+;; 尋ねている途中のもの（M-r で読み直すため。'regex 'narrow 'replace 'dir 'word のハッシュ）
 (define ps-asking #f)
 
 (define (ps-planning?) (and ps-query (hash-ref ps-query 'to) #t))
@@ -61,14 +63,15 @@
         (if (or (equal? (trim s) "") (regex-match "\n" s)) #f s))
       (word-at-point)))
 
+;; *search* の中か（続けて探すときは、その検索と同じ所を探す）
+(define (ps-in-list?) (and ps-query (equal? (buffer-name (current-buffer)) ps-buffer-name)))
+
 ;; 探すフォルダ（*search* では、その検索と同じ所）。プロジェクトの外なら #f
 (define (ps-root)
-  (if (and ps-query (equal? (buffer-name (current-buffer)) ps-buffer-name))
-      (hash-ref ps-query 'root)
-      (or (project-root) (backend-project-root))))
+  (if (ps-in-list?) (hash-ref ps-query 'root) (or (project-root) (backend-project-root))))
 
-(define (ps-ask narrow replace)
-  (ps-read (hash 'regex #f 'narrow narrow 'replace replace 'word (ps-word)) ""))
+(define (ps-ask narrow replace dir)
+  (ps-read (hash 'regex #f 'narrow narrow 'replace replace 'dir dir 'word (ps-word)) ""))
 
 (define (ps-read ask initial)
   (let* ([regex (hash-ref ask 'regex)]
@@ -76,7 +79,9 @@
          [word (hash-ref ask 'word)]
          ;; 正規表現では、既定の文字列をそのままの文字として探す形にする
          [def (and word (if regex (regex-quote word) word))]
-         [what (cond [(and replace regex) (tr "Replace regexp in project")]
+         [what (cond [(and (hash-ref ask 'dir) regex) (tr "Search a folder for regexp")]
+                     [(hash-ref ask 'dir) (tr "Search a folder for")]
+                     [(and replace regex) (tr "Replace regexp in project")]
                      [replace (tr "Replace in project")]
                      [regex (tr "Search project for regexp")]
                      [else (tr "Search project")])])
@@ -100,15 +105,32 @@
 (define (ps-read-done ask text)
   (project-grep-check text (cons 'regex (hash-ref ask 'regex)))
   (let* ([root (ps-root)]
-         [q (hash 'text text 'regex (hash-ref ask 'regex) 'root (or root (default-directory)) 'files "" 'to #f)])
-    ;; プロジェクトの外では、いまのフォルダでよいかを確かめてもらう
-    (if (or (hash-ref ask 'narrow) (not root))
-        (read-string (tr "Search in (folder or *.rs): ")
-                     (lambda (files) (ps-files-done ask (hash-insert q 'files (trim files))))
-                     (cons 'initial (if root "" (ps-folder-input (default-directory))))
-                     '(history . "project-search-files")
-                     '(category . "search"))
-        (ps-files-done ask q))))
+         [q (hash 'text text
+                  'regex (hash-ref ask 'regex)
+                  'root (or root (default-directory))
+                  'files ""
+                  'to #f
+                  'dir (or (hash-ref ask 'dir) (and (ps-in-list?) (hash-ref ps-query 'dir))))])
+    (if (hash-ref ask 'dir)
+        (read-directory-name (tr "In folder: ")
+                             (lambda (dir) (ps-dir-done ask (hash-insert q 'root (expand-file-name dir))))
+                             (cons 'initial (ps-folder-input (if (ps-in-list?) root (default-directory)))))
+        (ps-ask-files ask q root))))
+
+;; フォルダを選んだ。C-u を付けていれば、ファイルの名前の形も尋ねる
+(define (ps-dir-done ask q)
+  (apply project-grep-check (hash-ref q 'text) (ps-options q))
+  (ps-ask-files ask q #t))
+
+;; 範囲を尋ねる。プロジェクトの外（root が #f）では、いまのフォルダでよいかを確かめてもらう
+(define (ps-ask-files ask q root)
+  (if (or (hash-ref ask 'narrow) (not root))
+      (read-string (tr "Search in (folder or *.rs): ")
+                   (lambda (files) (ps-files-done ask (hash-insert q 'files (trim files))))
+                   (cons 'initial (if root "" (ps-folder-input (default-directory))))
+                   '(history . "project-search-files")
+                   '(category . "search"))
+      (ps-files-done ask q)))
 
 (define (ps-folder-input dir)
   (let ([s (abbreviate-file-name dir)])
@@ -208,7 +230,11 @@
          [text (hash-ref q 'text)]
          [n (hash-ref r 'count)]
          [files (hash-ref r 'files)]
-         [scope (hash-ref q 'files)]
+         [files-in (hash-ref q 'files)]
+         ;; フォルダを選んで探したなら、その場所も見せる
+         [scope (if (hash-ref q 'dir)
+                    (trim (string-append (abbreviate-file-name (hash-ref q 'root)) "  " files-in))
+                    files-in)]
          [head (cond
                  [to (tr "Replace: {text} → {to} ({n} places, {files} files)"
                          'text (ps-one-line text) 'to (ps-one-line to) 'n n 'files files)]
@@ -511,21 +537,31 @@
 
 ;; 尋ねずに探す: (project-search "文字列" [正規表現か] ["*.rs" などの範囲])
 (define (project-search text . opts) (ps-begin! text #f opts))
+;; 尋ねずに、フォルダの下を探す: (directory-search "文字列" "~/notes" [正規表現か] ["*.md" などの範囲])
+(define (directory-search text dir . opts) (ps-begin-in! text #f (expand-file-name dir) #t opts))
 ;; 尋ねずに、置き換えるものを並べる（置き換えるのは、一覧で SPC や C-c C-c を押したとき）
 (define (project-replace text to . opts) (ps-begin! text to opts))
 
 (define (ps-begin! text to opts)
+  (ps-begin-in! text to (or (ps-root) (default-directory)) (and (ps-in-list?) (hash-ref ps-query 'dir)) opts))
+
+(define (ps-begin-in! text to root dir opts)
   (ps-start! (hash 'text text
                    'to to
                    'regex (and (pair? opts) (car opts) #t)
                    'files (or (and (pair? opts) (pair? (cdr opts)) (cadr opts)) "")
-                   'root (or (ps-root) (default-directory)))
+                   'root root
+                   'dir dir)
              #f))
 
 ;;;###autoload
 (define-command! "project-search" "Search the files of the project and list the matches (C-u to choose the files, M-r for regexp)"
-  (lambda () (ps-ask (and (prefix-arg) #t) #f)))
+  (lambda () (ps-ask (and (prefix-arg) #t) #f #f)))
 
 ;;;###autoload
 (define-command! "project-replace" "Search the files of the project and list what to replace (C-u to choose the files, M-r for regexp)"
-  (lambda () (ps-ask (and (prefix-arg) #t) #t)))
+  (lambda () (ps-ask (and (prefix-arg) #t) #t #f)))
+
+;;;###autoload
+(define-command! "rgrep" "Search the files under a folder you choose and list the matches (C-u to choose the files, M-r for regexp)"
+  (lambda () (ps-ask (and (prefix-arg) #t) #f #t)))

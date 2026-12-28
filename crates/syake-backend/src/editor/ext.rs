@@ -1763,6 +1763,14 @@ const PRELUDE: &str = r#"
                 (minibuffer-option opts 'category "")
                 (minibuffer-option opts 'keymap "")))
 
+;; (read-directory-name "プロンプト: " f '(initial . "~/") ...): フォルダの名前を尋ねる。TAB と RET で中へ進む
+(define (read-directory-name prompt f . opts)
+  (read-directory-name* prompt f
+                        (minibuffer-option opts 'initial "")
+                        (minibuffer-option opts 'default #f)
+                        (minibuffer-option opts 'history "directory")
+                        (minibuffer-option opts 'category "file")))
+
 ;; プロジェクトのファイルを裏で探し、終わったら f に結果のハッシュを渡す（C-g でやめたら呼ばない）:
 ;;   (project-grep "文字列" f '(regex . #t) '(to . "置き換えた後") '(root . "フォルダ") '(files . "*.rs"))
 ;; 設定の一覧。バッファを渡すと、そのバッファで効いている値も入れる
@@ -2903,6 +2911,7 @@ fn install_async(e: &mut Engine) {
                     cb,
                     cands: Vec::new(),
                     require_match: false,
+                    directory: false,
                     history: mini_history(&history),
                     category: mini_category(&category),
                     keymap,
@@ -2930,6 +2939,27 @@ fn install_async(e: &mut Engine) {
                     cb,
                     cands,
                     require_match,
+                    directory: false,
+                    history: mini_history(&history),
+                    category: mini_category(&category),
+                    keymap: String::new(),
+                }));
+                ed.read(id, prompt, &initial, text_opt(&default), kind);
+                Ok(())
+            })
+        },
+    );
+    // フォルダの名前を読む（C-x C-f と同じ動き。候補はフォルダだけ）
+    e.register_fn(
+        "read-directory-name*",
+        |prompt: String, f: SteelVal, initial: String, default: SteelVal, history: String, category: String| {
+            with_ed(|ed, ctx| {
+                let (id, cb) = mini_start(ed, ctx, "read-directory-name", f)?;
+                let kind = super::minibuf::Read::Ext(Box::new(super::minibuf::ExtRead {
+                    cb,
+                    cands: Vec::new(),
+                    require_match: false,
+                    directory: true,
                     history: mini_history(&history),
                     category: mini_category(&category),
                     keymap: String::new(),

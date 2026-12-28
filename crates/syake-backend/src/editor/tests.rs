@@ -13062,6 +13062,52 @@ fn 検索の途中でやめるか_ほかのことをしていれば_画面を変
 }
 
 #[test]
+fn フォルダを選んで検索する() {
+    let t = Tmp::new("search-rgrep");
+    let mut e = search_project(&t);
+    let out = Tmp::new("search-rgrep-out");
+    std::fs::create_dir_all(out.path("notes/deep")).unwrap();
+    std::fs::write(out.path("notes/x.md"), "foo one\n").unwrap();
+    std::fs::write(out.path("notes/deep/y.txt"), "foo two\n").unwrap();
+    std::fs::write(out.path("top.txt"), "foo\n").unwrap();
+    let shown = |e: &Editor| -> Vec<String> {
+        let c = e.views[&1].mini.as_ref().unwrap().comp.as_ref().unwrap();
+        (0..c.shown.len()).map(|i| c.cand(i).text.clone()).collect()
+    };
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "rgrep\n");
+    assert!(echo_line(&mut e).contains("フォルダから検索"), "{}", echo_line(&mut e));
+    typing(&mut e, 1, "foo\n");
+    // いまのフォルダから。候補はフォルダだけ
+    assert!(echo_line(&mut e).contains("探すフォルダ: "), "{}", echo_line(&mut e));
+    assert_eq!(shown(&e), ["sub", ".git"]);
+    keys(&mut e, "C-a C-k");
+    typing(&mut e, 1, &format!("{}/no", out.path("").display().to_string().trim_end_matches(['/', '\\'])));
+    assert_eq!(shown(&e), ["notes"]);
+    // RET で中へ進み、もう一度 RET で決める
+    keys(&mut e, "RET RET");
+    search_wait(&mut e);
+    assert_eq!(e.cur(1).name, "*search*");
+    let s = text(&e);
+    assert!(
+        s.starts_with("検索: foo（2 件、2 ファイル） 範囲: ") && s.lines().next().unwrap().ends_with("notes/"),
+        "{s}"
+    );
+    assert!(s.contains("x.md\n  1:1: foo one\n") && !s.contains("top.txt"), "{s}");
+    // 無いフォルダは、探さずに知らせる
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "rgrep\nfoo\n");
+    typing(&mut e, 1, "nowhere\n");
+    assert!(echo(&e).contains("フォルダではない"), "{}", echo(&e));
+    assert!(e.search_run.is_none());
+    // 尋ねない形。範囲も選べる
+    let _ = eval(&mut e, r#"(require "syake/project-search")"#);
+    let _ = eval(&mut e, &format!("(directory-search \"foo\" {:?} #f \"*.md\")", out.path("").display().to_string()));
+    search_wait(&mut e);
+    assert!(text(&e).starts_with("検索: foo（1 件、1 ファイル）"), "{}", text(&e));
+}
+
+#[test]
 fn 拡張からプロジェクトを検索する() {
     let t = Tmp::new("search-ext");
     let mut e = search_project(&t);

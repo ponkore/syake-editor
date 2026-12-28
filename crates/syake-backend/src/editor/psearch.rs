@@ -124,6 +124,9 @@ impl Editor {
     /// 探すものが正しいか（正規表現と絞り込みの書き方）
     pub(super) fn search_check(&self, q: &Query) -> Result<(), String> {
         self.search_regex(q)?;
+        if !q.root.is_dir() {
+            return Err(tr!("{path} is not a folder", path = self.show_path(&q.root)));
+        }
         scope(&q.root, &q.files).map(|_| ())
     }
 

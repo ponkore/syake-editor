@@ -68,7 +68,7 @@ pub enum Read {
     Ext(Box<ExtRead>),
 }
 
-/// 拡張が開いたミニバッファ（`read-string`、`completing-read`）
+/// 拡張が開いたミニバッファ（`read-string`、`completing-read`、`read-directory-name`）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtRead {
     /// 答えを渡すコールバックの番号
@@ -77,6 +77,8 @@ pub struct ExtRead {
     pub cands: Vec<(String, String)>,
     /// 候補から選ばなければならない
     pub require_match: bool,
+    /// フォルダの名前を読む（候補は、打ったフォルダの中のフォルダ）
+    pub directory: bool,
     /// 履歴の名前（`minibuffer.history_size` のファイルの名前にもなる）
     pub history: String,
     /// 注記の関数とミニバッファのキーを引く名前（`set-annotation-function!` など）
@@ -439,6 +441,11 @@ impl Editor {
             Read::SendPane(p) => Comp::new(Source::Choices, Self::send_pane_cands(p), true, hist),
             // 場所は並べた順（いまのファイルが先）のまま見せる
             Read::Xref(p) => Comp::new(Source::Choices, Self::xref_cands(p), true, &[]),
+            Read::Ext(r) if r.directory => {
+                let mut c = Comp::files();
+                c.dirs_only = true;
+                c
+            }
             Read::Ext(r) if !r.cands.is_empty() => {
                 let cands = r.cands.iter().map(|(t, a)| Cand::new(t, a)).collect();
                 Comp::new(Source::Choices, cands, r.require_match, hist)

@@ -46,7 +46,7 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 
 == Rust で定義している関数
 
-全部で 336 個です。
+全部で 337 個です。
 
 === コマンドと知らせ
 
@@ -583,6 +583,10 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 |`+(completing-read* prompt cands f initial default require_match history category)+`
 |`+String, Vec<SteelVal>, SteelVal, String, SteelVal, bool, String, String+`
 |`completing-read` の中身です
+
+|`+(read-directory-name* prompt f initial default history category)+`
+|`+String, SteelVal, String, SteelVal, String, String+`
+|`read-directory-name` の中身です
 
 |`+(y-or-n-p プロンプト f)+`
 |`+String, SteelVal+`
@@ -1502,7 +1506,7 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 [#prelude]
 == Scheme で定義している関数
 
-`ext.rs` の `PRELUDE` にある 25 個です。Rust の関数を組み合わせたもので、上の表には入っていません。
+`ext.rs` の `PRELUDE` にある 26 個です。Rust の関数を組み合わせたもので、上の表には入っていません。
 
 * `with-current-buffer`
 * `with-inhibit-read-only`
@@ -1525,6 +1529,7 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 * `filer-run-pane`
 * `pipe-process-query`
 * `read-string`
+* `read-directory-name`
 * `settings-list`
 * `project-grep`
 * `project-grep-check`
