@@ -8454,6 +8454,36 @@ fn その場に置ける端末ではプレビューの画像をその場に置�
     assert!(matches!(msgs.as_slice(), [ImageMsg::Delete(1), ImageMsg::Data { id: 2, direct: false, .. }]), "{msgs:?}");
 }
 
+/// 表の中の画像は、1 行にいくつも並ぶ。それぞれの桁に置き、間の罫線は残す
+#[test]
+fn プレビューの表の中の画像を桁に合わせて置く() {
+    use syake_protocol::msg::ImageCaps;
+    for direct in [false, true] {
+        let t = Tmp::new("preview-cell-image");
+        let svg =
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="32"><rect width="80" height="32"/></svg>"#;
+        std::fs::write(t.0.join("a.svg"), svg).unwrap();
+        let (mut e, _) = opened(&t, "t.md", "|A|B|\n|-|-|\n|![](a.svg)|![](a.svg)|\n");
+        e.resize(1, 100, 20);
+        e.views.get_mut(&1).unwrap().term.image = ImageCaps { placeholder: !direct, direct, cell: (8, 16) };
+        mx(&mut e, "markdown-preview");
+        let f = e.frame(1).expect("描く");
+        assert_eq!(e.take_image_msgs(1).len(), 1, "同じ画像は 1 度だけ送る");
+        let st = if direct { style::IMAGE_DIRECT } else { style::IMAGE };
+        let rows: Vec<_> = f.rows.iter().filter(|(_, r)| r.iter().any(|s| s.style == st)).collect();
+        assert_eq!(rows.len(), 2);
+        for (n, (_, r)) in rows.iter().enumerate() {
+            let cells: Vec<_> = r.iter().filter(|s| s.style == st).map(|s| s.text.clone()).collect();
+            assert_eq!(cells, vec![syake_protocol::image::placeholder_cells(n, 0, 10); 2]);
+            // 置き場の文字は 1 桁ずつ
+            let line: String = r.iter().map(|s| if s.style == st { "#".repeat(10) } else { s.text.clone() }).collect();
+            let table = &line[line.find('│').expect("表")..];
+            assert!(table.starts_with("│ ##########") && table.matches("│ ##########").count() == 2, "{line}");
+            assert!(table.trim_end().ends_with('│'), "{line}");
+        }
+    }
+}
+
 #[test]
 fn 置き場の文字が使えない端末では画像にしない() {
     let mut e = ed_md("```mermaid\nflowchart TD\n  A --> B\n```\n");

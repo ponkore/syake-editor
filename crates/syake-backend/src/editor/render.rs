@@ -1308,15 +1308,14 @@ impl Editor {
                     // 色を行の右端まで伸ばす
                     push(&" ".repeat(cols.saturating_sub(w)), plain, face::NONE);
                 }
-                // 画像の置き場の文字（ウィンドウに収まる桁だけ）
-                if let Some(&(slot, irow, icols)) = img_rows.get(&line).filter(|_| r == 0) {
-                    let n = icols.min(cols.saturating_sub(w));
+                // 画像の置き場の文字（ウィンドウに収まる桁だけ。横に送っていれば、見えている桁から）
+                for im in img_rows.get(&line).filter(|_| r == 0).into_iter().flatten() {
+                    let left = if how.cut { hs } else { 0 };
+                    let (x, skip) = (im.col.saturating_sub(left), left.saturating_sub(im.col));
+                    let n = im.cols.saturating_sub(skip).min(cols.saturating_sub(x));
                     if n > 0 {
-                        spans.push(Span::with_face(
-                            syake_protocol::image::placeholder_cells(irow, 0, n),
-                            img_style,
-                            slot,
-                        ));
+                        let cells = syake_protocol::image::placeholder_cells(im.row, skip, n);
+                        splice(&mut spans, x, vec![Span::with_face(cells, img_style, im.slot)], n, mt);
                     }
                 }
                 out.push(spans);

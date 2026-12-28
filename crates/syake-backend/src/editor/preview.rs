@@ -18,7 +18,7 @@
 //!   描けない図（mmdflux が知らない種類、書き誤り）と、ウィンドウの幅に収まらない図は、コードのまま出し、
 //!   その前に理由を 1 行書く。幅が曖昧な文字を 2 桁にする端末では、罫線の代わりに ASCII で描く
 //! - 画像を出せる端末（kitty graphics の置き場の文字。設定の `markdown.preview_images`）では、mermaid の図と、
-//!   段落の中の手元の画像のファイル（`![代替](相対パス)`。URL は取りに行かない）を画像にする（[`crate::image`]）。
+//!   段落と表の中の手元の画像のファイル（`![代替](相対パス)`。URL は取りに行かない）を画像にする（[`crate::image`]）。
 //!   画像は、その行の数だけ空の行を取り、描くとき（render.rs）に置き場の文字を置く。作れなければ、これまでの
 //!   文字の図か `[画像: 代替]` にする。作った画像は覚えておき、変わらなければ作り直さない
 
@@ -192,11 +192,24 @@ impl From<u8> for Look {
     }
 }
 
-/// プレビューの中の画像。`line` 行目から `png.rows` 行を取る（その行の文字の後ろに置き場の文字を置く）
+/// プレビューの中の画像。`line` 行目から `png.rows` 行の、`col` 桁目から `png.cols` 桁を取る（文字の上では空白か
+/// 行の終わり。そこに置き場の文字を置く）
 #[derive(Clone, Debug)]
 pub(super) struct PreviewImage {
     pub line: usize,
+    pub col: usize,
     pub png: Png,
+}
+
+/// 画像の 1 行分の、置く所
+pub(super) struct ImageRow {
+    /// 画像の ID
+    pub slot: u8,
+    /// 画像の中の行
+    pub row: usize,
+    /// 行の中の桁（バッファの行の先頭から）
+    pub col: usize,
+    pub cols: usize,
 }
 
 /// 画像を出すときの、端末のセルの画素（出さなければ None）
@@ -210,12 +223,46 @@ type CacheKey = (u64, usize, (u16, u16));
 pub(super) struct ImageCache {
     made: HashMap<CacheKey, Result<Png, String>>,
     used: HashSet<CacheKey>,
+    /// 割り付けだけの回（[`render_with`]）なら、まだ作っていない画像のファイル
+    plan: Option<HashMap<CacheKey, PathBuf>>,
 }
 
 impl ImageCache {
     fn get(&mut self, key: CacheKey, make: impl FnOnce() -> Result<Png, String>) -> Result<Png, String> {
         self.used.insert(key);
         self.made.entry(key).or_insert_with(make).clone()
+    }
+
+    /// 画像のファイル（大きさ `size`）。割り付けだけの回なら、作らずに、大きさだけの画像を返す
+    fn file(&mut self, key: CacheKey, path: &Path, size: (f32, f32)) -> Result<Png, String> {
+        let (_, cols, cell) = key;
+        match &mut self.plan {
+            Some(plan) if !self.made.contains_key(&key) => {
+                plan.insert(key, path.to_path_buf());
+                let (cols, rows) = crate::image::fit(size.0, size.1, cols, cell);
+                Ok(Png { data: Default::default(), cols, rows, key: 0 })
+            }
+            _ => self.get(key, || crate::image::file(path, cols, cell)),
+        }
+    }
+
+    /// 画像のファイルを作る。1 枚に数十ミリ秒かかるので、並べて作る（編集のスレッドで待つ）
+    fn make(&mut self, plan: HashMap<CacheKey, PathBuf>) {
+        let plan: Vec<(CacheKey, PathBuf)> = plan.into_iter().collect();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(plan.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut made = Vec::new();
+            while let Some((key, path)) = plan.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                made.push((*key, crate::image::file(path, key.1, key.2)));
+            }
+            made
+        };
+        std::thread::scope(|s| {
+            let hs: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+            // 途中で panic したスレッドの分は、使うときに作る
+            self.made.extend(hs.into_iter().filter_map(|h| h.join().ok()).flatten());
+        });
     }
 
     /// この回に使わなかったものを捨てる
@@ -256,6 +303,19 @@ enum Piece {
     Soft,
     /// 強制の改行
     Hard,
+    /// 画像（表のセルの中だけ）
+    Image(ImageFile),
+}
+
+/// 画像のファイル。表のセルの中では、列の幅が決まってから、その幅で作る
+struct ImageFile {
+    path: PathBuf,
+    /// 画像の大きさ（画素）
+    size: (f32, f32),
+    /// 縮めないときの桁の数
+    cols: usize,
+    /// 作れなかったときの文字（`[画像: 代替]`）
+    alt: Vec<Atom>,
 }
 
 /// 語の前の空白
@@ -306,6 +366,8 @@ fn atoms_of(pieces: &[Piece]) -> Vec<Atom> {
                 sp = Sp::None;
                 open = false;
             }
+            // セルに分けるとき（cell_parts）に除いてある
+            Piece::Image(_) => open = false,
             Piece::Word(s, f) => {
                 let at_start = out.is_empty() || out.last().is_some_and(|a| a.hard);
                 let sp_here = if at_start { Sp::None } else { sp };
@@ -503,9 +565,57 @@ struct Container {
 
 /// 表の 1 つのセル
 struct Cell {
-    /// 折り返しの単位
-    atoms: Vec<Atom>,
+    parts: Vec<Part>,
     span: Span,
+}
+
+/// セルの中身。上から順に積む（画像は、前後の文字と行を分ける）
+enum Part {
+    /// 折り返しの単位
+    Text(Vec<Atom>),
+    Image(ImageFile),
+}
+
+/// 画像を、縮めてもこれより狭くはしない幅（桁。元が狭ければ、その幅）
+const MIN_IMAGE_COLS: usize = 8;
+
+impl Part {
+    /// 折り返さず、縮めないときの幅と、いちばん狭い幅
+    fn widths(&self, m: Metrics) -> (usize, usize) {
+        match self {
+            Part::Image(im) => (im.cols, im.cols.min(MIN_IMAGE_COLS)),
+            Part::Text(atoms) => {
+                let lines = break_lines(atoms, m, |_| usize::MAX);
+                let w = lines.into_iter().map(|l| runs_width(&line_runs(atoms, l), m)).max().unwrap_or(0);
+                let longest = atoms.iter().filter(|a| !a.hard).map(|a| width_of(&a.text, m)).max().unwrap_or(0);
+                (w, longest)
+            }
+        }
+    }
+}
+
+/// セルの中の片を、文字と画像に分ける
+fn cell_parts(pieces: Vec<Piece>) -> Vec<Part> {
+    let mut out = Vec::new();
+    let mut text = Vec::new();
+    let add = |out: &mut Vec<Part>, text: &mut Vec<Piece>| {
+        let atoms = atoms_of(text);
+        text.clear();
+        if atoms.iter().any(|a| !a.hard) {
+            out.push(Part::Text(atoms));
+        }
+    };
+    for p in pieces {
+        match p {
+            Piece::Image(im) => {
+                add(&mut out, &mut text);
+                out.push(Part::Image(im));
+            }
+            p => text.push(p),
+        }
+    }
+    add(&mut out, &mut text);
+    out
 }
 
 /// セルの結合と、そのセルだけのそろえ
@@ -556,9 +666,11 @@ struct Placed {
     col: usize,
     span: Span,
     head: bool,
-    atoms: Vec<Atom>,
-    /// 折り返した行
+    parts: Vec<Part>,
+    /// 折り返した行（画像の所は、画像の行の数だけの空の行）
     lines: Vec<Vec<(String, Look)>>,
+    /// 画像と、その始まりの行（`lines` の番号）
+    images: Vec<(usize, Png)>,
 }
 
 /// 結合を考えて、セルを升目に置く。升目ごとの、置いたセルの番号を返す（空いた所には空のセルを置く）
@@ -567,7 +679,15 @@ fn place(rows: Vec<(bool, Vec<Cell>)>, ncol: usize) -> (Vec<Placed>, Vec<Vec<usi
     let mut cells: Vec<Placed> = Vec::new();
     let mut grid: Vec<Vec<Option<usize>>> = vec![vec![None; ncol]; nrow];
     for (r, (head, row)) in rows.into_iter().enumerate() {
-        let empty = |row, col| Placed { row, col, span: Span::default(), head, atoms: Vec::new(), lines: Vec::new() };
+        let empty = |row, col| Placed {
+            row,
+            col,
+            span: Span::default(),
+            head,
+            parts: Vec::new(),
+            lines: Vec::new(),
+            images: Vec::new(),
+        };
         let mut c = 0;
         for cell in row {
             while c < ncol && grid[r][c].is_some() {
@@ -582,7 +702,7 @@ fn place(rows: Vec<(bool, Vec<Cell>)>, ncol: usize) -> (Vec<Placed>, Vec<Vec<usi
             for line in &mut grid[r..r + span.rows] {
                 line[c..c + cols].fill(Some(cells.len()));
             }
-            cells.push(Placed { span, atoms: cell.atoms, ..empty(r, c) });
+            cells.push(Placed { span, parts: cell.parts, ..empty(r, c) });
             c += cols;
         }
         for (c, slot) in grid[r].iter_mut().enumerate().filter(|(_, s)| s.is_none()) {
@@ -627,9 +747,11 @@ struct Code {
     src: Vec<(usize, usize)>,
 }
 
-/// 段落の中の画像（終わったときに、画像にできれば段落から外す）
+/// 段落か表のセルの中の画像（終わったときに、画像にできれば文字から外す）
 struct PendingImage {
     dest: String,
+    /// 画像にしてみる（画像を出せて、見出しの中ではない）
+    draw: bool,
     /// 段落の中身の、`[画像: ` の位置
     at: usize,
 }
@@ -782,6 +904,18 @@ pub(super) fn render(text: &str, width: usize, m: Metrics, how: Opts) -> Rendere
 
 /// [`render`] の、作った画像を覚えておくもの
 pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache: &mut ImageCache) -> Rendered {
+    // まず大きさだけで割り付け、まだ無い画像があれば、まとめて作ってから描く（割り付けは数ミリ秒で済む）
+    cache.plan = Some(HashMap::new());
+    let mut out = render_once(text, width, m, how.clone(), cache);
+    if let Some(plan) = cache.plan.take().filter(|p| !p.is_empty()) {
+        cache.make(plan);
+        out = render_once(text, width, m, how, cache);
+    }
+    cache.sweep();
+    out
+}
+
+fn render_once(text: &str, width: usize, m: Metrics, how: Opts, cache: &mut ImageCache) -> Rendered {
     let line_starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     // 左の余白は、いちばん外の入れ物の印（空白）にする（折り返し、図、画像、表のどれにも効く）。
     // 狭いウィンドウでは、本文の幅が残るように余白を詰める
@@ -834,7 +968,6 @@ pub(super) fn render_with(text: &str, width: usize, m: Metrics, how: Opts, cache
         }
     }
     w.flush();
-    w.cache.sweep();
     w.out.links = std::mem::take(&mut w.dests);
     w.out.links.retain(|(_, parts)| !parts.is_empty());
     w.out.links.sort_by_key(|(_, parts)| parts[0].start);
@@ -934,6 +1067,16 @@ fn local_image_name(url: &str) -> Option<String> {
     (image && !url.contains("://")).then(|| stem.to_string())
 }
 
+/// 代替の文字の無い画像の、代わりに見せる名前（リンク先のファイルの名前）
+fn image_label(dest: &str) -> String {
+    let d = dest.trim();
+    if d.starts_with("data:") {
+        return String::new();
+    }
+    let d = percent_decode(d.split(['?', '#']).next().unwrap_or(d));
+    d.rsplit(['/', '\\']).next().unwrap_or("").to_string()
+}
+
 /// 画像のリンク先を、手元のファイルのパスにする（URL と data: は None。相対パスは `base` から。`%20` などは戻す）
 fn local_image_path(dest: &str, base: Option<&Path>) -> Option<PathBuf> {
     let d = dest.trim();
@@ -1025,6 +1168,7 @@ impl Writer<'_> {
 
     /// 画像の行を取る（各行は、入れ物の印と `indent` だけ。置き場の文字は描くときに置く）
     fn emit_image(&mut self, png: Png, indent: &str) {
+        let col = self.prefix(true).1 + width_of(indent, self.m);
         let mut first = None;
         for _ in 0..png.rows {
             self.begin_line();
@@ -1033,18 +1177,32 @@ impl Writer<'_> {
             self.newline();
         }
         if let Some(line) = first {
-            self.out.images.push(PreviewImage { line, png });
+            self.out.images.push(PreviewImage { line, col, png });
         }
     }
 
     /// 段落の中の画像のファイルを画像にする（手元のファイルだけ。作れなければ None）
     fn image_file(&mut self, dest: &str) -> Option<Png> {
-        let io = self.images.clone()?;
-        let path = local_image_path(dest, io.base.as_deref())?;
         let avail = self.width.saturating_sub(self.prefix(true).1).max(10);
-        let meta = std::fs::metadata(&path).ok()?;
-        let key = (hash_of((&path, meta.len(), meta.modified().ok())), avail, io.cell);
-        self.cache.get(key, || crate::image::file(&path, avail, io.cell)).ok()
+        let im = self.find_image(dest)?;
+        self.image_png(&im, avail)
+    }
+
+    /// 画像のファイルを、`avail` 桁に収まる画像にする（作ったものは覚えておく。収まっていれば、幅が変わっても同じもの）
+    fn image_png(&mut self, im: &ImageFile, avail: usize) -> Option<Png> {
+        let cell = self.images.as_ref()?.cell;
+        let meta = std::fs::metadata(&im.path).ok()?;
+        let key = (hash_of((&im.path, meta.len(), meta.modified().ok())), im.cols.min(avail), cell);
+        self.cache.file(key, &im.path, im.size).ok()
+    }
+
+    /// 手元の画像のファイル（大きさが分からなければ None）
+    fn find_image(&self, dest: &str) -> Option<ImageFile> {
+        let io = self.images.as_ref()?;
+        let path = local_image_path(dest, io.base.as_deref())?;
+        let (w, h) = crate::image::size(&path).ok().filter(|(w, h)| *w > 0.0 && *h > 0.0)?;
+        let cols = crate::image::fit(w, h, usize::MAX, io.cell).0;
+        Some(ImageFile { path, size: (w, h), cols, alt: Vec::new() })
     }
 
     fn text(&mut self, s: &str) {
@@ -1401,10 +1559,9 @@ impl Writer<'_> {
                 self.link = Some(self.dests.len() - 1);
             }
             Tag::Image { dest_url, .. } => {
-                // 画像を出せれば、終わったときに作ってみる（表と見出しの中は文字のまま）
-                if self.images.is_some() && self.table.is_none() && self.heading.is_none() {
-                    self.image = Some(PendingImage { dest: dest_url.to_string(), at: self.pieces.len() });
-                }
+                // 画像を出せれば、終わったときに作ってみる（見出しの中は文字のまま）
+                let draw = self.images.is_some() && self.heading.is_none();
+                self.image = Some(PendingImage { dest: dest_url.to_string(), draw, at: self.pieces.len() });
                 self.pieces.push(Piece::Text(tr!("[Image: "), self.look(face::MARKUP)));
                 self.faces.push(face::COMMENT);
             }
@@ -1480,11 +1637,11 @@ impl Writer<'_> {
                 }
             }
             TagEnd::TableCell => {
-                let atoms = atoms_of(&self.take_pieces());
+                let parts = cell_parts(self.take_pieces());
                 if let Some(t) = &mut self.table {
                     let span = std::mem::take(&mut t.span);
                     if let Some(row) = t.rows.last_mut() {
-                        row.2.push(Cell { atoms, span });
+                        row.2.push(Cell { parts, span });
                     }
                 }
             }
@@ -1500,10 +1657,20 @@ impl Writer<'_> {
             }
             TagEnd::Image => {
                 self.faces.pop();
+                let pi = self.image.take();
+                // 代替の文字が無ければ、ファイルの名前を見せる
+                if let Some(pi) = pi.as_ref().filter(|pi| self.pieces.len() == pi.at + 1) {
+                    self.pieces.push(Piece::Text(image_label(&pi.dest), self.look(face::COMMENT)));
+                }
                 self.pieces.push(Piece::Text("]".into(), self.look(face::MARKUP)));
-                if let Some(pi) = self.image.take()
-                    && let Some(png) = self.image_file(&pi.dest)
-                {
+                let Some(pi) = pi.filter(|pi| pi.draw) else { return };
+                if self.table.is_some() {
+                    // 列の幅が決まってから作る（end_table）
+                    if let Some(im) = self.find_image(&pi.dest) {
+                        let alt = atoms_of(&self.pieces.split_off(pi.at));
+                        self.pieces.push(Piece::Image(ImageFile { alt, ..im }));
+                    }
+                } else if let Some(png) = self.image_file(&pi.dest) {
                     // 段落の前の部分を書き、画像を置く（後ろの部分は、画像の下の行に続ける）
                     self.pieces.truncate(pi.at);
                     self.flush();
@@ -1628,9 +1795,8 @@ impl Writer<'_> {
         let mut order: Vec<&Placed> = cells.iter().collect();
         order.sort_by_key(|c| c.span.cols);
         for c in order {
-            let lines = break_lines(&c.atoms, m, |_| usize::MAX);
-            let w = lines.into_iter().map(|l| runs_width(&line_runs(&c.atoms, l), m)).max().unwrap_or(0);
-            let longest = c.atoms.iter().filter(|a| !a.hard).map(|a| width_of(&a.text, m)).max().unwrap_or(0);
+            let parts = c.parts.iter().map(|p| p.widths(m));
+            let (w, longest) = parts.fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
             let k = c.span.cols;
             for (cols, need) in [(&mut nat, w), (&mut min, longest)] {
                 let cols = &mut cols[c.col..c.col + k];
@@ -1652,10 +1818,21 @@ impl Writer<'_> {
         let inner = |c: &Placed| widths[c.col..c.col + c.span.cols].iter().sum::<usize>() + 3 * (c.span.cols - 1);
         for c in &mut cells {
             let w = inner(c);
-            c.atoms = cut_long(std::mem::take(&mut c.atoms), w, m);
-            if !c.atoms.is_empty() {
-                let lines = break_lines(&c.atoms, m, |_| w);
-                c.lines = lines.into_iter().map(|l| line_runs(&c.atoms, l)).collect();
+            for part in std::mem::take(&mut c.parts) {
+                let atoms = match part {
+                    Part::Text(atoms) => atoms,
+                    Part::Image(im) => match self.image_png(&im, w) {
+                        Some(png) => {
+                            let line = c.lines.len();
+                            c.lines.resize(line + png.rows, Vec::new());
+                            c.images.push((line, png));
+                            continue;
+                        }
+                        None => im.alt,
+                    },
+                };
+                let atoms = cut_long(atoms, w, m);
+                c.lines.extend(break_lines(&atoms, m, |_| w).into_iter().map(|l| line_runs(&atoms, l)));
             }
         }
         let rule_after = |r: usize| r + 1 < n && (heads[r] || self.table_rules);
@@ -1675,16 +1852,28 @@ impl Writer<'_> {
         }
         let boxed = width_of("─", m) == 1 && width_of("│", m) == 1;
         let (h, v) = if boxed { ("─", "│") } else { ("-", "|") };
+        // セルの幅から、幅 `w` の中身の左右の空き
+        let pads = |c: &Placed, w: usize| {
+            let pad = inner(c).saturating_sub(w);
+            match c.span.align.or(t.aligns.get(c.col).copied()) {
+                Some(Alignment::Right) => (pad, 0),
+                Some(Alignment::Center) => (pad / 2, pad - pad / 2),
+                _ => (0, pad),
+            }
+        };
+        // セルの画像の、表の中の行と桁
+        let mut images: Vec<(usize, usize, Png)> = Vec::new();
+        for c in &cells {
+            // 上の罫線、左の罫線と空白の分だけずれる
+            let x = widths[..c.col].iter().map(|w| w + 3).sum::<usize>() + 2;
+            images.extend(c.images.iter().map(|(k, p)| (1 + at[c.row] + k, x + pads(c, p.cols).0, p.clone())));
+        }
+        images.sort_by_key(|i| (i.0, i.1));
         // セルの、表の中の行 `y` に出る分（左右の空白も）
         let content = |c: &Placed, y: usize| -> Vec<(String, Look)> {
             let empty = Vec::new();
             let line = c.lines.get(y - at[c.row]).unwrap_or(&empty);
-            let pad = inner(c).saturating_sub(runs_width(line, m));
-            let (l, r) = match c.span.align.or(t.aligns.get(c.col).copied()) {
-                Some(Alignment::Right) => (pad, 0),
-                Some(Alignment::Center) => (pad / 2, pad - pad / 2),
-                _ => (0, pad),
-            };
+            let (l, r) = pads(c, runs_width(line, m));
             let mut out = vec![(" ".repeat(l + 1), face::NONE.into())];
             for (s, f) in line {
                 let bold = c.head && f.face == face::NONE && !s.trim().is_empty();
@@ -1750,11 +1939,16 @@ impl Writer<'_> {
             }
         }
         lines.push((None, rule(n.checked_sub(1), None)));
-        for (src, runs) in lines {
+        let left = self.prefix(true).1 + margin;
+        let mut images = images.into_iter().peekable();
+        for (y, (src, runs)) in lines.into_iter().enumerate() {
             if src.is_some() {
                 self.src = src;
             }
             self.begin_line();
+            while let Some((_, x, png)) = images.next_if(|i| i.0 == y) {
+                self.out.images.push(PreviewImage { line: self.line, col: left + x, png });
+            }
             self.push(&" ".repeat(margin), face::NONE);
             for (s, f) in runs {
                 self.push(&s, f);
@@ -1984,10 +2178,10 @@ impl Editor {
         None
     }
 
-    /// ビューの選んでいるウィンドウに見えている、プレビューの画像の行（行 → （画像の ID、画像の中の行、桁））。
-    /// 見えている画像を、まだ送っていなければ送る命令を溜める
-    pub(super) fn preview_image_rows(&mut self, id: u32) -> (bool, HashMap<usize, (u8, usize, usize)>) {
-        let mut map = HashMap::new();
+    /// ビューの選んでいるウィンドウに見えている、プレビューの画像の行。見えている画像を、まだ送っていなければ
+    /// 送る命令を溜める
+    pub(super) fn preview_image_rows(&mut self, id: u32) -> (bool, HashMap<usize, Vec<ImageRow>>) {
+        let mut map: HashMap<usize, Vec<ImageRow>> = HashMap::new();
         let Some((direct, _)) = self.view_image_mode(id) else { return (false, map) };
         let v = &self.views[&id];
         let (buf, top, h) = (v.buf, v.top.line, v.text_rows());
@@ -1999,7 +2193,7 @@ impl Editor {
         for im in shown {
             let slot = slots.slot(&im.png);
             for r in 0..im.png.rows {
-                map.insert(im.line + r, (slot, r, im.png.cols));
+                map.entry(im.line + r).or_default().push(ImageRow { slot, row: r, col: im.col, cols: im.png.cols });
             }
         }
         (direct, map)
@@ -2394,6 +2588,85 @@ mod tests {
         assert_eq!(local_image_path("data:image/png;base64,xx", Some(&dir)), None);
         assert_eq!(local_image_path("img/a b.svg", Some(&dir)), Some(dir.join("img/a b.svg")));
         assert_eq!(percent_decode("a%20b%E3%81%82"), "a bあ");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 画像の置き場（行、桁、桁の数、行の数）。置き場が、文字の上でも空いていることを確かめる
+    fn image_boxes(out: &Rendered) -> Vec<(usize, usize, usize, usize)> {
+        let lines: Vec<Vec<char>> = out.text.lines().map(|l| l.chars().collect()).collect();
+        let boxes = out.images.iter().map(|im| (im.line, im.col, im.png.cols, im.png.rows));
+        boxes
+            .inspect(|&(l, c, w, h)| {
+                for line in &lines[l..l + h] {
+                    assert!((c..c + w).all(|x| line.get(x).is_none_or(|c| *c == ' ')), "{}", out.text);
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn 表のセルの中の画像() {
+        crate::test_ja();
+        let dir = std::env::temp_dir().join(format!("syake-preview-cell-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let svg = |w: u32, h: u32| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="blue"/></svg>"#
+            )
+        };
+        std::fs::write(dir.join("a.svg"), svg(80, 48)).unwrap();
+        std::fs::write(dir.join("b.svg"), svg(160, 32)).unwrap();
+        std::fs::write(dir.join("壊.png"), "x").unwrap();
+        let how = |doc| Opts {
+            doc,
+            images: Some(ImageOpts { cell: (8, 16), base: Some(dir.clone()) }),
+            margins: Margins { body: 0, table: 0, rules: true },
+            ..Opts::default()
+        };
+        let draw = |s: &str, w| render(s, w, Metrics::default(), how(Doc::Markdown));
+        // 80×48 は 10 桁 3 行、160×32 は 20 桁 2 行。幅が足りれば、元の大きさのまま。文字は画像の下に続ける
+        let md = "|A|B|\n|-|-:|\n|![](a.svg)|![](b.svg)|\n|x|![](a.svg) 後|\n";
+        let out = draw(md, 37);
+        assert_eq!(
+            out.text,
+            "\
+┌────────────┬──────────────────────┐
+│ A          │                    B │
+├────────────┼──────────────────────┤
+│            │                      │
+│            │                      │
+│            │                      │
+├────────────┼──────────────────────┤
+│ x          │                      │
+│            │                      │
+│            │                      │
+│            │                   後 │
+└────────────┴──────────────────────┘
+"
+        );
+        assert_eq!(image_boxes(&out), [(3, 2, 10, 3), (3, 15, 20, 2), (7, 25, 10, 3)]);
+        // 狭ければ、縦横の比を保って縮める
+        let boxes = image_boxes(&draw(md, 27));
+        assert_eq!(boxes.len(), 3);
+        assert!(boxes[1].2 < 20 && boxes.iter().all(|b| b.1 + b.2 <= 25), "{boxes:?}");
+        // 引用の中でも、桁が合う
+        assert_eq!(image_boxes(&draw("> |A|\n> |-|\n> |![](a.svg)|\n", 40))[0].1, 4);
+        // 作れなければ文字のまま。代替の文字が無ければ、ファイルの名前
+        let out = draw("|A|\n|-|\n|![](壊.png)|\n|![](x/無%20い.png?a)|\n|![代替](https://e.com/x.png)|\n", 60);
+        assert!(out.images.is_empty());
+        for s in ["[画像: 壊.png]", "[画像: 無 い.png]", "[画像: 代替]"] {
+            assert!(out.text.contains(s), "{s}: {}", out.text);
+        }
+        // 見出しの中は文字のまま
+        let out = draw("# 題 ![](a.svg)\n", 60);
+        assert!(out.images.is_empty() && out.text.starts_with("題 [画像: a.svg]\n"), "{}", out.text);
+        // ほかの文書の表。行をまたぐセルの画像は、行の間の罫線の所にも続く
+        let draw = |doc, s: &str| image_boxes(&render(s, 40, Metrics::default(), how(doc)));
+        let src = "[cols=\"1,1\"]\n|===\n.3+|image:a.svg[]\n|x\n|y\n|image:b.svg[]\n|===\n";
+        assert_eq!(draw(Doc::Asciidoc, src), [(1, 2, 10, 3), (5, 16, 20, 2)]);
+        let src = "\\begin{tabular}{ll}a & \\includegraphics{a}\\\\\\end{tabular}\n";
+        assert_eq!(draw(Doc::Latex, src).len(), 1);
+        assert_eq!(draw(Doc::Org, "| A | [[file:a.svg]] |\n").len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

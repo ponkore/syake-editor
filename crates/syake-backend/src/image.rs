@@ -58,6 +58,35 @@ pub fn mermaid(src: &str, max_cols: usize, cell: (u16, u16)) -> Result<Png, Stri
     svg_to_png(&svg, None, max_cols, cell, Some(tiny_skia::Color::WHITE))
 }
 
+/// 画像のファイルの大きさ（画素。SVG は、書いてある大きさ）。中身を描かずに、桁の数を決めるのに使う
+pub fn size(path: &Path) -> Result<(f32, f32), String> {
+    let meta = std::fs::metadata(path).map_err(|e| tr!("cannot read it ({error})", error = e))?;
+    if !meta.is_file() {
+        return Err(tr!("not a file"));
+    }
+    if meta.len() > MAX_FILE {
+        return Err(tr!("too large ({size} MB)", size = meta.len() >> 20));
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "svg" || ext == "svgz" {
+        let data = std::fs::read(path).map_err(|e| tr!("cannot read it ({error})", error = e))?;
+        let size = parse_data(&data, path.parent())?.size();
+        return Ok((size.width(), size.height()));
+    }
+    let (w, h) = raster_size(path)?;
+    Ok((w as f32, h as f32))
+}
+
+/// SVG ではない画像の画素（大きすぎれば Err）
+fn raster_size(path: &Path) -> Result<(u64, u64), String> {
+    let size = imagesize::size(path).map_err(|e| tr!("unknown image format ({error})", error = e))?;
+    let (w, h) = (size.width as u64, size.height as u64);
+    if w == 0 || h == 0 || w * h > MAX_PIXELS {
+        return Err(tr!("too many pixels ({width}×{height})", width = w, height = h));
+    }
+    Ok((w, h))
+}
+
 /// 画像のファイルを PNG にする
 pub fn file(path: &Path, max_cols: usize, cell: (u16, u16)) -> Result<Png, String> {
     let meta = std::fs::metadata(path).map_err(|e| tr!("cannot read it ({error})", error = e))?;
@@ -80,11 +109,7 @@ pub fn file(path: &Path, max_cols: usize, cell: (u16, u16)) -> Result<Png, Strin
         };
         return svg_to_png(&svg, dir.as_deref(), max_cols, cell, None);
     }
-    let size = imagesize::size(path).map_err(|e| tr!("unknown image format ({error})", error = e))?;
-    let (w, h) = (size.width as u64, size.height as u64);
-    if w == 0 || h == 0 || w * h > MAX_PIXELS {
-        return Err(tr!("too many pixels ({width}×{height})", width = w, height = h));
-    }
+    let (w, h) = raster_size(path)?;
     let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| tr!("cannot read the file name"))?;
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}"><image width="{w}" height="{h}" xlink:href="{}"/></svg>"#,
