@@ -175,9 +175,11 @@ impl Editor {
     /// 読んでいる途中の、置き換える文字列、置き換えた後の文字列（まだなら None）、正規表現か
     fn replace_reading(&self, id: u32) -> Option<(&str, Option<&str>, bool)> {
         let m = self.views.get(&id)?.mini.as_ref()?;
+        // 履歴から選んでいる間は、選んでいるものを打ったときのように見せる
+        let (text, m) = Self::history_picking(m).unwrap_or((&m.text, m));
         match &m.kind {
-            Kind::Read(Read::ReplaceFrom(regex)) => Some((&m.text, None, *regex)),
-            Kind::Read(Read::ReplaceTo(from, regex)) => Some((from, Some(&m.text), *regex)),
+            Kind::Read(Read::ReplaceFrom(regex)) => Some((text, None, *regex)),
+            Kind::Read(Read::ReplaceTo(from, regex)) => Some((from, Some(text), *regex)),
             _ => None,
         }
     }

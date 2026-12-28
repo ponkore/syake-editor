@@ -512,6 +512,102 @@ fn 空にして保存したら_ファイルを消すか尋ねる() {
 }
 
 #[test]
+fn 前に打ったものを_c_r_で並べて選ぶ() {
+    let t = Tmp::new("history-pick");
+    let start = || {
+        let mut e = ed("one two three\n");
+        e.minibuffer_history_dir = Some(t.path("h"));
+        e
+    };
+    let shown = |e: &Editor| -> Vec<String> {
+        let c = e.views[&1].mini.as_ref().unwrap().comp.as_ref().unwrap();
+        (0..c.shown.len()).map(|i| c.cand(i).text.clone()).collect()
+    };
+    let input = |e: &Editor| e.views[&1].mini.as_ref().map(|m| m.text.clone());
+    let mut e = start();
+    // 履歴が無ければ知らせるだけ
+    keys(&mut e, "M-% C-r");
+    assert_eq!((echo(&e).as_str(), input(&e).as_deref()), ("入力の履歴は無い", Some("")));
+    keys(&mut e, "C-g");
+    for (from, to) in [("one", "eins"), ("two", "zwei"), ("three", "drei")] {
+        keys(&mut e, "M-< M-%");
+        typing(&mut e, 1, &format!("{from}\n{to}\n"));
+        keys(&mut e, "q");
+    }
+    // 置き換える文字列: 新しい順。C-r で 1 つ古いものへ。選んでいる間も、置き換える所を見せる
+    keys(&mut e, "M-< M-% C-r");
+    assert_eq!(shown(&e), ["three", "two", "one"]);
+    assert!(echo_line(&mut e).contains("履歴: "), "{}", echo_line(&mut e));
+    keys(&mut e, "C-r");
+    e.render(1).unwrap();
+    assert_eq!(e.replace_hits(1, 0..14).first(), Some(&(4..7)));
+    keys(&mut e, "RET");
+    assert_eq!(input(&e).as_deref(), Some("two"), "入力に入るだけで、まだ決めない");
+    keys(&mut e, "RET");
+    // 置き換えた後の文字列: 打ってある文字列で絞り込む。C-g なら、打ってあったものに戻る
+    typing(&mut e, 1, "ei");
+    keys(&mut e, "C-r");
+    assert_eq!(shown(&e), ["drei", "zwei", "eins"]);
+    keys(&mut e, "C-g");
+    assert_eq!(input(&e).as_deref(), Some("ei"));
+    typing(&mut e, 1, "n");
+    keys(&mut e, "C-r");
+    assert_eq!(shown(&e), ["eins"]);
+    keys(&mut e, "RET RET y");
+    assert_eq!(text(&e), "one eins three\n");
+    // 一致しない絞り込みは、決められない
+    keys(&mut e, "M-< M-% C-r");
+    typing(&mut e, 1, "zzz\n");
+    assert_eq!((echo(&e).as_str(), input(&e).as_deref()), ("一致する候補が無い", Some("zzz")));
+    keys(&mut e, "C-g C-g");
+    assert!(input(&e).is_none());
+
+    // 検索: C-s のすぐ後の C-r で選ぶ
+    for s in ["one", "three"] {
+        keys(&mut e, "M-< C-s");
+        typing(&mut e, 1, s);
+        keys(&mut e, "RET");
+    }
+    keys(&mut e, "M-< C-s C-r");
+    assert_eq!(shown(&e), ["three", "one"]);
+    keys(&mut e, "C-g");
+    assert!(input(&e).is_none());
+    assert_eq!(isearch_prompt(&mut e), "I-search: ", "検索に戻る");
+    keys(&mut e, "C-r RET");
+    assert_eq!(isearch_prompt(&mut e), "I-search: three");
+    assert_eq!(e.point(1), 14);
+    // 打った後の C-r は、これまでどおり後ろ向き。M-p なら、打った後でも、C-r で始めても選べる
+    keys(&mut e, "C-r");
+    assert_eq!(isearch_prompt(&mut e), "I-search backward: three");
+    keys(&mut e, "RET C-r M-p M-p RET");
+    assert_eq!((isearch_prompt(&mut e).as_str(), e.point(1)), ("I-search backward: one", 0));
+    keys(&mut e, "RET");
+    // 正規表現の履歴は別
+    keys(&mut e, "C-M-s C-r");
+    assert_eq!(echo(&e), "入力の履歴は無い");
+    keys(&mut e, "C-g");
+    // 起動し直しても残っている
+    let mut e = start();
+    keys(&mut e, "C-s C-s");
+    assert_eq!(isearch_prompt(&mut e), "I-search: one");
+}
+
+#[test]
+fn 拡張の入力でも_c_r_で履歴から選ぶ() {
+    let (mut e, _t) = ext_ed("", "");
+    let ask = r#"(read-string "名前: " (lambda (s) (message (string-append "答え " s))) '(history . "names"))"#;
+    for s in ["taro", "jiro"] {
+        eval(&mut e, ask);
+        typing(&mut e, 1, &format!("{s}\n"));
+    }
+    eval(&mut e, ask);
+    keys(&mut e, "C-r C-r RET");
+    assert_eq!(e.views[&1].mini.as_ref().unwrap().text, "taro");
+    keys(&mut e, "RET");
+    assert_eq!(echo(&e), "答え taro");
+}
+
+#[test]
 fn 最近使ったファイルから選んで開く() {
     let t = Tmp::new("recent");
     for n in ["a.txt", "b.txt", "c.txt", "msg.txt"] {

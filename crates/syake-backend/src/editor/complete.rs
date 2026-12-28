@@ -226,6 +226,11 @@ impl Comp {
         Some((text, c.is_dir))
     }
 
+    /// 選んでいる候補の、渡した順での番号（Buffers と Choices だけ）
+    pub fn selected_index(&self) -> Option<usize> {
+        self.shown.get(self.sel?).map(|(i, _)| *i)
+    }
+
     /// 入力が候補のどれかと同じか（require_match のとき、入力そのものを受け付けるか）
     pub fn is_candidate(&self, input: &str) -> bool {
         let q = self.query(input);

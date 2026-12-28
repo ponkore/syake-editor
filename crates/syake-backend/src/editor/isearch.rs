@@ -5,6 +5,8 @@
 //!   向きを変えたときは、まず同じ一致の反対の端へ動く（見つからない状態なら、いまの位置から新しい向きで探す）。
 //!   何も打たずに押すと、前回の文字列で探す
 //! - DEL: 1 つ前の状態に戻る。C-g: 見つからない部分があればそこを消し、無ければ検索をやめて元の位置に戻る
+//! - C-s で始めて何も打たずに C-r: 検索の文字列の履歴を並べて選ぶ（C-M-s で始めたなら、正規表現の履歴）。
+//!   打った後や、C-r で始めたときは M-p。履歴は、ミニバッファの履歴と同じようにファイルに残す
 //! - RET: 検索を終える（始めた位置にマークを置く）。ほかのキーも検索を終え、そのキーのコマンドを実行する
 //! - C-w: ポイントの後ろの単語（単語の文字でなければ 1 文字）を加える。C-y / M-y: kill ring の先頭を加える。
 //!   C-j: 改行を加える。M-c: 大文字と小文字を区別するかを切り替える（既定は、大文字を打てば区別する）
@@ -27,8 +29,8 @@ use syake_protocol::msg::{Key, KeyEv};
 use super::Editor;
 use super::search::{Pattern, smart_fold, smart_fold_regex};
 
-/// 検索の文字列の履歴に残す数（emacs の search-ring-max）
-const RING_MAX: usize = 16;
+/// 検索の文字列の履歴の名前（文字列と、正規表現）
+const HISTORY: [&str; 2] = ["search", "search-regexp"];
 /// これより大きいバッファでは、一致の数を数えない（キーを打つたびに全体を探すので）
 const LAZY_COUNT_MAX: usize = 8 << 20;
 
@@ -72,6 +74,11 @@ impl Isearch {
     fn fold(&self, pat: &str) -> bool {
         let smart = if self.regex { smart_fold_regex(pat) } else { smart_fold(pat) };
         self.case_sensitive.map_or(smart, |s| !s)
+    }
+
+    /// 前向きに始めて、まだ何も打っていないか
+    fn fresh(&self) -> bool {
+        self.cur().pat.is_empty() && self.cur().forward
     }
 
     /// migemo で探しているか
@@ -213,6 +220,11 @@ impl Editor {
             KeyEv { key: Key::Char('j'), ctrl: true, alt: false } => self.isearch_add(id, "\n"),
             // C-M-s / C-M-r も同じ（正規表現の検索を始めたキーで続けられる）
             KeyEv { key: Key::Char('s'), ctrl: true, .. } => self.isearch_repeat(id, true),
+            // C-s で始めてすぐの C-r: 履歴から選ぶ（向きを変えるだけなら C-M-r）
+            KeyEv { key: Key::Char('r'), ctrl: true, alt: false } if v.isearch.as_ref().is_some_and(Isearch::fresh) => {
+                self.isearch_history(id)
+            }
+            KeyEv { key: Key::Char('p'), ctrl: false, alt: true } => self.isearch_history(id),
             KeyEv { key: Key::Char('r'), ctrl: true, .. } => self.isearch_repeat(id, false),
             KeyEv { key: Key::Backspace, ctrl: false, alt: false } => {
                 let is = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()).expect("ある");
@@ -362,10 +374,29 @@ impl Editor {
         self.isearch_push(id, State { pat, invalid: None, ..c }, found);
     }
 
+    /// 検索の文字列の履歴を並べて選ぶ（打ってある文字列で絞り込む）
+    fn isearch_history(&mut self, id: u32) {
+        let is = self.views[&id].isearch.as_ref().expect("ある");
+        let (key, pat) = (HISTORY[is.regex as usize], is.cur().pat.clone());
+        self.history_open(id, key, pat);
+    }
+
+    /// 履歴から選んだ文字列で、始めた位置から探し直す
+    pub(super) fn isearch_set(&mut self, id: u32, pat: &str) {
+        self.isearch_sync(id);
+        let Some(is) = self.views.get_mut(&id).and_then(|v| v.isearch.as_mut()) else { return };
+        let forward = is.cur().forward;
+        is.stack.truncate(1);
+        is.stack[0].forward = forward;
+        self.isearch_add(id, pat);
+    }
+
     /// C-s / C-r
     fn isearch_repeat(&mut self, id: u32, forward: bool) {
+        let regex = self.views[&id].isearch.as_ref().expect("ある").regex;
+        self.load_history(HISTORY[regex as usize]);
         let is = self.views[&id].isearch.as_ref().expect("ある");
-        let ring_last = self.search_ring[is.regex as usize].last().cloned();
+        let ring_last = self.history.get(HISTORY[regex as usize]).and_then(|h| h.last()).cloned();
         let c = is.cur().clone();
         if c.invalid.is_some() {
             return;
@@ -482,12 +513,9 @@ impl Editor {
         let Some(is) = self.views.get_mut(&id).and_then(|v| v.isearch.take()) else { return };
         let pat = is.cur().pat.clone();
         if !pat.is_empty() {
-            let ring = &mut self.search_ring[is.regex as usize];
-            ring.retain(|s| *s != pat);
-            ring.push(pat);
-            if ring.len() > RING_MAX {
-                ring.remove(0);
-            }
+            let key = HISTORY[is.regex as usize];
+            self.load_history(key);
+            self.push_history(key, &pat);
         }
         if self.point(id) != is.start {
             self.set_mark(id, is.start, false);

@@ -460,9 +460,6 @@ pub struct Editor {
     pub autosave: Option<AutoSave>,
     /// バッファを表示するたびに増やす（BufEntry::shown_at）
     tick: u64,
-    /// インクリメンタルサーチの文字列の履歴（全体で 1 つ）
-    /// 検索の文字列の履歴（0 は文字列、1 は正規表現）
-    search_ring: [Vec<String>; 2],
     /// 前回の置き換えの組（M-% で何も打たずに RET したときに使う）
     /// 前回の置き換えの組（0 は文字列、1 は正規表現）
     replace_last: [Option<(String, String)>; 2],
@@ -591,7 +588,6 @@ impl Editor {
             recent_hold: false,
             autosave: None,
             tick: 0,
-            search_ring: [Vec::new(), Vec::new()],
             replace_last: [None, None],
             config_paths: Vec::new(),
             config: Config::default(),
@@ -1812,6 +1808,10 @@ impl Editor {
         if v.popup.is_some() && v.keys.is_empty() && v.mini.is_none() {
             self.capf_close(id);
             self.echo(id, tr!("Quit (completion)"));
+            return;
+        }
+        // 履歴から選んでいれば、元の入力に戻るだけ
+        if self.history_close(id, None) {
             return;
         }
         // 埋め込みの端末にキーを送っていれば、C-g も送る

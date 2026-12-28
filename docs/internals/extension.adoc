@@ -114,6 +114,7 @@ NOTE: モジュールの中のマクロは、Steel の組み込みの関数と�
 
 * どのミニバッファかを「カテゴリ」（`file`、`buffer`、`command` など）で表します。注記とキーは、カテゴリごとに決められます。
 * 注記の関数は、**見えている候補の分だけ**呼びます。エラーになったら、その注記を外して続けます。
+* 履歴から選ぶ `C-r` は、開いているミニバッファをしまって、履歴を候補にしたミニバッファを重ねます（`minibuf.rs` の `outer`）。選んでいる間は、カテゴリが `history` になり、`minibuffer-setup` と `minibuffer-exit` のフックは動きません。
 * ミニバッファを終える関数（`minibuffer-exit!` など）は、呼んだ関数から戻ってから効きます。ホスト関数の中から、次のコールバックを呼べないためです。
 
 ここに至るまでの検討は、link:../notes/steel-minibuffer-and-shell.md[steel-minibuffer-and-shell.md] にあります。

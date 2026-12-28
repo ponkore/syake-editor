@@ -5,7 +5,7 @@
 //! - y / n: 1 文字で答える（emacs の y-or-n-p）
 //!
 //! 入力中に使えるキー: 文字の入力、DEL、C-d、C-f / C-b、C-a / C-e、C-k、M-DEL、C-y、
-//! M-p / M-n（履歴）、RET（決める）、C-g（やめる）。
+//! M-p / M-n（履歴）、C-r（履歴を並べて選ぶ）、RET（決める）、C-g（やめる）。
 //! 候補があるとき（vertico と同じ）: C-n / C-p と上下の矢印（選ぶ）、C-v / M-v と PageDown / PageUp、
 //! M-< / M->、TAB（選んだ候補を入力に入れる）、RET（選んだ候補で決める）、M-RET（入力そのもので決める）。
 //! ファイル名では、ディレクトリを選んで RET を押すとその中へ進み、`/` の直後の DEL（C-l でも）で 1 つ上へ戻る。
@@ -62,6 +62,8 @@ pub enum Read {
     Conflict(u32),
     /// シェルの入力の履歴（バッファ。M-r）
     ShellHistory(u32),
+    /// 入力の履歴（元の文字列。新しい順）。選んだものを、開いていたミニバッファ（[`Mini::outer`]）か検索の文字列に入れる
+    History(Vec<String>),
     /// 拡張の read-string / completing-read（§4-5）
     Ext(Box<ExtRead>),
 }
@@ -115,6 +117,7 @@ impl Read {
             Read::Rename(_) => "rename",
             Read::Conflict(_) => "conflict",
             Read::ShellHistory(_) => "shell-history",
+            Read::History(_) => "history",
             Read::Ext(r) => &r.history,
         }
     }
@@ -137,6 +140,7 @@ impl Read {
             Read::Rename(_) => "rename",
             Read::Conflict(_) => "conflict",
             Read::ShellHistory(_) => "shell-history",
+            Read::History(_) => "history",
             Read::Ext(r) => &r.category,
         }
     }
@@ -199,6 +203,13 @@ pub struct Mini {
     pending: Vec<KeyEv>,
     /// `minibuffer-change` のフックに知らせた入力
     notified: String,
+    /// 履歴から選んでいる間の、元のミニバッファ（検索から選んでいるなら None）
+    outer: Option<Box<Mini>>,
+}
+
+/// 履歴の 1 つを、候補として 1 行に見せる形
+fn history_line(h: &str) -> String {
+    h.replace('\n', " ⏎ ")
 }
 
 impl Mini {
@@ -218,7 +229,7 @@ impl Mini {
 
 impl Editor {
     /// 履歴をファイルから読む（その種類について初めてのときだけ。`minibuffer.history_size` が 0 なら読まない）
-    fn load_history(&mut self, key: &str) {
+    pub(super) fn load_history(&mut self, key: &str) {
         if self.history_loaded.contains(key) {
             return;
         }
@@ -245,7 +256,7 @@ impl Editor {
     }
 
     /// 履歴に 1 つ足す（同じものは 1 つにまとめ、多すぎれば古いものを捨て、ファイルにも足す）
-    fn push_history(&mut self, key: &str, text: &str) {
+    pub(super) fn push_history(&mut self, key: &str, text: &str) {
         let max = self.global.minibuffer_history_size.max(MEM_MAX);
         let h = self.history.entry(key.to_string()).or_default();
         h.retain(|x| x != text);
@@ -274,8 +285,12 @@ impl Editor {
             c.prefer(d);
         }
         // 拡張が開いたミニバッファを開き直すとき（キーの中から read-string を呼んだとき）は、前の答えを待たない
-        if let Some(Kind::Read(Read::Ext(r))) = self.views[&id].mini.as_ref().map(|m| &m.kind) {
-            self.ext.forget_callback(r.cb);
+        let mut old = self.views[&id].mini.as_ref();
+        while let Some(m) = old {
+            if let Kind::Read(Read::Ext(r)) = &m.kind {
+                self.ext.forget_callback(r.cb);
+            }
+            old = m.outer.as_deref();
         }
         let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
         v.mini = Some(Mini {
@@ -289,10 +304,77 @@ impl Editor {
             default,
             hist: None,
             comp,
+            outer: None,
         });
         v.echo.clear();
         self.mini_refresh(id);
         self.mini_hook(id, "minibuffer-setup");
+    }
+
+    /// `key` の履歴を並べて選ぶ（ミニバッファと検索の C-r）。`filter` は初めの絞り込み。履歴が無ければ知らせる
+    pub(super) fn history_open(&mut self, id: u32, key: &str, filter: String) {
+        self.load_history(key);
+        let items: Vec<String> = self.history.get(key).map(|h| h.iter().rev().cloned().collect()).unwrap_or_default();
+        if TRANSIENT.contains(&key) || items.is_empty() {
+            self.views.get_mut(&id).expect("呼んだ側で確かめた").echo = tr!("The input history is empty");
+            return;
+        }
+        let kind = Read::History(items);
+        let mut comp = self.completion_for(id, &kind);
+        // 打ちかけの文字列で絞ると何も残らないなら、すべてを見せる
+        let mut text = history_line(&filter);
+        if let Some(c) = &mut comp {
+            c.refresh(&text, &[], std::path::Path::new(""));
+            if c.shown.is_empty() {
+                text.clear();
+            }
+        }
+        let v = self.views.get_mut(&id).expect("呼んだ側で確かめた");
+        let outer = v.mini.take().map(Box::new);
+        v.mini = Some(Mini {
+            cc: false,
+            pending: Vec::new(),
+            notified: text.clone(),
+            prompt: tr!("History: "),
+            cursor: text.len(),
+            text,
+            kind: Kind::Read(kind),
+            default: None,
+            hist: None,
+            comp,
+            outer,
+        });
+        v.echo.clear();
+        self.mini_refresh(id);
+    }
+
+    /// 履歴から選んでいれば、元の入力に戻る（`chosen` があれば、それを入れて）。選んでいなければ false
+    pub(super) fn history_close(&mut self, id: u32, chosen: Option<String>) -> bool {
+        let Some(v) = self.views.get_mut(&id) else { return false };
+        if !matches!(v.mini.as_ref().map(|m| &m.kind), Some(Kind::Read(Read::History(_)))) {
+            return false;
+        }
+        v.mini = v.mini.take().and_then(|m| m.outer).map(|m| *m);
+        v.echo.clear();
+        let Some(text) = chosen else { return true };
+        match v.mini.as_mut() {
+            Some(m) => {
+                m.cursor = text.len();
+                m.text = text;
+                m.hist = None;
+                self.mini_refresh(id);
+            }
+            None => self.isearch_set(id, &text),
+        }
+        true
+    }
+
+    /// 履歴から選んでいる途中の候補（元の文字列）と、元のミニバッファ
+    pub(super) fn history_picking(m: &Mini) -> Option<(&str, &Mini)> {
+        let Kind::Read(Read::History(items)) = &m.kind else { return None };
+        let c = m.comp.as_ref()?;
+        let i = c.selected_index()?;
+        Some((items.get(i)?, m.outer.as_deref()?))
     }
 
     /// 入力の種類ごとの completion
@@ -369,6 +451,9 @@ impl Editor {
                 true,
                 &[],
             ),
+            Read::History(items) => {
+                Comp::new(Source::Choices, items.iter().map(|h| Cand::new(history_line(h), "")).collect(), true, &[])
+            }
             Read::GotoLine
             | Read::ReplaceFrom(_)
             | Read::ReplaceTo(..)
@@ -573,6 +658,7 @@ impl Editor {
             default: None,
             hist: None,
             comp: None,
+            outer: None,
         });
         v.echo.clear();
     }
@@ -632,6 +718,26 @@ impl Editor {
                 v.echo = "C-c-".into();
                 return;
             }
+        }
+        // C-r: 履歴を並べて選ぶ。選んでいる間は、C-r と M-p で 1 つ古いもの、C-s と M-n で 1 つ新しいものへ
+        if matches!(m.kind, Kind::Read(Read::History(_))) {
+            let step = match ev {
+                KeyEv { key: Key::Char('r'), ctrl: true, alt: false }
+                | KeyEv { key: Key::Char('p'), ctrl: false, alt: true } => 1,
+                KeyEv { key: Key::Char('s'), ctrl: true, alt: false }
+                | KeyEv { key: Key::Char('n'), ctrl: false, alt: true } => -1,
+                _ => 0,
+            };
+            if let Some(c) = m.comp.as_mut().filter(|_| step != 0) {
+                c.move_sel(step);
+                return;
+            }
+        } else if let (Kind::Read(r), true) = (&m.kind, ev == KeyEv::ctrl('r')) {
+            // ファイル名は、初めから長いパスが入っているので、絞り込みには使わない
+            let files = m.comp.as_ref().is_some_and(|c| c.source == Source::Files);
+            let (key, filter) = (r.history_key().to_string(), if files { String::new() } else { m.text.clone() });
+            self.history_open(id, &key, filter);
+            return;
         }
         let files = m.comp.as_ref().is_some_and(|c| c.source == Source::Files);
         // ファイル名では、C-l は DEL と同じ（区切りの直後なら 1 つ上へ）
@@ -786,6 +892,13 @@ impl Editor {
         let sep = self.path_sep();
         let v = self.views.get_mut(&id).expect("ある");
         let m = v.mini.as_mut().expect("ある");
+        if let Kind::Read(Read::History(items)) = &m.kind {
+            match m.comp.as_ref().and_then(Comp::selected_index).and_then(|i| items.get(i).cloned()) {
+                Some(h) => drop(self.history_close(id, Some(h))),
+                None => v.echo = tr!("No matching candidates"),
+            }
+            return;
+        }
         let selected = m.comp.as_ref().filter(|_| !as_input).and_then(Comp::selected);
         let text = match selected {
             // ディレクトリを選んだら、その中へ進む（vertico-directory-enter）
@@ -904,6 +1017,8 @@ impl Editor {
                     self.echo(id, e);
                 }
             }
+            // 上で済ませた
+            Read::History(_) => {}
             Read::Ext(r) => self.ext_answer(id, r.cb, steel::SteelVal::StringV(text.into())),
             Read::ReplaceTo(from, regex) => self.replace_start(id, from, text, regex),
             Read::Shell(k) => {
