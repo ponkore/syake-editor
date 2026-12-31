@@ -125,7 +125,7 @@ theme = "nord"
 
 同梱のテーマは、`default`、`dark`、`light`、`solarized-dark`、`solarized-light`、`gruvbox-dark`、`gruvbox-light`、`nord`、`dracula` です。
 
-`auto` にすると、端末の背景の明暗を調べて、暗ければ `theme_dark`、明るければ `theme_light` のテーマにします。端末の外観が途中で変わっても、その端末に戻ったときに調べ直します。
+`auto` にすると、端末の背景の明暗を調べて、暗ければ `theme_dark`、明るければ `theme_light` のテーマにします。端末の外観が途中で変わっても、その端末に戻ったときに調べ直します。背景の色を答えない端末では、環境変数 `COLORFGBG` を見て、それも無ければ暗いものとします。Windows では、端末が答えても syake に届かないことがあります（Rex など）。
 
 [source,toml]
 ----

@@ -20,3 +20,7 @@ serde_json.workspace = true
 [target.'cfg(unix)'.dependencies]
 # 端末への問い合わせの答えを、時間を区切って待つ
 libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# 同じ。crossterm は答えの先頭の ESC を捨てるので、コンソールの記録を直接読む
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }

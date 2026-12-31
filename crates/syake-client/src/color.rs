@@ -299,37 +299,62 @@ fn read_answer() -> io::Result<Vec<u8>> {
     Ok(got)
 }
 
-/// Windows では、答えが文字のキーとして 1 つずつ届く
+/// Windows では、答えが文字のキーとして 1 つずつ届く。先頭の ESC はキーの番号が無く、crossterm はそれを捨てるので、
+/// コンソールの記録を直接読む
 #[cfg(windows)]
 fn read_answer() -> io::Result<Vec<u8>> {
-    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Console::{
+        GetStdHandle, INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, RIGHT_ALT_PRESSED,
+        RIGHT_CTRL_PRESSED, ReadConsoleInputW, STD_INPUT_HANDLE, WINDOW_BUFFER_SIZE_EVENT, WriteConsoleInputW,
+    };
+    use windows::Win32::System::Threading::WaitForSingleObject;
     let mut out = io::stdout();
     out.write_all(ASK.as_bytes())?;
     out.flush()?;
+    // SAFETY: 引数は定数だけ
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) }?;
     let end = std::time::Instant::now() + ASK_WAIT;
-    let mut got = String::new();
-    while da1(got.as_bytes()).is_none() {
-        if !event::poll(end.saturating_duration_since(std::time::Instant::now()))? {
+    let mut got: Vec<u16> = Vec::new();
+    let mut resized = Vec::new();
+    while da1(String::from_utf16_lossy(&got).as_bytes()).is_none() {
+        let left = end.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
+        // SAFETY: 標準入力のハンドルは、プロセスの終わりまで有効
+        if left == 0 || unsafe { WaitForSingleObject(input, left) } != WAIT_OBJECT_0 {
             break;
         }
-        if let Event::Key(k) = event::read()?
-            && k.kind != KeyEventKind::Release
-        {
-            match k.code {
-                KeyCode::Esc => got.push('\x1b'),
-                KeyCode::Enter => got.push('\r'),
-                KeyCode::Tab => got.push('\t'),
-                KeyCode::Backspace => got.push('\x7f'),
-                KeyCode::Char(c) if k.modifiers.contains(KeyModifiers::ALT) => got.extend(['\x1b', c]),
-                KeyCode::Char(c) if k.modifiers.contains(KeyModifiers::CONTROL) && c.is_ascii() => {
-                    got.push((c as u8 & 0x1f) as char)
-                }
-                KeyCode::Char(c) => got.push(c),
-                _ => {}
+        let mut b = [INPUT_RECORD::default(); 64];
+        let mut n = 0;
+        // SAFETY: 書き込まれる先は、長さを知らせた配列
+        unsafe { ReadConsoleInputW(input, &mut b, &mut n) }?;
+        for r in &b[..n as usize] {
+            if u32::from(r.EventType) == WINDOW_BUFFER_SIZE_EVENT {
+                resized.push(*r);
             }
+            if u32::from(r.EventType) != KEY_EVENT {
+                continue;
+            }
+            // SAFETY: 種類が KEY_EVENT なので KeyEvent が、文字はどの値も u16 として読める
+            let (k, c) = unsafe { (r.Event.KeyEvent, r.Event.KeyEvent.uChar.UnicodeChar) };
+            // 文字の無いもの（修飾キーや矢印）は捨てる
+            if !k.bKeyDown.as_bool() || c == 0 {
+                continue;
+            }
+            let on = |bits: u32| k.dwControlKeyState & bits != 0;
+            // AltGr（Ctrl も付く）で打った文字は、そのままの文字
+            if on(LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) && !on(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) {
+                got.push(0x1b);
+            }
+            got.push(c);
         }
     }
-    Ok(got.into_bytes())
+    // 大きさの変化は、キーを読むスレッドに渡す
+    if !resized.is_empty() {
+        let mut n = 0;
+        // SAFETY: 読んだ記録をそのまま戻す
+        unsafe { WriteConsoleInputW(input, &resized, &mut n) }?;
+    }
+    Ok(String::from_utf16_lossy(&got).into_bytes())
 }
 
 #[cfg(test)]

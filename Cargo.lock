@@ -3586,6 +3586,7 @@ dependencies = [
  "syake-protocol",
  "tokio",
  "unicode-width 0.2.3",
+ "windows",
 ]
 
 [[package]]
