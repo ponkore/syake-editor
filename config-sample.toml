@@ -124,8 +124,8 @@
 # アイコンと色は、設定のフォルダの icons.toml で 1 つずつ変えられる（書き方は docs/concept-r4.md §5-20）
 # nerd_font_available = false
 
-# プレビューのリンクを端末に伝える（OSC 8）。端末が、行き先を示したり、開いたりできる。syake がマウスを使っている間は、
-# Shift を押しながらクリックする。伝えるのは http、https、mailto のリンクだけ。端末ごと
+# プレビューのリンクと、M-x vterm のアプリが付けたリンクを端末に伝える（OSC 8）。端末が、行き先を示したり、開いたりできる。
+# syake がマウスを使っている間は、Shift を押しながらクリックする。伝えるのは http、https、mailto のリンクだけ。端末ごと
 # hyperlinks = true
 
 # 組み込みのモードラインに、git のブランチを出す（Git-main。HEAD から変更があれば Git:main。emacs の vc-mode と同じ）。端末ごと

@@ -237,7 +237,30 @@ fn screen_row(rows: &mut syake_vt::Rows<'_>, palette: &[syake_vt::Rgb; 256], wra
             r.start < r.end
         });
     }
-    Row { text, wraps, prompt_cols: 0, prompt_start: false, colors }
+    Row { text, wraps, colors, ..Row::default() }
+}
+
+/// 桁 `cols` にある文字のバイトの位置（端末の幅で数える。後ろなら末尾）
+pub fn byte_at_col(s: &str, cols: usize) -> usize {
+    let mut w = 0;
+    for (i, c) in s.char_indices() {
+        let cw = syake_vt::codepoint_width(c) as usize;
+        if w + cw > cols {
+            return i;
+        }
+        w += cw;
+    }
+    s.len()
+}
+
+/// 画面の座標の行 `y` のリンク（OSC 8）を、その行の文字 `text` の範囲にする
+fn row_links(term: &Terminal, y: u32, text: &str) -> Vec<(std::ops::Range<usize>, Arc<str>)> {
+    let at = |x: u16| byte_at_col(text, x.into());
+    term.row_links(y)
+        .into_iter()
+        .map(|(r, u)| (at(r.start)..at(r.end), Arc::from(u)))
+        .filter(|(r, _)| r.start < r.end)
+        .collect()
 }
 
 /// アプリに伝えるセルの大きさ（`images` は、画像を出せるときの本当の大きさ。分からなければ 0）
@@ -364,6 +387,7 @@ impl Vt {
                 row.text = without_placeholders(&row.text);
                 row.colors.clear();
             }
+            row.links = row_links(&self.term, y, &row.text);
             self.open = if row.wraps { self.open + 1 } else { 0 };
             self.committed.push_back(row);
         }
@@ -402,6 +426,7 @@ impl Vt {
         while let Some(y) = if full { it.next_row() } else { it.next_dirty() } {
             let at = top + y as u32;
             let mut row = screen_row(&mut it, &palette, term.row_wraps(at));
+            row.links = row_links(term, at, &row.text);
             let prompt = term.row_prompt(at);
             if prompt != RowPrompt::None {
                 row.prompt_start = prompt == RowPrompt::Prompt;
@@ -906,6 +931,21 @@ mod tests {
         assert_eq!(r.colors[1].1, Attr { fg: None, bg: None, flags: attr::DIM });
         assert_eq!(r.colors[2], (3..12, Attr { fg: None, bg: Some(Rgb::Index(4)), flags: 0 }));
         assert_eq!(x.screen[1].text, "", "隠した文字は出さない");
+    }
+
+    #[test]
+    fn アプリの付けたリンクを渡す() {
+        let s = Session::detached(8, 2, 100);
+        s.feed("a\x1b]8;;https://x.y/1\x1b\\日本\x1b]8;;\x1b\\b\r\n\x1b]8;;https://x.y/2\x07c\x1b]8;;\x07".as_bytes());
+        let links = |r: &Row| r.links.iter().map(|(r, u)| (r.clone(), u.to_string())).collect::<Vec<_>>();
+        let x = snap(&s);
+        assert_eq!(links(&x.screen[0]), [(1..7, "https://x.y/1".to_string())]);
+        assert_eq!(links(&x.screen[1]), [(0..1, "https://x.y/2".to_string())]);
+        // 押し出された行にも残る
+        s.feed(b"\r\nd\r\ne");
+        let x = snap(&s);
+        assert_eq!(links(&x.committed[0]), [(1..7, "https://x.y/1".to_string())]);
+        assert!(x.screen.iter().all(|r| r.links.is_empty()));
     }
 
     #[test]

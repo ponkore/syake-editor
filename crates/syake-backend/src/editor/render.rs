@@ -1147,10 +1147,16 @@ impl Editor {
                 ),
                 _ => (Vec::new(), plain),
             };
-            // この行の、プレビューのリンク
+            // この行の、プレビューと、端末のアプリのリンク
+            let from_app;
             let links = match &e.preview {
-                Some(p) if v.settings.hyperlinks => p.web_links(start..start + text.len()),
-                _ => &[],
+                _ if !v.settings.hyperlinks => &[],
+                Some(p) => p.web_links(start..start + text.len()),
+                None if e.vterm.is_some() => {
+                    from_app = self.vterm_web_links(v.buf, line);
+                    from_app.as_slice()
+                }
+                None => &[],
             };
             // 矩形の選択の行なら、文字ごとの桁（バイトの位置、始まりの桁）と、行の幅
             let rect_line = rect.as_ref().filter(|(ls, ..)| ls.contains(&line)).map(|(_, l, r)| {

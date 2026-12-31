@@ -957,6 +957,7 @@ mod tests {
             prompt_cols: p,
             prompt_start: p > 0,
             colors: Vec::new(),
+            ..Row::default()
         };
         let j = join_rows(&[r("$ ", false, 2), r("abc", true, 0), r("def", false, 0)], true);
         assert_eq!((j.text.as_str(), j.prompts, j.starts), ("$ \nabcdef\n", vec![2], vec![0]));

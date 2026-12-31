@@ -296,7 +296,7 @@ settings! {
     nerd_font_available: bool = false, "display.nerd_font_available", View, Check::Any,
         "The font of the terminal has the icons of Nerd Font (v3). With true, minibuffer candidates (C-x C-f, C-x b, M-x and so on) and the buffer list (C-x C-b) show an icon for each kind of file. This cannot be detected, so set it for each terminal with [profile]. icons.toml in the configuration directory can change the icons";
     hyperlinks: bool = true, "display.hyperlinks", View, Check::Any,
-        "Give the links of a preview to the terminal (OSC 8), so that the terminal can show where they lead and open them. While syake uses the mouse, hold Shift to click them. Only http, https and mailto links are given";
+        "Give the links of a preview, and those that a program in M-x vterm marked, to the terminal (OSC 8), so that the terminal can show where they lead and open them. While syake uses the mouse, hold Shift to click them. Only http, https and mailto links are given";
     mode_line_branch: bool = true, "display.mode_line_branch", View, Check::Any,
         "Show the git branch in the built-in mode line (Git-main, or Git:main if the file has changes from HEAD, like vc-mode in emacs)";
     mode_line_function: bool = false, "display.mode_line_function", View, Check::Any,

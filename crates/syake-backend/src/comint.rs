@@ -43,6 +43,8 @@ pub struct Row {
     pub prompt_start: bool,
     /// 色（`text` の中のバイトの範囲と、その色。既定の見た目の所は持たない）
     pub colors: Vec<(Range<usize>, Attr)>,
+    /// アプリが付けたリンク（OSC 8。`text` の中のバイトの範囲と URI）。M-x vterm だけで使う
+    pub links: Vec<(Range<usize>, Arc<str>)>,
 }
 
 /// 文字の幅の和（端末と同じ表で数える）
@@ -146,7 +148,7 @@ pub(crate) fn read_row(t: &Terminal, y: u32, colors: bool) -> Row {
     let prompt_cols = (0..cols).rev().find(|&x| t.cell_semantic(x, y) == CellSemantic::Prompt).map_or(0, |x| x + 1);
     let colors = if colors { row_colors(t, y, &text) } else { Vec::new() };
     let prompt_start = t.row_prompt(y) == RowPrompt::Prompt;
-    Row { text, wraps, prompt_cols, prompt_start, colors }
+    Row { text, wraps, prompt_cols, prompt_start, colors, links: Vec::new() }
 }
 
 /// 端末の状態と、写し取った行（同じロックで守る）

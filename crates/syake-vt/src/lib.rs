@@ -876,6 +876,43 @@ impl Terminal {
         }
     }
 
+    /// 画面の座標の行 `y` のハイパーリンク（OSC 8）: 桁の範囲と URI。左から順
+    pub fn row_links(&self, y: u32) -> Vec<(std::ops::Range<u16>, String)> {
+        let mut out: Vec<(std::ops::Range<u16>, String)> = Vec::new();
+        let Ok(r) = self.grid_ref(0, y) else { return out };
+        let mut row: ffi::GhosttyRow = 0;
+        let mut any = false;
+        let any = unsafe {
+            ffi::ghostty_grid_ref_row(&r.0, &mut row) == ffi::GHOSTTY_SUCCESS
+                && ffi::ghostty_row_get(row, ffi::GHOSTTY_ROW_DATA_HYPERLINK, &mut any as *mut bool as *mut c_void)
+                    == ffi::GHOSTTY_SUCCESS
+                && any
+        };
+        if !any {
+            return out;
+        }
+        for x in 0..self.size().0 {
+            let Ok(r) = self.grid_ref(x, y) else { break };
+            let mut cell: ffi::GhosttyCell = 0;
+            let mut linked = false;
+            let linked = unsafe {
+                ffi::ghostty_grid_ref_cell(&r.0, &mut cell) == ffi::GHOSTTY_SUCCESS
+                    && ffi::ghostty_cell_get(
+                        cell,
+                        ffi::GHOSTTY_CELL_DATA_HAS_HYPERLINK,
+                        &mut linked as *mut bool as *mut c_void,
+                    ) == ffi::GHOSTTY_SUCCESS
+                    && linked
+            };
+            let Some(uri) = linked.then(|| self.hyperlink_uri(r)).flatten() else { continue };
+            match out.last_mut() {
+                Some((r, u)) if r.end == x && *u == uri => r.end = x + 1,
+                _ => out.push((x..x + 1, uri)),
+            }
+        }
+        out
+    }
+
     /// 画面の座標の (桁, 行) のセルの見た目。セルが無ければ None
     pub fn cell_style(&self, x: u16, y: u32) -> Option<Style> {
         let r = self.grid_ref(x, y).ok()?;

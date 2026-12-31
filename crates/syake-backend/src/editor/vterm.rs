@@ -12,6 +12,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use syake_i18n::tr;
 
@@ -27,7 +28,7 @@ use super::keymap::{self, Cmd, Lookup};
 use super::mouse::Drag;
 use super::render::Top;
 use crate::comint::{self, Row, SpawnReq};
-use crate::vterm::{Session, Snapshot, Taken};
+use crate::vterm::{Session, Snapshot, Taken, byte_at_col};
 
 type R = Result<(), String>;
 
@@ -75,6 +76,8 @@ impl Mode {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct LineMeta {
     colors: Vec<(Range<usize>, Attr)>,
+    /// アプリが付けたリンク（OSC 8）
+    links: Vec<(Range<usize>, Arc<str>)>,
     /// プロンプトの終わり
     prompt: Option<usize>,
     /// プロンプトの最初の行
@@ -182,6 +185,14 @@ fn join(rows: &[Row], terminate: bool) -> Joined {
             meta.prompt = Some(at + byte_at_col(&r.text, r.prompt_cols as usize));
         }
         meta.colors.extend(r.colors.iter().map(|(rg, a)| (at + rg.start..at + rg.end, *a)));
+        for (rg, u) in &r.links {
+            let rg = at + rg.start..at + rg.end;
+            match meta.links.last_mut() {
+                // 折り返した先へ続くリンク
+                Some((l, lu)) if l.end == rg.start && lu == u => l.end = rg.end,
+                _ => meta.links.push((rg, u.clone())),
+            }
+        }
         j.text.push_str(&r.text);
         let last = i + 1 == rows.len();
         if last || !r.wraps {
@@ -193,19 +204,6 @@ fn join(rows: &[Row], terminate: bool) -> Joined {
         }
     }
     j
-}
-
-/// 桁 `cols` にある文字のバイトの位置（端末の幅で数える。後ろなら末尾）
-fn byte_at_col(s: &str, cols: usize) -> usize {
-    let mut w = 0;
-    for (i, c) in s.char_indices() {
-        let cw = syake_vt::codepoint_width(c) as usize;
-        if w + cw > cols {
-            return i;
-        }
-        w += cw;
-    }
-    s.len()
 }
 
 /// 共通の先頭（文字の境界まで）のバイト数
@@ -220,8 +218,14 @@ fn common_prefix(a: &str, b: &str) -> usize {
 /// 画像を置く所（画面の桁、桁の数、置き場の文字）
 type Cells = (usize, usize, Span);
 
-/// 端末の行を、画面の行にする（幅 `cols` まで）。`cells` は、文字の代わりに画像を置く所
-fn paint_row(r: &Row, cols: usize, cells: Option<&Vec<Cells>>) -> SpanRow {
+/// リンクのうち、外の端末に伝えてよいもの（http、https、mailto。書けない文字は `%XX`）
+fn web_links(links: impl IntoIterator<Item = (Range<usize>, Arc<str>)>) -> Vec<(Range<usize>, String)> {
+    links.into_iter().filter_map(|(r, u)| Some((r, super::links::check_url(&u).ok()?))).collect()
+}
+
+/// 端末の行を、画面の行にする（幅 `cols` まで）。`cells` は、文字の代わりに画像を置く所。`links` なら、リンクも伝える
+fn paint_row(r: &Row, cols: usize, cells: Option<&Vec<Cells>>, links: bool) -> SpanRow {
+    let urls = if links { web_links(r.links.iter().cloned()) } else { Vec::new() };
     let mut out: SpanRow = Vec::new();
     let (mut w, mut ci) = (0, 0);
     let mut cells = cells.into_iter().flatten().peekable();
@@ -256,9 +260,10 @@ fn paint_row(r: &Row, cols: usize, cells: Option<&Vec<Cells>>) -> SpanRow {
             ci += 1;
         }
         let a = r.colors.get(ci).filter(|(rg, _)| rg.contains(&i)).map(|x| x.1);
+        let u = urls.iter().find(|(rg, _)| rg.contains(&i)).map(|x| &x.1);
         match out.last_mut() {
-            Some(s) if s.attr == a && s.style == style::TEXT => s.text.push(c),
-            _ => out.push(Span { attr: a, ..Span::new(c, style::TEXT) }),
+            Some(s) if s.attr == a && s.style == style::TEXT && s.link.as_ref() == u => s.text.push(c),
+            _ => out.push(Span { attr: a, link: u.cloned(), ..Span::new(c, style::TEXT) }),
         }
     }
     out
@@ -734,7 +739,8 @@ impl Editor {
         let (cols, h) = (self.term_cols(id), self.views[&id].text_rows());
         let y0 = self.vterm_first_row(id, t);
         let shown = t.snap.screen.iter().enumerate().skip(y0).take(h);
-        let mut rows: Vec<SpanRow> = shown.map(|(y, r)| paint_row(r, cols, cells.get(&y))).collect();
+        let links = self.views[&id].settings.hyperlinks;
+        let mut rows: Vec<SpanRow> = shown.map(|(y, r)| paint_row(r, cols, cells.get(&y), links)).collect();
         rows.resize(h, Vec::new());
         let (cx, cy) = t.snap.cursor;
         (rows, (cx.min(cols as u16 - 1), cy - y0 as u16))
@@ -748,6 +754,21 @@ impl Editor {
             .filter_map(|l| Some((e.buf.line_start(l), t.meta(l)?)))
             .flat_map(|(at, m)| m.colors.iter().map(move |(r, a)| (at + r.start..at + r.end, *a)))
             .collect()
+    }
+
+    /// 行の範囲 `lines` の、アプリが付けたリンク（OSC 8。バイトの範囲と URI）
+    pub(super) fn vterm_links(&self, b: u32, lines: Range<usize>) -> Vec<(Range<usize>, Arc<str>)> {
+        let e = &self.bufs[&b];
+        let Some(t) = &e.vterm else { return Vec::new() };
+        lines
+            .filter_map(|l| Some((e.buf.line_start(l), t.meta(l)?)))
+            .flat_map(|(at, m)| m.links.iter().map(move |(r, u)| (at + r.start..at + r.end, u.clone())))
+            .collect()
+    }
+
+    /// 行 `line` の、外の端末に伝えるリンク
+    pub(super) fn vterm_web_links(&self, b: u32, line: usize) -> Vec<(Range<usize>, String)> {
+        web_links(self.vterm_links(b, line..line + 1))
     }
 
     /// 端末のバッファ（コピーモードなどでは、端末と同じ幅で折り返す）
@@ -1282,7 +1303,10 @@ mod tests {
         assert_eq!(j.text, "$ あbc\n\nx\n");
         assert_eq!(j.starts, [0, 5, 8, 9]);
         assert_eq!(j.lines.len(), 3);
-        assert_eq!(j.lines[0], LineMeta { colors: vec![(5..6, red)], prompt: Some(2), prompt_start: true });
+        assert_eq!(
+            j.lines[0],
+            LineMeta { colors: vec![(5..6, red)], prompt: Some(2), prompt_start: true, ..LineMeta::default() }
+        );
         let j = join(&rows[..2], false);
         assert_eq!((j.text.as_str(), j.lines.len()), ("$ あbc", 1));
     }
@@ -1292,7 +1316,7 @@ mod tests {
         let row = Row { text: "ab日本c".into(), ..Row::default() };
         let cell = |x, n| (x, n, Span::with_face("#".repeat(n), style::IMAGE, 1));
         let paint = |cols, cells: Vec<Cells>| -> String {
-            paint_row(&row, cols, Some(&cells)).iter().map(|s| s.text.as_str()).collect()
+            paint_row(&row, cols, Some(&cells), false).iter().map(|s| s.text.as_str()).collect()
         };
         assert_eq!(paint(20, vec![]), "ab日本c");
         assert_eq!(paint(20, vec![cell(0, 2), cell(6, 1)]), "##日本#");

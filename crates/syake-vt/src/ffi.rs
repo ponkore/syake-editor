@@ -139,6 +139,7 @@ pub type GhosttyRow = u64;
 pub const GHOSTTY_ROW_DATA_WRAP: c_int = 1;
 pub const GHOSTTY_ROW_DATA_WRAP_CONTINUATION: c_int = 2;
 pub const GHOSTTY_ROW_DATA_STYLED: c_int = 4;
+pub const GHOSTTY_ROW_DATA_HYPERLINK: c_int = 5;
 
 /// grid_ref.h
 #[repr(C)]
@@ -593,6 +594,7 @@ pub const GHOSTTY_BUILD_INFO_VERSION_STRING: c_int = 5;
 // GhosttyCellData / GhosttyCellWide（screen.h）
 pub type GhosttyCell = u64;
 pub const GHOSTTY_CELL_DATA_WIDE: c_int = 3;
+pub const GHOSTTY_CELL_DATA_HAS_HYPERLINK: c_int = 7;
 pub const GHOSTTY_CELL_WIDE_NARROW: c_int = 0;
 pub const GHOSTTY_CELL_WIDE_WIDE: c_int = 1;
 pub const GHOSTTY_CELL_WIDE_SPACER_TAIL: c_int = 2;

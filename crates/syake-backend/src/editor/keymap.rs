@@ -528,6 +528,10 @@ pub const VTERM_KEYS: &[(&str, Cmd)] = &[
 pub const VTERM_COPY_KEYS: &[(&str, Cmd)] =
     &[("M-w", Cmd::VtermCopyDone), ("C-w", Cmd::VtermCopyDone), ("q", Cmd::VtermSemiChar)];
 
+/// コピーモードの間の、拡張のコマンドのキー（リンクをたどる。syake/browse-url）
+pub const VTERM_COPY_EXT_KEYS: &[(&str, &str)] =
+    &[("RET", "open-link-at-point"), ("TAB", "preview-next-link"), ("<backtab>", "preview-previous-link")];
+
 /// 埋め込みの端末の、コマンドが終わった後のキー
 pub const VTERM_EXITED_KEYS: &[(&str, Cmd)] = &[("q", Cmd::QuitWindow)];
 

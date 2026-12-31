@@ -591,8 +591,11 @@ impl Editor {
             org_keymap: Keymap::from_ext_table(keymap::ORG_KEYS),
             rect_keymap: Keymap::from_ext_table(keymap::RECT_MARK_KEYS),
             shell_keymap: Keymap::from_table(keymap::SHELL_KEYS),
-            vterm_keymaps: [keymap::VTERM_KEYS, keymap::VTERM_COPY_KEYS, keymap::VTERM_EXITED_KEYS]
-                .map(Keymap::from_table),
+            vterm_keymaps: [
+                Keymap::from_table(keymap::VTERM_KEYS),
+                Keymap::from_table(keymap::VTERM_COPY_KEYS).with_ext_table(keymap::VTERM_COPY_EXT_KEYS),
+                Keymap::from_table(keymap::VTERM_EXITED_KEYS),
+            ],
             vterm_shift: false,
             vterm_last: (KeyEv::ch(' '), false),
             ext: ext::Ext::default(),

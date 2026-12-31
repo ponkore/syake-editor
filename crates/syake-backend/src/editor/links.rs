@@ -227,6 +227,38 @@ fn source_links(doc: Option<Doc>, text: &str) -> Vec<(Range<usize>, String)> {
     out
 }
 
+/// 端末のアプリが付けたリンク（OSC 8）の行き先。この計算機の `file://` は、手元のファイルのパス（と `#L行`）にする
+fn terminal_url(uri: &str) -> String {
+    let Some((host, _)) = uri.strip_prefix("file://").and_then(|r| r.split_once('/')) else { return uri.to_string() };
+    // ほかの計算機（SSH の先など）のファイルは、手元では開けない
+    let short = |h: &str| h.split('.').next().unwrap_or("").to_lowercase();
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") && short(host) != short(&host_name()) {
+        return uri.to_string();
+    }
+    let (path, frag) = uri.split_once('#').map_or((uri, None), |(p, f)| (p, Some(f)));
+    let Some(path) = crate::comint::pwd_path(path) else { return uri.to_string() };
+    let path = path.to_string_lossy().replace('%', "%25").replace('#', "%23").replace('?', "%3F");
+    match frag {
+        Some(f) if f.parse::<usize>().is_ok() => format!("{path}#L{f}"),
+        Some(f) => format!("{path}#{f}"),
+        None => path,
+    }
+}
+
+/// この計算機の名前（分からなければ空）
+fn host_name() -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // 終わりの 0 が残るように、1 バイト少なく渡す
+        let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } == 0;
+        let n = buf.iter().position(|b| *b == 0).unwrap_or(0);
+        if ok { String::from_utf8_lossy(&buf[..n]).into_owned() } else { String::new() }
+    }
+    #[cfg(not(unix))]
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
 /// Markdown のリンクの行き先（`<foo@example.com>` は mailto: にする）
 pub(super) fn link_url(kind: LinkType, dest: &str) -> String {
     if kind == LinkType::Email { format!("mailto:{dest}") } else { dest.to_string() }
@@ -455,7 +487,17 @@ impl Editor {
         let make = |url: String, parts| Link { buf: b, url, parts };
         match &e.preview {
             Some(p) => p.links().iter().map(|(u, ps)| make(u.clone(), ps.clone())).collect(),
-            None => source_links(self.doc_of(b), &e.buf.text()).into_iter().map(|(r, u)| make(u, vec![r])).collect(),
+            None => {
+                let mut all = source_links(self.doc_of(b), &e.buf.text());
+                if self.is_vterm(b) {
+                    // 端末では、アプリが付けたリンクを先にする（文字が URL でも、行き先が違うことがある）
+                    let own = self.vterm_links(b, 0..e.buf.line_count());
+                    all.retain(|(r, _)| own.iter().all(|(o, _)| o.end <= r.start || r.end <= o.start));
+                    all.extend(own.into_iter().map(|(r, u)| (r, terminal_url(&u))));
+                    all.sort_by_key(|(r, _)| r.start);
+                }
+                all.into_iter().map(|(r, u)| make(u, vec![r])).collect()
+            }
         }
     }
 
@@ -470,14 +512,25 @@ impl Editor {
         self.buffer_links(b).into_iter().find(|l| hit(&l.parts))
     }
 
-    /// プレビューのリンクの上なら、行き先をエコー領域に出す（コマンドの後で、エコー領域が空のとき）
+    /// プレビューか、端末（キーを送っていない間）のリンクの上なら、行き先をエコー領域に出す（コマンドの後で、エコー領域が空のとき）
     pub(super) fn echo_link_at_point(&mut self, id: u32) {
         let Some(v) = self.views.get(&id) else { return };
-        if !v.echo.is_empty() || v.mini.is_some() || v.isearch.is_some() || self.bufs[&v.buf].preview.is_none() {
+        let b = v.buf;
+        if !v.echo.is_empty() || v.mini.is_some() || v.isearch.is_some() {
             return;
         }
-        if let Some(l) = self.link_at(v.buf, self.point(id)).filter(|l| !l.url.is_empty()) {
-            let url: String = l.url.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
+        let at = self.point(id);
+        let url = if self.bufs[&b].preview.is_some() {
+            self.link_at(b, at).map(|l| l.url)
+        } else if self.is_vterm(b) && !self.vterm_live(b) {
+            let line = self.bufs[&b].buf.line_of(at);
+            let mut own = self.vterm_links(b, line..line + 1).into_iter();
+            own.find(|(r, _)| r.contains(&at)).map(|(_, u)| u.to_string())
+        } else {
+            None
+        };
+        if let Some(url) = url.filter(|u| !u.is_empty()) {
+            let url: String = url.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
             self.views.get_mut(&id).expect("ある").echo = url;
         }
     }
@@ -630,6 +683,15 @@ mod tests {
         for bad in ["javascript:alert(1)", "file:///etc/passwd", "vscode://x", "-a", "x", "https://a\u{7}b"] {
             assert!(check_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn 端末のリンクの行き先() {
+        assert_eq!(terminal_url("https://a.b/#c"), "https://a.b/#c");
+        assert_eq!(terminal_url("file:///a/b%20c.rs#12"), "/a/b c.rs#L12");
+        assert_eq!(terminal_url("file://localhost/a%23b"), "/a%23b");
+        assert_eq!(terminal_url(&format!("file://{}/a#L3", host_name())), "/a#L3");
+        assert_eq!(terminal_url("file://no-such-host.example/a"), "file://no-such-host.example/a");
     }
 
     #[test]

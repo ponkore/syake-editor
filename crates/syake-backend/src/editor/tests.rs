@@ -12548,6 +12548,45 @@ fn vterm_feed(e: &mut Editor, b: u32, s: &str) {
     e.vterm_refresh(b);
 }
 
+#[test]
+fn vterm_のアプリが付けたリンクを伝え_コピーモードで開く() {
+    let t = Tmp::new("vterm-link");
+    std::fs::write(t.path("a.txt"), "1\n2\n3\n").unwrap();
+    let file = format!("file://{}#2", t.path("a.txt").display());
+    let link = |u: &str, s: &str| format!("\x1b]8;;{u}\x1b\\{s}\x1b]8;;\x1b\\");
+    let (mut e, b) = vterm_ed();
+    e.ext_start_now(vec![]);
+    // 幅 20 で折り返すリンク、ほかの種類のリンク
+    let long = "x".repeat(25);
+    vterm_feed(
+        &mut e,
+        b,
+        &format!("{}\r\n{} {}", link("https://a.b/日", &long), link(&file, "a.txt"), link("javascript:x", "js")),
+    );
+    let shown = |e: &mut Editor| -> Vec<(String, String)> {
+        e.views.get_mut(&1).unwrap().last = None;
+        let spans = e.render(1).unwrap().0.into_iter().flatten();
+        spans.filter_map(|s| Some((s.text, s.link?))).collect()
+    };
+    let web = "https://a.b/%E6%97%A5".to_string();
+    let want = [(long[..20].to_string(), web.clone()), (long[20..].to_string(), web)];
+    assert_eq!(shown(&mut e), want, "http などだけを伝える");
+    // コピーモードでも伝え、行き先を見せて、開く
+    keys(&mut e, "C-c C-t");
+    assert_eq!(shown(&mut e), want);
+    keys(&mut e, "M-< TAB");
+    assert_eq!(echo(&e), file);
+    assert_eq!(e.buffer_links(b).len(), 3, "折り返したリンクは 1 つ");
+    keys(&mut e, "TAB RET");
+    assert!(echo(&e).contains("http、https、mailto"), "{}", echo(&e));
+    keys(&mut e, "S-TAB RET");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("a.txt", (1, 0)));
+    keys(&mut e, "M-,");
+    assert_eq!(e.views[&1].buf, b);
+    e.views.get_mut(&1).unwrap().settings.hyperlinks = false;
+    assert_eq!(shown(&mut e), []);
+}
+
 fn vterm_sent(e: &Editor, b: u32) -> String {
     let s = e.vterm_session(b).unwrap();
     String::from_utf8(std::mem::take(&mut s.info.lock().unwrap().sent)).unwrap()
