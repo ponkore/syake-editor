@@ -322,7 +322,7 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images, co
 }
 
 /// 端末でクライアントを動かす。`file` は絶対パス。
-pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool) -> io::Result<()> {
+pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool, preview: bool) -> io::Result<()> {
     let mut conn = connect_with_restart(ep, exe).await?;
 
     if cfg!(windows) {
@@ -393,7 +393,7 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange)?;
     // 端末に送った画像（終わるときに消す）
     let mut images = Images::new();
-    let result = run_session(ep, exe, &mut conn, &mut rx, &reader, &mut out, files, wait, &mut images).await;
+    let result = run_session(ep, exe, &mut conn, &mut rx, &reader, &mut out, files, wait, preview, &mut images).await;
     let rest = images.delete_all();
     if !rest.is_empty() {
         let _ = out.write_all(rest.as_bytes());
@@ -465,13 +465,13 @@ async fn connect_with_restart(ep: &Endpoint, exe: &Path) -> io::Result<Conn> {
     }
 }
 
-async fn hello(conn: &mut Conn, files: &[String], wait: bool) -> io::Result<()> {
+async fn hello(conn: &mut Conn, files: &[String], wait: bool, preview: bool) -> io::Result<()> {
     let (cols, rows) = terminal::size()?;
     let mut term = TermInfo::from_env(cols, rows);
     term.image = image::detect();
     write_msg(&mut conn.wr, &C2S::Hello { version: APP_VERSION.into(), pid: std::process::id(), term }).await?;
     for f in files {
-        write_msg(&mut conn.wr, &C2S::Open { path: f.clone(), wait }).await?;
+        write_msg(&mut conn.wr, &C2S::Open { path: f.clone(), wait, preview }).await?;
     }
     Ok(())
 }
@@ -496,9 +496,10 @@ async fn run_session(
     out: &mut io::Stdout,
     files: &[String],
     wait: bool,
+    preview: bool,
     images: &mut Images,
 ) -> io::Result<End> {
-    hello(conn, files, wait).await?;
+    hello(conn, files, wait, preview).await?;
     let mut seq = 0u64;
     // 描く色（設定で変えていれば、バックエンドが最初の描画の前に送ってくる）
     let mut palette = Palette::default();
@@ -557,7 +558,7 @@ async fn run_session(
                     execute!(out, cursor::MoveTo(0, 0), terminal::Clear(ClearType::All),
                         Print(tr!("Lost the connection to the backend. Starting it again…")))?;
                     *conn = connect_or_spawn(ep, Some(exe)).await?;
-                    hello(conn, files, wait).await?;
+                    hello(conn, files, wait, preview).await?;
                 }
             },
             i = rx.recv() => match i {

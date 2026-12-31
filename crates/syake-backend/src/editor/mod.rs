@@ -345,6 +345,8 @@ pub struct View {
     theme: Option<String>,
     /// `--wait` で開いて、編集が終わるのを待っているファイル
     wait: Vec<server::WaitFile>,
+    /// `--preview` で開いて、まだプレビューを出していないファイル（開くかを尋ねている間、待つ）
+    want_preview: Vec<PathBuf>,
     /// ファイラーを動かして、終わるのを待っている（始めた場所。選んだパスが相対のときに使う）
     filer_pending: Option<PathBuf>,
     /// 補完の小窓
@@ -872,6 +874,7 @@ impl Editor {
             prev_buf: None,
             settings,
             wait: Vec::new(),
+            want_preview: Vec::new(),
             filer_pending: None,
             popup: None,
             comp_req: None,
@@ -1520,6 +1523,8 @@ impl Editor {
             self.ext_flush();
             // 定義や参照を選んでいれば、選んでいる場所を本文に見せる
             self.xref_preview(id);
+            // --preview で開いたファイルのことを尋ねていたなら、答えが済んだ
+            self.show_wanted_preview(id);
             return;
         }
         // 補完の小窓のキー、スニペットの欄を移るキー（打ちかけのキーが無いとき）

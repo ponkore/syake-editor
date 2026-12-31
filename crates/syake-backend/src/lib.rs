@@ -529,7 +529,13 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                         check(&mut ed);
                         ed.filer_done(id, paths, error);
                     }
-                    C2S::Open { path, wait } => ed.open_file(id, std::path::Path::new(&path), wait),
+                    C2S::Open { path, wait, preview } => {
+                        let path = std::path::Path::new(&path);
+                        ed.open_file(id, path, wait);
+                        if preview {
+                            ed.want_preview(id, path);
+                        }
+                    }
                     C2S::Resize { cols, rows } => ed.resize(id, cols, rows),
                     C2S::Key { seq, ev, shift } => ed.key_shift(id, seq, &ev, shift),
                     C2S::Paste { seq, text } => ed.paste(id, seq, &text),
@@ -548,6 +554,7 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                             *replied = seq;
                             shared.interrupt.store(false, Ordering::SeqCst);
                             ed.keyboard_quit(id);
+                            ed.show_wanted_preview(id);
                             if let Some(tx) = txs.get(&id) {
                                 let _ = tx.send(S2C::Interrupted { seq, busy: false, busy_ms: 0 });
                             }
@@ -813,7 +820,7 @@ mod tests {
         std::fs::write(&path, "x\n").unwrap();
         let (core, _rx) = Core::start(String::new(), false).unwrap();
         let mut c = connect(&core, 1).await;
-        let open = C2S::Open { path: path.display().to_string(), wait: true };
+        let open = C2S::Open { path: path.display().to_string(), wait: true, preview: false };
         write_msg(&mut c, &open).await.unwrap();
         for (seq, ev) in [(1, KeyEv::ctrl('x')), (2, KeyEv::ch('#'))] {
             write_msg(&mut c, &C2S::Key { seq, ev, shift: false }).await.unwrap();

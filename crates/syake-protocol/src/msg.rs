@@ -229,6 +229,8 @@ pub enum C2S {
         /// `$EDITOR` として、このファイルの編集が終わるまで待つ（`syake --wait`。§5-3 の 4）。
         /// 終われば [`S2C::WaitDone`] が届く
         wait: bool,
+        /// プレビューを、画面いっぱいに出す（`syake --preview`）
+        preview: bool,
     },
     /// キー。`shift` は、文字ではないキー（矢印、PageUp など）に Shift が付いていたか。キーの割り当て（`S-<right>`）と、
     /// 埋め込みの端末（M-x vterm）に送るときに見る

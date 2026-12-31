@@ -2024,6 +2024,40 @@ impl Editor {
         }
     }
 
+    /// `syake --preview`: 開いたファイルのプレビューを、画面いっぱいに出す。開くかや、自動保存から戻すかを尋ねて
+    /// いれば、答えを待つ
+    pub fn want_preview(&mut self, id: u32, path: &Path) {
+        if let Some(v) = self.views.get_mut(&id) {
+            v.want_preview.push(path.to_path_buf());
+            self.show_wanted_preview(id);
+        }
+    }
+
+    pub fn show_wanted_preview(&mut self, id: u32) {
+        while let Some(v) = self.views.get_mut(&id)
+            && v.mini.is_none()
+            && !v.want_preview.is_empty()
+        {
+            let path = v.want_preview.remove(0);
+            // 開かないと答えた、開けなかった
+            let Some(b) = self.buffer_of_path(&path) else { continue };
+            self.switch_to(id, b);
+            let e = &self.bufs[&b];
+            if e.lang.and_then(|l| Doc::of_lang(l.name)).is_none() {
+                self.echo(
+                    id,
+                    tr!(
+                        "{name} is opened without a preview (only Markdown, AsciiDoc, LaTeX and Org have one)",
+                        name = e.name
+                    ),
+                );
+                continue;
+            }
+            let _ = self.delete_other_windows(id);
+            self.show_preview_here(id, b);
+        }
+    }
+
     /// 選んでいるウィンドウに、`source` のプレビューを出す
     pub(super) fn show_preview_here(&mut self, id: u32, source: u32) {
         let p = self.preview_buffer(source);

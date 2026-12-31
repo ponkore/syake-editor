@@ -4,7 +4,7 @@
 
 クライアント（端末の画面）とバックエンド（編集の本体）が話す、メッセージの決まりです。いまの版の全体を説明し、<<changes,最後の節>>に、版ごとの変更を書き足していきます。
 
-プロトコルの版は **31** です。syake の版（0.6.0 など）とは別の番号です。
+プロトコルの版は **32** です。syake の版（0.6.0 など）とは別の番号です。
 
 ソースは `crates/syake-protocol` にあります。
 
@@ -151,8 +151,8 @@ postcard は、型の名前や項目の名前を書きません。
 |名乗ります。`version` は syake の版、`pid` はクライアントのプロセスの番号です。`HelloOk` が返ります
 
 |1
-|`+Open { path: String, wait: bool }+`
-|ファイルを開きます。`path` は絶対パスです。`wait` なら、編集が終わったときに `WaitDone` を返します
+|`+Open { path: String, wait: bool, preview: bool }+`
+|ファイルを開きます。`path` は絶対パスです。`wait` なら、編集が終わったときに `WaitDone` を返します。`preview` なら、文書のプレビューを画面いっぱいに出します
 
 |2
 |`+Key { seq: u64, ev: KeyEv, shift: bool }+`
@@ -530,6 +530,10 @@ MCP の道具を足すだけなら、上げません。`Mcp` の `args` は JSON
 * 変更: `Frame` の `cursor` を、カーソルが無いときのために `Option` にしました。
 * 削除: `C2S` の `Command` を消しました。後ろの番号が 1 つずつずれます。
 ----
+
+=== 版 32（syake 0.6.3）
+
+* 変更: `C2S` の `Open` に `preview` を足しました。`syake --preview` のためのものです。
 
 === 版 31（syake 0.6.3）
 

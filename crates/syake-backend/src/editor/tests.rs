@@ -3496,6 +3496,40 @@ fn wait_の_c_x_c_c_は取りやめるか尋ねる() {
 }
 
 #[test]
+fn 起動のオプションでプレビューを画面いっぱいに出す() {
+    let t = Tmp::new("want-preview");
+    let (md, txt) = (t.path("a.md"), t.path("b.txt"));
+    std::fs::write(&md, "# 見出し\n\n本文\n").unwrap();
+    std::fs::write(&txt, "x\n").unwrap();
+    let mut e = ed("");
+    let open = |e: &mut Editor, p: &Path| {
+        e.open_file(1, p, false);
+        e.want_preview(1, p);
+    };
+    open(&mut e, &md);
+    assert!(e.cur(1).preview.is_some() && e.views[&1].wins.others.is_empty());
+    assert!(text(&e).contains("見出し") && !text(&e).contains("# 見出し"), "{}", text(&e));
+    // 元のファイルへは C-x b で戻れる
+    keys(&mut e, "C-x b RET");
+    assert_eq!(e.cur(1).name, "a.md");
+    // プレビューできなければ、開くだけにして知らせる
+    open(&mut e, &txt);
+    assert_eq!(e.cur(1).name, "b.txt");
+    assert!(echo(&e).starts_with("b.txt を開いた（プレビューできるのは"), "{}", echo(&e));
+    // 開くかを尋ねていれば、答えてから出す
+    let big = t.path("c.md");
+    std::fs::write(&big, b"# \0\n").unwrap();
+    open(&mut e, &big);
+    assert_eq!(e.cur(1).name, "b.txt");
+    keys(&mut e, "y");
+    assert!(e.cur(1).preview.is_some());
+    // 開けなければ、その知らせを残す
+    open(&mut e, &t.0);
+    assert!(echo(&e).contains("開けない"), "{}", echo(&e));
+    assert!(e.views[&1].want_preview.is_empty());
+}
+
+#[test]
 fn 中の端末の_edit_は外側に出して_終われば端末に戻る() {
     let t = Tmp::new("outer-edit");
     let (p, q) = (t.path("a.txt"), t.path("b.txt"));

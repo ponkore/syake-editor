@@ -33,6 +33,8 @@ pub struct Options {
     pub wait: bool,
     /// `wait` と同じだが、syake の中の端末から呼ばれたら、外側の syake の画面に出す
     pub edit: bool,
+    /// 文書のプレビューを、画面いっぱいに出す
+    pub preview: bool,
 }
 
 fn rt() -> io::Result<tokio::runtime::Runtime> {
@@ -74,7 +76,7 @@ pub fn run(opts: Options, exe: &Path) -> io::Result<()> {
         None => {}
     }
     let ep = Endpoint::new(project_for(&opts.files)?);
-    rt()?.block_on(tui::interactive(&ep, exe, &files, opts.wait || opts.edit))
+    rt()?.block_on(tui::interactive(&ep, exe, &files, opts.wait || opts.edit, opts.preview))
 }
 
 /// 外側の syake の画面にファイルを出し、編集が終わるまで待つ
