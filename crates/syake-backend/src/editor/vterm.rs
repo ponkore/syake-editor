@@ -306,6 +306,10 @@ impl Editor {
                 error = e
             )
         })?;
+        // バッファは起動した後に作るので、番号だけ先に決める
+        let inside = self.inside_env(0);
+        let token = self.inside.len() as u64;
+        env.push(inside);
         env.extend(self.comint_env.iter().cloned());
         let (cols, rows) = self.vterm_size(id);
         let req = SpawnReq { argv: argv_os, env, cwd: cwd.clone(), cols, rows };
@@ -317,7 +321,9 @@ impl Editor {
             command = argv.join(" "),
             dir = cwd.display()
         ));
-        Ok(self.vterm_attach(id, name, session, argv.join(" "), cwd, kill))
+        let b = self.vterm_attach(id, name, session, argv.join(" "), cwd, kill);
+        self.inside.insert(token, b);
+        Ok(b)
     }
 
     fn vterm_attach(

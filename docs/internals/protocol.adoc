@@ -4,7 +4,7 @@
 
 クライアント（端末の画面）とバックエンド（編集の本体）が話す、メッセージの決まりです。いまの版の全体を説明し、<<changes,最後の節>>に、版ごとの変更を書き足していきます。
 
-プロトコルの版は **30** です。syake の版（0.6.0 など）とは別の番号です。
+プロトコルの版は **31** です。syake の版（0.6.0 など）とは別の番号です。
 
 ソースは `crates/syake-protocol` にあります。
 
@@ -134,6 +134,7 @@ postcard は、型の名前や項目の名前を書きません。
 * `Stats`: `syake list` と `syake start` が使います。答えは `S2C` の `Stats` です。
 * `Shutdown`: `syake kill` などが使います。答えは `Bye` です。
 * `Mcp`: `syake mcp` が使います。答えは `McpResult` です（xref:agent.adoc[エージェントとの連携]）。
+* `Edit`: `syake --edit` が、syake の中の端末で動いたときに使います。答えは、編集が終わったときの `WaitDone` です。その前に接続が切れたら、バックエンドは待つのをやめます。
 
 == メッセージの一覧
 
@@ -200,6 +201,10 @@ postcard は、型の名前や項目の名前を書きません。
 |13
 |`+Mcp { req: u64, tool: String, args: String }+`
 |MCP の道具を呼びます。`Hello` は要りません。`args` は JSON の文字列です。同じ `req` の `McpResult` が返ります
+
+|14
+|`+Edit { token: u64, paths: Vec<String> }+`
+|中の端末から、外側の syake の画面にファイルを出します。`Hello` は要りません。`token` は端末の番号、`paths` は絶対パスです。編集が終わると `WaitDone` が返ります
 |===
 
 === バックエンドからクライアントへ（`S2C`）
@@ -525,6 +530,10 @@ MCP の道具を足すだけなら、上げません。`Mcp` の `args` は JSON
 * 変更: `Frame` の `cursor` を、カーソルが無いときのために `Option` にしました。
 * 削除: `C2S` の `Command` を消しました。後ろの番号が 1 つずつずれます。
 ----
+
+=== 版 31（syake 0.6.3）
+
+* 追加: `C2S` の 14 番に `Edit` を足しました。syake の中の端末で動いた `syake --edit` が、外側の syake の画面にファイルを出すためのものです。
 
 === 版 30（syake 0.6.0）
 

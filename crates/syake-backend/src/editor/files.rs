@@ -491,7 +491,7 @@ impl Editor {
                 // 空にして保存したら、ファイルを消すか尋ねる（--wait のファイルは、頼んだプログラムが後で読む）
                 if self.global.delete_empty
                     && self.bufs.get(&b).is_some_and(|e| e.buf.is_empty())
-                    && !self.views.values().any(|v| v.waits_for(&path))
+                    && !self.waited(&path)
                 {
                     let name = &self.bufs[&b].name;
                     let q = tr!("{name} is empty. Delete the file and kill the buffer? (y / n) ", name);

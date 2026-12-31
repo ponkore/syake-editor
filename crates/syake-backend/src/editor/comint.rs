@@ -211,6 +211,7 @@ impl Editor {
                 error = e
             )
         })?;
+        env.push(self.inside_env(b));
         env.extend(self.comint_env.iter().cloned());
         let req = SpawnReq { argv, env, cwd: cwd.clone(), cols, rows };
         let session = Session::spawn(req, self.comint_wake_fn())

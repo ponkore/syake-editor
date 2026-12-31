@@ -429,6 +429,10 @@ pub struct Editor {
     comint_files: PathBuf,
     /// comint: シェルに足す環境変数（テストで HOME を差し替える）
     comint_env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+    /// 中の端末とシェルに付けた番号と、そのバッファ（`syake --edit` が、どの端末から来たかを知る）
+    inside: HashMap<u64, u32>,
+    /// 中の端末の `syake --edit` が、編集が終わるのを待っているファイル
+    outer_edits: Vec<server::OuterEdit>,
     /// comint: 入力の履歴のフォルダ（lib.rs が設定する。テストでは無いか、一時的なフォルダ）
     pub(crate) comint_history_dir: Option<PathBuf>,
     kill_ring: Vec<String>,
@@ -574,6 +578,8 @@ impl Editor {
             comint_pending: Default::default(),
             comint_files: syake_protocol::dirs::runtime_dir().join("shell-integration"),
             comint_env: Vec::new(),
+            inside: HashMap::new(),
+            outer_edits: Vec::new(),
             comint_history_dir: None,
             kill_ring: Vec::new(),
             kmacro: Default::default(),

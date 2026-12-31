@@ -3496,6 +3496,90 @@ fn wait_の_c_x_c_c_は取りやめるか尋ねる() {
 }
 
 #[test]
+fn 中の端末の_edit_は外側に出して_終われば端末に戻る() {
+    let t = Tmp::new("outer-edit");
+    let (p, q) = (t.path("a.txt"), t.path("b.txt"));
+    std::fs::write(&p, "a\n").unwrap();
+    std::fs::write(&q, "b\n").unwrap();
+    let paths = |ps: &[&PathBuf]| ps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
+    let mut e = ed("");
+    // 端末のつもりのバッファ
+    let term = e.create_buffer("*vterm*", Buffer::new());
+    let (name, value) = e.inside_env(term);
+    assert_eq!(name, syake_protocol::endpoint::INSIDE_ENV);
+    let token: u64 = value.unwrap().to_str().unwrap().rsplit(':').next().unwrap().parse().unwrap();
+    e.switch_to(1, term);
+    e.outer_edit(50, token, &paths(&[&p]));
+    assert_eq!(e.cur(1).name, "a.txt");
+    assert!(echo(&e).contains("編集が終わったら C-x #"), "{}", echo(&e));
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-x #");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "xa\n");
+    // 終わりを知らせるのは、呼び出した接続だけ。外側のクライアントは終えない
+    assert_eq!(std::mem::take(&mut e.finished), [(50, false)]);
+    assert_eq!(e.views[&1].buf, term);
+    assert!(e.buffer_by_name("a.txt").is_none());
+
+    // 2 つなら順に終える。端末から C-x # でも、待っているファイルへ移る
+    e.outer_edit(51, token, &paths(&[&p, &q]));
+    keys(&mut e, "C-x #");
+    assert!(e.finished.is_empty());
+    assert_eq!(e.cur(1).name, "a.txt");
+    e.switch_to(1, term);
+    keys(&mut e, "C-x #");
+    assert_eq!(e.cur(1).name, "a.txt");
+    keys(&mut e, "C-x #");
+    assert_eq!(std::mem::take(&mut e.finished), [(51, false)]);
+    assert_eq!(e.views[&1].buf, term);
+
+    // 取りやめる
+    e.outer_edit(52, token, &paths(&[&p]));
+    keys(&mut e, "M-x");
+    typing(&mut e, 1, "server-edit-abort\n");
+    assert_eq!(std::mem::take(&mut e.finished), [(52, true)]);
+    assert_eq!(e.views[&1].buf, term);
+
+    // バッファを閉じても終えず、その後の C-x # で、保存せずに終える
+    e.outer_edit(53, token, &paths(&[&p]));
+    keys(&mut e, "C-x k RET");
+    assert!(e.finished.is_empty());
+    keys(&mut e, "C-x #");
+    assert_eq!(std::mem::take(&mut e.finished), [(53, false)]);
+
+    // 呼び出した側が先に終わった: 変更が無ければ閉じ、あれば残す
+    e.switch_to(1, term);
+    e.outer_edit(54, token, &paths(&[&p]));
+    e.outer_edit_gone(54);
+    assert_eq!(e.views[&1].buf, term);
+    assert!(e.buffer_by_name("a.txt").is_none());
+    e.outer_edit(55, token, &paths(&[&p]));
+    typing(&mut e, 1, "y");
+    e.outer_edit_gone(55);
+    assert_eq!(e.cur(1).name, "a.txt");
+    assert!(e.finished.is_empty());
+    keys(&mut e, "C-x #");
+    assert!(echo(&e).starts_with("待っているファイルは無い"), "{}", echo(&e));
+
+    // 端末が別のウィンドウなら、そのウィンドウに出す
+    let mut e = ed("");
+    let term = e.create_buffer("*vterm*", Buffer::new());
+    let _ = e.inside_env(term);
+    e.switch_to(1, term);
+    keys(&mut e, "C-x 2 C-x o C-x b");
+    typing(&mut e, 1, "*scratch*\n");
+    e.outer_edit(56, 1, &paths(&[&p]));
+    assert_eq!(e.cur(1).name, "a.txt");
+    assert!(!e.views[&1].shows(term) && e.views[&1].shows(e.buffer_by_name("*scratch*").unwrap()));
+
+    // 開けないものだけか、画面が無ければ、取りやめる
+    e.finished.clear();
+    e.outer_edit(57, 1, &paths(&[&t.0]));
+    e.remove_view(1);
+    e.outer_edit(58, 1, &paths(&[&q]));
+    assert_eq!(e.finished, [(57, true), (58, true)]);
+}
+
+#[test]
 fn kill_syake_は_c_x_c_c_と同じく終える() {
     let mut e = ed("");
     keys(&mut e, "M-x");

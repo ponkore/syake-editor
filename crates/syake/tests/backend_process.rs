@@ -36,6 +36,7 @@ impl Env {
             .env("SYAKE_STATE_DIR", self.base.join("state"))
             .env("SYAKE_CONFIG_DIR", self.base.join("config"))
             .env("SYAKE_LANG", "ja")
+            .env_remove("SYAKE_INSIDE")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -133,6 +134,27 @@ fn 起動して止める() {
     assert!(list.contains("動いているバックエンドはありません"), "{list}");
     assert!(list.contains(&format!("プロトコル {proto}")), "バックエンドが無くても自身の版は出す: {list}");
     assert!(log_text(&env).contains("終了する"));
+}
+
+#[test]
+fn 中の端末では画面を開かず_ほかのコマンドは動く() {
+    let env = Env::new();
+    let pid = pid_of(&env.stdout(&["start"]));
+    let run = |args: &[&str], pid: u32| {
+        let out = env.cmd(args).env("SYAKE_INSIDE", format!("{pid}:1")).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for args in [&["a.txt"][..], &["--wait", "a.txt"], &["--no-init"], &[]] {
+        let (ok, err) = run(args, pid);
+        assert!(!ok && err.contains("syake の中では syake を起動できません"), "{args:?}: {err}");
+    }
+    assert!(run(&["list"], pid).0);
+    // 画面が無いので、外側では開けない（取りやめたことにする）
+    let (ok, err) = run(&["--edit", "a.txt"], pid);
+    assert!(!ok && err.contains("編集を取りやめた"), "{err}");
+    // 外側がもう無ければ、止めない（端末が無いので、別の理由で終わる）
+    let (ok, err) = run(&["a.txt"], 0);
+    assert!(!ok && !err.contains("syake の中では"), "{err}");
 }
 
 #[test]

@@ -136,7 +136,7 @@ WezTerm、tmux、Rex の中で、隣のペインに Claude Code などを動か�
 claude mcp add syake -- syake mcp
 
 # git のコミットメッセージや、Claude Code の Ctrl-G で syake を使う（終えるときは C-x #）
-export EDITOR="syake --wait"
+export EDITOR="syake --edit"
 ```
 
 ## 設定する

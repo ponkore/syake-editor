@@ -10,10 +10,11 @@ use syake_i18n::tr;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    /// `syake [--wait] [ファイル...]`
+    /// `syake [--wait | --edit] [ファイル...]`
     Client {
         files: Vec<PathBuf>,
         wait: bool,
+        edit: bool,
     },
     /// `syake backend --project DIR` / `syake backend --no-project`（内部用）。None はプロジェクトなし
     Backend {
@@ -86,6 +87,7 @@ const USAGE: &[(&str, &str)] = &[
         "syake --wait FILE...",
         "As $EDITOR: wait until the editing is done (C-x #).\nThe exit code is 1 if it is aborted (M-x server-edit-abort)",
     ),
+    ("syake --edit FILE...", "Like --wait, but in M-x vterm and M-x shell, opens the files in the syake around it"),
     ("syake start", "Start the backend of this project"),
     ("syake list", "List the running backends (with the protocol versions of this syake and the backends)"),
     ("syake kill", "Stop the backend of this project"),
@@ -166,6 +168,7 @@ fn parse_exec_env(rest: &[OsString]) -> Result<Command, String> {
 fn parse_client(args: &[OsString]) -> Result<Command, String> {
     let mut files = Vec::new();
     let mut wait = false;
+    let mut edit = false;
     let mut only_files = false;
     for a in args {
         if only_files {
@@ -177,6 +180,7 @@ fn parse_client(args: &[OsString]) -> Result<Command, String> {
             Some("-h" | "--help") => return Ok(Command::Help),
             Some("-V" | "--version") => return Ok(Command::Version),
             Some("--wait") => wait = true,
+            Some("--edit") => edit = true,
             Some(s) if s.starts_with('-') && s != "-" => return Err(tr!("Unknown option: {option}", option = s)),
             _ => files.push(PathBuf::from(a)),
         }
@@ -184,7 +188,10 @@ fn parse_client(args: &[OsString]) -> Result<Command, String> {
     if wait && files.is_empty() {
         return Err(tr!("--wait needs files to open"));
     }
-    Ok(Command::Client { files, wait })
+    if edit && files.is_empty() {
+        return Err(tr!("--edit needs files to open"));
+    }
+    Ok(Command::Client { files, wait, edit })
 }
 
 #[cfg(test)]
@@ -196,7 +203,7 @@ mod tests {
     }
 
     fn client(files: &[&str], wait: bool) -> Command {
-        Command::Client { files: files.iter().map(PathBuf::from).collect(), wait }
+        Command::Client { files: files.iter().map(PathBuf::from).collect(), wait, edit: false }
     }
 
     #[test]
@@ -206,6 +213,8 @@ mod tests {
         assert_eq!(p(&["--wait", "a.rs"]), Ok(client(&["a.rs"], true)));
         assert_eq!(p(&["a.rs", "--wait"]), Ok(client(&["a.rs"], true)));
         assert!(p(&["--wait"]).is_err());
+        assert_eq!(p(&["--edit", "a"]), Ok(Command::Client { files: vec!["a".into()], wait: false, edit: true }));
+        assert!(p(&["--edit"]).is_err());
         assert!(p(&["--nope"]).is_err());
     }
 

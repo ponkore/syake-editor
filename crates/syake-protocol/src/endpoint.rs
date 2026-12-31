@@ -128,6 +128,27 @@ pub fn list_infos() -> Vec<Info> {
     out
 }
 
+/// syake の中の端末（M-x vterm、M-x shell）で動くプログラムに渡す環境変数。値は `<バックエンドの pid>:<端末の番号>`
+pub const INSIDE_ENV: &str = "SYAKE_INSIDE";
+
+/// [`INSIDE_ENV`] の値を作る
+pub fn inside_value(pid: u32, token: u64) -> String {
+    format!("{pid}:{token}")
+}
+
+fn parse_inside(s: &str) -> Option<(u32, u64)> {
+    let (pid, token) = s.split_once(':')?;
+    Some((pid.parse().ok()?, token.parse().ok()?))
+}
+
+/// syake の中の端末で動いていれば、外側のバックエンドと、端末の番号。外側がもう止まっていれば None（端末の中で
+/// 起動した tmux などに、環境変数だけが残っていることがある）
+pub fn inside() -> Option<(Endpoint, u64)> {
+    let (pid, token) = parse_inside(&std::env::var(INSIDE_ENV).ok()?)?;
+    let info = list_infos().into_iter().find(|i| i.pid == pid && crate::sys::pid_alive(pid))?;
+    Some((info.endpoint(), token))
+}
+
 pub struct SpawnInfo {
     pub pid: u32,
     /// Windows: ジョブから抜けて起動できたか（Unix は None）
@@ -153,6 +174,8 @@ pub fn spawn_backend(ep: &Endpoint, exe: &Path) -> io::Result<SpawnInfo> {
     // 実行時のフォルダを固定して渡す（クライアントと同じ接続口で待ち受けるように）
     cmd.env("SYAKE_RUNTIME_DIR", &ep.runtime);
     cmd.env("SYAKE_INSTANCE", &ep.instance);
+    // バックエンドは、起動した端末とは別に生き続ける
+    cmd.env_remove(INSIDE_ENV);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(log));
     imp::spawn_detached(cmd)
 }

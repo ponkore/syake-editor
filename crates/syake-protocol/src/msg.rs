@@ -280,6 +280,12 @@ pub enum C2S {
         tool: String,
         args: String,
     },
+    /// syake の中の端末から、外側の syake の画面にファイルを出してもらう（`syake --edit`。Hello は要らない）。
+    /// `token` は、どの端末かの番号（[`crate::endpoint::INSIDE_ENV`]）。編集が終われば [`S2C::WaitDone`] が届く
+    Edit {
+        token: u64,
+        paths: Vec<String>,
+    },
 }
 
 /// [`Span`] のスタイルの番号

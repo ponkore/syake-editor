@@ -25,9 +25,7 @@ impl Editor {
         let max = self.global.recent_max;
         let Some(path) = self.bufs.get(&b).and_then(|e| e.file.as_ref()).map(|f| f.path.clone()) else { return };
         // 候補を選んでいる間の下見と、--wait のファイル
-        let skip = self.recent_hold
-            || self.views.get(&id).is_none_or(|v| v.mini.is_some())
-            || self.views.values().any(|v| v.waits_for(&path));
+        let skip = self.recent_hold || self.views.get(&id).is_none_or(|v| v.mini.is_some()) || self.waited(&path);
         if max == 0 || skip {
             return;
         }

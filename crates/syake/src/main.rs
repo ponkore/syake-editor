@@ -81,7 +81,9 @@ fn run(cmd: Command) -> std::io::Result<()> {
             println!("{}", syake_client::version_text());
             Ok(())
         }
-        Command::Client { files, wait } => syake_client::run(syake_client::Options { files, wait }, &exe()?),
+        Command::Client { files, wait, edit } => {
+            syake_client::run(syake_client::Options { files, wait, edit }, &exe()?)
+        }
         // ルートはクライアントが検出して渡す。ここでは検出し直さない
         Command::Backend { project } => syake_backend::run(project.map_or(Project::None, Project::Root)),
         Command::Start => syake_client::start(&exe()?),

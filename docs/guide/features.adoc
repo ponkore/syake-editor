@@ -465,13 +465,15 @@ vim や less、claude のように、画面全体を使うプログラムも動�
 
 WezTerm、Rex、kitty では、yazi などが出す画像も見えます（設定の `terminal.images`）。
 
-vterm の中で動かした syake を終えるには、`ESC`、`x` と押して `kill-syake` を実行します。`C-x C-c` は、外側の syake が受け取るためです。
+vterm と `M-x shell` の中では、syake を起動できません。ファイルは、外側の syake の `C-x C-f` で開いてください。git などから呼び出すときは、`+EDITOR="syake --edit"+` とします（<<agent,エージェントとの連携>>）。
 
+[#agent]
 == エージェントとの連携
 
 * WezTerm、tmux、Rex の中では、`C-c C-a` で、ファイルと選んだ行を `+@path#L10-20+` の形でエージェントのペインに送ります。`C-u C-c C-a` は、選んだ範囲の中身を送ります。送り先のペインは最初に選び、その後は覚えています。
 * `C-c C-r` で、選んだ範囲をシェルのペインに送って実行します。
 * `+EDITOR="syake --wait"+` とすると、git のコミットメッセージや Claude Code の Ctrl-G から呼び出せます。`+C-x #+` で保存して戻ります。
+* `+EDITOR="syake --edit"+` なら、`M-x vterm` と `M-x shell` の中からも呼び出せます。中では、外側の syake にファイルが出て、`+C-x #+` で端末に戻ります。外では `--wait` と同じです。
 
 === MCP
 

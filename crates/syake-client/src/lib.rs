@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use syake_i18n::tr;
 use syake_protocol::endpoint::{self, Endpoint};
+use syake_protocol::frame::{read_msg, write_msg};
+use syake_protocol::msg::{C2S, S2C};
 use syake_protocol::project::{Project, display_path, simplify};
 use syake_protocol::sys;
 use syake_protocol::{APP_VERSION, PROTO_VERSION};
@@ -29,6 +31,8 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// `$EDITOR` として、編集が終わるまで待つ（§5-3）
     pub wait: bool,
+    /// `wait` と同じだが、syake の中の端末から呼ばれたら、外側の syake の画面に出す
+    pub edit: bool,
 }
 
 fn rt() -> io::Result<tokio::runtime::Runtime> {
@@ -54,11 +58,39 @@ fn project_for(files: &[PathBuf]) -> io::Result<Project> {
 /// クライアントを動かす（`syake [ファイル...]`）。`exe` はバックエンドとして起動する syake の実行ファイル。
 /// `opts.wait` なら、開いたファイルの編集が終わる（C-x #）まで待ち、取りやめたら（M-x server-edit-abort）エラーを返す
 /// （`$EDITOR` として呼んだ側に、0 でない終了コードで知らせるため）。
+///
+/// syake の中の端末（M-x vterm、M-x shell）では画面を開かない（C-x C-c などを外側の syake が受け取り、終えにくい）。
+/// `opts.edit` なら、外側の syake に出して待つ。
 pub fn run(opts: Options, exe: &Path) -> io::Result<()> {
-    let ep = Endpoint::new(project_for(&opts.files)?);
     let files: Vec<String> =
         opts.files.iter().map(|f| absolute(f).map(|p| display_path(&p))).collect::<io::Result<_>>()?;
-    rt()?.block_on(tui::interactive(&ep, exe, &files, opts.wait))
+    match endpoint::inside() {
+        Some((ep, token)) if opts.edit => return rt()?.block_on(edit_in_outer(&ep, token, files)),
+        Some(_) => {
+            return Err(io::Error::other(tr!(
+                "Cannot start syake inside syake (M-x vterm or M-x shell). Open the file in the outer syake with C-x C-f, or use syake --edit FILE"
+            )));
+        }
+        None => {}
+    }
+    let ep = Endpoint::new(project_for(&opts.files)?);
+    rt()?.block_on(tui::interactive(&ep, exe, &files, opts.wait || opts.edit))
+}
+
+/// 外側の syake の画面にファイルを出し、編集が終わるまで待つ
+async fn edit_in_outer(ep: &Endpoint, token: u64, paths: Vec<String>) -> io::Result<()> {
+    let mut c = connect_or_spawn(ep, None).await?;
+    write_msg(&mut c.wr, &C2S::Edit { token, paths }).await?;
+    loop {
+        match read_msg::<_, S2C>(&mut c.rd).await {
+            Ok((S2C::WaitDone { aborted: false }, _)) => return Ok(()),
+            // 外側が止まったときも、取りやめたことにする（git などが、書きかけの内容で進まないように）
+            Ok((S2C::WaitDone { aborted: true } | S2C::Bye, _)) | Err(_) => {
+                return Err(io::Error::other(tr!("Editing was aborted")));
+            }
+            Ok(_) => {}
+        }
+    }
 }
 
 /// このプロジェクトのバックエンドを起動しておく（`syake start`）。

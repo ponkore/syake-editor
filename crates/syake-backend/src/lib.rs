@@ -168,6 +168,13 @@ enum Ev {
         tool: String,
         args: String,
     },
+    /// 中の端末で動いた `syake --edit` から（`id` は接続の番号。終わりは tx に送る）
+    Edit {
+        id: u32,
+        tx: UnboundedSender<S2C>,
+        token: u64,
+        paths: Vec<String>,
+    },
     /// 止める前に、未保存の変更を自動保存する
     Shutdown,
 }
@@ -255,6 +262,8 @@ where
         }
     });
     let mut connected = false;
+    // `syake --edit`（画面を持たない）
+    let mut editing = false;
     while let Ok((msg, _)) = read_msg::<_, C2S>(&mut rd).await {
         match msg {
             C2S::Hello { term, .. } if !connected => {
@@ -293,6 +302,10 @@ where
             C2S::Mcp { req, tool, args } => {
                 let _ = etx.send(Ev::Mcp { tx: tx.clone(), req, tool, args });
             }
+            C2S::Edit { token, paths } if !connected && !editing => {
+                editing = true;
+                let _ = etx.send(Ev::Edit { id, tx: tx.clone(), token, paths });
+            }
             C2S::Detach => break,
             m if connected => {
                 let _ = etx.send(Ev::Msg { id, msg: m });
@@ -302,6 +315,8 @@ where
     }
     if connected {
         shared.clients.fetch_sub(1, Ordering::SeqCst);
+    }
+    if connected || editing {
         let _ = etx.send(Ev::Disconnect { id });
     }
 }
@@ -451,8 +466,13 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                 }
                 Ev::Disconnect { id } => {
                     ed.remove_view(id);
+                    ed.outer_edit_gone(id);
                     txs.remove(&id);
                     replied_interrupt.remove(&id);
+                }
+                Ev::Edit { id, tx, token, paths } => {
+                    txs.insert(id, tx);
+                    ed.outer_edit(id, token, &paths);
                 }
                 Ev::FsChanged | Ev::Recheck => check(&mut ed),
                 Ev::Syntax => ed.poll_syntax(),
