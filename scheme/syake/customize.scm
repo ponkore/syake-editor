@@ -8,9 +8,13 @@
 ;;;   TAB       説明、既定値、範囲、変えられる所を出す、しまう       n / p   次（前）の設定
 ;;;   /         名前と説明で絞り込む（空で戻す） c       変えたものだけを出す（戻す）
 ;;;   o         設定のファイルのその行を開く     g       読み直す             q   閉じる
+;;;   t         書く所を選ぶ（基本の設定、言語かモード [mode.<名前>]、プロファイル [profile.<名前>]）
+;;;   w         プロファイルの条件（OS、端末、モード）を変える
+;;;   a         キーを割り当てる（キーの行の RET はコマンドを変え、u は割り当てを外し、d は消す）
 ;;;
 ;;; 開く前にいたバッファで効いている値（[mode.<名前>]、.editorconfig、そのバッファだけの値）が違えば、並べて見せる。
-;;; [mode.<名前>] と [profile.<名前>]、キーの割り当ては、ここでは変えられない（M-x find-config-file で書く）。
+;;; モードかプロファイルを選ぶと、そこで変えられる設定だけを並べる。そこに書いていない設定は、基本の値を薄く出す。
+;;; キーの割り当ては、設定のファイルに書いたものだけを [keys] に並べる（すべてのキーは C-h b）。
 
 (provide customize-show)
 
@@ -28,6 +32,57 @@
 (define cz-changed-only #f)
 ;; 開く前にいたバッファ（そこで効いている値も見せる）
 (define cz-origin #f)
+;; 書く所（'() は基本の設定、'("mode" "rust")、'("profile" "web")）と、設定のファイルに書いてある所（settings-places）
+(define cz-place '())
+(define cz-places '())
+
+(define (cz-place-info place)
+  (let loop ([ls cz-places])
+    (cond [(null? ls) #f] [(equal? (hash-ref (car ls) 'place) place) (car ls)] [else (loop (cdr ls))])))
+
+(define (cz-place-name place)
+  (if (null? place) (tr "Base settings") (string-append "[" (string-join place ".") "]")))
+
+;; プロファイルの条件 `what`（'os、'term、'mode）の値のリスト（無ければ空）
+(define (cz-when place what)
+  (let* ([i (cz-place-info place)] [w (and i (assoc what (hash-ref i 'when)))]) (if w (cdr w) '())))
+
+(define (cz-when-text place)
+  (string-join (map (lambda (w) (string-append (symbol->string (car w)) " = " (string-join (cdr w) ", ")))
+                    (hash-ref (cz-place-info place) 'when))
+               "  "))
+
+;; 書く所で変えられる設定か、キーを割り当てられるか
+(define (cz-allowed? s)
+  (let ([mode? (or (and (pair? cz-place) (equal? (car cz-place) "mode")) (pair? (cz-when cz-place 'mode)))])
+    (and (or (not mode?) (member 'mode (hash-ref s 'scopes)))
+         (or (null? (cz-when cz-place 'term)) (member 'terminal (hash-ref s 'scopes)))
+         #t)))
+
+(define (cz-keys-allowed?)
+  (or (null? cz-place)
+      (and (equal? (car cz-place) "profile") (null? (cz-when cz-place 'mode)) (null? (cz-when cz-place 'term)))))
+
+;; 並べるもの: 設定（モードとプロファイルでは、そこに書いた値を重ねる）と、書いてあるキー
+(define (cz-items)
+  (let* ([info (cz-place-info cz-place)]
+         [written (if info (hash-ref info 'settings) '())]
+         [all (settings-list cz-origin)])
+    (append
+     (if (null? cz-place)
+         all
+         (map (lambda (s)
+                (let ([w (assoc (hash-ref s 'key) written)])
+                  (if w
+                      (hash-insert (hash-insert (hash-insert s 'value (cadr w)) 'origin (list-ref w 2)) 'here #t)
+                      (hash-insert s 'here #f))))
+              (filter cz-allowed? all)))
+     (map (lambda (k)
+            (hash 'key (string-append "keys." (car k)) 'keys (car k) 'command (cadr k) 'origin (list-ref k 2) 'default
+                  (list-ref k 3)))
+          (if info (hash-ref info 'keys) '())))))
+
+(define (cz-key? s) (hash-contains? s 'command))
 
 ;; 値の見せ方（TOML に近い形）
 (define (cz-show v)
@@ -60,13 +115,22 @@
   (let loop ([ls cz-settings])
     (cond [(null? ls) #f] [(equal? (hash-ref (car ls) 'key) key) (car ls)] [else (loop (cdr ls))])))
 
-(define (cz-changed? s) (not (equal? (hash-ref s 'value) (hash-ref s 'default))))
+(define (cz-changed? s)
+  (if (hash-contains? s 'here) (hash-ref s 'here) (not (equal? (hash-ref s 'value) (hash-ref s 'default)))))
 
 ;; 開く前にいたバッファでは、値が違うか
-(define (cz-differs? s) (not (equal? (hash-ref s 'buffer-value) (hash-ref s 'value))))
+(define (cz-differs? s)
+  (and (not (hash-contains? s 'here)) (not (equal? (hash-ref s 'buffer-value) (hash-ref s 'value)))))
 
 (define (cz-listed? s)
-  (and (or (not cz-changed-only) (hash-ref s 'origin) (cz-differs? s))
+  (if (cz-key? s)
+      (or (equal? cz-filter "")
+          (string-contains? (string-downcase (hash-ref s 'key)) cz-filter)
+          (string-contains? (hash-ref s 'command) cz-filter))
+      (cz-setting-listed? s)))
+
+(define (cz-setting-listed? s)
+  (and (or (not cz-changed-only) (if (hash-contains? s 'here) (hash-ref s 'here) (hash-ref s 'origin)) (cz-differs? s))
        (or (equal? cz-filter "")
            (string-contains? (hash-ref s 'key) cz-filter)
            (string-contains? (string-downcase (hash-ref s 'doc)) cz-filter))))
@@ -78,8 +142,25 @@
         (cons (list->string (reverse acc)) (list->string (cdr cs)))
         (loop (cdr cs) (cons (car cs) acc)))))
 
-;; 設定 1 つ分の（行の数、insert-styled! に渡すリスト）
-(define (cz-pieces s)
+;; 設定かキー 1 つ分の（行の数、insert-styled! に渡すリスト）
+(define (cz-pieces s) (if (cz-key? s) (cz-key-pieces s) (cz-setting-pieces s)))
+
+(define (cz-key-pieces s)
+  (let* ([cmd (hash-ref s 'command)]
+         [default (hash-ref s 'default)]
+         [shown (if (equal? cmd "") (tr "(no command)") cmd)])
+    (list 1
+          "  "
+          (list (cz-pad (hash-ref s 'keys) 28) 'bold)
+          " "
+          (list (cz-pad shown 24) 'string)
+          (list (string-append "  "
+                               (hash-ref s 'origin)
+                               (if default (string-append "  " (tr "(default: {command})" 'command default)) "")
+                               "\n")
+                'dim))))
+
+(define (cz-setting-pieces s)
   (let* ([key (hash-ref s 'key)]
          [open (member key cz-open)]
          [origin (hash-ref s 'origin)]
@@ -87,7 +168,7 @@
          [head (list (list (if open "▾ " "▸ ") 'dim)
                      (list (cz-pad (cdr (cz-split key)) 28) 'bold)
                      " "
-                     (if (cz-changed? s) (list value 'string) value)
+                     (cond [(cz-changed? s) (list value 'string)] [(hash-contains? s 'here) (list value 'dim)] [else value])
                      (cz-spaces (- 24 (string-width value)))
                      (list (string-append "  " (or origin (tr "default"))) 'dim)
                      "\n")]
@@ -136,7 +217,8 @@
 (define (cz-draw! b key)
   ;; 開く前にいたバッファが消えていれば、この一覧のバッファの値で見せる
   (unless (and cz-origin (buffer-live? cz-origin)) (set! cz-origin b))
-  (set! cz-settings (settings-list cz-origin))
+  (set! cz-places (settings-places))
+  (set! cz-settings (cz-items))
   (let loop ([ls (filter cz-listed? cz-settings)] [sec ""] [line (+ cz-header-lines 1)] [rows (hash)] [lines (hash)]
                                                   [out (list (cz-header))])
     (if (null? ls)
@@ -159,7 +241,7 @@
   (if (= n 0) rows (cz-add-rows (hash-insert rows (+ at (- n 1)) key) key at (- n 1))))
 
 ;; cz-header の行の数
-(define cz-header-lines 7)
+(define cz-header-lines 9)
 
 ;; 値を決めているもの（端末、開く前にいたバッファ、読むファイル）
 (define (cz-context)
@@ -173,6 +255,11 @@
      "\n"
      (if (null? modes) (tr "Buffer: {name}" 'name name) (tr "Buffer: {name}  Modes: {modes}" 'name name 'modes (string-join modes (tr ", "))))
      "\n"
+     (tr "Writing to: {place}" 'place (cz-place-name cz-place))
+     (if (and (pair? cz-place) (pair? (hash-ref (or (cz-place-info cz-place) (hash 'when '())) 'when)))
+         (string-append "  (" (cz-when-text cz-place) ")")
+         "")
+     "\n"
      (if (null? files) (tr "(no configuration file is used)") (tr "Files to read: {files}" 'files (string-join files (tr ", "))))
      "\n")))
 
@@ -183,7 +270,8 @@
               [else ""])
         "\n"
         (list (string-append (tr "RET: change  d: back to the default  TAB: description  /: filter  c: changed only") "\n"
-                             (tr "o: open the configuration file  g: refresh  q: close") "\n"
+                             (tr "t: choose where to write (a language, a mode or a profile)  w: conditions of the profile") "\n"
+                             (tr "a: bind a key  u: unbind the key  o: open the configuration file  g: refresh  q: close") "\n"
                              (tr "Changes are written to config.toml at once.") "\n")
               'comment)
         (list (cz-context) 'dim)))
@@ -202,6 +290,7 @@
     (unless (equal? cur b) (set! cz-origin cur))
     (set! cz-filter "")
     (set! cz-changed-only #f)
+    (set! cz-place '())
     (switch-to-buffer! b)
     (buffer-disable-undo! b)
     (set-buffer-mode! b 'customize-mode)
@@ -229,13 +318,99 @@
 
 ;; 値 `v`（'default なら既定に戻す）を書き込む。ほかの所で決めた値が勝っていたら、そのことを知らせる
 (define (cz-save! key v)
-  (let ([done (save-setting! key v)])
+  (let ([done (save-setting! key v cz-place)])
     (cz-refresh! key)
-    (let* ([s (cz-get key)] [now (cz-show (hash-ref s 'value))])
-      (message (if done
-                   (tr "{key} is now {value}" 'key key 'value now)
-                   (tr "Saved, but {key} is still {value} because of {origin}" 'key key 'value now 'origin
-                       (or (hash-ref s 'origin) (tr "default"))))))))
+    (let* ([s (cz-get key)] [now (cz-show (hash-ref s 'value))] [place (cz-place-name cz-place)])
+      (message (cond
+                 [(and (pair? cz-place) (equal? v 'default)) (tr "Removed {key} from {place}" 'key key 'place place)]
+                 [(pair? cz-place) (tr "{key} is now {value} in {place}" 'key key 'value now 'place place)]
+                 [else (cz-saved-message key now s done)])))))
+
+(define (cz-saved-message key now s done)
+  (if done
+      (tr "{key} is now {value}" 'key key 'value now)
+      (tr "Saved, but {key} is still {value} because of {origin}" 'key key 'value now 'origin
+          (or (hash-ref s 'origin) (tr "default")))))
+
+;; ---------------------------------------------------------------------------
+;; キーの割り当て
+;; ---------------------------------------------------------------------------
+
+(define (cz-key-at-point)
+  (let ([s (cz-at-point)]) (if (cz-key? s) s (user-error (tr "Not on the line of a key")))))
+
+;; キー `keys` をコマンド `cmd`（"" なら外す、'default なら設定のファイルから消す）にする
+(define (cz-save-key! keys cmd)
+  (save-key-binding! keys cmd cz-place)
+  (cz-refresh! (string-append "keys." keys))
+  (message (cond [(equal? cmd 'default) (tr "Removed {key} from {place}" 'key keys 'place (cz-place-name cz-place))]
+                 [(equal? cmd "") (tr "{key} no longer runs a command" 'key keys)]
+                 [else (tr "{key} now runs {command}" 'key keys 'command cmd)])))
+
+(define (cz-read-command keys now)
+  (completing-read (tr "Command for {key}: " 'key keys)
+                   (map (lambda (c) (cons (car c) (cadr c))) (command-list))
+                   (lambda (cmd) (cz-save-key! keys cmd))
+                   (if (equal? now "") '(history . "command") (cons 'default now))
+                   '(history . "command")))
+
+(define (cz-add-key!)
+  (cz-check!)
+  (unless (cz-keys-allowed?)
+    (user-error (tr "Keys cannot be bound in {place} (press t to choose where to write)" 'place (cz-place-name cz-place))))
+  (read-string (tr "Key to bind (such as C-c d): ")
+               (lambda (x)
+                 (let* ([keys (string-join (filter (lambda (w) (not (equal? w ""))) (split-many (trim x) " ")) " ")]
+                        [s (cz-get (string-append "keys." keys))])
+                   (unless (equal? keys "") (cz-read-command keys (if s (hash-ref s 'command) "")))))))
+
+;; ---------------------------------------------------------------------------
+;; 書く所
+;; ---------------------------------------------------------------------------
+
+(define (cz-go! place)
+  (set! cz-place place)
+  (cz-refresh! #f)
+  (message (tr "Writing to: {place}" 'place (cz-place-name place))))
+
+(define (cz-choose-place!)
+  (cz-check!)
+  (let* ([written (filter pair? (map (lambda (i) (hash-ref i 'place)) cz-places))]
+         [modes (map (lambda (m) (list "mode" m)) (append (hash-ref (settings-context cz-origin) 'modes) (mode-names)))]
+         [places (let loop ([ls (append (list '()) written modes)] [seen (hash)] [acc '()])
+                   (cond [(null? ls) (reverse acc)]
+                         [(hash-contains? seen (car ls)) (loop (cdr ls) seen acc)]
+                         [else (loop (cdr ls) (hash-insert seen (car ls) #t) (cons (car ls) acc))]))]
+         [new (tr "New profile…")]
+         [note (lambda (p)
+                 (cond [(null? p) ""]
+                       [(not (member p written)) ""]
+                       [(equal? (car p) "profile") (cz-when-text p)]
+                       [else (tr "in config.toml")]))])
+    (completing-read (tr "Where to write: ")
+                     (append (map (lambda (p) (cons (cz-place-name p) (note p))) places) (list (cons new "")))
+                     (lambda (x)
+                       (if (equal? x new)
+                           (read-string (tr "Name of the new profile: ")
+                                        (lambda (n) (unless (equal? (trim n) "") (cz-conditions! (list "profile" (trim n))))))
+                           (cz-go! (car (filter (lambda (p) (equal? (cz-place-name p) x)) places)))))
+                     (cons 'default (cz-place-name cz-place)))))
+
+;; `a, b` をリストに
+(define (cz-words s) (filter (lambda (w) (not (equal? w ""))) (map trim (split-many s ","))))
+
+;; プロファイルの条件を順に尋ねて、書き込む（無いプロファイルなら作る）
+(define (cz-conditions! place)
+  (define (ask prompt what f)
+    (read-string prompt (lambda (x) (f (cz-words x))) (cons 'initial (string-join (cz-when place what) ", "))))
+  (ask (tr "OS (windows, macos, linux; empty for any): ") 'os
+       (lambda (os)
+         (ask (tr "Terminal (TERM_PROGRAM, such as WezTerm; empty for any): ") 'term
+              (lambda (term)
+                (ask (tr "Languages or modes (such as python, markdown; empty for any): ") 'mode
+                     (lambda (mode)
+                       (save-profile! (cadr place) os term mode)
+                       (cz-go! place))))))))
 
 (define (cz-edit! s)
   (let* ([key (hash-ref s 'key)]
@@ -275,11 +450,22 @@
   (parent special-mode)
   (doc "The list of settings (M-x customize). Changes are written to config.toml, keeping its comments.")
   (hook (lambda (b) (set-buffer-setting! b "editor.word_wrap" #t)))
-  (cmd customize-edit ("RET" "e") "Change the value of the setting" (cz-edit! (cz-at-point)))
+  (cmd customize-edit ("RET" "e") "Change the value of the setting, or the command of the key"
+    (let ([s (cz-at-point)]) (if (cz-key? s) (cz-read-command (hash-ref s 'keys) (hash-ref s 'command)) (cz-edit! s))))
+  (cmd customize-place "t" "Choose where to write: the base settings, a language or a mode, or a profile" (cz-choose-place!))
+  (cmd customize-conditions "w" "Change the conditions of the profile (OS, terminal, languages and modes)"
+    (cz-check!)
+    (if (and (pair? cz-place) (equal? (car cz-place) "profile"))
+        (cz-conditions! cz-place)
+        (user-error (tr "Only a profile has conditions (press t to choose one)"))))
+  (cmd customize-add-key "a" "Bind a key to a command" (cz-add-key!))
+  (cmd customize-unbind-key "u" "Leave the key without a command" (cz-save-key! (hash-ref (cz-key-at-point) 'keys) ""))
   (cmd customize-reset "d" "Put the setting back to its default (remove it from config.toml)"
-    (cz-save! (hash-ref (cz-at-point) 'key) 'default))
+    (let ([s (cz-at-point)])
+      (if (cz-key? s) (cz-save-key! (hash-ref s 'keys) 'default) (cz-save! (hash-ref s 'key) 'default))))
   (cmd customize-toggle-doc "TAB" "Show or hide the description of the setting"
-    (let ([key (hash-ref (cz-at-point) 'key)])
+    (let* ([s (cz-at-point)] [key (hash-ref s 'key)])
+      (when (cz-key? s) (user-error (tr "Not on the line of a setting")))
       (set! cz-open (if (member key cz-open) (filter (lambda (k) (not (equal? k key))) cz-open) (cons key cz-open)))
       (cz-refresh! key)))
   (cmd customize-next "n" "Next setting" (cz-move! (or (prefix-arg) 1)))
@@ -296,10 +482,15 @@
     (set! cz-changed-only (not cz-changed-only))
     (cz-refresh! #f))
   (cmd customize-open-file "o" "Open the configuration file at the setting"
-    (let ([name (cdr (cz-split (hash-ref (cz-at-point) 'key)))])
+    (let* ([s (cz-at-point)]
+           [name (cdr (cz-split (hash-ref s 'key)))]
+           [here (or (cz-key? s) (and (pair? cz-place) (hash-ref s 'here)))]
+           [line (and here (string->number (cadr (split-many (hash-ref s 'origin) ":"))))])
       (run-command "find-config-file")
       (goto-char! 0)
-      (when (search-forward (string-append "^" name " *=")) (goto-char! (line-start (line-number-at-pos (point)))))))
+      (cond [line (goto-char! (line-start line))]
+            [(and (null? cz-place) (search-forward (string-append "^" name " *=")))
+             (goto-char! (line-start (line-number-at-pos (point))))])))
   (cmd customize-refresh "g" "Refresh the list"
     (cz-check!)
     (cz-refresh! (hash-try-get cz-rows (line-number-at-pos (point))))))

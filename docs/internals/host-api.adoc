@@ -46,7 +46,7 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 
 == Rust で定義している関数
 
-全部で 340 個です。
+全部で 345 個です。
 
 === コマンドと知らせ
 
@@ -555,9 +555,29 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 |`+BufRef+`
 |設定を決めているものです
 
-|`+(save-setting! 設定 値)+`
-|`+SteelVal, SteelVal+`
-|設定の値を、コメントを残したまま `config.toml` に書き込んで、反映します
+|`+(save-setting!* key v place)+`
+|`+SteelVal, SteelVal, Vec<String>+`
+|`save-setting!` の中身です
+
+|`+(save-key-binding! キー コマンド 書く所)+`
+|`+String, SteelVal, Vec<String>+`
+|キー（`"C-c d"` など）の割り当てを `config.toml` に書き込んで、反映します
+
+|`+(save-profile! 名前 os term mode)+`
+|`+String, Vec<String>, Vec<String>, Vec<String>+`
+|プロファイルの条件を `config.toml` に書き込みます
+
+|`+(settings-places)+`
+|なし
+|`config.toml` の中の、設定を書いてある所のリストです
+
+|`+(mode-names)+`
+|なし
+|言語とメジャーモードの名前のリストです
+
+|`+(command-list)+`
+|なし
+|すべてのコマンドの `(名前 説明)` のリストです
 
 |`+(buffer-mode-name b)+`
 |`+BufRef+`
@@ -1516,7 +1536,7 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 [#prelude]
 == Scheme で定義している関数
 
-`ext.rs` の `PRELUDE` にある 26 個です。Rust の関数を組み合わせたもので、上の表には入っていません。
+`ext.rs` の `PRELUDE` にある 27 個です。Rust の関数を組み合わせたもので、上の表には入っていません。
 
 * `with-current-buffer`
 * `with-inhibit-read-only`
@@ -1541,6 +1561,7 @@ SYAKE_UPDATE_DOCS=1 cargo test -p syake-backend ホスト_api
 * `read-string`
 * `read-directory-name`
 * `settings-list`
+* `save-setting!`
 * `project-grep`
 * `project-grep-check`
 * `completing-read`

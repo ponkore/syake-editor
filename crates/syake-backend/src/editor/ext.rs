@@ -690,6 +690,16 @@ impl Ext {
         self.modes.get(mode).map_or_else(|| self.bundled_modes.contains_key(mode), |m| !m.decl.minor)
     }
 
+    /// 言語とメジャーモードの名前（言語が先。それぞれ名前の順）
+    fn mode_names(&self) -> Vec<String> {
+        let mut langs: Vec<String> = crate::syntax::names().into_iter().map(str::to_string).collect();
+        langs.sort();
+        let modes = self.modes.keys().chain(self.bundled_modes.keys()).filter(|m| self.has_major_mode(m));
+        let modes: BTreeSet<&String> = modes.collect();
+        langs.extend(modes.into_iter().cloned());
+        langs
+    }
+
     /// 拡張を読み終えたか
     pub(super) fn ready(&self) -> bool {
         self.ready
@@ -1775,6 +1785,8 @@ const PRELUDE: &str = r#"
 ;;   (project-grep "文字列" f '(regex . #t) '(to . "置き換えた後") '(root . "フォルダ") '(files . "*.rs"))
 ;; 設定の一覧。バッファを渡すと、そのバッファで効いている値も入れる
 (define (settings-list . b) (settings-list* b))
+;; 書く所（既定は基本の設定）は、'("mode" "rust") や '("profile" "web") の形で渡す
+(define (save-setting! key v . place) (save-setting!* key v (if (null? place) '() (car place))))
 (define (project-grep text f . opts) (project-grep* text f (grep-options opts)))
 ;; 探さずに、正規表現と範囲の書き方だけを確かめる（誤っていれば user-error）
 (define (project-grep-check text . opts) (project-grep-check* text (grep-options opts)))
@@ -4332,16 +4344,79 @@ fn install_modes(e: &mut Engine) {
         })
     });
     // 値を設定のファイルに書き込んで反映する（'default なら消す）。ほかの所で決めた値が勝っていれば #f
-    e.register_fn("save-setting!", |key: SteelVal, v: SteelVal| {
+    e.register_fn("save-setting!*", |key: SteelVal, v: SteelVal, place: Vec<String>| {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let key = name_of(&key).ok_or_else(|| tr!("The name of a setting must be a string or a symbol"))?;
             let default = matches!(&v, SteelVal::SymbolV(_)) && name_of(&v).as_deref() == Some("default");
             let value = if default { None } else { Some(setting_value(&key, &v)?) };
             let term = ctx.view.and_then(|id| ed.views.get(&id)?.term.term_program.clone());
-            ed.save_setting(term.as_deref(), &key, value).map_err(|e| user_err(ctx, format!("{key}: {e}")))
+            ed.save_setting(term.as_deref(), &place, &key, value).map_err(|e| user_err(ctx, format!("{key}: {e}")))
         })
     });
+    // キーの割り当てを設定のファイルに書き込んで反映する（"" なら割り当てを外す、'default なら消す）
+    e.register_fn("save-key-binding!", |keys: String, cmd: SteelVal, place: Vec<String>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            let name = name_of(&cmd).ok_or_else(|| tr!("The name of a command must be a string or a symbol"))?;
+            let default = matches!(&cmd, SteelVal::SymbolV(_)) && name == "default";
+            ed.save_key_binding(&place, &keys, (!default).then_some(name.as_str()))
+                .map_err(|e| user_err(ctx, format!("{keys}: {e}")))
+        })
+    });
+    // プロファイルの条件を書き込む（空のリストの条件は消す。無いプロファイルなら作る）
+    e.register_fn("save-profile!", |name: String, os: Vec<String>, term: Vec<String>, mode: Vec<String>| {
+        with_ed(|ed, ctx| {
+            writable(ctx)?;
+            ed.save_profile(&name, &[("os", os), ("term", term), ("mode", mode)])
+                .map_err(|e| user_err(ctx, format!("{name}: {e}")))
+        })
+    });
+    // ユーザーの設定のファイルの、設定を書いてある所（基本の設定、[mode.…]、[profile.…]）と、その中身
+    e.register_fn("settings-places", || {
+        with_ed(|ed, _| {
+            let s = |x: &str| SteelVal::StringV(x.into());
+            let list = |v: Vec<SteelVal>| SteelVal::ListV(v.into());
+            let builtin = super::keymap::Keymap::default();
+            let one = |p: crate::config::Place| {
+                let when = p.when.iter().map(|(k, v)| {
+                    list(std::iter::once(SteelVal::SymbolV((*k).into())).chain(v.iter().map(|x| s(x))).collect())
+                });
+                let settings = p.settings.iter().map(|(k, v, at)| {
+                    list(vec![s(k), from_setting(&v.parse().expect("設定の値は TOML で書ける")), s(at)])
+                });
+                let keys = p.keys.iter().map(|(k, c, at)| {
+                    let keys = super::keymap::parse_keys(k).unwrap_or_default();
+                    let default = match builtin.lookup(&keys) {
+                        super::keymap::Lookup::Command(c) => s(c.name()),
+                        super::keymap::Lookup::Ext(n) => s(&n),
+                        _ => SteelVal::BoolV(false),
+                    };
+                    list(vec![s(k), s(c), s(at), default])
+                });
+                symbol_hash(vec![
+                    ("place", list(p.path.iter().map(|x| s(x)).collect())),
+                    ("when", list(when.collect())),
+                    ("settings", list(settings.collect())),
+                    ("keys", list(keys.collect())),
+                ])
+            };
+            Ok(ed.config.places(0).into_iter().map(one).collect::<Vec<_>>())
+        })
+    });
+    // すべてのコマンド: (名前 説明) のリスト
+    e.register_fn("command-list", || {
+        with_ed(|ed, _| {
+            let builtin = Cmd::ALL.iter().filter(|c| !matches!(c, Cmd::SelfInsert | Cmd::ExtCommand));
+            let mut all: Vec<(String, String)> = builtin.map(|c| (c.name().to_string(), c.doc())).collect();
+            all.extend(ed.ext_command_names());
+            all.sort();
+            let s = |x: String| SteelVal::StringV(x.into());
+            Ok(all.into_iter().map(|(n, d)| SteelVal::ListV(vec![s(n), s(d)].into())).collect::<Vec<_>>())
+        })
+    });
+    // 言語とメジャーモードの名前
+    e.register_fn("mode-names", || with_ed(|ed, _| Ok(ed.ext.mode_names())));
     e.register_fn("set-language-mode!", |lang: String, mode: SteelVal| {
         with_ed(|ed, ctx| {
             writable(ctx)?;

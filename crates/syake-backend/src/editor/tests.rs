@@ -9314,6 +9314,97 @@ fn 画面の中で設定を変える() {
 }
 
 #[test]
+fn 設定の一覧でモードとプロファイルとキーを変える() {
+    let (mut e, _t) = ext_ed("", "(define-command! \"my-cmd\" \"自分の\" (lambda () 1))");
+    e.resize(1, 100, 300);
+    let t = Tmp::new("customize-place");
+    let conf = t.path("config.toml");
+    let start = "[editor]\ntab_width = 4\n\n[mode.rust.editor]\ntab_width = 3 # 幅\n\n[keys]\n\"C-z\" = \"undo\"\n";
+    std::fs::write(&conf, start).unwrap();
+    e.set_config_paths(vec![conf.clone()]);
+    let file = || std::fs::read_to_string(&conf).unwrap();
+    let here = |e: &Editor| {
+        let (b, p) = (e.buf(1), e.point(1));
+        b.slice(p..b.line_end(b.line_of(p))).split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let pick = |e: &mut Editor, key: &str, s: &str| {
+        keys(e, key);
+        keys(e, "C-a C-k");
+        typing(e, 1, &format!("{s}\n"));
+    };
+    mx(&mut e, "customize");
+    // モードの表では、変えられる設定だけを並べ、書いてある値に印を付ける
+    pick(&mut e, "t", "[mode.rust]");
+    let s = text(&e);
+    assert!(s.contains("\n書く所: [mode.rust]\n") && !s.contains("[colors]") && !s.contains("[keys]"), "{s}");
+    assert_eq!(here(&e), "▸ tab_width 3 config.toml:5", "{s}");
+    pick(&mut e, "RET", "2");
+    assert_eq!(echo(&e), "[mode.rust] の editor.tab_width は 2 になった");
+    keys(&mut e, "n n RET");
+    assert_eq!(file(), start.replace("= 3 # 幅\n", "= 2 # 幅\nindent_tabs = true\n"));
+    assert_eq!(e.views[&1].settings.tab_width, 4, "基本の値は変わらない");
+    keys(&mut e, "d p p d");
+    assert_eq!(file(), start.replace("tab_width = 3 # 幅\n", ""));
+    assert_eq!(here(&e), "▸ tab_width 4 config.toml:2", "書いていなければ、基本の値を見せる");
+    keys(&mut e, "a");
+    assert!(echo(&e).starts_with("[mode.rust] ではキーを割り当てられない"), "{}", echo(&e));
+    // 無いモード
+    pick(&mut e, "t", "[mode.python]");
+    pick(&mut e, "RET", "6");
+    assert!(file().ends_with("\n[mode.python.editor]\ntab_width = 6\n"), "{}", file());
+    // 新しいプロファイル
+    pick(&mut e, "t", "新しいプロファイル…");
+    typing(&mut e, 1, "win\nwindows, linux\nWezTerm\n\n");
+    assert!(
+        file().ends_with("\n[profile.win]\nwhen = { os = [\"windows\", \"linux\"], term = \"WezTerm\" }\n"),
+        "{}",
+        file()
+    );
+    let s = text(&e);
+    assert!(
+        s.contains("\n書く所: [profile.win]  (os = windows, linux  term = WezTerm)\n") && !s.contains("[lsp]"),
+        "{s}"
+    );
+    pick(&mut e, "RET", "5");
+    assert!(file().ends_with(" }\neditor.tab_width = 5\n"), "{}", file());
+    // 条件を変える。変えると書いてある設定が誤りになるなら、書き込まない
+    keys(&mut e, "w C-a C-k RET");
+    keys(&mut e, "C-a C-k RET RET");
+    assert!(file().contains("[profile.win]\nwhen = {") && !file().contains("WezTerm"), "{}", file());
+    pick(&mut e, "/", "files.new_file_coding");
+    pick(&mut e, "RET", "utf-8-dos");
+    let now = file();
+    keys(&mut e, "w RET");
+    typing(&mut e, 1, "rex\n\n");
+    assert!(echo(&e).contains("term"), "{}", echo(&e));
+    assert_eq!(file(), now);
+    // キー
+    pick(&mut e, "/", "");
+    pick(&mut e, "t", "基本の設定");
+    pick(&mut e, "a", "C-c  .");
+    typing(&mut e, 1, "my-cmd\n");
+    assert_eq!((echo(&e).as_str(), here(&e).as_str()), ("C-c . を my-cmd に割り当てた", "C-c . my-cmd config.toml:8"));
+    assert!(file().contains("\"C-z\" = \"undo\"\n\"C-c .\" = \"my-cmd\"\n"), "{}", file());
+    let k = |e: &Editor, s: &str| e.keymap.lookup(&keymap::parse_keys(s).unwrap());
+    assert_eq!(k(&e, "C-c ."), keymap::Lookup::Ext("my-cmd".into()));
+    keys(&mut e, "RET C-a C-k");
+    typing(&mut e, 1, "redo\n");
+    keys(&mut e, "u");
+    assert!(file().contains("\"C-c .\" = \"\"\n") && here(&e).contains("（割り当てなし）"), "{}", file());
+    keys(&mut e, "d");
+    assert!(!file().contains("C-c ."), "{}", file());
+    // 既定のキーを変えたら、既定も見せる。プレフィックスとの重なりは断る
+    pick(&mut e, "a", "C-x C-b");
+    typing(&mut e, 1, "my-cmd\n");
+    assert!(here(&e).ends_with("（既定は list-buffers）"), "{}", here(&e));
+    let now = file();
+    pick(&mut e, "a", "C-x");
+    typing(&mut e, 1, "undo\n");
+    assert!(echo(&e).contains("C-x"), "{}", echo(&e));
+    assert_eq!(file(), now);
+}
+
+#[test]
 fn 設定のファイルが無ければ雛形から作り_勝つ値があれば知らせる() {
     let (mut e, _t) = ext_ed("", "");
     let t = Tmp::new("customize-new");

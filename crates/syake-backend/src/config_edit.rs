@@ -8,16 +8,17 @@
 //! - 既定に戻すときは、行を消す。雛形の行だったら（すぐ上がコメントなら）、既定値のコメントに戻す
 //!
 //! 書き換えた後の中身を読んで、変えたい設定だけが変わったことを確かめる。違っていたら、toml_edit で書き換える。
-//! 扱うのは基本の設定だけ（`[mode.…]` と `[profile.…]` は変えない）
+//! 設定の名前は、表をたどる名前の並びで渡す（`["mode", "rust", "editor", "tab_width"]`、`["keys", "C-x ."]`）。名前の中に
+//! `.` があってもよい
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use syake_i18n::tr;
-use toml_edit::{Document, DocumentMut, Item, Table, Value};
+use toml_edit::{Document, DocumentMut, InlineTable, Item, Key, Table, Value};
 
-/// 設定の名前（`editor.tab_width`）→ 値の表記
-type Flat = BTreeMap<String, String>;
+/// 設定の名前（表をたどる名前の並び）→ 値の表記
+type Flat = BTreeMap<Vec<String>, String>;
 
 fn plain(v: &Value) -> String {
     let mut v = v.clone();
@@ -26,11 +27,11 @@ fn plain(v: &Value) -> String {
 }
 
 fn flat(src: &str) -> Result<Flat, String> {
-    fn walk(t: &dyn toml_edit::TableLike, prefix: &str, out: &mut Flat) {
+    fn walk(t: &dyn toml_edit::TableLike, prefix: &[String], out: &mut Flat) {
         for (k, item) in t.iter() {
-            let path = format!("{prefix}{k}");
+            let path = [prefix, &[k.to_string()]].concat();
             match item.as_table_like() {
-                Some(t) => walk(t, &format!("{path}."), out),
+                Some(t) => walk(t, &path, out),
                 None => {
                     out.insert(path, item.as_value().map_or_else(|| item.to_string(), plain));
                 }
@@ -42,15 +43,15 @@ fn flat(src: &str) -> Result<Flat, String> {
         tr!("The configuration file is not valid TOML, so it was not changed: {error}", error = msg)
     })?;
     let mut out = Flat::new();
-    walk(doc.as_table(), "", &mut out);
+    walk(doc.as_table(), &[], &mut out);
     Ok(out)
 }
 
 /// 書いてある設定の、名前と値の範囲
-fn place(src: &str, key: &str) -> Option<(Range<usize>, Range<usize>)> {
+fn place(src: &str, key: &[&str]) -> Option<(Range<usize>, Range<usize>)> {
     let doc = Document::parse(src).ok()?;
     let mut t: &dyn toml_edit::TableLike = doc.as_table();
-    let mut parts = key.split('.').peekable();
+    let mut parts = key.iter().peekable();
     while let Some(k) = parts.next() {
         let (name, item) = t.get_key_value(k)?;
         if parts.peek().is_none() {
@@ -73,21 +74,39 @@ fn lines(src: &str) -> Vec<(usize, &str, usize)> {
         .collect()
 }
 
+/// `key` の `i` 番目の名前の書き方（要れば引用符で囲む。キーの割り当ては、いつも囲む）
+fn word(key: &[&str], i: usize) -> String {
+    let binding = i > 0 && key[i - 1] == "keys" && (i == 1 || key[0] == "profile");
+    if binding {
+        plain(&key[i].into())
+    } else {
+        Key::new(key[i]).default_repr().as_raw().as_str().unwrap_or(key[i]).into()
+    }
+}
+
+/// `key[from..to]` を `.` でつないだもの
+fn dotted(key: &[&str], from: usize, to: usize) -> String {
+    (from..to).map(|i| word(key, i)).collect::<Vec<_>>().join(".")
+}
+
 /// `[表]` の行なら、その名前。`off` なら、コメントにしたもの（`# [表]`）
-fn header(line: &str, off: bool) -> Option<&str> {
+fn header(line: &str, off: bool) -> Option<Vec<String>> {
     let t = line.trim();
     let t = if off { t.strip_prefix('#')?.trim_start() } else { t };
     let (name, rest) = t.strip_prefix('[')?.split_once(']')?;
     let rest = rest.trim_start();
     let ok = !name.is_empty() && (rest.is_empty() || (rest.starts_with('#') && !off));
-    (ok && !name.starts_with('[')).then_some(name.trim())
+    if !ok || name.starts_with('[') {
+        return None;
+    }
+    Some(Key::parse(name.trim()).ok()?.iter().map(|k| k.get().to_string()).collect())
 }
 
 /// 設定 `key` を値 `v` にした、ファイルの中身
-pub fn set(src: &str, key: &str, v: &Value) -> Result<String, String> {
+pub fn set(src: &str, key: &[&str], v: &Value) -> Result<String, String> {
     let text = plain(v);
     let mut want = flat(src)?;
-    let had = want.insert(key.to_string(), text.clone()).is_some();
+    let had = want.insert(owned(key), text.clone()).is_some();
     let good = |new: &String| flat(new).is_ok_and(|f| f == want);
     if had {
         if let Some((_, r)) = place(src, key) {
@@ -104,10 +123,29 @@ pub fn set(src: &str, key: &str, v: &Value) -> Result<String, String> {
     if good(&new) { Ok(new) } else { Err(cannot(key)) }
 }
 
-/// 設定 `key` を書いていない形にした、ファイルの中身。`default` は、雛形の行に戻すときの値
-pub fn unset(src: &str, key: &str, default: &str) -> Result<String, String> {
+fn owned(key: &[&str]) -> Vec<String> {
+    key.iter().map(|k| k.to_string()).collect()
+}
+
+/// 新しいプロファイル `name` を、終わりに足した中身。`when` は、条件の名前と値
+pub fn add_profile(src: &str, name: &str, when: &[(&str, Value)]) -> Result<String, String> {
     let mut want = flat(src)?;
-    if want.remove(key).is_none() {
+    let mut t = InlineTable::new();
+    for (k, v) in when {
+        t.insert(*k, v.clone());
+        want.insert(owned(&["profile", name, "when", k]), plain(v));
+    }
+    let eol = if src.contains("\r\n") { "\r\n" } else { "\n" };
+    let gap = if src.is_empty() || src.ends_with('\n') { "" } else { eol };
+    let head = dotted(&["profile", name], 0, 2);
+    let new = format!("{src}{gap}{eol}[{head}]{eol}when = {}{eol}", plain(&t.into()));
+    if flat(&new).is_ok_and(|f| f == want) { Ok(new) } else { Err(cannot(&["profile", name])) }
+}
+
+/// 設定 `key` を書いていない形にした、ファイルの中身。`default` は、雛形の行に戻すときの値（戻さないなら空）
+pub fn unset(src: &str, key: &[&str], default: &str) -> Result<String, String> {
+    let mut want = flat(src)?;
+    if want.remove(&owned(key)).is_none() {
         return Ok(src.to_string());
     }
     let good = |new: &String| flat(new).is_ok_and(|f| f == want);
@@ -132,20 +170,23 @@ pub fn unset(src: &str, key: &str, default: &str) -> Result<String, String> {
     if good(&new) { Ok(new) } else { Err(cannot(key)) }
 }
 
-fn cannot(key: &str) -> String {
+fn cannot(key: &[&str]) -> String {
+    let key = dotted(key, 0, key.len());
     tr!("Cannot change {key} in the configuration file (edit it with M-x find-config-file)", key)
 }
 
 /// 書いていない設定を加えた中身の候補（よい順）
-fn insert(src: &str, key: &str, text: &str) -> Vec<String> {
+fn insert(src: &str, key: &[&str], text: &str) -> Vec<String> {
     let eol = if src.contains("\r\n") { "\r\n" } else { "\n" };
     let ls = lines(src);
     // 表の名前と、その中の名前の分け方（`lsp.rust` と `command`、`lsp` と `rust.command`）
-    let splits: Vec<(&str, &str)> = key.rmatch_indices('.').map(|(i, _)| (&key[..i], &key[i + 1..])).collect();
+    let n = key.len();
+    let splits: Vec<(Vec<String>, String, String)> =
+        (1..n).rev().map(|i| (owned(&key[..i]), dotted(key, 0, i), dotted(key, i, n))).collect();
     let mut out = Vec::new();
     for off in [false, true] {
-        for (sec, name) in &splits {
-            for (h, l) in ls.iter().enumerate().filter(|(_, l)| header(l.1, off) == Some(*sec)) {
+        for (path, sec, name) in &splits {
+            for (h, l) in ls.iter().enumerate().filter(|(_, l)| header(l.1, off).as_ref() == Some(path)) {
                 let body = &ls[h + 1..];
                 let n = body
                     .iter()
@@ -156,7 +197,7 @@ fn insert(src: &str, key: &str, text: &str) -> Vec<String> {
                 // 雛形の行（# 名前 = 値）
                 let sample = body.iter().find(|l| {
                     let t = l.1.trim_start().strip_prefix('#').map(str::trim_start);
-                    let rest = t.and_then(|t| t.strip_prefix(name)).map(str::trim_start);
+                    let rest = t.and_then(|t| t.strip_prefix(name.as_str())).map(str::trim_start);
                     rest.is_some_and(|r| r.starts_with('='))
                 });
                 // 表の、最後に書いてある行の後ろ
@@ -183,7 +224,9 @@ fn insert(src: &str, key: &str, text: &str) -> Vec<String> {
             }
         }
     }
-    let (sec, name) = splits.last().copied().unwrap_or(("", key));
+    // 新しい表: [mode.rust.editor] のように、いちばん内側の表にする。基本の設定は、外側の表（[lsp]）に
+    let inner = matches!(key[0], "mode" | "profile");
+    let Some((_, sec, name)) = (if inner { splits.first() } else { splits.last() }) else { return out };
     let gap = match src {
         "" => "",
         s if s.ends_with('\n') => eol,
@@ -194,17 +237,22 @@ fn insert(src: &str, key: &str, text: &str) -> Vec<String> {
 }
 
 /// toml_edit で書き換える（行の書き方が変わった形のとき。`editor = { … }` など）
-fn by_toml_edit(src: &str, key: &str, v: Option<&Value>) -> Result<String, String> {
+fn by_toml_edit(src: &str, key: &[&str], v: Option<&Value>) -> Result<String, String> {
     let mut doc: DocumentMut = src.parse().map_err(|_| cannot(key))?;
-    let (path, name) = key.rsplit_once('.').unwrap_or(("", key));
+    let (name, path) = key.split_last().ok_or_else(|| cannot(key))?;
     let mut t: &mut dyn toml_edit::TableLike = doc.as_table_mut();
-    for k in path.split('.').filter(|k| !k.is_empty()) {
+    let mut inline = false;
+    for k in path {
+        inline |= t.get(k).is_some_and(Item::is_inline_table);
         t = t.entry(k).or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| cannot(key))?;
     }
     match v {
         Some(v) => t.insert(name, Item::Value(v.clone())),
         None => t.remove(name),
     };
+    if inline {
+        t.fmt();
+    }
     Ok(doc.to_string())
 }
 
@@ -214,7 +262,37 @@ mod tests {
     use crate::config;
 
     fn put(src: &str, key: &str, v: &str) -> String {
-        set(src, key, &v.parse().unwrap()).unwrap()
+        set(src, &parts(key), &v.parse().unwrap()).unwrap()
+    }
+
+    fn parts(key: &str) -> Vec<&str> {
+        key.split('.').collect()
+    }
+
+    fn unset(src: &str, key: &str, default: &str) -> Result<String, String> {
+        super::unset(src, &parts(key), default)
+    }
+
+    #[test]
+    fn モードとプロファイルとキーを書く() {
+        assert_eq!(put("", "mode.rust.editor.tab_width", "2"), "[mode.rust.editor]\ntab_width = 2\n");
+        let src = "[mode.rust.editor]\ntab_width = 2 # 幅\n\n[editor]\ntab_width = 8\n";
+        assert_eq!(put(src, "mode.rust.editor.tab_width", "3"), src.replace("= 2", "= 3"));
+        assert_eq!(unset(src, "mode.rust.editor.tab_width", "").unwrap(), src.replace("tab_width = 2 # 幅\n", ""));
+        let key = |src: &str, k: &str, v: &str| set(src, &["keys", k], &v.into()).unwrap();
+        // `.` と `=` のあるキー
+        let src = key("", "C-x .", "undo");
+        assert_eq!(src, "[keys]\n\"C-x .\" = \"undo\"\n");
+        assert_eq!(key(&src, "C-=", ""), format!("{src}\"C-=\" = \"\"\n"));
+        assert_eq!(super::unset(&key(&src, "C-=", ""), &["keys", "C-="], "").unwrap(), src);
+        assert_eq!(key("# [keys]\n# \"C-z\" = \"undo\"\n", "C-z", "x"), "[keys]\n\"C-z\" = \"x\"\n");
+        // プロファイル
+        let p = add_profile("a.b = 1", "my web", &[("os", "linux".into())]).unwrap();
+        assert_eq!(p, "a.b = 1\n\n[profile.\"my web\"]\nwhen = { os = \"linux\" }\n");
+        let add = |src: &str, k: &[&str], v: Value| set(src, &[&["profile", "my web"], k].concat(), &v).unwrap();
+        assert_eq!(add(&p, &["when", "term"], "rex".into()), p.replace("\"linux\" }", "\"linux\", term = \"rex\" }"));
+        assert_eq!(add(&p, &["editor", "mouse"], true.into()), format!("{p}editor.mouse = true\n"));
+        assert!(add_profile(&p, "my web", &[("os", "linux".into())]).is_err());
     }
 
     #[test]
@@ -266,8 +344,8 @@ mod tests {
         assert_eq!(unset(src, "editor.tab_width", "8").unwrap(), "[editor]\n# 幅\n# tab_width = 8\n");
         assert_eq!(unset(src, "editor.mouse", "true").unwrap(), src);
         let new = unset("editor = { tab_width = 4, mouse = true }\n", "editor.tab_width", "8").unwrap();
-        assert_eq!(flat(&new).unwrap().keys().collect::<Vec<_>>(), ["editor.mouse"]);
-        assert!(set("[editor\n", "editor.tab_width", &2.into()).is_err());
+        assert_eq!(flat(&new).unwrap().keys().collect::<Vec<_>>(), [&["editor", "mouse"]]);
+        assert!(set("[editor\n", &["editor", "tab_width"], &2.into()).is_err());
     }
 
     #[test]

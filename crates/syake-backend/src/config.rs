@@ -610,8 +610,18 @@ impl When {
 
 #[derive(Clone, Debug)]
 enum Entry {
-    Set { key: &'static str, value: Value, at: String },
-    Key { keys: Vec<KeyEv>, cmd: Option<Bound> },
+    Set {
+        key: &'static str,
+        value: Value,
+        at: String,
+    },
+    /// `text` は、書いてあるとおりのキー
+    Key {
+        keys: Vec<KeyEv>,
+        cmd: Option<Bound>,
+        text: String,
+        at: String,
+    },
 }
 
 /// 1 つのファイルの基本の設定、または 1 つのプロファイル
@@ -621,6 +631,29 @@ struct Layer {
     /// `[mode.<名前>]` の表なら、その名前
     table_mode: Option<String>,
     entries: Vec<Entry>,
+    /// 書いてある表（基本の設定は空、`["mode", "rust"]`、`["profile", "web"]`）と、何番目のファイルか
+    place: Vec<String>,
+    file: usize,
+}
+
+impl Layer {
+    fn new(when: When, place: &[&str]) -> Self {
+        let table_mode = (place.first() == Some(&"mode")).then(|| place[1].to_string());
+        let place = place.iter().map(|p| p.to_string()).collect();
+        Self { when, table_mode, entries: Vec::new(), place, file: 0 }
+    }
+}
+
+/// 設定のファイルの中の、設定を書く所（M-x customize で選ぶ）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub path: Vec<String>,
+    /// 条件（`os`、`term`、`mode`）と、その値
+    pub when: Vec<(&'static str, Vec<String>)>,
+    /// 書いてある設定（名前、TOML の値、場所）
+    pub settings: Vec<(&'static str, String, String)>,
+    /// 書いてあるキー（書いてあるとおりのキー、コマンド（外すなら空）、場所）
+    pub keys: Vec<(String, String, String)>,
 }
 
 /// 読み込んだ設定（ファイルの中身と、当てはめる前の設定の並び）
@@ -741,7 +774,8 @@ impl Reader<'_> {
             };
             // 組み込みに無い名前は、拡張（init.scm）のコマンドとみなす。拡張を読んだ後で、無ければ知らせる
             let cmd = (!name.is_empty()).then(|| Bound::from_name(name));
-            layer.entries.push(Entry::Key { keys, cmd });
+            let at = self.at(item.span());
+            layer.entries.push(Entry::Key { keys, cmd, text: k.to_string(), at });
         }
     }
 
@@ -779,7 +813,7 @@ impl Reader<'_> {
 
     /// ファイルの中身を、基本の設定とプロファイルに分ける
     fn document(&mut self, root: &Table) -> Vec<Layer> {
-        let mut base = Layer { when: When::default(), table_mode: None, entries: Vec::new() };
+        let mut base = Layer::new(When::default(), &[]);
         let mut modes = Vec::new();
         let mut profiles = Vec::new();
         for (k, item) in root.iter() {
@@ -794,7 +828,7 @@ impl Reader<'_> {
                         let span = t.key(name).and_then(|k| k.span());
                         self.modes.push((name.to_string(), self.at(span)));
                         let when = When { mode: Some(vec![name.to_string()]), ..When::default() };
-                        let mut layer = Layer { when, table_mode: Some(name.to_string()), entries: Vec::new() };
+                        let mut layer = Layer::new(when, &["mode", name]);
                         let mut body = mt.clone();
                         if let Some(Item::Table(keys)) = mt.get("keys") {
                             body.remove("keys");
@@ -811,7 +845,7 @@ impl Reader<'_> {
                             continue;
                         };
                         let when = pt.get("when").map(|w| self.when(w)).unwrap_or_default();
-                        let mut layer = Layer { when, table_mode: None, entries: Vec::new() };
+                        let mut layer = Layer::new(when, &["profile", name]);
                         let mut body = pt.clone();
                         body.remove("when");
                         if let Some(Item::Table(keys)) = pt.get("keys") {
@@ -863,7 +897,7 @@ impl Config {
         let mut untrusted = Vec::new();
         let mut untrusted_file = None;
         let mut modes = Vec::new();
-        for path in paths {
+        for (file, path) in paths.iter().enumerate() {
             let src = match std::fs::read_to_string(path) {
                 Ok(s) => s,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -895,6 +929,7 @@ impl Config {
             let mut doc_layers = r.document(doc.as_table());
             errors.extend(r.errors);
             modes.extend(r.modes);
+            doc_layers.iter_mut().for_each(|l| l.file = file);
             if !trusted(path, &src) {
                 let before = untrusted.len();
                 for l in &mut doc_layers {
@@ -958,19 +993,69 @@ impl Config {
         (s, origins)
     }
 
+    /// `file` 番目のファイルの、設定を書いてある所（書いてある順。基本の設定は、いつも入れる）
+    pub fn places(&self, file: usize) -> Vec<Place> {
+        let mut out = vec![Place { path: Vec::new(), when: Vec::new(), settings: Vec::new(), keys: Vec::new() }];
+        for l in self.layers.iter().filter(|l| l.file == file) {
+            if !l.place.is_empty() {
+                let when = match l.table_mode {
+                    Some(_) => Vec::new(),
+                    None => [("os", &l.when.os), ("term", &l.when.term), ("mode", &l.when.mode)]
+                        .into_iter()
+                        .filter_map(|(k, v)| Some((k, v.clone()?)))
+                        .collect(),
+                };
+                out.push(Place { path: l.place.clone(), when, settings: Vec::new(), keys: Vec::new() });
+            }
+            let p = out.last_mut().expect("ある");
+            for e in &l.entries {
+                match e {
+                    Entry::Set { key, value, at } => {
+                        let mut v = value.clone();
+                        v.decor_mut().clear();
+                        p.settings.push((key, v.to_string(), at.clone()));
+                    }
+                    Entry::Key { cmd, text, at, .. } => {
+                        let name = match cmd {
+                            Some(Bound::Cmd(c)) => c.name(),
+                            Some(Bound::Ext(n)) => n,
+                            None => "",
+                        };
+                        p.keys.push((text.clone(), name.to_string(), at.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// 既定のキーバインドに、設定の割り当てを重ねる
     pub fn keymap(&self) -> Result<Keymap, String> {
         let mut m = Keymap::default();
         let ctx = Ctx::global();
         for l in self.layers_for(&ctx) {
             for e in &l.entries {
-                if let Entry::Key { keys, cmd } = e {
+                if let Entry::Key { keys, cmd, .. } = e {
                     m.set(keys, cmd.clone())?;
                 }
             }
         }
         Ok(m)
     }
+}
+
+/// 設定のファイルの中身 `src` を読んで、エラーを集める（書き込む前に確かめる）
+pub fn check_text(path: &Path, src: &str) -> Vec<ConfigError> {
+    let error = |msg: String| ConfigError { path: path.to_path_buf(), line: 1, col: 1, msg };
+    let doc = match toml_edit::Document::parse(src.to_string()) {
+        Ok(d) => d,
+        Err(e) => return vec![error(tr!("Not valid TOML: {error}", error = e.message().trim()))],
+    };
+    let mut r = Reader { path, src, errors: Vec::new(), modes: Vec::new() };
+    let layers = r.document(doc.as_table());
+    let mut errors = r.errors;
+    errors.extend(Config { layers, ..Config::default() }.keymap().err().map(error));
+    errors
 }
 
 /// 設定のファイルの雛形（設定の一覧から作る。どれもコメントにしておく）

@@ -110,14 +110,71 @@ impl Editor {
         Ok(())
     }
 
-    /// 設定の値を、ユーザーの設定のファイルに書き込んで反映する（None なら消して、既定に戻す）。ほかの所（プロファイル、
-    /// プロジェクトの設定）で決めた値が勝って、端末 `term` での値が書いたとおりにならなければ false を返す
-    pub(super) fn save_setting(&mut self, term: Option<&str>, key: &str, v: Option<Value>) -> Result<bool, String> {
+    /// 設定の値を、ユーザーの設定のファイルの `place`（基本の設定なら空、`["mode", "rust"]` など）に書き込んで反映する
+    /// （None なら消す）。基本の設定で、ほかの所（プロファイル、プロジェクトの設定）で決めた値が勝って、端末 `term` での値が
+    /// 書いたとおりにならなければ false を返す
+    pub(super) fn save_setting(
+        &mut self,
+        term: Option<&str>,
+        place: &[String],
+        key: &str,
+        v: Option<Value>,
+    ) -> Result<bool, String> {
         let mut want = Settings::default();
         if let Some(v) = &v {
             want.set(key, v)?;
         }
         let default = Settings::default().get(key).ok_or_else(|| tr!("There is no setting named {key}", key))?;
+        // モードとプロファイルでは、消すだけ（既定値のコメントに戻さない）
+        let sample = if place.is_empty() { default.as_str() } else { "" };
+        let path: Vec<&str> = place.iter().map(String::as_str).chain(key.split('.')).collect();
+        self.edit_config(|old| match &v {
+            Some(v) => config_edit::set(old, &path, v),
+            None => config_edit::unset(old, &path, sample),
+        })?;
+        Ok(!place.is_empty() || self.config.resolve(&Ctx::for_term(term)).0.get(key) == want.get(key))
+    }
+
+    /// キー `keys` の割り当てを、設定のファイルに書き込んで反映する（`cmd` が None なら消す、空なら割り当てを外す）
+    pub(super) fn save_key_binding(&mut self, place: &[String], keys: &str, cmd: Option<&str>) -> Result<(), String> {
+        let want = super::keymap::parse_keys(keys)?;
+        // 同じキーを別の書き方で書いてあれば、そちらを変える
+        let places = self.config.places(0);
+        let written = places.iter().filter(|p| p.path == place).flat_map(|p| &p.keys);
+        let same = written.map(|k| k.0.as_str()).find(|k| super::keymap::parse_keys(k).is_ok_and(|k| k == want));
+        let mut path: Vec<&str> = place.iter().map(String::as_str).collect();
+        path.extend(["keys", same.unwrap_or(keys)]);
+        self.edit_config(|old| match cmd {
+            Some(c) => config_edit::set(old, &path, &c.into()),
+            None => config_edit::unset(old, &path, ""),
+        })
+    }
+
+    /// プロファイル `name` の条件を書き込む（空の条件は消す。無いプロファイルなら作る）
+    pub(super) fn save_profile(&mut self, name: &str, when: &[(&str, Vec<String>)]) -> Result<(), String> {
+        let exists = self.config.places(0).iter().any(|p| p.path == ["profile", name]);
+        let value = |xs: &Vec<String>| match xs.as_slice() {
+            [x] => Value::from(x.as_str()),
+            xs => xs.iter().map(String::as_str).collect::<toml_edit::Array>().into(),
+        };
+        self.edit_config(|old| {
+            if !exists {
+                let when: Vec<_> = when.iter().filter(|w| !w.1.is_empty()).map(|(k, v)| (*k, value(v))).collect();
+                return config_edit::add_profile(old, name, &when);
+            }
+            when.iter().try_fold(old.to_string(), |src, (k, v)| {
+                let path = ["profile", name, "when", k];
+                if v.is_empty() {
+                    config_edit::unset(&src, &path, "")
+                } else {
+                    config_edit::set(&src, &path, &value(v))
+                }
+            })
+        })
+    }
+
+    /// ユーザーの設定のファイルを `f` で書き換えて、反映する。新しいエラーが出るなら、書き込まない
+    fn edit_config(&mut self, f: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
         let path = self
             .config_paths
             .first()
@@ -135,21 +192,23 @@ impl Editor {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(tr!("Cannot read {path}: {error}", path = self.show_path(&path), error = e)),
         };
-        let old = src.clone().unwrap_or_else(config::template);
-        let new = match &v {
-            Some(v) => config_edit::set(&old, key, v)?,
-            None => config_edit::unset(&old, key, &default)?,
-        };
-        if new != old {
-            let dir = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-            dir.map_err(|e| e.to_string())
-                .and_then(|()| crate::file::write(&path, new.as_bytes()).map_err(|e| e.to_string()))
-                .map_err(|e| tr!("Cannot write {path}: {error}", path = self.show_path(&path), error = e))?;
-            self.check_config();
-            self.check_files();
-            self.update_watch();
+        let old = src.unwrap_or_else(config::template);
+        let new = f(&old)?;
+        if new == old {
+            return Ok(());
         }
-        Ok(self.config.resolve(&Ctx::for_term(term)).0.get(key) == want.get(key))
+        let before = config::check_text(&path, &old).len();
+        if let Some(e) = config::check_text(&path, &new).into_iter().next().filter(|_| before == 0) {
+            return Err(e.msg);
+        }
+        let dir = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+        dir.map_err(|e| e.to_string())
+            .and_then(|()| crate::file::write(&path, new.as_bytes()).map_err(|e| e.to_string()))
+            .map_err(|e| tr!("Cannot write {path}: {error}", path = self.show_path(&path), error = e))?;
+        self.check_config();
+        self.check_files();
+        self.update_watch();
+        Ok(())
     }
 
     /// 当てはめたバッファの設定を捨てる（次に使うときに決め直す）
