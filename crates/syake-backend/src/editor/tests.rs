@@ -8753,6 +8753,62 @@ fn モードラインを関数で作る() {
 }
 
 #[test]
+fn モードラインの部品を押すとコマンドを動かす() {
+    use syake_protocol::msg::MouseKind::*;
+    let (mut e, _t) = ext_ed("ab\ncd\n", "");
+    // 押して離した後の、エコー領域
+    let push = |e: &mut Editor, word: &str, y: u16| {
+        let line = screen(e)[y as usize].clone();
+        let x = line.find(word).unwrap_or_else(|| panic!("{word}: {line}")) as u16;
+        click(e, Down, x, y);
+        assert!(e.views[&1].mini.is_none(), "離すまでは動かさない");
+        click(e, Up, x, y);
+        // 候補が並ぶと、入力の行は上に動く
+        let row = e.views[&1].win_area().h;
+        let s = screen(e)[row].trim_end().to_string();
+        e.keyboard_quit(1);
+        e.views.get_mut(&1).unwrap().echo.clear();
+        s
+    };
+    e.resize(1, 100, 12);
+    assert!(push(&mut e, "L1 C0", 10).starts_with("Goto line"), "位置");
+    let s = push(&mut e, "t   All", 10);
+    assert!(s.contains("buffer"), "バッファの名前: {s}");
+    assert_eq!(push(&mut e, "-----", 10), "", "何も無い所");
+    // 引いたら、動かさない
+    click(&mut e, Down, 8, 10);
+    click(&mut e, Drag, 9, 10);
+    click(&mut e, Up, 9, 10);
+    assert!(e.views[&1].mini.is_none());
+    // 上のウィンドウ（境目）でも。ほかのウィンドウなら、選ぶだけ
+    keys(&mut e, "C-x 2");
+    let top = screen(&mut e).iter().position(|l| l.starts_with("-:")).unwrap() as u16;
+    assert!(top < 10 && push(&mut e, "L1 C0", top).starts_with("Goto line"));
+    assert_eq!((push(&mut e, "L1 C0", 10), e.views[&1].wins.sel), (String::new(), 1));
+    keys(&mut e, "C-x 1");
+    // 関数で作ったもの、ヘッダーライン
+    for code in [
+        r##"(define-command! "hit" "x" (lambda () (message "hit")))"##,
+        r##"(set-mode-line! (lambda () (list "あ" (list 'click "hit" "[A" (list 'click "goto-line" "B") "]") "z")))"##,
+        r##"(set-header-line! (lambda () (list 'click "hit" "top")))"##,
+    ] {
+        eval(&mut e, code);
+    }
+    e.resize(1, 100, 12);
+    let mut at = |x: u16, y: u16| {
+        click(&mut e, Down, x, y);
+        click(&mut e, Up, x, y);
+        let s = screen(&mut e).last().unwrap().trim_end().to_string();
+        e.keyboard_quit(1);
+        e.views.get_mut(&1).unwrap().echo.clear();
+        s
+    };
+    assert_eq!((at(1, 10), at(2, 10), at(5, 10), at(6, 10)), ("".into(), "hit".into(), "hit".into(), "".into()));
+    assert!(at(4, 10).starts_with("Goto line"), "内側のコマンド");
+    assert_eq!(at(1, 0), "hit", "ヘッダーライン");
+}
+
+#[test]
 fn モードラインの関数のエラーは組み込みに戻す() {
     let (mut e, _t) = ext_ed("ab", "(set-mode-line! (lambda () (insert! \"x\") (list \"ok\")))");
     let t = spans_text(&mode_line_spans(&mut e));

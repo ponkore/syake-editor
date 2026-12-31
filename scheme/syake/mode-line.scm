@@ -17,6 +17,7 @@
 ;;;   "文字列"                       そのまま
 ;;;   (list "文字列" '名前)          define-face! で作った色で
 ;;;   (list "文字列" '(face 文字の色 背景 飾り…))   その場で決めた色で（色は "#rrggbb"、0〜255、#f）
+;;;   (list 'click "コマンド" 部品…)  押すと、コマンドを動かす（部品はいくつでも。入れ子にもできる）
 ;;;   'fill / (list 'fill "─" '色)   残りの幅を埋める（いくつも置けば等しく分ける）
 ;;;   #f、'()                        何も出さない
 ;;;   部品のリスト                   入れ子にできる
@@ -24,6 +25,7 @@
 
 (provide ml
          ml-num
+         click
          powerline
          powerline-right
          mode-line-preset!
@@ -41,12 +43,21 @@
   (let ([n (ml name)])
     (if (and n (> n 0)) (number->string n) #f)))
 
+;; 押すとコマンド cmd を動かす部品
+(define (click cmd . parts) (cons 'click (cons cmd parts)))
+
 ;; 空の文字列と #f を除く
 (define (present? s) (and s (not (equal? s ""))))
 
 ;; ------------------------------------------------------------------------
-;; powerline: (文字列 文字の色 背景 飾り…) の並びを、矢印でつないだ部品にする
+;; powerline: (文字列 文字の色 背景 飾り…) の並びを、矢印でつないだ部品にする。文字列の代わりに
+;; (cons "コマンド" 文字列) と書くと、押したときにコマンドを動かす
 ;; ------------------------------------------------------------------------
+
+;; 部品の文字列（無ければ #f）と、それを色 face で出す部品
+(define (seg-text s) (if (pair? (car s)) (cdr (car s)) (car s)))
+(define (seg-part s face)
+  (let ([part (list (seg-text s) face)]) (if (pair? (car s)) (click (car (car s)) part) part)))
 
 ;; 左寄せの並び。矢印の色は、左の背景を文字の色に、右の背景を背景にする（最後は `tail` の背景へ）
 (define (powerline segs sep tail-bg)
@@ -61,7 +72,7 @@
                [next-bg (if (null? (cdr segs)) tail-bg (caddr (cadr segs)))])
           (loop (cdr segs)
                 (cons (list sep (list 'face bg next-bg))
-                      (cons (list text (append (list 'face fg bg) flags)) acc)))))))
+                      (cons (seg-part s (append (list 'face fg bg) flags)) acc)))))))
 
 ;; 右寄せの並び。矢印は左向きで、各部品の前に置く（最初の矢印は `head` の背景から）
 (define (powerline-right segs sep head-bg)
@@ -75,14 +86,14 @@
                [flags (cdddr s)])
           (loop (cdr segs)
                 bg
-                (cons (list text (append (list 'face fg bg) flags))
+                (cons (seg-part s (append (list 'face fg bg) flags))
                       (cons (list sep (list 'face bg prev)) acc)))))))
 
 ;; 文字列が #f か空の部品を除く
 (define (filter-segs segs)
   (cond
     [(null? segs) '()]
-    [(present? (car (car segs))) (cons (car segs) (filter-segs (cdr segs)))]
+    [(present? (seg-text (car segs))) (cons (car segs) (filter-segs (cdr segs)))]
     [else (filter-segs (cdr segs))]))
 
 ;; ------------------------------------------------------------------------
@@ -155,29 +166,29 @@
          [project (ml 'project)])
     (list
      (powerline
-      (list (list (and project (string-append "  " project " ")) white (tint "#5f5f87"))
-            (list (string-append " " state (ml 'buffer-name) " ") white (tint "#005f87") 'bold)
+      (list (list (cons "project-search" (and project (string-append "  " project " "))) white (tint "#5f5f87"))
+            (list (cons "switch-to-buffer" (string-append " " state (ml 'buffer-name) " ")) white (tint "#005f87") 'bold)
             (list (and flags (string-append " " flags " ")) white (tint "#af0000"))
-            (list (and branch
-                       (string-append "  " branch (if changes (string-append " " changes) "") " "))
+            (list (cons "vc-diff" (and branch
+                       (string-append "  " branch (if changes (string-append " " changes) "") " ")))
                   white
                   (tint "#5f8700"))
-            (list (and mode (string-append " " (mode-line-icon-of mode) " " mode " ")) white (tint "#875f87"))
+            (list (cons "describe-mode" (and mode (string-append " " (mode-line-icon-of mode) " " mode " "))) white (tint "#875f87"))
             (list (let ([xs (extras)]) (if (null? xs) #f (string-append " " (join-with xs " ") " ")))
                   white
                   (tint "#5f5f5f"))
-            (list (and (or errors warnings)
+            (list (cons "flymake-show-buffer-diagnostics" (and (or errors warnings)
                        (string-append " "
                                       (if errors (string-append " " errors " ") "")
-                                      (if warnings (string-append " " warnings " ") "")))
+                                      (if warnings (string-append " " warnings " ") ""))))
                   white
                   (tint "#af5f00")))
       ""
       "#262626")
      (list 'fill (list 'face #f "#262626"))
-     (powerline-right (list (list (and (ml 'time) (string-append " " (ml 'time) " ")) white (tint "#3a3a3a"))
-                            (list (and (ml 'coding) (string-append " " (ml 'coding) " ")) white (tint "#5f5f5f"))
-                            (list (string-append " " (position-text) " ") "#000000" (tint "#87afd7") 'bold))
+     (powerline-right (list (list (cons "calendar" (and (ml 'time) (string-append " " (ml 'time) " "))) white (tint "#3a3a3a"))
+                            (list (cons "revert-buffer-with-coding-system" (and (ml 'coding) (string-append " " (ml 'coding) " "))) white (tint "#5f5f5f"))
+                            (list (cons "goto-line" (string-append " " (position-text) " ")) "#000000" (tint "#87afd7") 'bold))
                       ""
                       "#262626"))))
 
@@ -198,21 +209,20 @@
          [xs (extras)]
          [bold (if active '(face #f #f bold) '(face #f #f))])
     (list " "
-          (and project (list "📁 " project "  "))
+          (and project (list (click "project-search" "📁 " project) "  "))
           state
           " "
-          (list (ml 'buffer-name) bold)
+          (click "switch-to-buffer" (list (ml 'buffer-name) bold))
           (and flags (list (string-append "  ⛔ " flags) '(face "#ff5f5f" #f bold)))
-          (and branch (list "  🌿 " branch (if changes (string-append " " changes) "")))
-          (and mode (list "  🧩 " mode))
+          (and branch (click "vc-diff" "  🌿 " branch (if changes (string-append " " changes) "")))
+          (and mode (click "describe-mode" "  🧩 " mode))
           (if (null? xs) #f (list "  " (join-with xs " ")))
-          (and errors (list (string-append "  🔴 " errors)))
-          (and warnings (list (string-append "  🟡 " warnings)))
+          (and errors (click "flymake-show-buffer-diagnostics" (string-append "  🔴 " errors)))
+          (and warnings (click "flymake-show-buffer-diagnostics" (string-append "  🟡 " warnings)))
           'fill
-          (and (ml 'coding) (list (ml 'coding) "  "))
-          "📍 "
-          (position-text)
-          (and (ml 'time) (list "  🕒 " (ml 'time)))
+          (and (ml 'coding) (list (click "revert-buffer-with-coding-system" (ml 'coding)) "  "))
+          (click "goto-line" "📍 " (position-text))
+          (and (ml 'time) (click "calendar" "  🕒 " (ml 'time)))
           " ")))
 
 ;; 見本の形を選ぶ（'starship、'emoji、'default）

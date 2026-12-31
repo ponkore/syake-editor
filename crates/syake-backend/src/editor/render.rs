@@ -1388,13 +1388,13 @@ impl Editor {
         // ヘッダーライン（出すことは、描く前に決めてある）
         if self.views[&id].header.line {
             let info = self.mode_line_info(id, active);
-            out[0] = self.ext_header_line(id, info, mt).unwrap_or_default();
+            out[0] = self.ext_header_line(id, info, mt).map(|l| l.row).unwrap_or_default();
         }
         // モードライン。拡張のもの（set-mode-line!）が無ければ、組み込みのもの
         let info = self.mode_line_info(id, active);
         let default = info.default.clone();
         match self.ext_mode_line(id, info, mt) {
-            Some(row) => out.push(row),
+            Some(l) => out.push(l.row),
             None => {
                 let (mut mode, w) = fit(&(default + " "), tcols, mt);
                 mode.push_str(&"-".repeat(tcols.saturating_sub(w)));
@@ -1441,11 +1441,6 @@ impl Editor {
             (None, None) => String::new(),
             (l, m) => format!("  ({})", [l, m.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ")),
         };
-        let lang = lang
-            + &self.lsp_label(e.id).unwrap_or_default()
-            + &self.overlay_label(e.id).unwrap_or_default()
-            + &cursors.map(|n| format!("  mc:{n}")).unwrap_or_default()
-            + &self.comint_label(e.id).or_else(|| self.vterm_label(e.id)).unwrap_or_default();
         let position = self.position_label(id);
         // プロジェクトの名前は、emacs の project-mode-line と同じく後ろに
         let proj = project.as_deref().map(|p| format!("  {p}")).unwrap_or_default();
@@ -1457,8 +1452,43 @@ impl Editor {
             vc.map(|(b, a, c, d)| format!("  Git{}{b}", if a + c + d > 0 { ':' } else { '-' })).unwrap_or_default();
         let time = Some(&set.mode_line_time).filter(|f| !f.is_empty()).and_then(|f| crate::config::clock_text(f).ok());
         let clock = time.as_deref().map(|t| format!("  {t}")).unwrap_or_default();
-        let mode =
-            format!("-:{state}-  {}{flags}   {position}  L{} C{col}{vc}{lang}{format}{proj}{clock} ", e.name, line + 1);
+        let flags_command = match &e.file {
+            Some(f) if f.conflict.is_some() => "resolve-external-conflict",
+            Some(f) if f.missing => "",
+            Some(_) if e.unreviewed_external => "diff-since-reviewed",
+            Some(_) => "trust-project",
+            None => "",
+        };
+        // 部品と、押したときに動かすコマンド（無ければ空）
+        let parts: [(&str, &str); 17] = [
+            ("-:", ""),
+            (state, if modified && e.file.is_some() { "diff-buffer-with-file" } else { "" }),
+            ("-  ", ""),
+            (&e.name, "switch-to-buffer"),
+            (&flags, flags_command),
+            ("   ", ""),
+            (&format!("{position}  L{} C{col}", line + 1), "goto-line"),
+            (&vc, "vc-diff"),
+            (&lang, "describe-mode"),
+            (&self.lsp_label(e.id).unwrap_or_default(), "flymake-show-buffer-diagnostics"),
+            (&self.overlay_label(e.id).unwrap_or_default(), "diff-overlay-mode"),
+            (&cursors.map(|n| format!("  mc:{n}")).unwrap_or_default(), ""),
+            (&self.comint_label(e.id).or_else(|| self.vterm_label(e.id)).unwrap_or_default(), ""),
+            (&format, "revert-buffer-with-coding-system"),
+            (&proj, "project-search"),
+            (&clock, "calendar"),
+            (" ", ""),
+        ];
+        let mut mode = String::new();
+        let mut clicks = Vec::new();
+        for (text, command) in parts {
+            // 前の空白は、部品に含めない
+            let from = mode.len() + (text.len() - text.trim_start().len());
+            mode.push_str(text);
+            if !command.is_empty() && from < mode.len() {
+                clicks.push((from..mode.len(), command));
+            }
+        }
         let strip = |s: String| {
             let t = s.trim_start().trim_start_matches(['[', '(']).trim_end_matches([']', ')']).to_string();
             (!t.is_empty()).then_some(t)
@@ -1498,6 +1528,23 @@ impl Editor {
             width: self.term_cols(id),
             time,
             default: mode.trim_end().to_string(),
+            clicks,
+        }
+    }
+
+    /// ポイントのあるウィンドウの、モードライン（`header` ならヘッダーライン）の `col` 桁目を押したときに動かす
+    /// コマンド
+    pub(super) fn line_command(&mut self, id: u32, header: bool, col: usize) -> Option<String> {
+        let (info, m) = (self.mode_line_info(id, true), self.metrics(id));
+        let (default, clicks) = (info.default.clone(), info.clicks.clone());
+        let ext = if header { self.ext_header_line(id, info, m) } else { self.ext_mode_line(id, info, m) };
+        match ext {
+            Some(l) => l.clicks.into_iter().find(|(r, _)| r.contains(&col)).map(|(_, c)| c),
+            None if header => None,
+            None => {
+                let at = |i: usize| width_of(&default[..i.min(default.len())], m);
+                clicks.into_iter().find(|(r, _)| (at(r.start)..at(r.end)).contains(&col)).map(|(_, c)| c.to_string())
+            }
         }
     }
 

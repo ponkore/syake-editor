@@ -559,7 +559,7 @@ pub struct Ext {
     header_line: Option<SteelVal>,
     headers: HashMap<u32, SteelVal>,
     /// 作ったモードラインとヘッダーライン（新しいものほど後ろ）。関数を呼ぶのは、要素などが変わったときだけ
-    lines: Vec<(LineKey, Option<Row>)>,
+    lines: Vec<(LineKey, Option<BuiltLine>)>,
     /// 拡張の処理を動かした回数など（変わったら、`lines` を作り直す）
     line_era: u64,
     /// ファイラーの出し方を決める関数（`set-filer-launcher!`。無ければ端末を明け渡す。§5-8）
@@ -4459,6 +4459,16 @@ pub(super) struct ModeLineInfo {
     pub width: usize,
     /// 組み込みのモードライン（そのまま出すときの文字列。右の `-` の埋めは除く）
     pub default: String,
+    /// 組み込みのモードラインの部品を押したときのコマンド（`default` のバイトの範囲と、コマンドの名前）
+    pub clicks: Vec<(std::ops::Range<usize>, &'static str)>,
+}
+
+/// 作ったモードラインかヘッダーライン
+#[derive(Clone, Debug)]
+pub(super) struct BuiltLine {
+    pub row: Row,
+    /// 押したときのコマンド（桁の範囲と、コマンドの名前）
+    pub clicks: Vec<(std::ops::Range<usize>, String)>,
 }
 
 pub(super) const ML_ELEMENTS: &str = "state, modified?, read-only?, buffer-name, flags, position, line, column, coding, mode, minor-modes, lsp, lsp-name, errors, warnings, overlay, shell, git-branch, git-added, git-changed, git-removed, project, path, cursors, time, active?, width, default";
@@ -4525,6 +4535,8 @@ enum FaceRef {
 /// モードラインの部品
 enum Seg {
     Text(String, Option<FaceRef>),
+    /// ここから次の `Click` まで、押したときのコマンド（None なら無し）
+    Click(Option<String>),
     /// 残りの幅を埋める（埋める文字、色）
     Fill(String, Option<FaceRef>),
 }
@@ -4571,7 +4583,7 @@ fn is_inline_face(v: &SteelVal) -> bool {
 }
 
 /// 関数の返したリストを部品にする。文字列、(文字列 '色)、'fill、('fill "─" '色)、#f や '()（何も出さない）、
-/// 部品のリスト（入れ子にできる）
+/// (click "コマンド" 部品…)（押すとコマンドを動かす）、部品のリスト（入れ子にできる）
 fn segments(v: &SteelVal, out: &mut Vec<Seg>, depth: usize) -> Result<(), String> {
     if depth > 16 {
         return Err(tr!("The parts of the mode line are nested too deeply"));
@@ -4589,6 +4601,19 @@ fn segments(v: &SteelVal, out: &mut Vec<Seg>, depth: usize) -> Result<(), String
                 }
                 [SteelVal::StringV(t), f] if is_inline_face(f) => {
                     out.push(Seg::Text(t.to_string(), Some(face_ref(f)?)))
+                }
+                [SteelVal::SymbolV(k), command, rest @ ..] if k.as_str() == "click" => {
+                    let name = name_of(command).ok_or_else(|| {
+                        tr!("Write a clickable part as (click \"command\" part…): {value}", value = v)
+                    })?;
+                    // 入れ子なら、内側のコマンドにして、終わったら外側のものに戻す
+                    let outer =
+                        out.iter().rev().find_map(|s| if let Seg::Click(c) = s { Some(c.clone()) } else { None });
+                    out.push(Seg::Click(Some(name)));
+                    for x in rest {
+                        segments(x, out, depth + 1)?;
+                    }
+                    out.push(Seg::Click(outer.flatten()));
                 }
                 [SteelVal::SymbolV(k), rest @ ..] if k.as_str() == "fill" => {
                     let mut ch = " ".to_string();
@@ -4718,13 +4743,23 @@ impl Editor {
 
     /// 拡張のモードラインを作る（`set-mode-line!` が無いか、Engine が使えなければ None で、組み込みのもの）。
     /// 関数がエラーになったら、知らせて組み込みのものに戻す
-    pub(super) fn ext_mode_line(&mut self, id: u32, info: ModeLineInfo, m: super::render::Metrics) -> Option<Row> {
+    pub(super) fn ext_mode_line(
+        &mut self,
+        id: u32,
+        info: ModeLineInfo,
+        m: super::render::Metrics,
+    ) -> Option<BuiltLine> {
         let f = self.ext.mode_line.clone()?;
         self.ext_line(id, LineKind::Mode, f, info, m)
     }
 
     /// ヘッダーラインを作る（バッファごとのものが先。関数が何も返さなければ None で、出さない）
-    pub(super) fn ext_header_line(&mut self, id: u32, info: ModeLineInfo, m: super::render::Metrics) -> Option<Row> {
+    pub(super) fn ext_header_line(
+        &mut self,
+        id: u32,
+        info: ModeLineInfo,
+        m: super::render::Metrics,
+    ) -> Option<BuiltLine> {
         let own = self.ext.headers.get(&self.views[&id].buf);
         let f = own.or(self.ext.header_line.as_ref())?.clone();
         self.ext_line(id, LineKind::Header, f, info, m)
@@ -4737,7 +4772,7 @@ impl Editor {
         f: SteelVal,
         info: ModeLineInfo,
         m: super::render::Metrics,
-    ) -> Option<Row> {
+    ) -> Option<BuiltLine> {
         // コマンドの中から描くことは無いが、Engine を使っている間は組み込みのもの
         self.ext.engine.as_ref()?;
         let e = self.cur(id);
@@ -4819,7 +4854,7 @@ impl Editor {
         active: bool,
         m: super::render::Metrics,
         kind: LineKind,
-    ) -> Result<Row, String> {
+    ) -> Result<BuiltLine, String> {
         use super::render::{clip, width_of};
         let (base_name, base_style) = match (kind, active) {
             (LineKind::Header, _) => ("header-line", style::MODE_LINE_INACTIVE),
@@ -4856,8 +4891,16 @@ impl Editor {
             }
         };
         let mut nth_fill = 0;
+        let mut clicks = Vec::new();
+        let mut open: Option<(usize, String)> = None;
         for s in segs {
             match s {
+                Seg::Click(c) => {
+                    if let Some((from, name)) = open.take().filter(|(from, _)| *from < used) {
+                        clicks.push((from..used, name));
+                    }
+                    open = c.clone().map(|c| (used, c));
+                }
                 Seg::Text(t, f) => push(t.clone(), face_attr(f)?, &mut row, &mut used),
                 Seg::Fill(ch, f) => {
                     // 余りは前の fill に回す
@@ -4872,7 +4915,7 @@ impl Editor {
         if used < width {
             push(" ".repeat(width - used), base, &mut row, &mut used);
         }
-        Ok(row)
+        Ok(BuiltLine { row, clicks })
     }
 }
 

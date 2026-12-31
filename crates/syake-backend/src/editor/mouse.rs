@@ -8,7 +8,9 @@
 //!   選んだ後なら、その単位で伸ばす
 //! - 分割の境目（上下に分けたときの、上のウィンドウのモードライン。左右に分けたときの区切りの線）を押したまま
 //!   動かす: 境目を動かしてウィンドウの大きさを変える（emacs の mouse-drag-mode-line、mouse-drag-vertical-line）。
-//!   動かさずに離したら、そのウィンドウを選ぶ。いちばん下のモードラインは、そのウィンドウを選ぶだけ
+//!   動かさずに離したら、そのウィンドウを選ぶ
+//! - モードラインとヘッダーラインの部品（バッファの名前など）: 選んでいるウィンドウのものを押して離すと、部品の
+//!   コマンドを動かす（emacs のモードラインの mouse-1）。ほかのウィンドウのものは、そのウィンドウを選ぶだけ
 //! - ホイール（mwheel-scroll）: マウスの下のウィンドウをスクロールする（選ぶウィンドウは変えない）。横のホイールは、
 //!   行を折り返していないウィンドウだけ
 //! - 補完の小窓とミニバッファの候補は、クリックで選んで決め、ホイールで送る。それ以外は、ミニバッファで読んでいる
@@ -21,7 +23,7 @@ use syake_i18n::tr;
 use syake_protocol::msg::{Key, KeyEv, MouseEv, MouseKind, Wheel};
 
 use super::commands::word_class;
-use super::keymap::{Cmd, Lookup};
+use super::keymap::{Bound, Cmd, Lookup};
 use super::{Editor, lookup_in};
 
 /// ホイールの 1 回でスクロールする行と、横に送る桁
@@ -48,6 +50,8 @@ pub(super) enum Drag {
     TermApp,
     /// 分割の境目。分割への道、押したウィンドウ（区切りの線なら無い）、動かしたか
     Border { path: Vec<bool>, win: Option<usize>, moved: bool },
+    /// モードラインかヘッダーラインの部品。動かさずに離したら、コマンドを動かす
+    Line { command: String },
 }
 
 impl Editor {
@@ -71,7 +75,7 @@ impl Editor {
             MouseKind::Wheel(w) => self.mouse_wheel(id, ev, w),
             MouseKind::Down => self.mouse_down(id, ev),
             MouseKind::Drag if ev.button == 0 => self.mouse_drag(id, x, y),
-            MouseKind::Up if ev.button == 0 => self.mouse_up(id),
+            MouseKind::Up if ev.button == 0 => self.mouse_up(id, x, y),
             _ => {}
         }
     }
@@ -150,11 +154,16 @@ impl Editor {
             return;
         }
         let Some((w, r)) = hit else { return };
-        // いちばん下のモードラインは、そのウィンドウを選ぶだけ
         if y + 1 == r.y + r.h || x >= r.x + r.w {
-            if left {
+            if left && self.views[&id].wins.sel != w {
                 self.mouse_select(id, w);
+            } else if left && x < r.x + r.w {
+                self.mouse_line(id, false, x - r.x);
             }
+            return;
+        }
+        let v = &self.views[&id];
+        if left && v.wins.sel == w && y - r.y < v.header_rows() && self.mouse_line(id, true, x - r.x) {
             return;
         }
         if self.views[&id].isearch.is_some() {
@@ -299,6 +308,8 @@ impl Editor {
                 v.mouse_at = Some((v.wins.sel, row, col));
                 self.run_with(id, Cmd::MouseDragRegion, None);
             }
+            // 押したまま動かしたら、やめる
+            Some(Drag::Line { .. }) => self.views.get_mut(&id).expect("ある").drag = None,
             Some(Drag::TermApp) | None => {}
         }
     }
@@ -328,11 +339,41 @@ impl Editor {
         self.views.values().filter_map(|v| v.drag_scroll.map(|d| d.0)).min()
     }
 
-    fn mouse_up(&mut self, id: u32) {
+    fn mouse_up(&mut self, id: u32, x: usize, y: usize) {
         let v = self.views.get_mut(&id).expect("ある");
         v.drag_scroll = None;
-        if let Some(Drag::Border { win: Some(w), moved: false, .. }) = v.drag.take() {
-            self.mouse_select(id, w);
+        match v.drag.take() {
+            Some(Drag::Border { win: Some(w), moved: false, .. }) if v.wins.sel != w => self.mouse_select(id, w),
+            // 上下に分けたときの、上のウィンドウのモードライン
+            Some(Drag::Border { win: Some(w), moved: false, .. }) => {
+                let area = v.win_area();
+                let rect = v.wins.layout.rects(area).into_iter().find(|(k, _)| *k == w).map(|(_, r)| r);
+                if let Some(r) = rect.filter(|r| y + 1 == r.y + r.h && r.contains(x, y)) {
+                    self.mouse_line(id, false, x - r.x);
+                    self.mouse_up(id, x, y);
+                }
+            }
+            Some(Drag::Line { command }) => self.run_bound(id, Bound::from_name(&command)),
+            _ => {}
+        }
+    }
+
+    /// モードライン（`header` ならヘッダーライン）の `col` 桁目に部品のコマンドがあれば、離したときに動かす
+    fn mouse_line(&mut self, id: u32, header: bool, col: usize) -> bool {
+        let found = self.line_command(id, header, col);
+        let hit = found.is_some();
+        self.views.get_mut(&id).expect("ある").drag = found.map(|command| Drag::Line { command });
+        hit
+    }
+
+    /// 割り当てたものを動かす
+    pub(super) fn run_bound(&mut self, id: u32, bound: Bound) {
+        match bound {
+            Bound::Cmd(c) => self.run_with(id, c, None),
+            Bound::Ext(n) => {
+                self.ext.next = Some(n.to_string());
+                self.run_with(id, Cmd::ExtCommand, None);
+            }
         }
     }
 

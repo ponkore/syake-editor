@@ -6,7 +6,7 @@
 
 use syake_protocol::msg::{Key, KeyEv, MouseEv, MouseKind, Row, Span, Wheel, style};
 
-use super::keymap::{Bound, Cmd};
+use super::keymap::Bound;
 use super::render::{Metrics, clip, splice, width_of};
 use super::window::Rect;
 use super::{Editor, View};
@@ -91,13 +91,7 @@ impl Editor {
         let v = self.views.get_mut(&id).expect("ある");
         let Some(m) = v.menu.take() else { return };
         v.echo.clear();
-        match Bound::from_name(&m.items[m.sel].command) {
-            Bound::Cmd(c) => self.run_with(id, c, None),
-            Bound::Ext(n) => {
-                self.ext.next = Some(n.to_string());
-                self.run_with(id, Cmd::ExtCommand, None);
-            }
-        }
+        self.run_bound(id, Bound::from_name(&m.items[m.sel].command));
     }
 
     /// メニューを出している間のマウス（処理したら true）
