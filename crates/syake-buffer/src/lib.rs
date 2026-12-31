@@ -441,6 +441,25 @@ impl Buffer {
         self.history.clear();
     }
 
+    /// undo の記録を、ファイルに残せるバイト列にする（`limit` バイトほどに収まるように、古いものを捨てる）。いまの
+    /// 内容の時点が「いまの時点」になる。戻せるものが何も無ければ `None`。
+    pub fn undo_dump(&mut self, limit: usize) -> Option<Vec<u8>> {
+        self.history.boundary();
+        (self.history.states_len() > 1).then(|| self.history.dump(limit))
+    }
+
+    /// [`Buffer::undo_dump`] の記録に取り替える。いまの内容が、書き出したときの内容と同じでなければならない（違うと、
+    /// undo が壊れる）。形が違えば、何もせずに `false`。
+    pub fn undo_restore(&mut self, data: &[u8]) -> bool {
+        match undo::History::parse(data, self.history.limit) {
+            Some(h) => {
+                self.history = h;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// undo の記録の上限（バイト数）を変える。
     pub fn set_undo_limit(&mut self, bytes: usize) {
         self.history.limit = bytes;

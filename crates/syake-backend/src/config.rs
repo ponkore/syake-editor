@@ -373,6 +373,8 @@ settings! {
         "After saving an empty buffer, ask whether to delete the file (y deletes it and kills the buffer)";
     recent_max: usize = 200, "files.recent_max", Global, Check::Range(0, 10_000),
         "Number of recently used files to keep for C-x C-r (like recentf-max-saved-items in emacs; 0 keeps none). All projects share the list";
+    undo_history: bool = false, "files.undo_history", Global, Check::Any,
+        "Keep the undo history in a file when saving, so that you can undo after opening the file again or restarting the backend. Deleted text stays on disk too (in undo/ of the state folder, readable only by you)";
     autosave: bool = true, "autosave.enabled", Global, Check::Any,
         "Auto-save unsaved changes";
     autosave_idle_secs: u64 = crate::autosave::IDLE.as_secs(), "autosave.idle_secs", Global, Check::Range(1, 3600),

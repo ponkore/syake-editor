@@ -422,6 +422,10 @@ impl History {
         self.nodes.iter().map(state).collect()
     }
 
+    pub fn states_len(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.node(self.current).parent.is_some() || !self.open.changes.is_empty()
     }
@@ -443,6 +447,97 @@ impl History {
 
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    // -----------------------------------------------------------------------
+    // ファイルに残す形
+    // -----------------------------------------------------------------------
+
+    /// バイト列にする（大きければ、`limit` に収まるように古いものを捨てる）。区切っていない編集は含めない。
+    /// 数は 8 バイトのリトルエンディアン、文字列は長さと中身。無い番号は [`NONE`]
+    pub fn dump(&self, limit: usize) -> Vec<u8> {
+        let trimmed;
+        let h = if self.bytes > limit {
+            let mut h = self.clone();
+            h.limit = limit;
+            h.trim();
+            trimmed = h;
+            &trimmed
+        } else {
+            self
+        };
+        let mut out = Vec::with_capacity(h.bytes + h.nodes.len() * 64);
+        let mut num = |n: u64| out.extend_from_slice(&n.to_le_bytes());
+        for n in [h.root, h.current, h.next_id, h.nodes.len() as u64] {
+            num(n);
+        }
+        for (id, n) in &h.nodes {
+            let g = &n.group;
+            let point = g.point_before.map_or(NONE, |p| p as u64);
+            let mut num = |n: u64| out.extend_from_slice(&n.to_le_bytes());
+            for x in [*id, n.parent.unwrap_or(NONE), n.next.unwrap_or(NONE), n.time, point, g.changes.len() as u64] {
+                num(x);
+            }
+            for c in &g.changes {
+                for x in [c.start, c.old.len(), c.new.len()] {
+                    out.extend_from_slice(&(x as u64).to_le_bytes());
+                }
+                out.extend_from_slice(c.old.as_bytes());
+                out.extend_from_slice(c.new.as_bytes());
+            }
+        }
+        out
+    }
+
+    /// [`History::dump`] の逆。いまの時点を、保存した時点とする。形が違えば `None`。編集の位置が本文に合うかは
+    /// 確かめないので、呼んだ側が、書いたときと同じ本文であることを確かめる
+    pub fn parse(data: &[u8], limit: usize) -> Option<Self> {
+        let mut r = Reader(data);
+        let (root, current, next_id, count) = (r.num()?, r.num()?, r.num()?, r.num()?);
+        let id = |n: u64| (n != NONE).then_some(n);
+        let mut h =
+            Self { nodes: BTreeMap::new(), root, current, next_id, saved: Some(current), limit, ..Self::default() };
+        for _ in 0..count {
+            let (at, parent, next, time) = (r.num()?, id(r.num()?), id(r.num()?), r.num()?);
+            let mut g = Group { point_before: id(r.num()?).map(|p| p as usize), ..Group::default() };
+            for _ in 0..r.num()? {
+                let (start, old, new) = (r.num()? as usize, r.num()? as usize, r.num()? as usize);
+                let c = Change { start, old: r.text(old)?, new: r.text(new)? };
+                g.bytes += c.bytes();
+                g.changes.push(c);
+            }
+            // 親は、子より先に並ぶ
+            if at >= next_id
+                || parent.is_some_and(|p| p >= at || !h.nodes.contains_key(&p))
+                || parent.is_none() != (at == root)
+            {
+                return None;
+            }
+            h.bytes += g.bytes;
+            h.nodes.insert(at, Node { group: Arc::new(g), parent, next, time });
+        }
+        let linked =
+            h.nodes.iter().all(|(i, n)| n.next.is_none_or(|c| h.nodes.get(&c).is_some_and(|c| c.parent == Some(*i))));
+        (r.0.is_empty() && linked && h.nodes.contains_key(&root) && h.nodes.contains_key(&current)).then_some(h)
+    }
+}
+
+/// [`History::dump`] で、番号が無いこと
+const NONE: u64 = u64::MAX;
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn num(&mut self) -> Option<u64> {
+        let (n, rest) = self.0.split_first_chunk::<8>()?;
+        self.0 = rest;
+        Some(u64::from_le_bytes(*n))
+    }
+
+    fn text(&mut self, len: usize) -> Option<String> {
+        let (s, rest) = self.0.split_at_checked(len)?;
+        self.0 = rest;
+        Some(std::str::from_utf8(s).ok()?.to_string())
     }
 }
 
@@ -562,6 +657,37 @@ mod tests {
         check(&h);
         assert!(h.go(a).is_none(), "捨てた番号は使い回さない");
         assert_eq!((h.states().len(), h.can_undo()), (1, false));
+    }
+
+    #[test]
+    fn 書き出して読み戻す() {
+        let mut h = History::default();
+        h.set_point(3);
+        let a = put(&mut h, 1);
+        let b = put(&mut h, 2);
+        h.back();
+        h.record(ch(7, "消した", "日本"));
+        h.mark_saved();
+        let c = h.current();
+        let data = h.dump(usize::MAX);
+        let mut r = History::parse(&data, 1000).unwrap();
+        check(&r);
+        assert_eq!((r.states(), r.current(), r.saved, r.bytes, r.limit), (h.states(), c, Some(c), h.bytes, 1000));
+        assert_eq!(r.node(a).group.point_before, Some(3));
+        assert_eq!(r.back().unwrap().changes, [ch(7, "消した", "日本")]);
+        assert_eq!(r.go(b).unwrap().forward.len(), 1);
+        // 新しい時点の番号は重ならない
+        assert!(put(&mut r, 1) > c);
+        // 大きければ古いものを捨てる（元の記録は変えない）
+        let small = History::parse(&h.dump(1), 1000).unwrap();
+        check(&small);
+        assert_eq!((ids(&small), h.nodes.len()), (vec![a, c], 4));
+        // 途中で切れたもの、余ったもの、番号の合わないもの
+        assert!((0..data.len()).all(|n| History::parse(&data[..n], 1000).is_none()));
+        assert!(History::parse(&[&data[..], &[0]].concat(), 1000).is_none());
+        let mut bad = data.clone();
+        bad[8] = 99;
+        assert!(History::parse(&bad, 1000).is_none());
     }
 
     #[test]

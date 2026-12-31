@@ -3496,6 +3496,66 @@ fn wait_の_c_x_c_c_は取りやめるか尋ねる() {
 }
 
 #[test]
+fn undo_の履歴をファイルに残す() {
+    let t = Tmp::new("undo-file");
+    let (p, dir) = (t.path("a.txt"), t.path("undo"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&p, "one\n").unwrap();
+    let start = |on: bool| {
+        let mut e = ed("");
+        e.global.undo_history = on;
+        e.undo_dir = Some(dir.clone());
+        e.autosave = Some(AutoSave::sync(t.path("as")));
+        e.find_file(1, &p, false);
+        e
+    };
+    let files = || std::fs::read_dir(&dir).unwrap().count();
+    // 既定では残さない
+    assert!(!ed("").global.undo_history);
+    let mut e = start(false);
+    typing(&mut e, 1, "x");
+    keys(&mut e, "C-x C-s");
+    assert_eq!(files(), 0);
+    // 残して、開き直す
+    let mut e = start(true);
+    typing(&mut e, 1, "日本");
+    keys(&mut e, "C-x C-s C-e");
+    typing(&mut e, 1, "Z");
+    keys(&mut e, "C-x C-s");
+    assert_eq!(files(), 1);
+    // 保存していない編集は残らない
+    typing(&mut e, 1, "!!");
+    let mut e = start(true);
+    assert_eq!(text(&e), "日本xoneZ\n");
+    assert!(!e.cur(1).buf.is_modified());
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "日本xone\n");
+    keys(&mut e, "C-/");
+    assert_eq!(text(&e), "xone\n");
+    assert!(e.cur(1).buf.is_modified());
+    keys(&mut e, "C-M-_ C-M-_");
+    assert_eq!(text(&e), "日本xoneZ\n");
+    assert!(!e.cur(1).buf.is_modified());
+    // 外で変わっていれば使わない。壊れていても使わない
+    std::fs::write(&p, "日本xoneY\n").unwrap();
+    assert!(!start(true).cur(1).buf.can_undo());
+    std::fs::write(&p, "日本xoneZ\n").unwrap();
+    assert!(start(true).cur(1).buf.can_undo());
+    let f = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let mut bytes = std::fs::read(&f).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&f, bytes).unwrap();
+    assert!(!start(true).cur(1).buf.can_undo());
+    // --wait のファイルは残さない
+    std::fs::remove_file(&f).unwrap();
+    let mut e = start(true);
+    e.open_file(1, &p, true);
+    typing(&mut e, 1, "w");
+    keys(&mut e, "C-x C-s");
+    assert_eq!(files(), 0);
+}
+
+#[test]
 fn 起動のオプションでプレビューを画面いっぱいに出す() {
     let t = Tmp::new("want-preview");
     let (md, txt) = (t.path("a.md"), t.path("b.txt"));

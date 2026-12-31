@@ -397,6 +397,14 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
         ed.send_targets = editor::Targets::load(syake_protocol::dirs::send_targets_file(), shared.project.clone());
         ed.comint_history_dir = Some(syake_protocol::dirs::shell_history_dir());
         ed.minibuffer_history_dir = Some(syake_protocol::dirs::minibuffer_history_dir());
+        match syake_protocol::dirs::ensure_undo_dir() {
+            Ok(d) => {
+                let dir = d.clone();
+                std::thread::spawn(move || editor::undofile::sweep(&dir));
+                ed.undo_dir = Some(d);
+            }
+            Err(e) => log!("undo の履歴のフォルダを作れない: {e}"),
+        }
         ed.recent_file = Some(syake_protocol::dirs::recent_files_file());
         // 信頼したプロジェクトの設定（設定を読む前に）
         ed.trust = trust::TrustStore::load(syake_protocol::dirs::trust_file());

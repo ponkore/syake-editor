@@ -84,12 +84,17 @@ pub fn key_path(path: &Path) -> PathBuf {
 }
 
 /// FNV-1a（64 ビット）
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// 自動保存のファイルの名前
 pub fn file_name_for(path: &Path) -> String {
+    format!("{}.autosave", stem_for(path))
+}
+
+/// 状態のフォルダに置く、`path` のためのファイルの名前（拡張子を除く）
+pub fn stem_for(path: &Path) -> String {
     let p = key_path(path);
     // Windows のパスは大文字と小文字を区別しない
     let h = if cfg!(windows) {
@@ -105,7 +110,7 @@ pub fn file_name_for(path: &Path) -> String {
         .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .take(40)
         .collect();
-    format!("{h:016x}-{name}.autosave")
+    format!("{h:016x}-{name}")
 }
 
 fn header(path: &Path, disk_hash: Option<u64>, time_ms: u64) -> String {
@@ -146,7 +151,16 @@ fn read_record(r: &mut impl BufRead, body: bool) -> Option<Record> {
 }
 
 enum Job {
-    Write { file: PathBuf, header: String, snap: Snapshot },
+    Write {
+        file: PathBuf,
+        header: String,
+        snap: Snapshot,
+    },
+    /// できているものを書く（undo の履歴）
+    Raw {
+        file: PathBuf,
+        bytes: Vec<u8>,
+    },
     Remove(PathBuf),
     Flush(mpsc::Sender<()>),
 }
@@ -154,8 +168,14 @@ enum Job {
 fn run_job(job: Job) {
     match job {
         Job::Write { file, header, snap } => {
-            if let Err(e) = write_atomic(&file, &header, &snap) {
+            let parts = std::iter::once(header.as_bytes()).chain(snap.chunks().map(str::as_bytes));
+            if let Err(e) = write_atomic(&file, parts) {
                 log!("自動保存を書けない（{}）: {e}", file.display());
+            }
+        }
+        Job::Raw { file, bytes } => {
+            if let Err(e) = write_atomic(&file, std::iter::once(&bytes[..])) {
+                log!("{} を書けない: {e}", file.display());
             }
         }
         Job::Remove(file) => match std::fs::remove_file(&file) {
@@ -169,7 +189,7 @@ fn run_job(job: Job) {
     }
 }
 
-fn write_atomic(file: &Path, header: &str, snap: &Snapshot) -> io::Result<()> {
+fn write_atomic<'a>(file: &Path, parts: impl Iterator<Item = &'a [u8]>) -> io::Result<()> {
     let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
     let r = (|| {
         let mut opts = std::fs::OpenOptions::new();
@@ -177,9 +197,8 @@ fn write_atomic(file: &Path, header: &str, snap: &Snapshot) -> io::Result<()> {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
         let mut w = io::BufWriter::new(opts.open(&tmp)?);
-        w.write_all(header.as_bytes())?;
-        for c in snap.chunks() {
-            w.write_all(c.as_bytes())?;
+        for p in parts {
+            w.write_all(p)?;
         }
         let f = w.into_inner().map_err(|e| e.into_error())?;
         f.sync_data()?;
@@ -236,6 +255,16 @@ impl AutoSave {
     pub fn write(&self, path: &Path, disk_hash: Option<u64>, snap: Snapshot) {
         let header = header(path, disk_hash, now_ms());
         self.send(Job::Write { file: self.file_for(path), header, snap });
+    }
+
+    /// `file` に `bytes` を書く（書き出し用のスレッドで。undo の履歴）
+    pub fn write_raw(&self, file: PathBuf, bytes: Vec<u8>) {
+        self.send(Job::Raw { file, bytes });
+    }
+
+    /// `file` を消す（先に頼んだ書き出しの後で）
+    pub fn remove_raw(&self, file: PathBuf) {
+        self.send(Job::Remove(file));
     }
 
     pub fn remove(&self, path: &Path) {

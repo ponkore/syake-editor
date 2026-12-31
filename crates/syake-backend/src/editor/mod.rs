@@ -93,6 +93,7 @@ mod tests;
 mod truncate;
 mod trust;
 mod undo;
+pub mod undofile;
 mod vc;
 mod vterm;
 mod whichkey;
@@ -460,6 +461,8 @@ pub struct Editor {
     recent: Option<Vec<String>>,
     /// 最近使ったファイルを残すファイル（lib.rs が設定する。テストでは無いか、一時的なファイル）
     pub(crate) recent_file: Option<PathBuf>,
+    /// undo の履歴を残すフォルダ（lib.rs が設定する。テストでは無いか、一時的なフォルダ）
+    pub(crate) undo_dir: Option<PathBuf>,
     /// いまは最近使ったファイルに数えない（`--wait` のファイルを開いている間）
     recent_hold: bool,
     /// 自動保存（テストでは None のことが多い）
@@ -596,6 +599,7 @@ impl Editor {
             recent: None,
             recent_file: None,
             recent_hold: false,
+            undo_dir: None,
             autosave: None,
             tick: 0,
             replace_last: [None, None],

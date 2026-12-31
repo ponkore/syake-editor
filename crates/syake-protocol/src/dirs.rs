@@ -83,6 +83,14 @@ pub fn trust_file() -> PathBuf {
     state_dir().join("trust.toml")
 }
 
+/// undo の履歴のフォルダを用意する。Unix では 0700 にする（消した内容も入るので、本人だけが読めるように）。
+pub fn ensure_undo_dir() -> io::Result<PathBuf> {
+    imp::ensure_private(&state_dir(), false)?;
+    let d = state_dir().join("undo");
+    imp::ensure_private(&d, false)?;
+    Ok(d)
+}
+
 /// 自動保存のフォルダ（作らない）。
 pub fn autosave_dir() -> PathBuf {
     state_dir().join("autosave")

@@ -270,6 +270,7 @@ impl Editor {
         let lossy = decoded.lossy;
         self.bufs.get_mut(&b).expect("作った").file =
             Some(FileState::new(path.to_path_buf(), decoded.format, disk_hash, lossy));
+        self.undo_file_load(b);
         self.set_language(b);
         self.git_attach(b);
         self.lsp_attach(b);
@@ -466,6 +467,7 @@ impl Editor {
                 };
                 self.echo(id, msg);
                 self.lsp_saved(b);
+                self.undo_file_save(b);
                 // 言語が決まっていなければ、#! を書いて保存したかもしれないので決め直す（emacs と同じ）
                 if self.bufs[&b].lang.is_none() {
                     self.set_language(b);
@@ -518,6 +520,7 @@ impl Editor {
             self.echo(id, tr!("Cannot delete {path}: {error}", path = shown, error = err));
             return;
         }
+        self.undo_file_remove(&path);
         self.kill_and_ask(id, b);
         // プレビューも閉じるか尋ねていなければ、知らせる
         if self.views.get(&id).is_some_and(|v| v.mini.is_none()) {
