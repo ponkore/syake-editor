@@ -903,7 +903,7 @@ CAUTION: 文法のライブラリは、syake の中で動くプログラムで�
 |`+#f+` か `'()` |何も出しません
 |===
 
-要素の名前は、`buffer-name`、`state`（`+--+`、`+**+`、`+%%+` など）、`modified?`、`read-only?`、`position`（`All`、`Top`、`Bot`、`NN%`）、`line`、`column`、`coding`、`mode`、`minor-modes`（重ねているモードの表示名）、`project`、`path`（ファイルの場所。プロジェクトの名前、フォルダ、ファイルの名前のリスト）、`git-branch`、`git-added`、`git-changed`、`git-removed`、`lsp`、`lsp-name`、`errors`、`warnings`、`flags`、`overlay`、`shell`、`cursors`（マルチカーソルの数。1 つなら `+#f+`）、`time`（時刻。設定の `display.mode_line_time` の書式）、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）です。無いものは `+#f+` です。
+要素の名前は、`buffer-name`、`state`（`+--+`、`+**+`、`+%%+` など）、`modified?`、`read-only?`、`position`（`All`、`Top`、`Bot`、`NN%`）、`line`、`column`、`coding`、`mode`、`minor-modes`（重ねているモードの表示名）、`function`（カーソルのある関数や見出しの名前。設定の `display.mode_line_function` を `true` にしたとき）、`project`、`path`（ファイルの場所。プロジェクトの名前、フォルダ、ファイルの名前のリスト）、`git-branch`、`git-added`、`git-changed`、`git-removed`、`lsp`、`lsp-name`、`errors`、`warnings`、`flags`、`overlay`、`shell`、`cursors`（マルチカーソルの数。1 つなら `+#f+`）、`time`（時刻。設定の `display.mode_line_time` の書式）、`active?`（選んでいるウィンドウか）、`width`、`default`（組み込みのモードラインの文字列）です。無いものは `+#f+` です。
 
 [source,scheme]
 ----

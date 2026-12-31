@@ -1450,6 +1450,7 @@ impl Editor {
         let vc = git.as_ref().filter(|_| set.mode_line_branch);
         let vc =
             vc.map(|(b, a, c, d)| format!("  Git{}{b}", if a + c + d > 0 { ':' } else { '-' })).unwrap_or_default();
+        let function = e.syntax.as_ref().filter(|_| set.mode_line_function).and_then(|s| s.place_name(p, &e.buf));
         let time = Some(&set.mode_line_time).filter(|f| !f.is_empty()).and_then(|f| crate::config::clock_text(f).ok());
         let clock = time.as_deref().map(|t| format!("  {t}")).unwrap_or_default();
         let flags_command = match &e.file {
@@ -1460,7 +1461,7 @@ impl Editor {
             None => "",
         };
         // 部品と、押したときに動かすコマンド（無ければ空）
-        let parts: [(&str, &str); 17] = [
+        let parts: [(&str, &str); 18] = [
             ("-:", ""),
             (state, if modified && e.file.is_some() { "diff-buffer-with-file" } else { "" }),
             ("-  ", ""),
@@ -1470,6 +1471,7 @@ impl Editor {
             (&format!("{position}  L{} C{col}", line + 1), "goto-line"),
             (&vc, "vc-diff"),
             (&lang, "describe-mode"),
+            (&function.as_deref().map(|f| format!("  [{f}]")).unwrap_or_default(), ""),
             (&self.lsp_label(e.id).unwrap_or_default(), "flymake-show-buffer-diagnostics"),
             (&self.overlay_label(e.id).unwrap_or_default(), "diff-overlay-mode"),
             (&cursors.map(|n| format!("  mc:{n}")).unwrap_or_default(), ""),
@@ -1514,6 +1516,7 @@ impl Editor {
             coding: e.file.as_ref().map(|f| f.format.label().to_string()),
             mode: mode_label.map(str::to_string),
             minor_modes: minor_modes.clone(),
+            function: function.clone(),
             lsp: self.lsp_label(bid).and_then(strip),
             lsp_name: self.lsp_server_name(bid),
             errors,

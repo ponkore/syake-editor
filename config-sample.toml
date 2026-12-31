@@ -131,6 +131,10 @@
 # 組み込みのモードラインに、git のブランチを出す（Git-main。HEAD から変更があれば Git:main。emacs の vc-mode と同じ）。端末ごと
 # mode_line_branch = true
 
+# 組み込みのモードラインに、ポイントのある関数、クラス、見出しの名前を出す（[Editor::render] など。emacs の
+# which-function-mode と同じ）。端末ごと
+# mode_line_function = false
+
 # モードラインに時刻を出す。strftime の書式（"%H:%M"、"%m/%d %H:%M" など）で書く。空なら出さない。端末ごと
 # mode_line_time = ""
 

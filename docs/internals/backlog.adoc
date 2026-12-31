@@ -16,7 +16,6 @@ toc::[]
 * <<minor-preview,プレビュー>>
 * <<minor-theme,テーマ>>
 * <<minor-settings,設定>>
-* <<minor-mode-line,モードライン>>
 * <<minor-shell,シェルと端末>>のうち、OSC 8 のリンク
 
 == ふだんの編集で効くもの
@@ -139,9 +138,6 @@ a|`init.scm` で選んだ関数だけを、エージェントから呼べるよ�
 
 [[minor-settings]]設定（§4-6）::
 * 設定の一覧（`M-x customize`）で、言語やモードごとの設定、プロファイル、キーの割り当てを変えること
-
-[[minor-mode-line]]モードライン（§5-16）::
-* ポイントのある関数や見出しの名前（emacs の which-function-mode）
 
 計算機（§5-25）::
 * 式の変形と微積分、行列、複素数、単位の換算、日付の計算、グラフ、変数、計算の記録（emacs の calc の trail）

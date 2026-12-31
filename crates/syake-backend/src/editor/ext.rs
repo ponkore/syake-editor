@@ -4434,6 +4434,8 @@ pub(super) struct ModeLineInfo {
     pub mode: Option<String>,
     /// 重ねているモードの表示名（空白でつないだもの）
     pub minor_modes: Option<String>,
+    /// ポイントのある関数や見出しの名前（`display.mode_line_function` が無効なら None）
+    pub function: Option<String>,
     /// LSP の表示（rust-analyzer E1 W2 など。括弧を除いたもの）と、サーバーの名前、エラーと警告の数
     pub lsp: Option<String>,
     pub lsp_name: Option<String>,
@@ -4471,7 +4473,7 @@ pub(super) struct BuiltLine {
     pub clicks: Vec<(std::ops::Range<usize>, String)>,
 }
 
-pub(super) const ML_ELEMENTS: &str = "state, modified?, read-only?, buffer-name, flags, position, line, column, coding, mode, minor-modes, lsp, lsp-name, errors, warnings, overlay, shell, git-branch, git-added, git-changed, git-removed, project, path, cursors, time, active?, width, default";
+pub(super) const ML_ELEMENTS: &str = "state, modified?, read-only?, buffer-name, flags, position, line, column, coding, mode, minor-modes, function, lsp, lsp-name, errors, warnings, overlay, shell, git-branch, git-added, git-changed, git-removed, project, path, cursors, time, active?, width, default";
 
 impl ModeLineInfo {
     fn get(&self, name: &str) -> Result<SteelVal, String> {
@@ -4489,6 +4491,7 @@ impl ModeLineInfo {
             "coding" => s(&self.coding),
             "mode" => s(&self.mode),
             "minor-modes" => s(&self.minor_modes),
+            "function" => s(&self.function),
             "lsp" => s(&self.lsp),
             "lsp-name" => s(&self.lsp_name),
             "errors" => n(self.errors),

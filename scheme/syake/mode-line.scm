@@ -10,6 +10,7 @@
 ;;;   (header-line-preset! 'path)     ; 上の行に、ファイルの場所を出す（'none で消す）
 ;;;
 ;;; 時刻は、config.toml の display.mode_line_time（"%H:%M" など）を書くと出る（(ml 'time)）。
+;;; カーソルのある関数や見出しの名前は、display.mode_line_function を true にすると出る（(ml 'function)）。
 ;;; 関数を呼ぶのは、要素、ポイント、バッファの中身が変わったときと、拡張の処理が動いたときだけ。外の状態を読むなら、
 ;;; 変わったときに (force-mode-line-update!) を呼ぶ。
 ;;;
@@ -143,9 +144,9 @@
       (let loop ([rest (cdr strs)] [acc (car strs)])
         (if (null? rest) acc (loop (cdr rest) (string-append acc sep (car rest)))))))
 
-;; LSP とシェルなど、モードの後ろに付けるもの
+;; 関数の名前、LSP、シェルなど、モードの後ろに付けるもの
 (define (extras)
-  (filter present? (list (ml 'lsp) (ml 'overlay) (ml 'shell))))
+  (filter present? (list (ml 'function) (ml 'lsp) (ml 'overlay) (ml 'shell))))
 
 ;; starship 風（Nerd Font が要る）。左にプロジェクト、バッファ、git、モード、右に位置と文字コード
 (define (mode-line-starship)

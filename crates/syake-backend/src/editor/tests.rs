@@ -8753,6 +8753,21 @@ fn モードラインを関数で作る() {
 }
 
 #[test]
+fn モードラインに関数の名前を出す() {
+    let d = Tmp::new("which-function");
+    std::fs::write(d.path("a.rs"), "impl A {\n    fn f() { }\n}\n").unwrap();
+    let mut e = ed_rust();
+    open(&mut e, &d.path("a.rs"));
+    e.wait_syntax();
+    keys(&mut e, "C-n C-e");
+    assert!(!mode_line(&mut e).contains("[A::f]"), "既定では出さない");
+    e.views.get_mut(&1).unwrap().settings.mode_line_function = true;
+    assert!(mode_line(&mut e).contains("  [A::f]"), "{}", mode_line(&mut e));
+    keys(&mut e, "M->");
+    assert!(!mode_line(&mut e).contains("[A"), "{}", mode_line(&mut e));
+}
+
+#[test]
 fn モードラインの部品を押すとコマンドを動かす() {
     use syake_protocol::msg::MouseKind::*;
     let (mut e, _t) = ext_ed("ab\ncd\n", "");

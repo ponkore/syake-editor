@@ -138,6 +138,7 @@ git のリポジトリのファイルでは、ブランチの名前が出ます�
 [display]
 mode_line_time = "%H:%M"   # 時刻を出す（既定は ""）
 mode_line_branch = false   # ブランチを出さない
+mode_line_function = true  # カーソルのある関数、クラス、見出しの名前を出す（既定は false）
 ----
 
 既定の形のほかに、2 つの見本があります。`init.scm` に、次のように書きます。

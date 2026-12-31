@@ -1332,6 +1332,65 @@ fn line_faces(read: crate::plainlang::Reader, buf: &Buffer, range: Range<usize>)
     crate::plainlang::faces(read, &buf.slice(from..to))[range.start - from..range.end - from].to_vec()
 }
 
+/// [`Syntax::place_name`] の名前の長さの上限（文字）
+const NAME_LIMIT: usize = 48;
+
+fn children(n: Node<'_>) -> Vec<Node<'_>> {
+    (0..n.child_count()).filter_map(|i| n.child(i as _)).collect()
+}
+
+/// 関数やクラスなどを定義している節なら、その名前の節
+fn definition_name(n: Node<'_>) -> Option<Node<'_>> {
+    let kind = n.kind();
+    let is_function = |v: Node| v.kind().contains("function");
+    match kind {
+        "impl_item" => return n.child_by_field_name("type"),
+        // const f = () => {} と { f: () => {} }
+        "variable_declarator" => {
+            return n.child_by_field_name("name").filter(|_| n.child_by_field_name("value").is_some_and(is_function));
+        }
+        "pair" => {
+            return n.child_by_field_name("key").filter(|_| n.child_by_field_name("value").is_some_and(is_function));
+        }
+        _ => {}
+    }
+    const DEFINES: &[&str] = &[
+        "function",
+        "method",
+        "class",
+        "struct",
+        "enum",
+        "union",
+        "trait",
+        "interface",
+        "module",
+        "mod_item",
+        "namespace",
+        "macro",
+        "constructor",
+        "destructor",
+        "record",
+        "property_decl",
+        "procedure",
+        "trigger",
+    ];
+    if !DEFINES.iter().any(|k| kind.contains(k))
+        || ["call", "expression", "invocation"].iter().any(|k| kind.contains(k))
+    {
+        return None;
+    }
+    if let Some(name) = n.child_by_field_name("name") {
+        return Some(name);
+    }
+    // 名前に印の無い文法（SQL と Vim script）
+    let first = |n, kind: &str| children(n).into_iter().find(|c| c.kind() == kind);
+    match kind {
+        "create_function" | "create_procedure" | "create_trigger" => first(n, "object_reference"),
+        "function_definition" => first(n, "function_declaration")?.child(0),
+        _ => None,
+    }
+}
+
 impl Syntax {
     /// `pos` の 1 バイトの括弧と対になる括弧の位置（構文木で、その括弧を最初か最後の子に持つノードの、反対の端の子）。
     /// 構文木が無いか、括弧が構文木の 1 つの字句でなければ（文字列やコメントの中など）None
@@ -1376,6 +1435,96 @@ impl Syntax {
             node = n.parent();
         }
         Some(false)
+    }
+
+    /// `pos` のある関数、クラス、見出しなどの名前（`Editor::render`、`3.1 設定` など。emacs の which-function-mode）。
+    /// 定義は外側のものから順につなぎ、見出しはいちばん内側のものだけにする
+    pub fn place_name(&self, pos: usize, buf: &Buffer) -> Option<String> {
+        let State::Ready { tree, .. } = &self.state else { return None };
+        let root = tree.root_node();
+        let point = pos;
+        let mut pos = pos.min(root.end_byte().saturating_sub(1));
+        // 行の終わりは、その行の最後の文字の所とみなす
+        if pos > 0 && buf.slice(pos..buf.next_char(pos)) == "\n" {
+            let before = buf.prev_char(pos);
+            pos = if buf.slice(before..pos) == "\n" { pos } else { before };
+        }
+        let text = |n: Node| {
+            let s = buf.slice(n.start_byte()..n.end_byte().min(n.start_byte() + NAME_LIMIT * 4).min(buf.len_bytes()));
+            s.lines().next().unwrap_or("").trim().to_string()
+        };
+        let mut chain = Vec::new();
+        let mut node = Some(root.descendant_for_byte_range(pos, pos)?);
+        while let Some(n) = node {
+            chain.push(n);
+            node = n.parent();
+        }
+        // いちばん外（文書の全体）は除く
+        chain.pop();
+        let name = match self.lang.name {
+            "markdown" => {
+                let section = chain.iter().find(|n| n.kind() == "section")?;
+                // 下線の見出しは、節を作らない
+                let mut heads =
+                    children(*section).into_iter().filter(|c| c.kind().ends_with("_heading") && c.start_byte() <= pos);
+                heads.next_back().map(text)?.trim_matches(['#', ' ']).to_string()
+            }
+            "org" => {
+                let section = chain.iter().find(|n| n.kind() == "section")?;
+                let head = section.child_by_field_name("headline")?;
+                let item = head.child_by_field_name("item").map(text)?;
+                // TODO などの語を除く
+                let todo =
+                    item.split_once(' ').filter(|(w, _)| w.len() > 3 && w.chars().all(|c| c.is_ascii_uppercase()));
+                todo.map_or(item.clone(), |(_, rest)| rest.trim().to_string())
+            }
+            "latex" => {
+                let kinds = ["part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"];
+                let n = chain.iter().find(|n| kinds.contains(&n.kind()))?;
+                text(n.child_by_field_name("text")?).trim_matches(['{', '}']).to_string()
+            }
+            // 節は入れ子にならないので、前の見出しを探す
+            "asciidoc" => {
+                let mut n = chain.last().copied();
+                loop {
+                    let s = text(n?);
+                    let rest = s.trim_start_matches('=');
+                    if rest.len() < s.len() && rest.starts_with(' ') {
+                        break rest.trim().to_string();
+                    }
+                    n = n?.prev_sibling();
+                }
+            }
+            "toml" => {
+                let n = chain.iter().find(|n| n.kind().starts_with("table"))?;
+                text(*n).trim_matches(['[', ']']).to_string()
+            }
+            l if is_lisp(l) => {
+                let form = chain.last().filter(|n| point <= n.end_byte())?;
+                let s = buf.slice(form.start_byte()..form.end_byte().min(form.start_byte() + NAME_LIMIT * 4));
+                let mut words = s.strip_prefix('(')?.split(|c: char| c.is_whitespace() || "()[]".contains(c));
+                let head = words.next().filter(|w| w.starts_with("def") || w.contains("/def"))?;
+                let name = words.find(|w| !w.is_empty() && !w.starts_with('^'))?.trim_start_matches('\'').to_string();
+                // 名前の無いもの（`(define-values (a b) …)` など）でも、始めの語を出す
+                Some(name).filter(|n| *n != head)?
+            }
+            l => {
+                let names: Vec<String> = chain
+                    .iter()
+                    .rev()
+                    .filter(|n| point <= n.end_byte())
+                    .filter_map(|n| definition_name(*n).map(text))
+                    .collect();
+                // 型の引数は除く（`Vec<T>` は `Vec`）
+                let plain = names.iter().map(|n| n.split('<').next().unwrap_or(n).trim()).filter(|n| !n.is_empty());
+                plain.collect::<Vec<_>>().join(if matches!(l, "rust" | "php") { "::" } else { "." })
+            }
+        };
+        let mut short: String = name.chars().take(NAME_LIMIT).collect();
+        if short.len() < name.len() {
+            short.push('…');
+        }
+        (!short.is_empty()).then_some(short)
     }
 
     /// `pos` を含む文字列やコメントの始まり（外なら `Some(None)`）。構文木が無いか、その辺りが読めていなければ None
@@ -2040,6 +2189,46 @@ fn f() {}
         assert_eq!(faces[2], face::KEYWORD, "{faces:?}");
         assert_eq!(faces[text.find("# c").unwrap()], face::COMMENT, "{faces:?}");
         std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
+    #[ignore = "先に cargo build で文法のライブラリを作る（CI では作ってから --include-ignored で実行する）"]
+    fn 関数や見出しの名前を出す() {
+        let mut h = Highlighter::new(vec![built_grammar_dir()]);
+        // `@` がポイント
+        for (file, text, want) in [
+            ("a.rs", "mod m { impl<T> Vec<T> { fn f() { g(@); } } }\n", "m::Vec::f"),
+            ("a.rs", "use a;@\nfn f() {}\n", ""),
+            ("a.md", "# A\n\n## B c ##\n\ny@\n\n## C\n", "B c"),
+            ("a.md", "# A\n\nB\n---\n\ny@\n", "B"),
+            ("a.adoc", "= A\n\nx\n\n== B c\n\n----\n= y\n----\n\ny@\n\n== C\n", "B c"),
+            ("a.org", "* A\nx\n** TODO B c :t:\ny@\n", "B c"),
+            ("a.tex", "\\section{A}\nx\n\\subsection{B c}\ny@\n", "B c"),
+            ("a.py", "class A:\n  def b(self):\n    x = 1@\n", "A.b"),
+            ("a.ts", "class A { b() { return 1@ } }\n", "A.b"),
+            ("a.tsx", "const f = () => { return 1@ }\n", "f"),
+            ("a.js", "x = { g: function () { return 1@ } }\n", "g"),
+            ("a.php", "<?php class A { function b() { return 1@; } }", "A::b"),
+            ("a.cs", "namespace N { class A { int B() { return 1@; } } }", "N.A.B"),
+            ("a.scm", "(define (f x)\n  (let ((y 1)) y@))\n", "f"),
+            ("a.scm", "(f 1@)\n", ""),
+            ("a.el", "(defun f (x)\n  (let ((y 1)) y@))\n", "f"),
+            ("a.lisp", "(defvar *x* 1@)\n", "*x*"),
+            ("a.clj", "(defn ^:a f [x]\n  (let [y 1] y@))\n", "f"),
+            ("a.sh", "f() {\n  echo a@\n}\n", "f"),
+            ("a.toml", "[a.b]\nx = 1@\n", "a.b"),
+            ("a.sql", "CREATE FUNCTION f() RETURNS int AS $$ SELECT 1@; $$ LANGUAGE sql;", "f"),
+            ("a.vim", "function! F()\n  let x = 1@\nendfunction\n", "F"),
+            ("a.json", "{\"a\": 1@}", ""),
+        ] {
+            let at = text.find('@').unwrap();
+            let mut buf = Buffer::from_text(&text.replace('@', ""));
+            let mut syn = h.start(detect(Path::new(file)).unwrap(), 1, &mut buf);
+            for p in h.wait() {
+                h.finish(&mut syn, p, &mut buf).unwrap();
+            }
+            assert_eq!(syn.place_name(at, &buf).unwrap_or_default(), want, "{file}: {text}");
+        }
     }
 
     #[test]

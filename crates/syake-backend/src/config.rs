@@ -299,6 +299,8 @@ settings! {
         "Give the links of a preview to the terminal (OSC 8), so that the terminal can show where they lead and open them. While syake uses the mouse, hold Shift to click them. Only http, https and mailto links are given";
     mode_line_branch: bool = true, "display.mode_line_branch", View, Check::Any,
         "Show the git branch in the built-in mode line (Git-main, or Git:main if the file has changes from HEAD, like vc-mode in emacs)";
+    mode_line_function: bool = false, "display.mode_line_function", View, Check::Any,
+        "Show the name of the function, the class or the heading at point in the built-in mode line, such as [Editor::render] (like which-function-mode in emacs)";
     mode_line_time: String = String::new(), "display.mode_line_time", View, Check::TimeFormat,
         "Show the time in the mode line, in a format of strftime (such as \"%H:%M\" or \"%m/%d %H:%M\"). Empty: not shown";
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
