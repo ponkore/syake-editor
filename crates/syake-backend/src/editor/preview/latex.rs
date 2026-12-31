@@ -2,10 +2,11 @@
 //! （pulldown-cmark のイベント）に直す。組版はせず、文章の形（見出し、段落、リスト、表、コード、数式、脚注）だけを見せる。
 //!
 //! 読むもの:
+//! - `\input`、`\include`、`\subfile`、`\import` で分けたファイル（[`super::texpre`] で、先につなぐ）
 //! - `\newcommand` などのマクロ（[`super::texpre`] で、先に広げる）
 //! - `\begin{document}` があれば、その前（プリアンブル）は `\title`、`\author`、`\date` などだけを読み、`\maketitle` で出す。
 //!   文書全体のファイルなので、章や節、式、図と表、定理に番号を付け、`\ref` などもその番号にする
-//! - 目次（`\tableofcontents`）、BibTeX の文献（`\bibliography`、`\addbibresource`。[`super::bib`]）
+//! - 目次（`\tableofcontents`）、図と表の一覧（`\listoffigures`、`\listoftables`）、BibTeX の文献（`\bibliography`、`\addbibresource`。[`super::bib`]）
 //! - 見出し（`\part` 〜 `\subparagraph`）、段落（空の行、`\par`）、`\\`、強調（`\textbf`、`\emph`、`{\bfseries …}` など）、
 //!   `\texttt`、`\verb`、`\url`、`\href`、`\footnote`、`\cite`、`\ref`、`\includegraphics`、`\caption`、記号とアクセント、
 //!   `` `` `` と `''`、`--`、`---`、`~`
@@ -23,12 +24,12 @@ use syake_i18n::tr;
 use pulldown_cmark::{Alignment, CowStr, Event, Tag};
 
 use super::super::links::{latex_ref, latex_url};
-use super::sink::{Ev, Sink, contents, heading, heading_id, image, link};
+use super::sink::{Ev, Sink, anchor, contents, heading, heading_id, image, link};
 use super::{Span, bib};
 
 /// LaTeX の文書を、描き方のイベントにする。`base` は、画像と文献のファイルの相対パスの基準
 pub(in crate::editor) fn events(text: &str, base: Option<&Path>) -> Vec<Ev> {
-    let src = super::texpre::expand(text);
+    let src = super::texpre::expand(text, base);
     let mut t = Tex::new(&src.text);
     t.base = base.map(Path::to_path_buf);
     t.quiet = has_document_env(&src.text);
@@ -47,15 +48,29 @@ pub(in crate::editor) fn events(text: &str, base: Option<&Path>) -> Vec<Ev> {
     evs
 }
 
-/// 文献 `key` が書いてある、BibTeX のファイルと行（1 から）
-pub(in crate::editor) fn bib_place(text: &str, base: Option<&Path>, key: &str) -> Option<(PathBuf, usize)> {
+/// 文書 `text` には無い行き先 `anchor`（`bib:文献` か、`\label` の名前）が書いてある、BibTeX のファイルか `\input` で分けた
+/// ファイルと、その行（1 から）
+pub(in crate::editor) fn place_in_files(text: &str, base: Option<&Path>, anchor: &str) -> Option<(PathBuf, usize)> {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\{([^{}]*)\}").expect("正しい")
     });
-    RE.captures_iter(text).flat_map(|c| bib::files(&c[1], base)).find_map(|p| {
+    let src = super::texpre::expand(text, base);
+    let find = |re: String| {
+        let re = regex::Regex::new(&re).ok()?;
+        src.files.iter().find_map(|p| {
+            let t = String::from_utf8_lossy(&std::fs::read(p).ok()?).into_owned();
+            let at = re.find(&t)?.start();
+            Some((p.clone(), t[..at].matches('\n').count() + 1))
+        })
+    };
+    let Some(key) = anchor.strip_prefix("bib:") else {
+        return find(format!(r"\\label\s*\{{\s*{}\s*\}}", regex::escape(anchor)));
+    };
+    let in_bib = RE.captures_iter(&src.text).flat_map(|c| bib::files(&c[1], base)).find_map(|p| {
         let line = bib::read(&p).into_iter().find(|e| e.key == key)?.line;
         Some((p, line))
-    })
+    });
+    in_bib.or_else(|| find(format!(r"\\bibitem\s*(?:\[[^\]]*\])?\s*\{{\s*{}\s*\}}", regex::escape(key))))
 }
 
 /// 番号の付く物の種類（`\autoref` で、番号の前に書く言葉を決める）
@@ -79,6 +94,8 @@ struct Label {
     num: String,
     /// 見出しの題（`\nameref`）
     name: String,
+    /// 始まりのイベントの番号
+    at: usize,
 }
 
 impl Label {
@@ -284,8 +301,18 @@ struct Tex<'a> {
     cited: Vec<String>,
     /// `\nocite{*}`
     cite_all: bool,
-    /// 文献を引いた順に並べる
-    unsorted: bool,
+    /// 文献の体裁
+    style: bib::Style,
+    /// natbib を使っている（`\cite` が、著者を文の中に書く）、番号で引く、年を丸括弧で囲む
+    natbib: bool,
+    numbers: bool,
+    round: bool,
+    /// リンクの行き先（イベントの番号と名前）
+    anchors: Vec<(usize, String)>,
+    /// 番号を付けない文書で `\label` が指す、すぐ前の見出しか図表の題（イベントの番号）
+    near: usize,
+    /// 番号の付く図と表（表か、行き先の名前、番号と題）
+    captions: Vec<(bool, String, Vec<Ev>)>,
     /// `thebibliography` の文献と、BibTeX のファイル
     refs: HashMap<String, Cited>,
     bibs: Vec<PathBuf>,
@@ -329,7 +356,13 @@ impl<'a> Tex<'a> {
             heads: Vec::new(),
             cited: Vec::new(),
             cite_all: false,
-            unsorted: false,
+            style: bib::Style::default(),
+            natbib: false,
+            numbers: false,
+            round: false,
+            anchors: Vec::new(),
+            near: 0,
+            captions: Vec::new(),
             refs: HashMap::new(),
             bibs: Vec::new(),
             images: Vec::new(),
@@ -555,9 +588,10 @@ impl<'a> Tex<'a> {
         }
         // 題の中の \label も、この見出しを指す
         let thing = if name == "chapter" { Thing::Chapter } else { Thing::Section };
-        self.cur = (!num.is_empty()).then(|| Label { thing, num: num.clone(), name: String::new() });
-        let r = start..self.pos;
         let at = self.out.evs.len();
+        self.near = at;
+        self.cur = (!num.is_empty()).then(|| Label { thing, num: num.clone(), name: String::new(), at });
+        let r = start..self.pos;
         self.out.start(heading(level), r.clone());
         if !num.is_empty() {
             self.out.text(format!("{num} "), r.clone());
@@ -605,38 +639,87 @@ impl<'a> Tex<'a> {
             "citeyear" => Some("year"),
             _ => None,
         };
-        if matches!(name, "citet" | "textcite")
-            && let Some(k) = keys.first()
-        {
-            self.later("who", k, String::new());
-        }
-        // 1 つだけなら、括弧ごとリンクにする
-        if let ([k], None, None, None) = (keys.as_slice(), bare, &a, &b) {
-            self.later("cite1", k, format!("#bib:{k}"));
+        if let Some(kind) = bare {
+            for (i, k) in keys.iter().enumerate() {
+                if i > 0 {
+                    self.put(", ");
+                }
+                self.later(kind, k, format!("#bib:{k}"));
+            }
             return;
         }
-        if bare.is_none() {
-            self.put("[");
+        // 著者を文の中に書くもの。natbib の \cite は、著者と年の体裁のときだけ
+        let textual = matches!(name, "citet" | "textcite");
+        let nat = name == "cite" && self.natbib;
+        let (who, short) = match (textual, nat) {
+            (true, _) => (Some("who"), true),
+            (_, true) => (Some("natwho"), true),
+            _ => (None, false),
+        };
+        // 1 つだけなら、括弧ごとリンクにする
+        if let ([k], None, None) = (keys.as_slice(), &a, &b) {
+            if let Some(w) = who {
+                self.mark(w, k);
+            }
+            self.later(if short { "short1" } else { "cite1" }, k, format!("#bib:{k}"));
+            return;
         }
         // 1 つだけなら後ろに、2 つなら前と後ろに添える文字
         let (before, after) = if b.is_some() { (a, b) } else { (None, a) };
-        if let Some(r) = before.filter(|r| !r.is_empty()) {
-            self.sub(r, Kind::Inline);
-            self.put(" ");
+        // 括弧は、番号なら全体を、著者と年なら 1 件ずつの年を囲む（\citet は、いつも 1 件ずつ）
+        let either = |t: &mut Self, number: &str, year: &str| t.mark("if", &format!("{number}{LATER}{year}"));
+        if !textual {
+            either(self, "[", if nat { "" } else { "(" });
         }
         for (i, k) in keys.iter().enumerate() {
             if i > 0 {
-                self.put(", ");
+                either(self, ", ", "; ");
             }
-            self.later(bare.unwrap_or("cite"), k, format!("#bib:{k}"));
+            if let Some(w) = who {
+                self.mark(w, k);
+            }
+            if short {
+                either(self, if textual { "[" } else { "" }, "(");
+            }
+            if let Some(r) = before.clone().filter(|r| i == 0 && !r.is_empty()) {
+                self.sub(r, Kind::Inline);
+                self.put(" ");
+            }
+            self.later(if short { "short" } else { "cite" }, k, format!("#bib:{k}"));
+            if let Some(r) = after.clone().filter(|r| i + 1 == keys.len() && !r.is_empty()) {
+                self.put(", ");
+                self.sub(r, Kind::Inline);
+            }
+            if short {
+                either(self, if textual { "]" } else { "" }, ")");
+            }
         }
-        if let Some(r) = after.filter(|r| !r.is_empty()) {
-            self.put(", ");
-            self.sub(r, Kind::Inline);
+        if !textual {
+            either(self, "]", if nat { "" } else { ")" });
         }
-        if bare.is_none() {
-            self.put("]");
+    }
+
+    /// 読み終えるまで決まらない文字（リンクにしない）
+    fn mark(&mut self, kind: &str, key: &str) {
+        self.inline_ev(Event::Text(CowStr::from(format!("{LATER}{kind}:{key}"))));
+    }
+
+    /// natbib と biblatex の、括弧と番号の指定（`\usepackage` のオプションと `\setcitestyle`）
+    fn cite_options(&mut self, opts: &str) {
+        for o in opts.split(',').map(str::trim) {
+            match o {
+                "numbers" | "super" => self.numbers = true,
+                "authoryear" => self.numbers = false,
+                "square" => self.round = false,
+                "round" => self.round = true,
+                _ => {}
+            }
         }
+    }
+
+    /// `\label` の名前を、`at` のイベントの所の行き先にする
+    fn anchor(&mut self, at: usize, id: &str) {
+        self.anchors.push((at, id.to_string()));
     }
 
     /// 後で中身を入れる所（目次、文献）
@@ -690,29 +773,74 @@ impl<'a> Tex<'a> {
         if self.cite_all {
             used.extend(all);
         }
-        if !self.unsorted {
-            used.sort_by_cached_key(bib::Entry::sort_key);
+        let plain = |s: &str| text_of(&Self::inline_evs(s));
+        let kind = if self.author_year() || self.style.mark != bib::Mark::AuthorYear {
+            self.style.mark
+        } else {
+            bib::Mark::Number
+        };
+        let same_as = |e: &bib::Entry| match kind {
+            bib::Mark::Number => String::new(),
+            bib::Mark::Alpha => e.alpha(plain),
+            bib::Mark::AuthorYear => format!("{}, {}", plain(&e.authors()), e.year()),
+        };
+        if !self.style.unsorted {
+            used.sort_by_cached_key(|e| {
+                (if kind == bib::Mark::Alpha { same_as(e).to_lowercase() } else { String::new() }, e.sort_key())
+            });
+        }
+        // 印が同じものは、a、b、〜 で分ける
+        let marks: Vec<String> = used.iter().map(same_as).collect();
+        for (i, e) in used.iter_mut().enumerate().filter(|_| kind != bib::Mark::Number) {
+            if marks.iter().filter(|m| **m == marks[i]).count() > 1 {
+                let n = marks[..i].iter().filter(|m| **m == marks[i]).count();
+                e.suffix = char::from(b'a' + (n % 26) as u8).to_string();
+            }
         }
         let mut out = Vec::new();
         for (i, e) in used.into_iter().enumerate() {
-            let mark = (i + 1).to_string();
-            out.push((e.key.clone(), Self::inline_evs(&e.latex())));
-            let plain = |s: String| text_of(&Self::inline_evs(&s));
-            self.refs.insert(e.key.clone(), Cited { mark, authors: plain(e.authors()), year: e.year() });
+            let (authors, year) = (plain(&e.authors()), format!("{}{}", e.year(), e.suffix));
+            let mark = match kind {
+                bib::Mark::Number => (i + 1).to_string(),
+                bib::Mark::Alpha => e.alpha(plain),
+                bib::Mark::AuthorYear => {
+                    let who = if authors.is_empty() { &e.key } else { &authors };
+                    if year.is_empty() { who.clone() } else { format!("{who}, {year}") }
+                }
+            };
+            out.push((e.key.clone(), Self::inline_evs(&e.latex(self.style))));
+            self.refs.insert(e.key.clone(), Cited { mark, authors, year });
         }
         out
+    }
+
+    /// 文献を、著者と年で引く
+    fn author_year(&self) -> bool {
+        self.style.mark == bib::Mark::AuthorYear && !self.numbers
     }
 
     /// 読み終えてから決まる所（番号、文献、目次）を入れて、イベントを返す
     fn finish(mut self) -> Vec<Ev> {
         let bib = if self.bibs.is_empty() { Vec::new() } else { self.bibliography() };
         let mut bib = Some(bib).filter(|b| !b.is_empty());
+        // 著者と年で引くか（文書の中の文献は、番号のまま）と、その括弧
+        let years = bib.is_some() && self.author_year();
+        let (open, close) = if years && self.round { ("(", ")") } else { ("[", "]") };
+        let mut anchors = std::mem::take(&mut self.anchors);
+        anchors.sort_by_key(|a| a.0);
+        let mut anchors = anchors.into_iter().peekable();
         let mut out = Vec::with_capacity(self.out.evs.len());
         let fill = |e: Event<'static>| -> Event<'static> {
             let Event::Text(t) = &e else { return e };
             let Some((kind, key)) = t.strip_prefix(LATER).and_then(|t| t.split_once(':')) else { return e };
             let (label, cited) = (self.labels.get(key), self.refs.get(key));
+            let short = |c: &Cited| if years && !c.year.is_empty() { c.year.clone() } else { c.mark.clone() };
             let s = match kind {
+                "if" => match key.split_once(LATER) {
+                    Some((_, y)) if years => y.replace('(', open).replace(')', close),
+                    Some((n, _)) => n.to_string(),
+                    None => String::new(),
+                },
                 "ref" => label.map_or_else(|| format!("[{key}]"), |l| l.num.clone()),
                 "eqref" => format!("({})", label.map_or(key, |l| l.num.as_str())),
                 "auto" => label.map_or_else(|| format!("[{key}]"), Label::full),
@@ -721,10 +849,13 @@ impl<'a> Tex<'a> {
                     l.map_or_else(|| format!("[{key}]"), |l| l.name.clone())
                 }
                 "cite" => cited.map_or(key, |c| c.mark.as_str()).to_string(),
-                "cite1" => format!("[{}]", cited.map_or(key, |c| c.mark.as_str())),
+                "cite1" => format!("{open}{}{close}", cited.map_or(key, |c| c.mark.as_str())),
+                "short" => cited.map_or_else(|| key.to_string(), short),
+                "short1" => format!("{open}{}{close}", cited.map_or_else(|| key.to_string(), short)),
+                "natwho" if !years => String::new(),
                 "author" => cited.map(|c| c.authors.clone()).unwrap_or_else(|| format!("[{key}]")),
                 "year" => cited.map(|c| c.year.clone()).unwrap_or_else(|| format!("[{key}]")),
-                "who" => {
+                "who" | "natwho" => {
                     let c = cited.filter(|c| !c.authors.is_empty());
                     c.map(|c| format!("{} ", c.authors)).unwrap_or_default()
                 }
@@ -732,7 +863,10 @@ impl<'a> Tex<'a> {
             };
             Event::Text(CowStr::from(s))
         };
-        for (e, r) in std::mem::take(&mut self.out.evs) {
+        for (i, (e, r)) in std::mem::take(&mut self.out.evs).into_iter().enumerate() {
+            while let Some((_, id)) = anchors.next_if(|a| a.0 <= i) {
+                out.push((anchor(&id), r.clone()));
+            }
             let marker = match &e {
                 Event::Text(t) => t.strip_prefix(LATER).unwrap_or(""),
                 _ => "",
@@ -743,6 +877,15 @@ impl<'a> Tex<'a> {
                         let heads = self.heads.clone();
                         let toc = contents(tr!("Table of Contents"), heads, r);
                         out.extend(toc.into_iter().map(|(e, r)| (fill(e), r)));
+                    }
+                }
+                "lof:" | "lot:" => {
+                    let table = marker == "lot:";
+                    let of = self.captions.iter().filter(|c| c.0 == table);
+                    let lines: Vec<_> = of.map(|(_, id, evs)| (1, id.clone(), evs.clone())).collect();
+                    if !lines.is_empty() {
+                        let title = if table { tr!("List of Tables") } else { tr!("List of Figures") };
+                        out.extend(contents(title, lines, r).into_iter().map(|(e, r)| (fill(e), r)));
                     }
                 }
                 "bib:" => {
@@ -1016,13 +1159,21 @@ impl<'a> Tex<'a> {
             }
             "label" => {
                 let k = self.arg_str().trim().to_string();
+                if !self.quiet {
+                    self.anchor(self.cur.as_ref().map_or(self.near, |c| c.at), &k);
+                }
                 if let Some(c) = self.cur.clone().filter(|_| !self.quiet) {
                     self.labels.insert(k, c);
                 }
                 after_ws(self);
             }
-            "tableofcontents" => {
-                self.placeholder("toc", start);
+            "tableofcontents" | "listoffigures" | "listoftables" => {
+                let kind = match base {
+                    "tableofcontents" => "toc",
+                    "listoffigures" => "lof",
+                    _ => "lot",
+                };
+                self.placeholder(kind, start);
                 after_ws(self);
             }
             "bibliography" | "addbibresource" => {
@@ -1040,16 +1191,35 @@ impl<'a> Tex<'a> {
                 after_ws(self);
             }
             "bibliographystyle" => {
-                let st = self.arg_str().to_lowercase();
-                self.unsorted = st.contains("unsrt") || st.contains("ieee");
+                self.style = bib::Style::named(self.arg_str());
                 after_ws(self);
             }
             "usepackage" => {
                 let o = self.opt().map(|r| self.s[r].replace(' ', ""));
-                if self.arg_str().contains("biblatex") {
-                    self.unsorted = o.is_some_and(|o| o.contains("sorting=none") || o.contains("style=ieee"));
+                let o = o.unwrap_or_default();
+                match self.arg_str().trim() {
+                    "natbib" => {
+                        (self.natbib, self.round) = (true, true);
+                        self.cite_options(&o);
+                    }
+                    "biblatex" => {
+                        self.round = true;
+                        for (k, v) in o.split(',').filter_map(|kv| kv.split_once('=')) {
+                            match k {
+                                "style" => self.style = bib::Style::named(v),
+                                "citestyle" => self.style.mark = bib::Style::named(v).mark,
+                                "sorting" => self.style.unsorted = v == "none",
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 self.opt();
+            }
+            "setcitestyle" => {
+                let o = self.arg_str();
+                self.cite_options(o);
             }
             "nocite" => {
                 for k in self.arg_str().split(',').map(str::trim) {
@@ -1158,16 +1328,26 @@ impl<'a> Tex<'a> {
                 self.out.text(alt, r.clone());
                 self.out.end(r);
             }
-            "caption" => {
-                self.opt();
+            "caption" | "captionof" => {
+                let of = if base == "captionof" { self.arg_str().trim() } else { "" };
+                let short = self.opt();
                 let r = self.arg();
                 if self.quiet || self.s[r.clone()].trim().is_empty() {
                     return false;
                 }
                 self.close_para();
-                let float = self.floats.last().copied().unwrap_or("figure");
+                let float = match of {
+                    "table" => "table",
+                    "" => self.floats.last().copied().unwrap_or("figure"),
+                    _ => "figure",
+                };
+                let begin = self.out.evs.len();
+                self.near = begin;
+                let mut num = None;
                 let label = match float {
                     "sub" => String::new(),
+                    // \caption* は番号を付けない
+                    _ if name.ends_with('*') => String::new(),
                     _ if self.numbered => {
                         let n = self.next(float);
                         let (thing, label) = if float == "table" {
@@ -1175,7 +1355,8 @@ impl<'a> Tex<'a> {
                         } else {
                             (Thing::Figure, tr!("Figure {n}: ", n))
                         };
-                        self.cur = Some(Label { thing, num: n, name: plain(&self.s[r.clone()]) });
+                        num = Some(n.clone());
+                        self.cur = Some(Label { thing, num: n, name: plain(&self.s[r.clone()]), at: begin });
                         label
                     }
                     "table" => tr!("Table: "),
@@ -1185,9 +1366,28 @@ impl<'a> Tex<'a> {
                 self.out.start(Tag::Paragraph, at.clone());
                 self.out.start(Tag::Emphasis, at.clone());
                 self.out.text(label, at.clone());
+                let title = self.out.evs.len();
                 self.sub(r, Kind::Inline);
+                let title: Vec<Ev> = match short.filter(|s| !s.is_empty()) {
+                    // 一覧に出す短い題
+                    Some(s) => {
+                        let saved = std::mem::take(&mut self.out);
+                        self.sub(s, Kind::Inline);
+                        std::mem::replace(&mut self.out, saved).evs
+                    }
+                    None => self.out.evs[title..].to_vec(),
+                };
                 self.out.end(at.clone());
-                self.out.end(at);
+                self.out.end(at.clone());
+                if float != "sub" && !name.ends_with('*') {
+                    let table = float == "table";
+                    let id = format!("{float}:{}", self.captions.iter().filter(|c| c.0 == table).count() + 1);
+                    self.anchor(begin, &id);
+                    let mut line = Sink::default();
+                    line.text(num.map(|n| format!("{n} ")).unwrap_or_default(), at);
+                    line.evs.extend(title.into_iter().filter(|e| !matches!(e.0, Event::FootnoteReference(_))));
+                    self.captions.push((table, id, line.evs));
+                }
             }
             "par" => self.par_break(),
             "newline" | "linebreak" => self.inline_ev(Event::HardBreak),
@@ -1293,7 +1493,8 @@ impl<'a> Tex<'a> {
         let saved_out = std::mem::take(&mut self.out);
         let saved_para = self.para.take();
         let n = (self.notes.len() + 1).to_string();
-        let cur = self.cur.replace(Label { thing: Thing::Plain, num: n, name: String::new() });
+        let at = saved_out.evs.len();
+        let cur = self.cur.replace(Label { thing: Thing::Plain, num: n, name: String::new(), at });
         self.sub(r, Kind::Inline);
         self.cur = cur;
         let evs = std::mem::replace(&mut self.out, saved_out).evs;
@@ -1369,7 +1570,7 @@ impl<'a> Tex<'a> {
                     nums.join(".")
                 }
             };
-            self.cur = Some(Label { thing: Thing::Plain, num, name: String::new() });
+            self.cur = Some(Label { thing: Thing::Plain, num, name: String::new(), at: self.out.evs.len() });
         }
         if desc {
             self.out.start(Tag::DefinitionListTitle, r.clone());
@@ -1571,13 +1772,14 @@ impl<'a> Tex<'a> {
                 // 定理など: 見出しを太字（証明は斜体）にして、同じ段落に続ける
                 let note = self.opt().map(|r| plain(&self.s[r]));
                 let mut title = title;
+                self.close_para();
                 if let Some(c) = counter {
                     let num = self.next(&c);
                     let thing = Thing::Theorem(title.clone());
                     title = format!("{title} {num}");
-                    self.cur = Some(Label { thing, num, name: note.clone().unwrap_or_default() });
+                    self.cur =
+                        Some(Label { thing, num, name: note.clone().unwrap_or_default(), at: self.out.evs.len() });
                 }
-                self.close_para();
                 let proof = name == "proof";
                 self.start_inline(if proof { Tag::Emphasis } else { Tag::Strong });
                 let label = match note {
@@ -1627,13 +1829,15 @@ impl<'a> Tex<'a> {
         if self.quiet {
             return;
         }
+        if self.kind() == Kind::Block {
+            self.close_para();
+        }
         let m = math_text(&self.number_math(src, number));
         if self.kind() != Kind::Block {
             // リストの項目などの中: 段落の中の数式にする
             self.inline_ev(Event::InlineMath(CowStr::from(m.replace('\n', "  "))));
             return;
         }
-        self.close_para();
         let r = start..self.pos;
         let lines: Vec<(&str, usize)> = m.lines().map(|l| (l, start)).collect();
         self.out.code("", lines, r);
@@ -1661,7 +1865,9 @@ impl<'a> Tex<'a> {
                 None => self.next("equation"),
             };
             if let Some(k) = key.filter(|_| !num.is_empty()) {
-                self.labels.insert(k, Label { thing: Thing::Equation, num: num.clone(), name: String::new() });
+                let at = self.out.evs.len();
+                self.anchor(at, &k);
+                self.labels.insert(k, Label { thing: Thing::Equation, num: num.clone(), name: String::new(), at });
             }
             let add = if tag.is_none() && !num.is_empty() { format!("\n\\tag{{{num}}}") } else { String::new() };
             out.push(format!("{row}{add}"));
@@ -2123,12 +2329,12 @@ fn skip_args(name: &str) -> Option<usize> {
         "definecolor" => 3,
         "centering" | "raggedright" | "raggedleft" | "noindent" | "indent" | "newpage" | "clearpage"
         | "cleardoublepage" | "pagebreak" | "nopagebreak" | "bigskip" | "medskip" | "smallskip" | "hline"
-        | "toprule" | "midrule" | "bottomrule" | "listoffigures" | "listoftables" | "makeatletter" | "makeatother"
-        | "normalsize" | "small" | "footnotesize" | "scriptsize" | "tiny" | "large" | "Large" | "LARGE" | "huge"
-        | "Huge" | "selectfont" | "rmfamily" | "sffamily" | "ttfamily" | "tt" | "rm" | "sf" | "mdseries"
-        | "upshape" | "normalfont" | "scshape" | "protect" | "relax" | "phantomsection" | "maketitlepage"
-        | "allowbreak" | "break" | "sloppy" | "fussy" | "vfill" | "null" | "strut" | "printindex" | "makeindex"
-        | "FloatBarrier" | "nolinebreak" | "displaystyle" | "textstyle" => 0,
+        | "toprule" | "midrule" | "bottomrule" | "makeatletter" | "makeatother" | "normalsize" | "small"
+        | "footnotesize" | "scriptsize" | "tiny" | "large" | "Large" | "LARGE" | "huge" | "Huge" | "selectfont"
+        | "rmfamily" | "sffamily" | "ttfamily" | "tt" | "rm" | "sf" | "mdseries" | "upshape" | "normalfont"
+        | "scshape" | "protect" | "relax" | "phantomsection" | "maketitlepage" | "allowbreak" | "break" | "sloppy"
+        | "fussy" | "vfill" | "null" | "strut" | "printindex" | "makeindex" | "FloatBarrier" | "nolinebreak"
+        | "displaystyle" | "textstyle" => 0,
         _ => return None,
     })
 }

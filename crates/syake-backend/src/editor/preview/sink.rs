@@ -5,6 +5,13 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
+/// 行き先の印（この後ろに名前）。次に書く行が、`#名前` のリンクの行き先になる
+pub(in crate::editor) const ANCHOR: char = '\u{2}';
+
+pub(in crate::editor) fn anchor(id: &str) -> Event<'static> {
+    Event::InlineHtml(CowStr::from(format!("{ANCHOR}{id}")))
+}
+
 /// イベントと、その元の位置
 pub(in crate::editor) type Ev = (Event<'static>, Range<usize>);
 

@@ -204,7 +204,7 @@ fn directive(s: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// 手元の、大きすぎないふつうのファイル
-fn local_file(target: &str, base: Option<&Path>) -> Option<PathBuf> {
+pub(super) fn local_file(target: &str, base: Option<&Path>) -> Option<PathBuf> {
     // 共有フォルダ（\\srv\share）には、つなぎに行かない
     if target.is_empty() || target.contains("://") || target.starts_with("\\\\") || target.starts_with("//") {
         return None;

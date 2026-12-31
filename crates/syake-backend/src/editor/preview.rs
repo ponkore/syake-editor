@@ -46,7 +46,7 @@ use super::{BufEntry, Editor};
 use crate::image::Png;
 use crate::syntax::{Highlighter, injection_grammar};
 pub(super) use asciidoc::heading_of as asciidoc_heading;
-pub(super) use latex::bib_place;
+pub(super) use latex::place_in_files;
 
 /// プレビューのバッファの状態
 pub(super) struct PreviewBuf {
@@ -149,6 +149,12 @@ impl PreviewBuf {
     pub(super) fn line_for(&self, src: usize) -> usize {
         let i = self.out.map.partition_point(|(s, _)| *s <= src);
         i.checked_sub(1).map_or(0, |i| self.out.map[i].1)
+    }
+
+    /// `line_for` と同じ。`src` のある行（`bol` から）から出たものがいくつもあれば（`\input` で読み込んだ章など）、その初め
+    fn first_line_for(&self, src: usize, bol: usize) -> usize {
+        let i = self.out.map.partition_point(|(s, _)| *s < bol);
+        self.out.map.get(i).filter(|m| m.0 <= src).map_or_else(|| self.line_for(src), |m| m.1)
     }
 
     /// プレビューの行 `line` の所の、元の位置
@@ -781,6 +787,8 @@ struct Writer<'a> {
     html: Option<String>,
     heading: Option<HeadingLevel>,
     heading_id: Option<String>,
+    /// 次に書く行を行き先にする名前（[`sink::ANCHOR`]）
+    anchors: Vec<String>,
     /// front matter（読み飛ばす）
     skip: bool,
     /// mermaid のコードブロックを図にする
@@ -942,6 +950,7 @@ fn render_once(text: &str, width: usize, m: Metrics, how: Opts, cache: &mut Imag
         html: None,
         heading: None,
         heading_id: None,
+        anchors: Vec::new(),
         skip: false,
         mermaid: how.mermaid,
         images: how.images,
@@ -1294,6 +1303,9 @@ impl Writer<'_> {
     /// 中身の行を始める（空の行を入れ、元の位置を覚え、行の頭を書く）。中身に使える幅を返す
     fn begin_line(&mut self) -> usize {
         self.emit_blank();
+        for id in std::mem::take(&mut self.anchors) {
+            self.out.heads.push((id, self.out.text.len()));
+        }
         if let Some(s) = self.src.take().map(|s| self.line_start_of(s))
             && self.out.map.last().is_none_or(|(p, _)| *p <= s)
         {
@@ -1410,6 +1422,10 @@ impl Writer<'_> {
             Event::Html(t) | Event::InlineHtml(t) => {
                 if let (Some(table), Some(span)) = (&mut self.table, Span::parse(&t)) {
                     table.span = span;
+                    return;
+                }
+                if let Some(id) = t.strip_prefix(sink::ANCHOR) {
+                    self.anchors.push(id.to_string());
                     return;
                 }
                 let tag = t.trim().to_ascii_lowercase().replace(' ', "");
@@ -2324,13 +2340,15 @@ impl Editor {
                 let (top, h) = (v.top, v.text_rows());
                 (pt, top.line, ed.rows_between(id, top, Top { line, row: r }, h))
             });
+            let sb = &self.bufs[&source].buf;
+            let bol = sb.line_start(sb.line_of(point));
             let pv = self.bufs.get_mut(&p).and_then(|e| e.preview.as_mut()).expect("ある");
             let key = (point, top, pv.generation);
             if pv.followed.get(&id) == Some(&key) {
                 continue;
             }
             pv.followed.insert(id, key);
-            let target = pv.line_for(point);
+            let target = pv.first_line_for(point, bol);
             self.in_window(id, pw, |ed, id| {
                 let h = ed.views[&id].text_rows();
                 let b = &ed.cur(id).buf;
@@ -2907,7 +2925,72 @@ mod tests {
             r("\\cite{x,y}\n\\begin{thebibliography}{9}\\bibitem{x} あ\\bibitem[Y20]{y} い\\end{thebibliography}");
         assert!(out.text.starts_with("[1, Y20]\n"), "{}", out.text);
         assert!(out.text.ends_with("• [1] あ\n• [Y20] い\n"), "{}", out.text);
-        assert_eq!(latex::bib_place("\\bibliography{r}", Some(&dir), "a"), Some((dir.join("r.bib"), 2)));
+        assert_eq!(latex::place_in_files("\\bibliography{r}", Some(&dir), "bib:a"), Some((dir.join("r.bib"), 2)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn latex_の分けたファイルと図の一覧と文献の体裁() {
+        let dir = std::env::temp_dir().join(format!("syake-tex-split-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("ch")).unwrap();
+        let w = |n: &str, t: &str| std::fs::write(dir.join(n), t).unwrap();
+        w("pre.tex", "\\newcommand{\\R}{\\mathbb{R}}\\usepackage[round]{natbib}\n");
+        w(
+            "ch/a.tex",
+            "\\section{甲}\\label{a}\nあ。\n\n\\begin{figure}\\caption[短い]{長い題}\\label{fa}\\end{figure}\n\nい。\n",
+        );
+        w(
+            "ch/b.tex",
+            "\\section{乙}\\label{b}\n$\\R$ と \\ref{a}。\\begin{table}\\caption{表の $x^2$}\\end{table}\\begin{figure}\\caption*{無番号}\\caption{二}\\end{figure}\n",
+        );
+        w(
+            "r.bib",
+            "@book{k, author={Donald Knuth}, title={T}, year=1984}\n@book{l, author={Donald Knuth}, title={U}, year=1984}\n@misc{a, author={Ann B and C D}, title={X}, year=2001}\n",
+        );
+        let how = Opts { doc: Doc::Latex, base: Some(dir.clone()), ..Opts::default() };
+        let r = |t: &str| render(t, 60, Metrics::default(), how.clone());
+        let src = "\\documentclass{article}\\input{pre}\n\\begin{document}\n\\listoffigures\\listoftables\n\\input{ch/a}\n\n\\include{ch/b}\n\\input{none}\n末。\n\\end{document}\n";
+        let out = r(src);
+        for t in [
+            "• 1 短い\n• 2 二\n",
+            "• 1 表の x²\n",
+            "\n1 甲\n",
+            "\n2 乙\n",
+            "ℝ と 1。",
+            " 1: 長い題\n",
+            "\n無番号\n",
+            " 2: 二\n",
+            "[input: none]\n\n末。\n",
+        ] {
+            assert!(out.text.contains(t), "{t:?} が無い:\n{}", out.text);
+        }
+        // 一覧と参照の行き先
+        let line = |id: &str| out.text[out.heads.iter().find(|h| h.0 == id).unwrap().1..].lines().next().unwrap();
+        assert!(line("figure:2").ends_with(" 2: 二") && line("fa").ends_with(" 1: 長い題"), "{:?}", out.heads);
+        assert_eq!((line("a"), line("b")), ("1 甲", "2 乙"));
+        assert!(out.links.iter().any(|l| l.0 == "#figure:2"));
+        // 分けたファイルから出たものは、\\input の行にある
+        let at = src.find("\\input{ch/a}").unwrap();
+        assert!(out.map.iter().filter(|m| m.0 == at).count() > 2, "{:?}", out.map);
+        assert_eq!(latex::place_in_files(src, Some(&dir), "fa"), Some((dir.join("ch/a.tex"), 4)));
+
+        // 文献の体裁
+        let cite = |pre: &str, style: &str| {
+            let t = r(&format!("{pre}\\cite{{k}}|\\cite[p.~3]{{l,a}}|\\citep{{k,a}}|\\citet{{k,a}}\n\n\\bibliographystyle{{{style}}}\\bibliography{{r}}\n")).text;
+            t.replace('\n', " ")
+        };
+        let has = |t: String, want: &str| assert!(t.contains(want), "{want:?} が無い: {t}");
+        has(cite("", "plain"), "[2]|[3, 1, p. 3]|[2, 1]|Knuth [2], B and D [1]");
+        has(cite("", "alpha"), "[Knu84a]|[Knu84b, BD01, p. 3]|[Knu84a, BD01]|Knuth [Knu84a], B and D [BD01]");
+        has(cite("", "apalike"), "[Knuth, 1984a]|[Knuth, 1984b; B and D, 2001, p. 3]|");
+        let nat = cite("\\usepackage{natbib}", "plainnat");
+        has(
+            nat,
+            "Knuth (1984a)|Knuth (1984b); B and D (2001, p. 3)|(Knuth, 1984a; B and D, 2001)|Knuth (1984a); B and D (2001)",
+        );
+        has(cite("\\usepackage[numbers]{natbib}", "plainnat"), "[2]|[3, 1, p. 3]|[2, 1]|Knuth [2], B and D [1]");
+        has(cite("", "ieeetr"), "• [1] D. Knuth, T. 1984.");
+        has(cite("", "apalike"), "• [Knuth, 1984a] Knuth, D. (1984a). T.");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

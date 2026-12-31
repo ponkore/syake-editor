@@ -1,6 +1,6 @@
 //! BibTeX のファイル（.bib）を読み、参考文献の 1 件を LaTeX の文にする（LaTeX のプレビュー用）。
 //!
-//! 体裁は、BibTeX の plain に近い 1 通りだけ（.bst は読まない）。
+//! 体裁（[`Style`]）は、`\bibliographystyle` と biblatex の `style=` の名前から、近いものを選ぶ（.bst は読まない）。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,64 @@ use super::latex::balanced;
 /// 1 つのファイルの大きさの上限
 const MAX_FILE: u64 = 4 << 20;
 
+/// `[…]` に書く印
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Mark {
+    #[default]
+    Number,
+    /// `Knu84`
+    Alpha,
+    /// `Knuth, 1984`
+    AuthorYear,
+}
+
+/// 1 件の書き方
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Form {
+    /// BibTeX の plain
+    #[default]
+    Plain,
+    /// 題を引用符で囲み、`vol. 1, no. 2, pp. 3–4` と書く
+    Ieee,
+    /// 著者のすぐ後ろに年を書く（apalike）
+    AuthorYear,
+}
+
+/// 文献の体裁
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) struct Style {
+    pub mark: Mark,
+    pub form: Form,
+    /// 名を頭文字にする
+    pub initials: bool,
+    /// 引いた順に並べる
+    pub unsorted: bool,
+}
+
+impl Style {
+    /// `\bibliographystyle` か、biblatex の `style=` の名前から
+    pub fn named(name: &str) -> Self {
+        let n = name.trim().to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+        let ieee = has(&["ieee"]);
+        let year = has(&["apa", "authoryear", "chicago", "agsm", "harv", "econ"]);
+        Style {
+            mark: match () {
+                _ if year || n.ends_with("nat") => Mark::AuthorYear,
+                _ if has(&["alpha"]) => Mark::Alpha,
+                _ => Mark::Number,
+            },
+            form: match () {
+                _ if ieee => Form::Ieee,
+                _ if year => Form::AuthorYear,
+                _ => Form::Plain,
+            },
+            initials: ieee || year || has(&["abbrv", "vancouver"]) || matches!(n.as_str(), "acm" | "siam"),
+            unsorted: ieee || has(&["unsrt", "vancouver"]) || matches!(n.as_str(), "nature" | "science"),
+        }
+    }
+}
+
 pub(super) struct Entry {
     /// 種類（`article` など。小文字）
     kind: String,
@@ -17,6 +75,8 @@ pub(super) struct Entry {
     fields: HashMap<String, String>,
     /// 書いてある行（1 から）
     pub line: usize,
+    /// 印が同じ文献を分ける文字（`a`、`b`、〜）
+    pub suffix: String,
 }
 
 /// `\bibliography{a,b}` や `\addbibresource{a.bib}` の引数の、手元のファイル
@@ -128,7 +188,7 @@ pub(super) fn parse(s: &str) -> Vec<Entry> {
         } else if !key.is_empty() {
             line += s[seen..at].matches('\n').count();
             seen = at;
-            out.push(Entry { kind, key: key.to_string(), fields, line });
+            out.push(Entry { kind, key: key.to_string(), fields, line, suffix: String::new() });
         }
     }
     out
@@ -163,15 +223,40 @@ impl Name {
         Name { last: words[k..].join(" "), first: words[..k].join(" ") }
     }
 
-    fn full(&self) -> String {
+    fn show(&self, style: Style) -> String {
         if self.first.is_empty() {
-            self.last.clone()
-        } else if is_cjk(&self.last) {
-            format!("{} {}", self.last, self.first)
-        } else {
-            format!("{} {}", self.first, self.last)
+            return self.last.clone();
+        }
+        if is_cjk(&self.last) {
+            return format!("{} {}", self.last, self.first);
+        }
+        let first = if style.initials { initials(&self.first) } else { self.first.clone() };
+        match style.form {
+            Form::AuthorYear => format!("{}, {first}", self.last),
+            _ => format!("{first} {}", self.last),
         }
     }
+}
+
+/// 名を頭文字にする（`Donald Ervin` → `D. E.`、`Jean-Pierre` → `J.-P.`）
+fn initials(first: &str) -> String {
+    let one = |w: &str| {
+        // 中括弧のまとまり（{\'E}）と、アクセント（\'E）は、1 つの文字とみなす
+        let n = match w.as_bytes() {
+            [b'{', ..] => balanced(w, 0, w.len(), '{', '}').end + 1,
+            [b'\\', b'{', ..] | [b'\\', _, b'{', ..] => w.find('}').map_or(w.len(), |e| e + 1),
+            [b'\\', c, ..] if !c.is_ascii_alphabetic() => {
+                w.char_indices().nth(2).map_or(w.len(), |(i, c)| i + c.len_utf8())
+            }
+            _ => w.chars().next().map_or(0, char::len_utf8),
+        };
+        format!("{}.", w.get(..n).unwrap_or(w))
+    };
+    let words = split_depth0(first, " ");
+    let words = words.iter().filter(|w| !w.is_empty());
+    let parts =
+        |w: &&str| split_depth0(w, "-").into_iter().filter(|p| !p.is_empty()).map(one).collect::<Vec<_>>().join("-");
+    words.map(parts).collect::<Vec<_>>().join(" ")
 }
 
 /// 中括弧の外の `sep` で分ける
@@ -219,6 +304,7 @@ impl Entry {
         }
     }
 
+    /// 年（`suffix` は付けない）
     pub fn year(&self) -> String {
         let y = self.get(&["year", "date"]).unwrap_or("");
         // date = 2020-01-02
@@ -235,10 +321,9 @@ impl Entry {
         (bare(&who), self.year(), bare(self.get(&["title"]).unwrap_or("")))
     }
 
-    /// 1 件の文（LaTeX）
-    pub fn latex(&self) -> String {
+    /// 名前を「A、B and C」の形につなぐ
+    fn who(&self, style: Style) -> String {
         const MAX_NAMES: usize = 10;
-        let mut out: Vec<String> = Vec::new();
         let names = self.names();
         let n = names.len();
         let mut who = String::new();
@@ -253,57 +338,63 @@ impl Entry {
                 _ if i + 1 == n && !is_cjk(&name.last) && name.last != "others" => ", and ",
                 _ => ", ",
             });
-            who.push_str(&name.full());
+            who.push_str(&name.show(style));
         }
-        if !who.is_empty() {
-            out.push(who);
-        }
+        who
+    }
+
+    /// 1 件の文（LaTeX）
+    pub fn latex(&self, style: Style) -> String {
+        let form = style.form;
         let whole =
             matches!(self.kind.as_str(), "book" | "proceedings" | "manual" | "phdthesis" | "thesis" | "booklet");
-        if let Some(t) = self.get(&["title"]) {
-            out.push(if whole { format!("\\emph{{{t}}}") } else { t.to_string() });
-        }
-        // 載っている所と年は、`,` でつなぐ
-        let mut place: Vec<String> = Vec::new();
-        let pages = self.get(&["pages"]).map(|p| p.replace("---", "--"));
-        if let Some(j) = self.get(&["journal", "journaltitle"]) {
-            let mut v = self.get(&["volume"]).unwrap_or("").to_string();
-            if let Some(k) = self.get(&["number", "issue"]) {
-                v.push_str(&format!("({k})"));
+        let who = self.who(style);
+        let title = self.get(&["title"]).unwrap_or("");
+        let place = self.place(form);
+        let mut out: Vec<String> = Vec::new();
+        match form {
+            Form::Plain => {
+                out.extend([who, if whole { emph(title) } else { title.to_string() }, place.join(", ")]);
             }
-            if let Some(p) = &pages {
-                v.push_str(&if v.is_empty() { p.clone() } else { format!(":{p}") });
+            Form::Ieee if whole => {
+                out.push([who, emph(title)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "));
+                out.push(place.join(", "));
             }
-            place.push(format!("\\emph{{{j}}}"));
-            place.push(v);
-        } else if let Some(b) = self.get(&["booktitle"]) {
-            place.push(format!("In \\emph{{{b}}}"));
-            place.extend(pages.map(|p| format!("pages {p}")));
-        }
-        let given = self.get(&["type"]);
-        match self.kind.as_str() {
-            "phdthesis" | "thesis" => place.push(given.unwrap_or("PhD thesis").into()),
-            "mastersthesis" => place.push(given.unwrap_or("Master's thesis").into()),
-            "techreport" | "report" => {
-                let no = self.get(&["number"]).map(|n| format!(" {n}")).unwrap_or_default();
-                place.push(format!("{}{no}", given.unwrap_or("Technical report")));
+            Form::Ieee => {
+                let mut s = who;
+                if !title.is_empty() {
+                    if !s.is_empty() {
+                        s.push_str(", ");
+                    }
+                    // 題の後ろの読点は、引用符の中に入れる
+                    let comma = if place.is_empty() || title.ends_with(['?', '!']) { "" } else { "," };
+                    s.push_str(&match is_cjk(title) {
+                        true => format!("\u{300c}{title}\u{300d}{comma}"),
+                        false => format!("``{title}{comma}''"),
+                    });
+                }
+                if !place.is_empty() {
+                    s.push_str(if title.is_empty() && !s.is_empty() { ", " } else { " " });
+                    s.push_str(&place.join(", "));
+                }
+                out.push(s.trim_start().to_string());
             }
-            _ => {}
-        }
-        for f in [&["publisher"][..], &["school", "institution"], &["howpublished"], &["eprint"]] {
-            place.extend(self.get(f).map(str::to_string));
-        }
-        if let Some(e) = self.get(&["edition"]) {
-            place.push(format!("{e} edition"));
-        }
-        place.push(self.year());
-        place.retain(|p| !p.is_empty());
-        if !place.is_empty() {
-            out.push(place.join(", "));
+            Form::AuthorYear => {
+                let year = Some(self.year()).filter(|y| !y.is_empty()).unwrap_or_else(|| "n.d.".into());
+                let title = if whole { emph(title) } else { title.to_string() };
+                // 著者が無ければ、題を前に出す
+                let (head, title) = if who.is_empty() { (title, String::new()) } else { (who, title) };
+                out.extend([
+                    format!("{head} ({year}{})", self.suffix).trim_start().to_string(),
+                    title,
+                    place.join(", "),
+                ]);
+            }
         }
         out.extend(self.get(&["note"]).map(str::to_string));
         let mut s: String = out
             .iter()
+            .filter(|p| !p.is_empty())
             .map(|p| if p.ends_with(['.', '?', '!', '。']) { format!("{p} ") } else { format!("{p}. ") })
             .collect();
         match (self.get(&["url"]), self.get(&["doi"])) {
@@ -316,6 +407,86 @@ impl Entry {
         }
         s.trim_end().to_string()
     }
+
+    /// 載っている所と年（`,` でつなぐもの）
+    fn place(&self, form: Form) -> Vec<String> {
+        let ieee = form == Form::Ieee;
+        let mut place: Vec<String> = Vec::new();
+        let pages = self.get(&["pages"]).map(|p| p.replace("---", "--"));
+        let pp = |p: String| match (ieee, p.contains(['-', '–', ','])) {
+            (true, true) => format!("pp. {p}"),
+            (true, false) => format!("p. {p}"),
+            _ => format!("pages {p}"),
+        };
+        let (vol, no) = (self.get(&["volume"]), self.get(&["number", "issue"]));
+        if let Some(j) = self.get(&["journal", "journaltitle"]) {
+            place.push(emph(j));
+            if ieee {
+                place.extend(vol.map(|v| format!("vol. {v}")));
+                place.extend(no.map(|n| format!("no. {n}")));
+                place.extend(pages.map(pp));
+            } else {
+                let mut v = vol.unwrap_or("").to_string();
+                if let Some(k) = no {
+                    v.push_str(&format!("({k})"));
+                }
+                if let Some(p) = &pages {
+                    v.push_str(&if v.is_empty() { p.clone() } else { format!(":{p}") });
+                }
+                place.push(v);
+            }
+        } else if let Some(b) = self.get(&["booktitle"]) {
+            place.push(format!("{} {}", if ieee { "in" } else { "In" }, emph(b)));
+            place.extend(pages.map(pp));
+        }
+        let given = self.get(&["type"]);
+        match self.kind.as_str() {
+            "phdthesis" | "thesis" => place.push(given.unwrap_or("PhD thesis").into()),
+            "mastersthesis" => place.push(given.unwrap_or("Master's thesis").into()),
+            "techreport" | "report" => {
+                let no = no.map(|n| format!(" {n}")).unwrap_or_default();
+                place.push(format!("{}{no}", given.unwrap_or("Technical report")));
+            }
+            _ => {}
+        }
+        for f in [&["publisher"][..], &["school", "institution"], &["howpublished"], &["eprint"]] {
+            place.extend(self.get(f).map(str::to_string));
+        }
+        if let Some(e) = self.get(&["edition"]) {
+            place.push(format!("{e} edition"));
+        }
+        if form != Form::AuthorYear {
+            place.push(self.year());
+        }
+        place.retain(|p| !p.is_empty());
+        place
+    }
+
+    /// `Knu84` のような印（alpha）。`plain` は、LaTeX の文を文字にする
+    pub fn alpha(&self, plain: impl Fn(&str) -> String) -> String {
+        let names: Vec<String> = self.names().iter().map(|n| plain(&n.last)).collect();
+        let others = names.last().is_some_and(|n| n == "others");
+        let names = &names[..names.len() - usize::from(others)];
+        // von Neumann は vN
+        let initials = |s: &str| s.split_whitespace().filter_map(|w| w.chars().next()).collect::<String>();
+        let mut out = match names {
+            [] => self.key.chars().take(3).collect(),
+            [a] if a.starts_with(char::is_lowercase) && a.contains(' ') => initials(a),
+            [a] => a.chars().filter(|c| c.is_alphanumeric()).take(3).collect(),
+            _ if names.len() > 4 => names[..3].iter().map(|n| initials(n)).collect(),
+            _ => names.iter().map(|n| initials(n)).collect::<String>(),
+        };
+        if others || names.len() > 4 {
+            out.push('+');
+        }
+        let y: Vec<char> = self.year().chars().collect();
+        out.extend(&y[y.len().saturating_sub(2)..]);
+        out + &self.suffix
+    }
+}
+
+fn emph(s: &str) -> String {
+    if s.is_empty() { String::new() } else { format!("\\emph{{{s}}}") }
 }
 
 #[cfg(test)]
@@ -341,20 +512,52 @@ mod tests {
             [("knuth84", 4), ("lamport", 6), ("yamada", 8), ("open", 9)]
         );
         assert_eq!(
-            e[0].latex(),
+            e[0].latex(Style::default()),
             r"Donald E. Knuth. Literate {Programming}. \emph{The Computer Journal}, 27(2):97--111, 1984."
         );
         assert_eq!(
-            e[1].latex(),
+            e[1].latex(Style::default()),
             r"Leslie Lamport, {Some, Inc.} et al. \emph{{LaTeX}}. ACM Press, 1994. \url{https://a.b/c_d}"
         );
-        assert_eq!(e[2].latex(), r"山田 太郎, 鈴木 花子. 題. In \emph{会議}, 2020. \url{https://doi.org/10.1/x}");
+        assert_eq!(
+            e[2].latex(Style::default()),
+            r"山田 太郎, 鈴木 花子. 題. In \emph{会議}, 2020. \url{https://doi.org/10.1/x}"
+        );
         assert_eq!(e.iter().map(Entry::authors).collect::<Vec<_>>(), ["Knuth", "Lamport et al.", "山田, 鈴木", ""]);
         // 書きかけでも落ちない
         for (i, _) in BIB.char_indices() {
             for e in parse(&BIB[..i]) {
-                e.latex();
+                for s in ["plain", "ieeetr", "apalike"] {
+                    e.latex(Style::named(s));
+                }
+                e.alpha(str::to_string);
             }
         }
+    }
+
+    #[test]
+    fn 体裁の名前で書き方が変わる() {
+        let e = parse(BIB);
+        let f = |i: usize, s: &str| e[i].latex(Style::named(s));
+        assert_eq!(
+            f(0, "IEEEtran"),
+            r"D. E. Knuth, ``Literate {Programming},'' \emph{The Computer Journal}, vol. 27, no. 2, pp. 97--111, 1984."
+        );
+        assert_eq!(f(2, "ieeetr"), r"山田 太郎, 鈴木 花子, 「題」, in \emph{会議}, 2020. \url{https://doi.org/10.1/x}");
+        assert_eq!(
+            f(1, "ieeetr"),
+            r"L. Lamport, {Some, Inc.} et al., \emph{{LaTeX}}. ACM Press, 1994. \url{https://a.b/c_d}"
+        );
+        assert_eq!(
+            f(0, "apalike"),
+            r"Knuth, D. E. (1984). Literate {Programming}. \emph{The Computer Journal}, 27(2):97--111."
+        );
+        assert!(f(0, "jabbrv").starts_with("D. E. Knuth. Literate"));
+        assert_eq!(e.iter().map(|e| e.alpha(str::to_string)).collect::<Vec<_>>(), ["Knu84", "L{I+94", "山鈴20", "ope"]);
+        assert_eq!(initials(r"Jean-Pierre {\'E}mile \'Etienne K."), r"J.-P. {\'E}. \'E. K.");
+        let s = Style::named;
+        assert_eq!(s("unsrtnat"), Style { mark: Mark::AuthorYear, unsorted: true, ..Style::default() });
+        assert_eq!(s("alphabetic").mark, Mark::Alpha);
+        assert_eq!(s("plain"), Style::default());
     }
 }

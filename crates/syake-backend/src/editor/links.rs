@@ -504,12 +504,13 @@ impl Editor {
         match target(&link.url, base.as_deref(), root.as_deref())? {
             Target::External(url) => return Ok(Some(url)),
             Target::Anchor(a) => {
-                // 本文に無い文献は、BibTeX のファイルを開く
-                if let Some(key) = a.strip_prefix("bib:")
-                    && self.doc_of(source) == Some(Doc::Latex)
+                // この文書に無い文献と `\label` は、BibTeX のファイルか、`\input` で分けたファイルを開く
+                let cur = self.views[&id].buf;
+                if self.doc_of(source) == Some(Doc::Latex)
+                    && self.bufs[&cur].preview.as_ref().and_then(|p| p.head(&a)).is_none()
                     && let text = self.bufs[&source].buf.text()
                     && anchor_pos(Doc::Latex, &text, &a).is_none()
-                    && let Some((path, line)) = super::preview::bib_place(&text, base.as_deref(), key)
+                    && let Some((path, line)) = super::preview::place_in_files(&text, base.as_deref(), &a)
                 {
                     self.open_linked_file(id, source, &path, Some(format!("L{line}")))?;
                     return Ok(None);

@@ -1,16 +1,27 @@
-//! LaTeX の、本文を読む前の処理: `\newcommand`、`\def`、`\DeclareMathOperator` で定義したマクロを広げる。
+//! LaTeX の、本文を読む前の処理: `\input` などで分けたファイルをつなぎ、`\newcommand`、`\def`、`\DeclareMathOperator` で
+//! 定義したマクロを広げる。
+//!
+//! 読むのは手元のファイルだけ。読めないものは `\input{パス}` の形で残し、本文の側が `[input: パス]` と書く。読み込んだ所の元の
+//! 位置は、`\input` の位置とみなす（追従のため）。
 //!
 //! TeX の展開をまねるものではなく、よくある短いマクロ（記号の別名、書式を付けるもの）が読めればよい。
 //! 定義の範囲（グループ）は見ない。`verbatim` などの環境、`\verb`、コメントの中は、そのまま写す。
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
+use super::adocpre::local_file;
 use super::latex::balanced;
 
 /// 入れ子、広げる回数、できた文字の大きさの上限
 const MAX_DEPTH: usize = 20;
 const MAX_USES: usize = 20_000;
 const MAX_OUT: usize = 16 << 20;
+/// 読み込むファイルの数の上限
+const MAX_FILES: usize = 500;
+
+/// `\input` で読んでも、文章ではないもの（図の命令）
+const DRAWINGS: [&str; 6] = ["tikz", "pgf", "pdf_tex", "pdf_t", "pstex_t", "eps_tex"];
 
 /// 中身をそのまま写す環境
 const VERBATIM: [&str; 8] =
@@ -41,6 +52,7 @@ const KEEP: [&str; 21] = [
     "bibliography",
 ];
 
+#[derive(Clone)]
 struct Macro {
     args: usize,
     /// 1 つ目の引数の既定（`[…]` で渡す）
@@ -53,6 +65,8 @@ pub(super) struct Expanded {
     pub text: String,
     /// （広げた後の位置、もとの位置、その先も並んで進むか）
     map: Vec<(usize, usize, bool)>,
+    /// 読み込んだファイル（読んだ順）
+    pub files: Vec<PathBuf>,
 }
 
 impl Expanded {
@@ -67,16 +81,48 @@ impl Expanded {
     }
 }
 
-pub(super) fn expand(text: &str) -> Expanded {
-    let mut p = Pre { macros: HashMap::new(), out: Expanded { text: String::new(), map: Vec::new() }, uses: 0 };
+/// `base` は、`\input` の相対パスの基準（文書のフォルダ）
+pub(super) fn expand(text: &str, base: Option<&Path>) -> Expanded {
+    let mut p = Pre {
+        macros: HashMap::new(),
+        out: Expanded { text: String::new(), map: Vec::new(), files: Vec::new() },
+        uses: 0,
+        base: base.map(Path::to_path_buf),
+        dirs: Vec::new(),
+        open: Vec::new(),
+        only: None,
+    };
     p.run(text, None, 0);
     p.out
+}
+
+/// 読み込んだファイルの、つなぐ所: それだけで文書になるもの（subfiles など）は本文だけ、`\endinput` があればその前まで
+fn body(text: &str) -> &str {
+    let find = |s: &str, what: &str| {
+        let mut at = 0;
+        s.split_inclusive('\n').find_map(|l| {
+            let k = l.find(what).filter(|k| !l[..*k].replace("\\%", "").contains('%')).map(|k| at + k);
+            at += l.len();
+            k
+        })
+    };
+    const BEGIN: &str = "\\begin{document}";
+    let s = find(text, BEGIN).map_or(text, |k| &text[k + BEGIN.len()..]);
+    let s = find(s, "\\end{document}").map_or(s, |k| &s[..k]);
+    find(s, "\\endinput").map_or(s, |k| &s[..k])
 }
 
 struct Pre {
     macros: HashMap<String, Macro>,
     out: Expanded,
     uses: usize,
+    base: Option<PathBuf>,
+    /// `\import` で移ったフォルダと、読んでいるファイルのフォルダ（`\import` なら true）
+    dirs: Vec<(PathBuf, bool)>,
+    /// 読んでいる途中のファイル
+    open: Vec<PathBuf>,
+    /// `\includeonly` で選んだもの
+    only: Option<Vec<String>>,
 }
 
 /// `at` から後ろの空白を読み飛ばした位置
@@ -172,6 +218,19 @@ impl Pre {
                     self.copy(s, from, k, at);
                     (i, from) = (end, end);
                 }
+                "includeonly" => {
+                    let Some((names, end)) = arg(s, e) else { continue };
+                    self.only = Some(names.split(',').map(|n| n.trim().to_string()).collect());
+                    self.copy(s, from, k, at);
+                    (i, from) = (end, end);
+                }
+                "input" | "include" | "subfile" | "subfileinclude" | "import" | "subimport" | "inputfrom"
+                | "subinputfrom" | "includefrom" | "subincludefrom" => {
+                    let Some((dir, file, end)) = input_args(s, name, e) else { continue };
+                    self.copy(s, from, k, at);
+                    self.input(name, dir, file, at.unwrap_or(k), depth);
+                    (i, from) = (end, end);
+                }
                 _ => {
                     if depth >= MAX_DEPTH || self.uses >= MAX_USES || self.out.text.len() > MAX_OUT {
                         continue;
@@ -194,6 +253,86 @@ impl Pre {
             }
         }
         self.copy(s, from, s.len(), at);
+    }
+
+    /// 名前の中のマクロを広げる
+    fn flat(&self, s: &str) -> String {
+        if !s.contains('\\') {
+            return s.trim().to_string();
+        }
+        let mut p = Pre {
+            macros: self.macros.clone(),
+            out: Expanded { text: String::new(), map: Vec::new(), files: Vec::new() },
+            uses: 0,
+            base: None,
+            dirs: Vec::new(),
+            open: Vec::new(),
+            only: None,
+        };
+        p.run(s, None, 0);
+        p.out.text.trim().to_string()
+    }
+
+    /// `\input` などのファイルをつなぐ。読めなければ `\input{パス}` を残す
+    fn input(&mut self, cmd: &str, dir: Option<&str>, file: &str, at: usize, depth: usize) {
+        let file = self.flat(file).trim_matches('"').to_string();
+        let dir = dir.map(|d| self.flat(d));
+        let own_page = cmd.contains("include");
+        let skipped = cmd == "include"
+            && self.only.as_ref().is_some_and(|o| !o.iter().any(|n| *n == file.trim_end_matches(".tex")));
+        let found = if skipped { None } else { self.find(cmd, dir.as_deref(), &file) };
+        let room = depth < MAX_DEPTH && self.out.files.len() < MAX_FILES && self.out.text.len() < MAX_OUT;
+        let text = found.filter(|(p, _)| room && !self.open.contains(p)).and_then(|(p, d)| {
+            let b = std::fs::read(&p).ok()?;
+            Some((p, d, String::from_utf8_lossy(&b).into_owned()))
+        });
+        self.out.map.push((self.out.text.len(), at, false));
+        let Some((path, import, text)) = text else {
+            let shown = dir.map_or(file.clone(), |d| format!("{}/{file}", d.trim_end_matches('/')));
+            self.out.text.push_str(&format!("\\input{{{shown}}}"));
+            return;
+        };
+        if own_page {
+            self.out.text.push_str("\n\n");
+        }
+        let n = self.dirs.len();
+        self.dirs.extend(import.map(|d| (d, true)));
+        self.dirs.extend(path.parent().map(|d| (d.to_path_buf(), false)));
+        self.out.files.push(path.clone());
+        self.open.push(path);
+        self.run(body(&text), Some(at), depth + 1);
+        self.open.pop();
+        self.dirs.truncate(n);
+        self.out.map.push((self.out.text.len(), at, false));
+        // 最後の行がコメントでも、続きを巻き込まない
+        self.out.text.push_str(match (own_page, self.out.text.ends_with('\n')) {
+            (true, _) => "\n\n",
+            (false, false) => "\n",
+            (false, true) => "",
+        });
+    }
+
+    /// `\input` などのファイルと、`\import` なら移る先のフォルダ
+    fn find(&self, cmd: &str, dir: Option<&str>, file: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+        let ext = file.rsplit('/').next().and_then(|n| n.split_once('.')).map_or("", |x| x.1).to_ascii_lowercase();
+        if file.is_empty() || DRAWINGS.iter().any(|d| ext.ends_with(d)) {
+            return None;
+        }
+        let names = [format!("{file}.tex"), file.to_string()];
+        let imported = self.dirs.iter().rev().find(|d| d.1).map(|d| d.0.as_path());
+        let base = self.base.as_deref();
+        if let Some(dir) = dir {
+            // \import は文書のフォルダから、\subimport はいまのフォルダから
+            let from = if cmd.starts_with("sub") { imported.or(base) } else { base };
+            let to = if Path::new(dir).is_absolute() { PathBuf::from(dir) } else { from?.join(dir) };
+            return names.iter().find_map(|n| local_file(n, Some(&to))).map(|p| (p, Some(to)));
+        }
+        let near = self.dirs.last().map(|d| d.0.as_path());
+        let p = [imported, base, near]
+            .into_iter()
+            .flatten()
+            .find_map(|d| names.iter().find_map(|n| local_file(n, Some(d))))?;
+        Some((p, None))
     }
 
     /// マクロの呼び出し（名前は `e` で終わる）を、引数を入れた中身にする
@@ -236,6 +375,23 @@ impl Pre {
         out.push_str(rest);
         Some((out, at))
     }
+}
+
+/// `\input` などの、フォルダ（`\import` だけ）とファイルと、その次の位置（`e` は名前の終わり）
+fn input_args<'a>(s: &'a str, name: &str, e: usize) -> Option<(Option<&'a str>, &'a str, usize)> {
+    let e = if s[e..].starts_with('*') { e + 1 } else { e };
+    if name.contains("import") || name.contains("from") {
+        let (dir, n) = group(s, skip_ws(s, e), '{', '}')?;
+        let (file, end) = group(s, skip_ws(s, n), '{', '}')?;
+        return Some((Some(dir), file, end));
+    }
+    let at = skip_ws(s, e);
+    if let Some((file, end)) = group(s, at, '{', '}') {
+        return Some((None, file, end));
+    }
+    // \input a.tex（空白まで）
+    let n = s[at..].find(|c: char| c.is_whitespace() || "{}%".contains(c)).unwrap_or(s.len() - at);
+    (name == "input" && n > 0 && at > e).then(|| (None, &s[at..at + n], at + n))
 }
 
 /// 読んだ定義（扱えないものは None）と、その次の位置
@@ -284,7 +440,7 @@ mod tests {
     use super::*;
 
     fn x(s: &str) -> String {
-        expand(s).text
+        expand(s, None).text
     }
 
     #[test]
@@ -317,13 +473,43 @@ mod tests {
     fn 自分を呼ぶマクロでも止まり_位置が分かる() {
         assert!(x("\\newcommand{\\x}{\\x\\x}\\x").len() < 200_000);
         let s = "\\newcommand{\\R}{abc}x\\R y";
-        let e = expand(s);
+        let e = expand(s, None);
         assert_eq!(e.text, "xabcy");
         let at = |t: &str| s.rfind(t).unwrap();
         assert_eq!([0, 1, 3, 4].map(|i| e.source(i)), [at("x"), at("\\R"), at("\\R"), at("y")]);
         // 書きかけ
         for (i, _) in s.char_indices() {
-            expand(&s[..i]);
+            expand(&s[..i], None);
         }
+    }
+
+    #[test]
+    fn 分けたファイルをつなぐ() {
+        let dir = std::env::temp_dir().join(format!("syake-tex-input-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("ch/fig")).unwrap();
+        let w = |n: &str, t: &str| std::fs::write(dir.join(n), t).unwrap();
+        w("macros.tex", "\\newcommand{\\R}{r}\n");
+        w("ch/a.tex", "A \\R\\input{ch/b}\\input{c}% 終わり");
+        w("ch/b.tex", "B\n\\endinput\n捨てる\n");
+        w("ch/c.tex", "C\\input{ch/a}\n");
+        w("ch/sub.tex", "\\documentclass[../m]{subfiles}\n%\\begin{document}\n\\begin{document}S\\end{document}\nX");
+        w("ch/fig/f.tex", "F\\subimport{../}{b}");
+        w("t.tikz", "\\draw;");
+        let t = |s: &str| expand(s, Some(&dir)).text;
+        // 文書のフォルダから、無ければ読んでいるファイルのフォルダから。自分を読むものは残す
+        assert_eq!(t("\\input{macros}\\input ch/a.tex z"), "\nA rB\nC\\input{ch/a}\n% 終わり\n z");
+        assert_eq!(t("x\\include{ch/b}y"), "x\n\nB\n\n\ny");
+        assert_eq!(t("\\includeonly{ch/a}\\include{ch/b}"), "\\input{ch/b}");
+        assert_eq!(t("\\subfile{ch/sub}"), "S\n");
+        assert_eq!(t("\\import{ch/fig/}{f}"), "FB\n");
+        assert_eq!(t("\\newcommand{\\d}{ch}\\input{\\d/b}"), "B\n");
+        // 読めないもの、図の命令、コメントの中
+        assert_eq!(t("\\input{none}\\import{q/}{r}\\input{t.tikz}"), "\\input{none}\\input{q/r}\\input{t.tikz}");
+        assert_eq!(t("% \\input{ch/b}\n"), "% \\input{ch/b}\n");
+        // 位置は \input の所
+        let e = expand("ab\\input{ch/b}cd", Some(&dir));
+        assert_eq!((e.text.as_str(), [1, 2, 4, 5].map(|i| e.source(i))), ("abB\ncd", [1, 2, 14, 15]));
+        assert_eq!(e.files, [dir.join("ch/b.tex")]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

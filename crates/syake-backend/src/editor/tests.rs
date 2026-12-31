@@ -9357,6 +9357,29 @@ fn latex_の文献へ移る() {
 }
 
 #[test]
+fn latex_の分けたファイルの中の_label_へ移る() {
+    let t = Tmp::new("tex-input-link");
+    std::fs::write(t.path("b.tex"), "\\section{章}\nあ\n\nい\n\n\\section{次}\\label{s}\nう\n").unwrap();
+    let mut e = link_ed(&t, "a.tex", "前 \\ref{s}\n\n\\input{b}\n\n後\n");
+    let here = |e: &Editor| {
+        let (b, p) = (e.buf(1), e.point(1));
+        b.slice(p..b.line_end(b.line_of(p))).trim().to_string()
+    };
+    // プレビューの中では、つないだ見出しへ
+    keys(&mut e, "M-< TAB RET");
+    assert_eq!(here(&e), "次");
+    // 元の \\input の行では、読み込んだ所の初めに、その後ろの空の行では終わりに追従する
+    keys(&mut e, "C-x o M-< C-n C-n");
+    let _ = screen_trim(&mut e);
+    e.preview_tick(std::time::Instant::now());
+    keys(&mut e, "C-x o");
+    assert_eq!(here(&e), "章");
+    // 元の文書では、書いてあるファイルへ
+    keys(&mut e, "C-x o M-< C-s { s RET C-c C-o");
+    assert_eq!((e.cur(1).name.as_str(), lc(&e)), ("b.tex", (5, 0)));
+}
+
+#[test]
 fn 続くキーの一覧を出す() {
     let (mut e, _t) = ext_ed("", "(set-prefix-name! \"C-c z\" \"自分の\")");
     e.resize(1, 80, 24);
