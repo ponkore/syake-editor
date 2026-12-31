@@ -12552,7 +12552,9 @@ fn vterm_feed(e: &mut Editor, b: u32, s: &str) {
 fn vterm_のアプリが付けたリンクを伝え_コピーモードで開く() {
     let t = Tmp::new("vterm-link");
     std::fs::write(t.path("a.txt"), "1\n2\n3\n").unwrap();
-    let file = format!("file://{}#2", t.path("a.txt").display());
+    // Windows では file:///C:/…
+    let path = t.path("a.txt").display().to_string().replace('\\', "/");
+    let file = format!("file:///{}#2", path.trim_start_matches('/'));
     let link = |u: &str, s: &str| format!("\x1b]8;;{u}\x1b\\{s}\x1b]8;;\x1b\\");
     let (mut e, b) = vterm_ed();
     e.ext_start_now(vec![]);
@@ -13731,7 +13733,8 @@ fn フォルダを選んで検索する() {
     assert_eq!(e.cur(1).name, "*search*");
     let s = text(&e);
     assert!(
-        s.starts_with("検索: foo（2 件、2 ファイル） 範囲: ") && s.lines().next().unwrap().ends_with("notes/"),
+        s.starts_with("検索: foo（2 件、2 ファイル） 範囲: ")
+            && s.lines().next().unwrap().trim_end_matches(['/', '\\']).ends_with("notes"),
         "{s}"
     );
     assert!(s.contains("x.md\n  1:1: foo one\n") && !s.contains("top.txt"), "{s}");

@@ -152,9 +152,6 @@ fn 中の端末では画面を開かず_ほかのコマンドは動く() {
     // 画面が無いので、外側では開けない（取りやめたことにする）
     let (ok, err) = run(&["--edit", "a.txt"], pid);
     assert!(!ok && err.contains("編集を取りやめた"), "{err}");
-    // 外側がもう無ければ、止めない（端末が無いので、別の理由で終わる）
-    let (ok, err) = run(&["a.txt"], 0);
-    assert!(!ok && !err.contains("syake の中では"), "{err}");
 }
 
 #[test]

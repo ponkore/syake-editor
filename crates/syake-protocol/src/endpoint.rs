@@ -144,7 +144,11 @@ fn parse_inside(s: &str) -> Option<(u32, u64)> {
 /// syake の中の端末で動いていれば、外側のバックエンドと、端末の番号。外側がもう止まっていれば None（端末の中で
 /// 起動した tmux などに、環境変数だけが残っていることがある）
 pub fn inside() -> Option<(Endpoint, u64)> {
-    let (pid, token) = parse_inside(&std::env::var(INSIDE_ENV).ok()?)?;
+    inside_of(&std::env::var(INSIDE_ENV).ok()?)
+}
+
+fn inside_of(value: &str) -> Option<(Endpoint, u64)> {
+    let (pid, token) = parse_inside(value)?;
     let info = list_infos().into_iter().find(|i| i.pid == pid && crate::sys::pid_alive(pid))?;
     Some((info.endpoint(), token))
 }
@@ -510,6 +514,15 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 画面を開く syake を起動して確かめると、端末のあるところ（Windows ではいつも）で画面が開いて止まるので、
+    /// 判定だけを確かめる
+    #[test]
+    fn 外側がもう無ければ_中とは見なさない() {
+        assert_eq!(parse_inside(&inside_value(12, 3)), Some((12, 3)));
+        assert!(inside_of("0:1").is_none());
+        assert!(inside_of("x").is_none());
+    }
 
     #[test]
     fn 情報ファイルの読み取り() {
