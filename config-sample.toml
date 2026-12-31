@@ -59,7 +59,8 @@
 # 対にならなければ別の色（colors.paren_match_bg と colors.paren_mismatch_bg）。端末ごと、モードごと
 # show_paren = true
 
-# smartparens で対にする文字を足す。対ごとに 2 文字で書く（例: ["「」", "『』", "$$"]）。端末ごと、モードごと
+# smartparens で対にする文字を足す。対ごとに 2 文字で書く（例: ["「」", "『』", "$$"]）。もっと長いものは、開きと閉じを
+# 空白で区切る（例: ["<% %>", "begin end"]）。端末ごと、モードごと
 # pairs = []
 
 # 消すときに、括弧と引用符の釣り合いを保つ（emacs の smartparens-strict-mode）。DEL と C-d は、中身のある括弧を

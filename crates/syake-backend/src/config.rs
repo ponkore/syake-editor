@@ -158,9 +158,15 @@ impl SettingValue for Vec<String> {
                     .as_str()
                     .ok_or_else(|| tr!("The array must have only strings (found: {found})", found = x.type_name()))?;
                 let ok = |c: char| !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control() && c != '\\';
-                if matches!(check, Check::Pairs) && (s.chars().count() != 2 || !s.chars().all(ok)) {
+                // 2 文字の記号か、空白で区切った、2 文字以上の開きと閉じ
+                let part = |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control());
+                let pair = match s.split_once(' ') {
+                    Some((a, b)) => part(a) && part(b) && a.chars().count().max(b.chars().count()) > 1,
+                    None => s.chars().count() == 2 && s.chars().all(ok),
+                };
+                if matches!(check, Check::Pairs) && !pair {
                     return Err(tr!(
-                        "Write each pair as two symbols, such as \"<>\" or \"$$\" (found: \"{found}\")",
+                        "Write each pair as two symbols, such as \"<>\" or \"$$\", or as its opening and closing separated by a space, such as \"<% %>\" (found: \"{found}\")",
                         found = s
                     ));
                 }
@@ -262,7 +268,7 @@ settings! {
     smartparens: bool = true, "editor.smartparens", View, Check::Any,
         "Typing an opening bracket or a quotation mark inserts the closing one, typing a closing one skips over it, DEL in an empty pair deletes both, and with a region the pair surrounds it (like electric-pair-mode and smartparens in emacs). RET in a pair opens a line between. In buffers without a language (such as .txt), only brackets are paired";
     pairs: Vec<String> = Vec::new(), "editor.pairs", View, Check::Pairs,
-        "More pairs for smartparens, each written as its two characters (such as \"<>\" or \"$$\"), besides the brackets and the quotation marks of the language";
+        "More pairs for smartparens, each written as its two characters (such as \"<>\" or \"$$\") or, if longer, as its opening and closing separated by a space (such as \"<% %>\"), besides the brackets and the quotation marks of the language";
     strict_pairs: bool = false, "editor.strict_pairs", View, Check::Any,
         "Keep brackets and quotation marks balanced when deleting (like smartparens-strict-mode in emacs). DEL and C-d move over a bracket that is not empty, C-k stops before the closing bracket, and C-w, M-d and M-DEL do nothing if they would leave one without its match. C-u C-w kills anyway";
     show_paren: bool = true, "editor.show_paren", View, Check::Any,

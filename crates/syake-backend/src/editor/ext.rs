@@ -2373,6 +2373,11 @@ impl Editor {
                 "files" => c.files = texts()?,
                 "interpreters" => c.interpreters = texts()?,
                 "comment" => c.comments = texts()?,
+                "block-comment" => match <[String; 2]>::try_from(texts()?) {
+                    Ok([a, b]) if !a.is_empty() && !b.is_empty() => c.block_comment = Some((a, b)),
+                    _ => return Err(tr!("Write block-comment as (block-comment \"/*\" \"*/\")")),
+                },
+                "block-quotes" => c.block_quotes = texts()?.into_iter().filter(|q| !q.is_empty()).collect(),
                 "quotes" => c.quotes = texts()?.concat().chars().collect(),
                 "symbols" => c.symbols = texts()?.concat(),
                 "source" => match texts()? {
@@ -2396,8 +2401,7 @@ impl Editor {
                     return Err(tr!(
                         "There is no item named {item} in define-language ({items})",
                         item = key,
-                        items =
-                            "extensions, files, interpreters, grammar, source, comment, quotes, symbols, indent, lsp"
+                        items = "extensions, files, interpreters, grammar, source, comment, block-comment, block-quotes, quotes, symbols, indent, lsp"
                     ));
                 }
             }
@@ -5820,7 +5824,11 @@ fn install_more(e: &mut Engine) {
             let pairs = ed.pairs(cursor_view(ed, ctx)?);
             let mut cs = c.chars();
             let c = cs.next().filter(|_| cs.next().is_none());
-            Ok(c.and_then(|c| pairs.with(c)).map(|(a, b)| vec![a.to_string(), b.to_string()]))
+            let one = c.and_then(|c| pairs.with(c)).map(|(a, b)| vec![a.to_string(), b.to_string()]);
+            // 2 文字以上の対は、始めの文字で選ぶ
+            let wide =
+                || pairs.wide.iter().find(|(a, _)| a.chars().next() == c).map(|(a, b)| vec![a.clone(), b.clone()]);
+            Ok(one.or_else(wide))
         })
     });
     // 次に打つ文字を待ち、打ったらコマンドを動かす。文字は typed-key で読む

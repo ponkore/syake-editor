@@ -45,6 +45,7 @@ mod commands;
 pub(crate) mod complete;
 mod csv;
 mod cursors;
+mod delim;
 mod diff;
 pub mod ext;
 pub mod filer;

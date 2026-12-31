@@ -105,7 +105,9 @@ impl Editor {
 
     /// `%` で飛べるか（設定が有効で、ポイントの直後（カーソルの下）が括弧）
     pub(super) fn at_matching_paren(&self, id: u32) -> bool {
-        if !self.local(id).percent_match {
+        // `{%` などの対を打っているところなら、文字を入れる
+        let typing = || self.smartparens(id) && self.wide_typed(id, '%', &self.pairs(id)).is_some();
+        if !self.local(id).percent_match || typing() {
             return false;
         }
         let b = self.buf(id);

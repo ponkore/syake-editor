@@ -13,6 +13,8 @@
 ;;;   C-x j x   囲んでいる対ごと、次の項目（リージョンがあれば、それ）だけに置き換える   f(|a, b)  →  |a
 ;;;
 ;;; 「項目」は、空白か区切り（, と ;）までの、つながったもの（a.b(c) など）。Lisp では空白だけで区切る。
+;;; HTML のタグ、LaTeX の \\begin と \\end、シェルの if と fi なども、対として扱う。r と w では、< でタグの名前を、
+;;; \\ で LaTeX の環境の名前を尋ねる。
 ;;; 数引数の数だけ繰り返す。u と r は、文字列の中では引用符に効く。何行かの項目を動かしたら、字下げも合わせる。
 ;;;
 ;;; 組み替え方を作れる。たとえば、囲んでいる対の中身を消す:
@@ -40,7 +42,10 @@
 ;; 位置 pos を囲んでいる括弧（引用符は飛ばして、その外の括弧）
 (define (se-bracket pos)
   (let ([e (enclosing-pair pos)])
-    (if (and e (equal? (se-open-text e) (se-close-text e))) (se-bracket (se-open e)) e)))
+    ;; r#"…"# のように、開きと閉じの違う引用符もある
+    (if (and e (or (equal? (se-open-text e) (se-close-text e)) (regex-match "[\"'`]$" (se-open-text e))))
+        (se-bracket (se-open e))
+        e)))
 
 (define (se-insert! pos text) (save-excursion (goto-char! pos) (insert! text)))
 (define (se-blank? from to) (equal? (trim (buffer-substring from to)) ""))
@@ -175,14 +180,31 @@
               [first (next-item (se-open-end e))]
               ;; 中身が次の行から始まっていれば、その行から閉じ括弧の前まで
               [lines (and first (se-lines-of first) (cons (line-number-at-pos (car first)) (line-number-at-pos (cadr (or (previous-item (se-close e)) first)))))])
-         (delete-region! (se-close e) (se-close-end e))
-         (delete-region! (se-open e) (se-open-end e))
-         (se-reindent-lines! lines))))))
+         (se-delete-mark! (se-close e) (se-close-end e))
+         (let ([gone (se-delete-mark! (se-open e) (se-open-end e))])
+           (se-reindent-lines! (and lines (cons (- (car lines) gone) (- (cdr lines) gone))))))))))
 
-;; 打った文字の対
-(define (se-typed-pair)
-  (let ([c (typed-key)])
-    (or (and c (pair-of c)) (user-error (tr "{key} is not a character of a pair" 'key (or c ""))))))
+;; 対の片方を消す。タグや begin のような 2 文字以上のものだけの行は、行ごと消す。消した行の数を返す
+(define (se-delete-mark! from to)
+  (let ([line (line-number-at-pos from)])
+    (if (and (> (- to from) 1) (> (line-count) 1)
+             (se-blank? (line-start line) from) (se-blank? to (line-end line)))
+        (begin (se-delete-line! line) 1)
+        (begin (delete-region! from to) 0))))
+
+;; 打った文字の対で f を呼ぶ。< ならタグの、\ なら LaTeX の環境の名前を尋ねてから
+(define (se-with-typed-pair f)
+  (let* ([c (typed-key)] [pair (and c (pair-of c))])
+    (cond [pair (f pair)]
+          [(equal? c "<")
+           (se-with-name (tr "Tag: ")
+             (lambda (s) (f (list (string-append "<" s ">") (string-append "</" (car (split-whitespace s)) ">")))))]
+          [(equal? c "\\")
+           (se-with-name (tr "Environment: ")
+             (lambda (s) (f (list (string-append "\\begin{" s "}") (string-append "\\end{" s "}")))))]
+          [else (user-error (tr "{key} is not a character of a pair" 'key (or c "")))])))
+(define (se-with-name prompt f)
+  (read-string prompt (lambda (s) (let ([s (trim s)]) (unless (equal? s "") (f s))))))
 
 ;;;###autoload
 (define-command! "sp-rewrap-sexp" "Change the enclosing brackets or quotation marks to the kind typed next"
@@ -193,13 +215,15 @@
 ;;;###autoload
 (define-command! "sp-rewrap-sexp-with" "Change the enclosing pair to the kind just typed (used by sp-rewrap-sexp)"
   (lambda ()
-    (let ([to (se-typed-pair)] [e (or (enclosing-pair (point)) (se-no-pair))])
-      (delete-region! (se-close e) (se-close-end e))
-      (se-insert! (se-close e) (cadr to))
-      ;; ポイントが中身の先頭にあれば、開きの後ろに残す
-      (if (= (point) (se-open-end e))
-          (se-change-open! e (car to))
-          (save-excursion (se-change-open! e (car to)))))))
+    (se-with-typed-pair
+     (lambda (to)
+       (let ([e (or (enclosing-pair (point)) (se-no-pair))])
+         (delete-region! (se-close e) (se-close-end e))
+         (se-insert! (se-close e) (cadr to))
+         ;; ポイントが中身の先頭にあれば、開きの後ろに残す
+         (if (= (point) (se-open-end e))
+             (se-change-open! e (car to))
+             (save-excursion (se-change-open! e (car to)))))))))
 
 ;; 開きを text に替える（ポイントは、その後ろになる）
 (define (se-change-open! e text)
@@ -222,12 +246,14 @@
 ;;;###autoload
 (define-command! "sp-wrap-sexp-with" "Wrap the next item, or the region, in the pair just typed (used by sp-wrap-sexp)"
   (lambda ()
-    (let ([pair (se-typed-pair)] [r (se-target)])
-      (goto-char! (cadr r))
-      (insert! (cadr pair))
-      (goto-char! (car r))
-      (insert! (car pair))
-      (deactivate-mark!))))
+    (se-with-typed-pair
+     (lambda (pair)
+       (let ([r (se-target)])
+         (goto-char! (cadr r))
+         (insert! (cadr pair))
+         (goto-char! (car r))
+         (insert! (car pair))
+         (deactivate-mark!))))))
 
 ;;;###autoload
 (define-command! "sp-raise-sexp" "Replace the enclosing brackets (and the function name before them) with the next item, or the region"

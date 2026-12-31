@@ -57,6 +57,10 @@ pub struct Lang {
 pub struct Rules {
     /// 行の末尾のコメントの印
     pub comments: &'static [&'static str],
+    /// ブロックのコメントの、始まりと終わり
+    pub block_comment: Option<(&'static str, &'static str)>,
+    /// 行をまたげる文字列の引用符（`"""` など）
+    pub block_quotes: &'static [&'static str],
     /// 対にする引用符
     pub quotes: &'static [char],
     /// 1 段の字下げの幅
@@ -79,6 +83,8 @@ pub struct Custom {
     pub files: Vec<String>,
     pub interpreters: Vec<String>,
     pub comments: Vec<String>,
+    pub block_comment: Option<(String, String)>,
+    pub block_quotes: Vec<String>,
     pub quotes: Vec<char>,
     pub indent: Option<usize>,
     pub symbols: String,
@@ -145,6 +151,8 @@ pub fn define(c: Custom) -> Result<&'static Lang, String> {
         files: texts(c.files),
         rules: Some(Rules {
             comments: texts(c.comments),
+            block_comment: c.block_comment.map(|(a, b)| (text(a), text(b))),
+            block_quotes: texts(c.block_quotes),
             quotes: Box::leak(c.quotes.into_boxed_slice()),
             indent: c.indent.unwrap_or(2),
             symbols: text(c.symbols),
@@ -1368,6 +1376,24 @@ impl Syntax {
             node = n.parent();
         }
         Some(false)
+    }
+
+    /// `pos` を含む文字列やコメントの始まり（外なら `Some(None)`）。構文木が無いか、その辺りが読めていなければ None
+    pub fn string_or_comment_start(&self, pos: usize) -> Option<Option<usize>> {
+        if !self.in_string_or_comment(pos)? {
+            return Some(None);
+        }
+        let State::Ready { tree, .. } = &self.state else { return None };
+        let mut node = Some(tree.root_node().descendant_for_byte_range(pos, pos)?);
+        let mut start = None;
+        while let Some(n) = node {
+            let k = n.kind();
+            if (k.contains("string") || k.contains("comment") || k.contains("char")) && n.start_byte() < pos {
+                start = Some(n.start_byte());
+            }
+            node = n.parent();
+        }
+        Some(start)
     }
 
     /// `range` に掛かるコメントの範囲（前から順に）。構文木が無ければ None。

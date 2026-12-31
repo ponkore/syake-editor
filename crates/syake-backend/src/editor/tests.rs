@@ -3076,7 +3076,8 @@ fn 拡張で言語を足す() {
     let (mut e, _t) = ext_ed(
         "",
         r##"(define-language zzq "Zz"
-  (extensions ".zzq") (files "Zzqfile") (interpreters "zzq") (comment "--") (quotes "'") (symbols "?") (indent 3)
+  (extensions ".zzq") (files "Zzqfile") (interpreters "zzq") (comment "--")
+  (block-comment "{-" "-}") (block-quotes "\"\"\"") (quotes "'") (symbols "?") (indent 3)
   (lsp "zzq-ls" "--stdio"))"##,
     );
     e.highlighter.set_user_dir(t.path("grammars"));
@@ -3093,6 +3094,15 @@ fn 拡張で言語を足す() {
     let r = l.rules.as_ref().unwrap();
     assert_eq!((r.comments, r.quotes, r.symbols, r.indent), (&["--"][..], &['\''][..], "?", 3));
     assert_eq!(e.ext.servers["zzq"], ["zzq-ls", "--stdio"]);
+    assert_eq!((r.block_comment, r.block_quotes), (Some(("{-", "-}")), &["\"\"\""][..]));
+    // 構文木が無くても、行をまたぐコメントと文字列を見分ける
+    let id = 1;
+    assert_eq!(
+        press_at(&mut e, "|(a {- ) \n -} \"\"\" ' \n ) \"\"\")b", "C-M-f"),
+        "(a {- ) \n -} \"\"\" ' \n ) \"\"\")|b"
+    );
+    assert!(e.in_string_or_comment(id, 9));
+    assert!(!e.in_string_or_comment(id, 13));
     // コメントの印は、M-; などにも効く
     assert_eq!(super::indent::line_comment("zzq"), ["--"]);
     // 組み込みの言語のサーバーも決められる
@@ -3103,6 +3113,7 @@ fn 拡張で言語を足す() {
         (r#"(define-language rust "R")"#, "rust は組み込みの言語"),
         (r#"(define-language "../x" "X")"#, "英数字と - と _"),
         (r#"(define-language zzr "R" (extension "r"))"#, "extension という項目は無い"),
+        (r#"(define-language zzr "R" (block-comment "a"))"#, "block-comment は"),
         (r#"(define-language zzr "R" (indent 0))"#, "1 から 16"),
         (r#"(define-language zzr "R" (files 1))"#, "files の値は文字列"),
     ] {
@@ -11661,6 +11672,21 @@ fn 括弧を外す_替える_囲む() {
     ] {
         assert_eq!(press_at(&mut e, from, k), to, "{k}: {from}");
     }
+    // 2 文字以上の対
+    let (mut h, _t2) = lang_ed("a.html");
+    for (k, from, to) in [
+        ("C-x j u", "<p>a <b>|c</b></p>", "<p>a |c</p>"),
+        ("C-x j u", "<div>\n|a\n</div>\nb", "|a\nb"),
+        ("C-x j r < e m RET", "<b>c|</b>", "<em>c|</em>"),
+        ("C-x j w < p SPC i d = x RET", "|a.b c", "<p id=x>|a.b</p> c"),
+        ("C-x j s", "<b>a|</b> c", "<b>a| c</b>"),
+        ("C-x j b", "<b>a| c</b>", "<b>a|</b> c"),
+    ] {
+        assert_eq!(press_at(&mut h, from, k), to, "{k}: {from}");
+    }
+    let (mut x, _t3) = lang_ed("a.tex");
+    let to = "\\begin{center}|{a}\\end{center}";
+    assert_eq!(press_at(&mut x, "|{a}", "C-x j w \\ c e n t e r RET"), to);
     for (k, from, msg) in [
         ("C-x j r z", "(a|)", "z は、対の文字ではない"),
         ("C-x j r RET", "(a|)", "Quit"),
@@ -11736,10 +11762,21 @@ fn 対にする文字を設定で足す() {
     assert_eq!(type_in(&mut e, "| ", "$x$"), "$x$| ");
     assert_eq!(press_at(&mut e, "「|」", "DEL"), "|");
     assert_eq!(press_at(&mut e, "a |「b「c」」 d", "C-M-f"), "a 「b「c」」| d", "S 式の移動でも数える");
+    // 2 文字以上の対
+    set(&mut e, "editor.pairs = [\"<% %>\", \"{% %}\", \"** **\", \"begin end\"]");
+    assert_eq!(type_in(&mut e, "| ", "<%"), "<%|%> ");
+    assert_eq!(type_in(&mut e, "| ", "<% a %>"), "<% a %>| ", "閉じは飛び越える");
+    assert_eq!(type_in(&mut e, "| ", "{%"), "{%|%} ", "入れ済みの閉じ括弧を使う");
+    assert_eq!(type_in(&mut e, "| ", "**a**"), "**a**| ");
+    assert_eq!(type_in(&mut e, "| ", "begin"), "begin| ", "語には、閉じを入れない");
+    assert_eq!(press_at(&mut e, "a <%|%>", "DEL"), "a |");
+    assert_eq!(press_at(&mut e, "|begin a end b", "C-M-f"), "begin a end| b");
+    assert_eq!(press_at(&mut e, "|a b", "C-x j w <"), "<%|a%> b");
     // 書き方の誤り
     let v = |s: &str| crate::config::Settings::default().set("editor.pairs", &s.parse().unwrap());
-    assert!(v("[\"<>\"]").is_ok());
-    for bad in ["[\"ab\"]", "[\"(\"]", "[\"「」」\"]", "[\"\\\\\\\\\"]", "[1]"] {
+    assert!(v("[\"<>\", \"<% %>\"]").is_ok());
+    for bad in ["[\"a b\"]", "[\"<% \"]", "[\"a  bb\"]", "[\"ab\"]", "[\"(\"]", "[\"「」」\"]", "[\"\\\\\\\\\"]", "[1]"]
+    {
         assert!(v(bad).is_err(), "{bad}");
     }
 }

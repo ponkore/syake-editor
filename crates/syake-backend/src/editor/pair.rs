@@ -12,14 +12,16 @@
 //! さらに、直前が語の文字（`don't`、Rust の `'a`）か、文字列やコメントの中のとき
 //!
 //! 設定の `editor.pairs` で、対を足せる（`「」`、`$$` など。開きと閉じが同じなら、引用符と同じ扱い）。
+//! 2 文字以上の対は、開きと閉じを空白で区切って書く（`<% %>`、`begin end`）。記号で終わる開きは、打ち終えたときに
+//! 閉じを入れる（語は、ふつうの文章でも打つので、入れない）。
 //!
 //! 言語の無いバッファ（.txt など）では、括弧だけを対にする（引用符は、ふつうの文章の記号なので。emacs の
 //! text-mode と同じ）。対にする引用符は言語ごと（Rust と Lisp の `'`、Lisp の `` ` `` は quote なので対にしない）。文字列や
-//! コメントの中かは、構文木があればそれで、無ければ行の先頭からの軽い走査で見分ける（`sexp` と同じ）。
+//! コメントの中かは、構文木があればそれで、無ければ軽い走査で見分ける（`delim`。`sexp` と同じ）。
 
 use super::Editor;
 use super::commands::word_class;
-use super::indent::line_comment;
+use super::delim::ends_inside;
 
 /// 対にする括弧（どの言語でも同じ）
 pub(super) const BRACKETS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}')];
@@ -57,35 +59,6 @@ pub(super) fn is_word(c: char) -> bool {
     word_class(c) != 0 || c == '_'
 }
 
-/// 行の `upto` バイト目が、文字列やコメントの中か（行の先頭から走査する、軽い方法）
-fn in_string_in_line(line: &str, upto: usize, comments: &[&str], quotes: &[char]) -> bool {
-    let mut quote: Option<char> = None;
-    let mut it = line.char_indices();
-    while let Some((i, c)) = it.next() {
-        if i >= upto {
-            return quote.is_some();
-        }
-        match quote {
-            Some(q) => {
-                if c == '\\' {
-                    it.next();
-                } else if c == q {
-                    quote = None;
-                }
-            }
-            None => {
-                if comments.iter().any(|m| line[i..].starts_with(m)) {
-                    return true;
-                }
-                if quotes.contains(&c) {
-                    quote = Some(c);
-                }
-            }
-        }
-    }
-    quote.is_some()
-}
-
 /// バッファで対にする文字（括弧、言語の引用符、設定の `editor.pairs`）
 #[derive(Clone, Debug)]
 pub(super) struct Pairs {
@@ -93,12 +66,18 @@ pub(super) struct Pairs {
     pub brackets: Vec<(char, char)>,
     /// 開きと閉じが同じもの
     pub quotes: Vec<char>,
+    /// 2 文字以上のもの
+    pub wide: Vec<(String, String)>,
 }
 
 impl Pairs {
     pub fn new(quotes: &[char], more: &[String]) -> Self {
-        let mut p = Self { brackets: BRACKETS.to_vec(), quotes: quotes.to_vec() };
+        let mut p = Self { brackets: BRACKETS.to_vec(), quotes: quotes.to_vec(), wide: Vec::new() };
         for m in more {
+            if let Some((a, b)) = m.split_once(' ') {
+                p.wide.push((a.to_string(), b.to_string()));
+                continue;
+            }
             let mut cs = m.chars();
             match (cs.next(), cs.next()) {
                 (Some(a), Some(b)) if a == b => p.quotes.push(a),
@@ -116,6 +95,11 @@ impl Pairs {
 
     pub fn is_closer(&self, c: char) -> bool {
         self.brackets.iter().any(|p| p.1 == c)
+    }
+
+    /// 2 文字以上の対の、いちばん長い印の長さ
+    fn longest(&self) -> usize {
+        self.wide.iter().map(|(a, b)| a.len().max(b.len())).max().unwrap_or(0)
     }
 
     /// `c` を開きか閉じに持つ対
@@ -144,18 +128,15 @@ impl Editor {
         self.cur(id).lang.map_or("", |l| l.name)
     }
 
-    /// `pos` が文字列やコメントの中か（構文木があればそれで、無ければ行の先頭からの軽い走査で）
+    /// `pos` が文字列やコメントの中か（構文木があればそれで、無ければ軽い走査で）
     pub(super) fn in_string_or_comment(&self, id: u32, pos: usize) -> bool {
         let e = self.cur(id);
         if let Some(r) = e.syntax.as_ref().and_then(|s| s.in_string_or_comment(pos)) {
             return r;
         }
         let b = &e.buf;
-        let line = b.line_of(pos);
-        let start = b.line_start(line);
-        let text = b.slice(start..b.line_end(line));
-        let lang = self.lang_name(id);
-        in_string_in_line(&text, pos - start, line_comment(lang), quotes(lang))
+        let start = self.scan_start(id, b.line_start(b.line_of(pos)));
+        ends_inside(&b.slice(start..pos), self.lang_name(id), start == 0)
     }
 
     /// ポイントの前後の文字
@@ -175,6 +156,14 @@ impl Editor {
         let pairs = self.pairs(id);
         let quote = pairs.quotes.contains(&c);
         let close = pairs.closer_of(c);
+        if let Some(close) = self.wide_typed(id, c, &pairs) {
+            let p = self.point(id);
+            if !close.is_empty() {
+                self.edit(id, p..p, &format!("{c}{close}"));
+            }
+            self.set_point(id, p + c.len_utf8());
+            return true;
+        }
         // リージョンがあれば囲む
         if (close.is_some() || quote)
             && self.cur(id).mark_active
@@ -207,6 +196,37 @@ impl Editor {
         true
     }
 
+    /// ポイントの前後の、`n` バイトまでのテキスト
+    fn beside(&self, id: u32, n: usize) -> (String, String) {
+        let (b, p) = (self.buf(id), self.point(id));
+        let lo = (p.saturating_sub(n)..=p).find(|&i| b.is_char_boundary(i)).unwrap_or(p);
+        let hi = (p..=(p + n).min(b.len_bytes())).rev().find(|&i| b.is_char_boundary(i)).unwrap_or(p);
+        (b.slice(lo..p), b.slice(p..hi))
+    }
+
+    /// `c` を打つと、2 文字以上の対の開きを打ち終えるなら、入れる閉じを、閉じの上で同じ文字を打つなら（飛び越える）、
+    /// 空の文字列を返す
+    pub(super) fn wide_typed(&self, id: u32, c: char, pairs: &Pairs) -> Option<String> {
+        if is_word(c) || pairs.wide.is_empty() || self.cur(id).mark_active {
+            return None;
+        }
+        let (before, after) = self.beside(id, pairs.longest());
+        let over = |(_, close): &(String, String)| {
+            close.char_indices().any(|(k, d)| d == c && after.starts_with(&close[k..]) && before.ends_with(&close[..k]))
+        };
+        if pairs.wide.iter().any(over) {
+            return Some(String::new());
+        }
+        let typed = |(open, _): &&(String, String)| open.strip_suffix(c).is_some_and(|o| before.ends_with(o));
+        let (_, close) = pairs.wide.iter().filter(typed).max_by_key(|(open, _)| open.len())?;
+        if after.starts_with(is_word) {
+            return None;
+        }
+        // `{%` の `{` で入った `}` のように、閉じの終わりがもうあれば、残りだけを入れる
+        let there = close.char_indices().map(|(k, _)| k).find(|k| after.starts_with(&close[*k..]));
+        Some(close[..there.unwrap_or(close.len())].to_string())
+    }
+
     /// リージョンを `open` と `close` で囲む（ポイントは、もとの側の中身の端）
     fn sp_wrap(&mut self, id: u32, r: std::ops::Range<usize>, open: char, close: char) {
         let at_start = self.point(id) == r.start;
@@ -225,6 +245,15 @@ impl Editor {
         let (before, after) = self.around(id);
         let (Some(b), Some(a)) = (before, after) else { return false };
         let pairs = self.pairs(id);
+        let (lt, rt) = self.beside(id, pairs.longest());
+        // 語の対（begin と end）は、消した語を打ち直せるように、1 文字ずつ消す
+        let symbols = |(a, b): &&(String, String)| !a.ends_with(is_word) && lt.ends_with(a) && rt.starts_with(b);
+        if let Some((a, b)) = pairs.wide.iter().find(symbols) {
+            let p = self.point(id);
+            self.edit(id, p - a.len()..p + b.len(), "");
+            self.set_point(id, p - a.len());
+            return true;
+        }
         let pair = pairs.closer_of(b) == Some(a) || (b == a && pairs.quotes.contains(&b));
         if !pair {
             return false;
@@ -256,21 +285,5 @@ impl Editor {
         let col = self.calc_indent(id, mid);
         self.indent_line_to(id, mid, col);
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn 行の中の文字列とコメントを見分ける() {
-        let f = |s: &str, i: usize| in_string_in_line(s, i, &["//"], &['"', '\'']);
-        assert!(!f(r#"let s = "a";"#, 8), "引用符そのものは外");
-        assert!(f(r#"let s = "a";"#, 9));
-        assert!(!f(r#"let s = "a";"#, 11), "閉じた後は外");
-        assert!(f(r#"let s = "\"a";"#, 12), "エスケープした引用符では閉じない");
-        assert!(f("x; // (", 6));
-        assert!(!f("x; // (", 2));
     }
 }
