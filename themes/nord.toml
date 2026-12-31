@@ -41,6 +41,7 @@ markup = "nord3_bright"
 
 [ui]
 text = { fg = "nord4", bg = "nord0" }
+cursor = "nord4"
 mode_line = { fg = "nord6", bg = "nord3" }
 mode_line_inactive = { fg = "nord4", bg = "nord1" }
 echo = "nord8"

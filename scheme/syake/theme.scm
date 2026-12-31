@@ -25,7 +25,8 @@
 ;;;###autoload
 (define-command! "load-theme" "Choose a theme and use it in this terminal (colors.theme does not change)"
   (lambda ()
-    (completing-read (tr "Theme (now {name}): " 'name (current-theme)) (theme-names)
+    ;; auto は、端末の背景の明暗で選ぶ（設定の colors.theme_dark と colors.theme_light）
+    (completing-read (tr "Theme (now {name}): " 'name (current-theme)) (cons "auto" (theme-names))
                      (lambda (name)
                        (load-theme! name)
                        (message (tr "The theme is now {name} (to use it always, write theme = \"{name}\" in [colors] of config.toml)" 'name name)))

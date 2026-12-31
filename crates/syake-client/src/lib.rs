@@ -4,6 +4,7 @@
 //! バッファ層を載せない（**syake-buffer と syake-backend に依存しない**。`tests/deps.rs` で確かめる）。
 //! 運用のコマンド（`start` / `list` / `kill` / `kill-all`）もここに置く。
 
+mod color;
 pub mod conn;
 mod filer;
 mod image;

@@ -112,7 +112,17 @@ theme = "nord"
 
 同梱のテーマは、`default`、`dark`、`light`、`solarized-dark`、`solarized-light`、`gruvbox-dark`、`gruvbox-light`、`nord`、`dracula` です。
 
-`M-x edit-theme` で、自分のテーマを作れます。ほかのテーマを受け継いで、一部の色だけを変えられます。
+`auto` にすると、端末の背景の明暗を調べて、暗ければ `theme_dark`、明るければ `theme_light` のテーマにします。端末の外観が途中で変わっても、その端末に戻ったときに調べ直します。
+
+[source,toml]
+----
+[colors]
+theme = "auto"
+theme_dark = "nord"              # 既定は "dark"
+theme_light = "solarized-light"  # 既定は "light"
+----
+
+`M-x edit-theme` で、自分のテーマを作れます。ほかのテーマを受け継いで、一部の色だけを変えられます。`[ui]` の `cursor` で、カーソルの色も変えられます。
 
 [#language]
 == 画面の言語

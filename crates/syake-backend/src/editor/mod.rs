@@ -259,6 +259,20 @@ impl Arg {
     }
 }
 
+/// 端末の背景の明暗（テーマの "auto"）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Background {
+    Unknown,
+    Asked,
+    Known {
+        dark: bool,
+    },
+    /// 分かっているが、尋ね直す
+    Again {
+        dark: bool,
+    },
+}
+
 pub struct View {
     pub term: TermInfo,
     /// 表示しているバッファ
@@ -345,6 +359,8 @@ pub struct View {
     palette: Palette,
     /// M-x load-theme で選んだテーマ（設定の colors.theme より先に使う）
     theme: Option<String>,
+    /// 端末の背景の色を尋ねたところ（テーマが "auto" のとき）
+    background: Background,
     /// `--wait` で開いて、編集が終わるのを待っているファイル
     wait: Vec<server::WaitFile>,
     /// `--preview` で開いて、まだプレビューを出していないファイル（開くかを尋ねている間、待つ）
@@ -855,6 +871,7 @@ impl Editor {
             sent_ack: 0,
             palette: Palette::default(),
             theme: None,
+            background: Background::Unknown,
             last_cursor: None,
             last_hint: Default::default(),
             keys: Vec::new(),
@@ -989,10 +1006,56 @@ impl Editor {
         r
     }
 
-    /// ビューで使うテーマの名前（M-x load-theme で選んだものか、設定の colors.theme）
+    /// ビューで使うテーマの名前（M-x load-theme で選んだものか、設定の colors.theme）。"auto" なら、端末の背景の
+    /// 明暗で決めたもの
     pub(super) fn theme_name(&self, id: u32) -> Option<String> {
         let v = self.views.get(&id)?;
-        Some(v.theme.clone().unwrap_or_else(|| v.settings.color_theme.clone()))
+        let name = v.theme.as_ref().unwrap_or(&v.settings.color_theme);
+        Some(match v.background {
+            _ if name != crate::theme::AUTO => name.clone(),
+            Background::Known { dark: false } | Background::Again { dark: false } => {
+                v.settings.color_theme_light.clone()
+            }
+            _ => v.settings.color_theme_dark.clone(),
+        })
+    }
+
+    fn theme_is_auto(&self, id: u32) -> bool {
+        self.views.get(&id).is_some_and(|v| v.theme.as_ref().unwrap_or(&v.settings.color_theme) == crate::theme::AUTO)
+    }
+
+    /// 端末の背景の色を、いま尋ねるか（尋ねたことを覚える）
+    pub fn background_ask(&mut self, id: u32) -> bool {
+        let auto = self.theme_is_auto(id);
+        let Some(v) = self.views.get_mut(&id).filter(|_| auto) else { return false };
+        match v.background {
+            Background::Unknown => v.background = Background::Asked,
+            Background::Again { dark } => v.background = Background::Known { dark },
+            Background::Asked | Background::Known { .. } => return false,
+        }
+        true
+    }
+
+    /// 初めの答えを待っているか（待つ間は描かない）
+    pub fn background_pending(&self, id: u32) -> bool {
+        self.theme_is_auto(id) && self.views.get(&id).is_some_and(|v| v.background == Background::Asked)
+    }
+
+    /// 端末の背景の色が分かった（分からなければ、暗いとみなす）
+    pub fn set_background(&mut self, id: u32, color: Option<(u8, u8, u8)>) {
+        let dark = color.is_none_or(|(r, g, b)| 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) < 128_000);
+        if let Some(v) = self.views.get_mut(&id) {
+            v.background = Background::Known { dark };
+        }
+    }
+
+    /// 次に描くときに、尋ね直す
+    pub fn background_recheck(&mut self, id: u32) {
+        if let Some(v) = self.views.get_mut(&id)
+            && let Background::Known { dark } = v.background
+        {
+            v.background = Background::Again { dark };
+        }
     }
 
     /// 設定のフォルダのテーマのファイルが変わっていれば、読み直す（描く前に色を組み立て直す）

@@ -3580,6 +3580,7 @@ name = "syake-client"
 version = "0.6.2"
 dependencies = [
  "crossterm",
+ "libc",
  "serde_json",
  "syake-i18n",
  "syake-protocol",

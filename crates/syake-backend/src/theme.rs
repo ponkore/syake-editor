@@ -27,6 +27,9 @@ pub use bundled::THEMES as BUNDLED;
 /// 既定のテーマ（ファイルが無くてもある）
 pub const DEFAULT: &str = "default";
 
+/// 端末の背景の明暗で選ぶ（設定の `colors.theme_dark` と `colors.theme_light`）。ファイルは無い
+pub const AUTO: &str = "auto";
+
 /// 受け継ぐ深さの上限（輪になっているときに止める）
 const MAX_DEPTH: usize = 8;
 
@@ -73,6 +76,11 @@ pub const UI: &[(&str, u8, &str)] = &[
     ("dim", style::DIM, "Dimmed text (wrap marks, control characters, dim in extensions)"),
     ("region", style::REGION, "The region"),
     ("multiple_cursor", style::CURSOR, "Multiple cursors: the other cursors"),
+    (
+        "cursor",
+        style::POINT,
+        "The cursor (only the text color is used; without one, the color of the terminal is kept)",
+    ),
     ("isearch", style::MATCH, "Incremental search: the current match"),
     ("isearch_lazy", style::LAZY, "Incremental search: other matches (also highlight in extensions)"),
     ("isearch_fail", style::FAIL, "Incremental search: the part that was not found"),
@@ -374,6 +382,20 @@ fn plain_color(s: &str, names: &HashMap<String, Rgb>) -> Option<Option<Rgb>> {
     Rgb::parse(s).map(Some)
 }
 
+/// 拡張が色として書く、テーマの項目（`keyword`、`region`、`mode_line.fg`）。`.fg` も `.bg` も無ければ、構文の色は
+/// 文字の色、画面の色は使う所（`bg` なら背景）に合わせる
+pub fn item_color(name: &str, bg: bool) -> Option<Rgb> {
+    let (name, bg) = match name.rsplit_once('.') {
+        Some((n, "fg")) => (n, false),
+        Some((n, "bg")) => (n, true),
+        Some(_) => return None,
+        None => (name, bg),
+    };
+    let find = |table: &[(&str, u8, &str)]| table.iter().find(|(n, ..)| *n == name).map(|t| t.1);
+    let ui = |n| if bg { Rgb::Bg(n) } else { Rgb::Fg(n) };
+    find(SYNTAX).map(Rgb::Face).or_else(|| find(UI).map(ui))
+}
+
 fn line_of(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())].bytes().filter(|&b| b == b'\n').count() + 1
 }
@@ -384,6 +406,8 @@ fn fmt_color(c: Rgb) -> String {
         Rgb::Rgb(r, g, b) => format!("\"#{r:02x}{g:02x}{b:02x}\""),
         Rgb::Index(i) if i < 16 => format!("\"{}\"", ANSI[i as usize]),
         Rgb::Index(i) => format!("\"{i}\""),
+        // テーマのファイルには無い（拡張の色だけ）
+        Rgb::Face(_) | Rgb::Fg(_) | Rgb::Bg(_) => "\"none\"".into(),
     }
 }
 

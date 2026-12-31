@@ -4,7 +4,7 @@
 
 クライアント（端末の画面）とバックエンド（編集の本体）が話す、メッセージの決まりです。いまの版の全体を説明し、<<changes,最後の節>>に、版ごとの変更を書き足していきます。
 
-プロトコルの版は **32** です。syake の版（0.6.0 など）とは別の番号です。
+プロトコルの版は **33** です。syake の版（0.6.0 など）とは別の番号です。
 
 ソースは `crates/syake-protocol` にあります。
 
@@ -103,6 +103,7 @@ postcard は、型の名前や項目の名前を書きません。
 * クライアントは、答えを待たずに送り続けます。`HelloOk` を待つ必要もありません。
 * `Hello` より前に送った操作（`Open`、`Key` など）は、捨てられます。
 * 色（`Palette`）、マウスを使うか（`Mouse`）、画像（`ImageData`）は、それを使う `Frame` より先に届きます。
+* テーマが `auto` なら、バックエンドは `AskBackground` を送り、`Background` が届いてから、最初の `Frame` を送ります。`Focus` が届くと、尋ね直します。
 * バックエンドが落ちて接続が切れたら、クライアントは起動し直して、`Hello` からやり直します。
 
 === 番号（`seq` と `ack`）
@@ -205,6 +206,10 @@ postcard は、型の名前や項目の名前を書きません。
 |14
 |`+Edit { token: u64, paths: Vec<String> }+`
 |中の端末から、外側の syake の画面にファイルを出します。`Hello` は要りません。`token` は端末の番号、`paths` は絶対パスです。編集が終わると `WaitDone` が返ります
+
+|15
+|`+Background { color: Option<(u8, u8, u8)> }+`
+|`AskBackground` の答えです。端末の背景の色（赤、緑、青）です。分からなければ `None` です
 |===
 
 === バックエンドからクライアントへ（`S2C`）
@@ -264,6 +269,10 @@ postcard は、型の名前や項目の名前を書きません。
 |12
 |`+ImageDelete { id: u8 }+`
 |送った画像を、端末から消します
+
+|13
+|`+AskBackground+`
+|端末の背景の色を尋ねます。テーマが `auto` のときだけ送ります。`Background` を返します
 |===
 
 [#types]
@@ -380,7 +389,7 @@ struct Look {
     underline: Option<Rgb>,
     flags: u8,
 }
-enum Rgb { Rgb(u8, u8, u8), Index(u8) }
+enum Rgb { Rgb(u8, u8, u8), Index(u8), Face(u8), Fg(u8), Bg(u8) }
 ----
 
 画面の行には、色ではなく番号を入れます。番号と色の対応（`Palette`）は、既定の色と違うときの初めと、テーマが変わったときにだけ送ります。`faces` と `styles` は、それぞれ `face` と `style` の番号の順に並んだ色です。
@@ -392,7 +401,7 @@ enum Rgb { Rgb(u8, u8, u8), Index(u8) }
 . 画面の色（`style`）
 . `Span` の `attr`
 
-`Rgb` の `Index` は、256 色の番号です。`Look` の `flags` は、`Attr` の `flags` と同じ数です。
+`Rgb` の `Index` は、256 色の番号です。`Face`、`Fg`、`Bg` は、`Span` の `attr` だけで使います。`Palette` の色を指していて、`Face` は構文の色、`Fg` と `Bg` は画面の色の、文字の色と背景です。`Look` の `flags` は、`Attr` の `flags` と同じ数です。
 
 ==== 画面の色（`style`）
 
@@ -434,6 +443,7 @@ enum Rgb { Rgb(u8, u8, u8), Index(u8) }
 |31 |`+ADDED_WORD+` |差分の加えた行の中の、変わった所
 |32 |`+REMOVED_WORD+` |差分の消した行の中の、変わった所
 |33 |`+CURSOR+` |マルチカーソルの、主のカーソルのほか
+|34 |`+POINT+` |端末のカーソル。文字の色だけを使います。決めていなければ、端末の設定のままです
 |===
 
 ==== 構文の色（`face`）
@@ -530,6 +540,12 @@ MCP の道具を足すだけなら、上げません。`Mcp` の `args` は JSON
 * 変更: `Frame` の `cursor` を、カーソルが無いときのために `Option` にしました。
 * 削除: `C2S` の `Command` を消しました。後ろの番号が 1 つずつずれます。
 ----
+
+=== 版 33（syake 0.6.3）
+
+* 追加: `C2S` の 15 番に `Background`、`S2C` の 13 番に `AskBackground` を足しました。端末の背景の明暗でテーマを選ぶためのものです。
+* 追加: `Rgb` に `Face`、`Fg`、`Bg` を足しました。拡張の色を、テーマから取るためのものです。
+* 追加: 画面の色の 34 番に `POINT` を足しました。
 
 === 版 32（syake 0.6.3）
 

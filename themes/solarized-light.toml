@@ -41,6 +41,7 @@ markup = "base1"
 
 [ui]
 text = { fg = "base00", bg = "base3" }
+cursor = "base00"
 mode_line = { fg = "base01", bg = "base2" }
 mode_line_inactive = { fg = "base1", bg = "base2" }
 echo = "cyan"

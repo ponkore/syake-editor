@@ -8753,6 +8753,51 @@ fn モードラインを関数で作る() {
 }
 
 #[test]
+fn 端末の背景の明暗でテーマを選ぶ() {
+    let mut e = ed("a");
+    assert!(!e.background_ask(1), "auto でなければ尋ねない");
+    e.views.get_mut(&1).unwrap().settings.color_theme = "auto".into();
+    assert!(e.background_ask(1));
+    assert!(!e.background_ask(1), "1 度だけ");
+    assert!(e.background_pending(1), "答えが来るまで描かない");
+    e.set_background(1, Some((0xfd, 0xf6, 0xe3)));
+    assert!(!e.background_pending(1));
+    assert_eq!(e.theme_name(1).as_deref(), Some("light"));
+    let light = e.palette_update(1).unwrap();
+    // 尋ね直している間は、前のまま
+    e.background_recheck(1);
+    assert!(e.background_ask(1) && !e.background_ask(1) && !e.background_pending(1));
+    assert_eq!(e.theme_name(1).as_deref(), Some("light"));
+    e.set_background(1, None);
+    assert_eq!(e.theme_name(1).as_deref(), Some("dark"), "分からなければ、暗いとみなす");
+    assert_ne!(e.palette_update(1).unwrap(), light);
+    // M-x load-theme でも選べる
+    let (mut e, _t) = ext_ed("a", "");
+    eval(&mut e, "(load-theme! \"auto\")");
+    assert!(e.background_ask(1), "{}", echo(&e));
+}
+
+#[test]
+fn 拡張の色をテーマから取る() {
+    use syake_protocol::msg::{Attr, Rgb, face};
+    let (mut e, _t) = ext_ed("abc", "");
+    eval(&mut e, "(define-face! 'mine 'keyword 'region '(bold))");
+    eval(&mut e, "(set-mode-line! (lambda () (list (list \"x\" 'mine) (list \"y\" '(face mode_line.bg string)))))");
+    let r = mode_line_spans(&mut e);
+    let attr = |t: &str| r.iter().find(|s| s.text.trim() == t).and_then(|s| s.attr).unwrap_or_else(|| panic!("{r:?}"));
+    let (fg, bg) = (Some(Rgb::Face(face::KEYWORD)), Some(Rgb::Bg(style::REGION)));
+    assert_eq!(attr("x"), Attr { fg, bg, flags: syake_protocol::msg::attr::BOLD });
+    assert_eq!((attr("y").fg, attr("y").bg), (Some(Rgb::Bg(style::MODE_LINE)), Some(Rgb::Face(face::STRING))));
+    let mut p = crate::theme::load("nord", None).unwrap();
+    p.derive();
+    assert_eq!(p.resolve(fg.unwrap()), p.faces[face::KEYWORD as usize].fg);
+    assert_eq!(p.resolve(bg.unwrap()), p.styles[style::REGION as usize].bg);
+    assert!(p.styles[style::POINT as usize].fg.is_some());
+    eval(&mut e, "(define-face! 'mine 'nothing #f '())");
+    assert!(echo(&e).contains("は色ではない"), "{}", echo(&e));
+}
+
+#[test]
 fn モードラインに関数の名前を出す() {
     let d = Tmp::new("which-function");
     std::fs::write(d.path("a.rs"), "impl A {\n    fn f() { }\n}\n").unwrap();

@@ -531,7 +531,12 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
                     let _ = shared.shutdown.send(());
                 }
                 Ev::Msg { id, msg } => match msg {
-                    C2S::Focus => check(&mut ed),
+                    C2S::Focus => {
+                        check(&mut ed);
+                        // 端末の明暗が変わったかもしれない（OS の外観に合わせる端末）
+                        ed.background_recheck(id);
+                    }
+                    C2S::Background { color } => ed.set_background(id, color),
                     C2S::FilerDone { paths, error } => {
                         // ファイラーでファイルを動かしたかもしれないので、外部変更も確かめる
                         check(&mut ed);
@@ -640,6 +645,15 @@ fn editor_loop(erx: mpsc::Receiver<Ev>, etx: mpsc::Sender<Ev>, shared: Arc<Share
 fn send_frames(ed: &mut Editor, txs: &BTreeMap<u32, UnboundedSender<S2C>>) {
     let ids: Vec<u32> = ed.views.keys().copied().collect();
     for id in ids {
+        // テーマが "auto" なら、端末の背景の明暗を尋ね、答えが来てから描く
+        if ed.background_ask(id)
+            && let Some(tx) = txs.get(&id)
+        {
+            let _ = tx.send(S2C::AskBackground);
+        }
+        if ed.background_pending(id) {
+            continue;
+        }
         // 色が変わっていれば、描画の前に送る
         let (p, m, f) = (ed.palette_update(id), ed.mouse_update(id), ed.frame(id));
         // 描画が使う画像は、描画の前に送る

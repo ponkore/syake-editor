@@ -20,10 +20,10 @@ use syake_protocol::APP_VERSION;
 use syake_protocol::endpoint::Endpoint;
 use syake_protocol::frame::{read_msg, write_msg};
 use syake_protocol::msg::{
-    C2S, CursorLook, Frame, Key, KeyEv, KeyMode, Look, MouseEv, MouseKind, Palette, Rgb, S2C, TermInfo, Wheel, attr,
-    style,
+    C2S, CursorLook, Frame, Key, KeyEv, KeyMode, Look, MouseEv, MouseKind, Palette, S2C, TermInfo, Wheel, attr, style,
 };
 
+use crate::color::{self, CursorColor, clash, color, knows_osc, screen_color};
 use crate::conn::{Conn, ConnectError, connect_or_spawn, mismatch_text, shutdown_mismatched};
 use crate::filer::{self, Gate};
 use crate::image::{self, Images};
@@ -127,12 +127,6 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
     Some(KeyEv { key, ctrl, alt })
 }
 
-/// 24 ビットの色を使えるか（COLORTERM）
-fn truecolor() -> bool {
-    static TC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TC.get_or_init(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"))
-}
-
 /// 端末のクリップボードに書く OSC 52 の列（ESC ] 52 ; c ; <base64> BEL）
 fn osc52(text: &str) -> String {
     format!("\x1b]52;c;{}\x07", crate::image::base64(text.as_bytes()))
@@ -148,40 +142,6 @@ fn osc8(url: &str) -> String {
 
 /// リンクの終わり
 const OSC8_END: &str = "\x1b]8;;\x1b\\";
-
-/// リンクを知らずに、列をそのまま出してしまう端末ではないか（Linux のコンソールなど）
-fn hyperlinks() -> bool {
-    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OK.get_or_init(|| !std::env::var("TERM").is_ok_and(|t| t == "linux" || t == "dumb"))
-}
-
-/// 設定の色（[`Palette`]）を端末の色にする（24 ビットの色が使えなければ、256 色の近い色）。0〜15 は端末の
-/// 16 色の名前で出す（端末の配色に従う）
-fn color(c: Rgb) -> Color {
-    const NAMED: [Color; 16] = [
-        Color::Black,
-        Color::DarkRed,
-        Color::DarkGreen,
-        Color::DarkYellow,
-        Color::DarkBlue,
-        Color::DarkMagenta,
-        Color::DarkCyan,
-        Color::Grey,
-        Color::DarkGrey,
-        Color::Red,
-        Color::Green,
-        Color::Yellow,
-        Color::Blue,
-        Color::Magenta,
-        Color::Cyan,
-        Color::White,
-    ];
-    match c {
-        Rgb::Rgb(r, g, b) if truecolor() => Color::Rgb { r, g, b },
-        Rgb::Index(i) if i < 16 => NAMED[i as usize],
-        _ => Color::AnsiValue(c.to_index()),
-    }
-}
 
 /// 色と飾りを端末に送る（`None` の色は変えない）。`swap` なら前景と背景を入れ替えて送る（反転の飾りの上に、
 /// 見える文字の色を決めるため）
@@ -214,9 +174,26 @@ fn apply(out: &mut impl Write, l: &Look, swap: bool) -> io::Result<()> {
 /// 文字の背景（テーマが決めていれば。画面の空いた所を消すときの色）
 fn text_bg(out: &mut impl Write, pal: &Palette) -> io::Result<()> {
     if let Some(c) = pal.style(style::TEXT).bg {
-        queue!(out, SetBackgroundColor(color(c)))?;
+        queue!(out, SetBackgroundColor(screen_color(c)))?;
     }
     Ok(())
+}
+
+/// 色の少ない端末で、文字の色が背景と同じになるなら、代わりの文字の色
+fn hidden_text(sp: &syake_protocol::msg::Span, pal: &Palette) -> Option<Color> {
+    if matches!(sp.style, style::IMAGE | style::IMAGE_DIRECT) {
+        return None;
+    }
+    let (text, face, st) = (pal.style(style::TEXT), pal.face(sp.face), pal.style(sp.style));
+    let own = sp.attr.unwrap_or_default();
+    // 反転しているときは、端末が入れ替えるので触らない
+    if (st.flags | own.flags) & attr::REVERSE != 0 {
+        return None;
+    }
+    let st = if sp.style == style::TEXT { Look::default() } else { st };
+    let fg = own.fg.and_then(|c| pal.resolve(c)).or(st.fg).or(face.fg).or(text.fg)?;
+    let bg = own.bg.and_then(|c| pal.resolve(c)).or(st.bg).or(face.bg)?;
+    clash(fg, bg)
 }
 
 /// 端末に伝えてある、カーソルの形とブラケットペースト
@@ -280,7 +257,8 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images, co
                 continue;
             }
             // 文字の色、構文の色、スタイルの色の順に重ねる（リージョンは背景だけなので、構文の色が残る）
-            apply(out, &text, false)?;
+            apply(out, &Look { bg: None, ..text }, false)?;
+            text_bg(out, pal)?;
             if sp.style == style::IMAGE {
                 // 画像の置き場の文字: 文字の色の 256 色の番号で、画像の ID を伝える
                 queue!(out, SetForegroundColor(Color::AnsiValue(sp.face)))?;
@@ -295,11 +273,14 @@ fn paint(out: &mut impl Write, f: &Frame, pal: &Palette, images: &mut Images, co
             // 見える文字の色が fg になるように、端末に送る前景と背景を入れ替える
             if let Some(a) = &sp.attr {
                 let reversed = (pal.style(sp.style).flags | a.flags) & attr::REVERSE != 0;
-                let l = Look { fg: a.fg, bg: a.bg, underline: None, flags: a.flags };
-                apply(out, &l, reversed)?;
+                let (fg, bg) = (a.fg.and_then(|c| pal.resolve(c)), a.bg.and_then(|c| pal.resolve(c)));
+                apply(out, &Look { fg, bg, underline: None, flags: a.flags }, reversed)?;
+            }
+            if let Some(c) = hidden_text(sp, pal) {
+                queue!(out, SetForegroundColor(c))?;
             }
             // 制御文字の入った行き先は出さない（端末への命令にならないように）
-            let link = sp.link.as_deref().filter(|u| hyperlinks() && u.bytes().all(|b| (0x21..0x7f).contains(&b)));
+            let link = sp.link.as_deref().filter(|u| knows_osc() && u.bytes().all(|b| (0x21..0x7f).contains(&b)));
             if let Some(u) = link {
                 queue!(out, Print(osc8(u)))?;
             }
@@ -393,7 +374,11 @@ pub async fn interactive(ep: &Endpoint, exe: &Path, files: &[String], wait: bool
     execute!(out, terminal::EnterAlternateScreen, event::EnableFocusChange)?;
     // 端末に送った画像（終わるときに消す）
     let mut images = Images::new();
-    let result = run_session(ep, exe, &mut conn, &mut rx, &reader, &mut out, files, wait, preview, &mut images).await;
+    let mut color = CursorColor::default();
+    let result =
+        run_session(ep, exe, &mut conn, &mut rx, &reader, &mut out, files, wait, preview, &mut images, &mut color)
+            .await;
+    color.reset(&mut out)?;
     let rest = images.delete_all();
     if !rest.is_empty() {
         let _ = out.write_all(rest.as_bytes());
@@ -498,6 +483,7 @@ async fn run_session(
     wait: bool,
     preview: bool,
     images: &mut Images,
+    cursor_color: &mut CursorColor,
 ) -> io::Result<End> {
     hello(conn, files, wait, preview).await?;
     let mut seq = 0u64;
@@ -515,7 +501,22 @@ async fn run_session(
                     hint.apply(out, &f)?;
                     paint(out, &f, &palette, images, terminal::size().map_or(u16::MAX, |s| s.0))?
                 }
-                Ok((S2C::Palette(p), _)) => palette = p,
+                Ok((S2C::Palette(p), _)) => {
+                    cursor_color.set(out, &p)?;
+                    palette = p;
+                }
+                Ok((S2C::AskBackground, _)) => {
+                    // 答えがキーとして読まれないように、読むスレッドを止めて尋ねる
+                    reader.gate.pause(reader.alive.load(Ordering::SeqCst));
+                    let (color, keys) = color::ask_background();
+                    reader.gate.resume();
+                    write_msg(&mut conn.wr, &C2S::Background { color }).await?;
+                    // 待っている間に打たれたもの
+                    for ev in keys {
+                        seq += 1;
+                        write_msg(&mut conn.wr, &C2S::Key { seq, ev, shift: false }).await?;
+                    }
+                }
                 Ok((S2C::Mouse { enabled }, _)) => {
                     if enabled {
                         execute!(out, event::EnableMouseCapture)?;
@@ -542,10 +543,12 @@ async fn run_session(
                     return Ok(End::WaitDone { aborted });
                 }
                 Ok((S2C::RunFiler { program, start, env }, _)) => {
+                    cursor_color.reset(out)?;
                     let (paths, error) = match run_filer(out, reader, &program, &start, &env, mouse)? {
                         Ok(p) => (p, None),
                         Err(e) => (Vec::new(), Some(e)),
                     };
+                    cursor_color.set(out, &palette)?;
                     write_msg(&mut conn.wr, &C2S::FilerDone { paths, error }).await?;
                     // 画面をすべて描き直してもらう（ファイラーの間に大きさが変わったかもしれない）
                     let (cols, rows) = terminal::size()?;
@@ -578,6 +581,7 @@ async fn run_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syake_protocol::msg::Rgb;
 
     #[test]
     fn キーの変換() {

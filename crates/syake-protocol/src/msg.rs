@@ -288,6 +288,10 @@ pub enum C2S {
         token: u64,
         paths: Vec<String>,
     },
+    /// [`S2C::AskBackground`] の答え。端末の背景の色（赤、緑、青）。分からなければ None
+    Background {
+        color: Option<(u8, u8, u8)>,
+    },
 }
 
 /// [`Span`] のスタイルの番号
@@ -351,8 +355,10 @@ pub mod style {
     pub const REMOVED_WORD: u8 = 32;
     /// マルチカーソルの、主のカーソルのほか（主のカーソルは、端末のカーソル）
     pub const CURSOR: u8 = 33;
+    /// 端末のカーソル（文字の色だけを使う。決めていなければ、端末の設定のまま）
+    pub const POINT: u8 = 34;
     /// スタイルの番号の数（[`super::Palette::styles`] の長さ）
-    pub const COUNT: usize = 34;
+    pub const COUNT: usize = 35;
 }
 
 /// [`Span`] の構文の色の番号（tree-sitter のハイライトの名前をまとめたもの）。
@@ -584,6 +590,8 @@ pub enum S2C {
     ImageDelete {
         id: u8,
     },
+    /// 端末の背景の色を尋ねる（テーマが "auto" のとき）。クライアントは [`C2S::Background`] を返す
+    AskBackground,
 }
 
 /// 色（設定では `"#rrggbb"` か、256 色の番号 `"0"`〜`"255"`）
@@ -593,6 +601,11 @@ pub enum Rgb {
     Rgb(u8, u8, u8),
     /// 256 色の番号
     Index(u8),
+    /// テーマの構文の色（[`face`] の番号）の、文字の色。拡張の `define-face!` で使う
+    Face(u8),
+    /// テーマの画面の色（[`style`] の番号）の、文字の色と背景
+    Fg(u8),
+    Bg(u8),
 }
 
 impl Rgb {
@@ -615,6 +628,8 @@ impl Rgb {
         let (r, g, b) = match self {
             Rgb::Index(i) => return i,
             Rgb::Rgb(r, g, b) => (i32::from(r), i32::from(g), i32::from(b)),
+            // テーマの色は、先に決めてある（[`Palette::resolve`]）
+            Rgb::Face(_) | Rgb::Fg(_) | Rgb::Bg(_) => return 0,
         };
         const LEVELS: [i32; 6] = [0, 95, 135, 175, 215, 255];
         let near = |v: i32| (0..6).min_by_key(|&i| (LEVELS[i] - v).abs()).unwrap_or(0);
@@ -684,6 +699,16 @@ impl Palette {
 
     pub fn style(&self, s: u8) -> Look {
         self.styles.get(s as usize).copied().unwrap_or_default()
+    }
+
+    /// テーマの色を指すものなら、その色にする（テーマが決めていなければ None）
+    pub fn resolve(&self, c: Rgb) -> Option<Rgb> {
+        match c {
+            Rgb::Face(n) => self.face(n).fg,
+            Rgb::Fg(n) => self.style(n).fg,
+            Rgb::Bg(n) => self.style(n).bg,
+            c => Some(c),
+        }
     }
 
     /// 決めていない色を、関わりのある項目の色から決める（テーマで 1 つを変えれば、関わりのあるものも変わるように）。

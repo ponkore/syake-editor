@@ -306,7 +306,11 @@ settings! {
     path_separator: String = "/".into(), "display.path_separator", Global, Check::OneOf(&["/", "\\"]),
         "On Windows, the path separator shown in the minibuffer and the echo area (\"/\" or \"\\\\\"). You can type either one. macOS and Linux always use /";
     color_theme: String = "default".into(), "colors.theme", View, Check::Theme,
-        "Color theme (\"default\": only the 16 terminal colors; \"dark\" / \"light\": colors for terminals with a dark / light background, which is left as it is; \"solarized-dark\", \"solarized-light\", \"gruvbox-dark\", \"gruvbox-light\", \"nord\", \"dracula\": these fill the background too). themes/<name>.toml in the configuration directory also works. Try themes with M-x load-theme, and make one with M-x edit-theme. The other settings in [colors] change single colors of the theme";
+        "Color theme (\"default\": only the 16 terminal colors; \"auto\": theme_dark or theme_light, by the background of the terminal; \"dark\" / \"light\": colors for terminals with a dark / light background, which is left as it is; \"solarized-dark\", \"solarized-light\", \"gruvbox-dark\", \"gruvbox-light\", \"nord\", \"dracula\": these fill the background too). themes/<name>.toml in the configuration directory also works. Try themes with M-x load-theme, and make one with M-x edit-theme. The other settings in [colors] change single colors of the theme";
+    color_theme_dark: String = "dark".into(), "colors.theme_dark", View, Check::Theme,
+        "The theme on a terminal with a dark background, if theme is \"auto\"";
+    color_theme_light: String = "light".into(), "colors.theme_light", View, Check::Theme,
+        "The theme on a terminal with a light background, if theme is \"auto\"";
     color_comment: String = String::new(), "colors.comment", View, Check::Color,
         "Color of comments (empty: the color of the theme)";
     color_string: String = String::new(), "colors.string", View, Check::Color,

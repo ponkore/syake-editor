@@ -37,6 +37,7 @@ markup = "comment"
 
 [ui]
 text = { fg = "fg", bg = "bg" }
+cursor = "fg"
 mode_line = { fg = "fg", bg = "line" }
 mode_line_inactive = { fg = "comment", bg = "darker" }
 echo = "cyan"

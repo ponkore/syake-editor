@@ -43,6 +43,7 @@ markup = "gray"
 
 [ui]
 text = { fg = "fg1", bg = "bg0" }
+cursor = "fg1"
 mode_line = { fg = "fg2", bg = "bg2" }
 mode_line_inactive = { fg = "fg4", bg = "bg1" }
 echo = "aqua"

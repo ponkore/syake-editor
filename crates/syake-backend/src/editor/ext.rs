@@ -3868,7 +3868,9 @@ fn install_modes(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let id = ctx.view.ok_or_else(|| tr!("Available only in a command"))?;
-            ed.theme_palette(&name)?;
+            if name != crate::theme::AUTO {
+                ed.theme_palette(&name)?;
+            }
             ed.views.get_mut(&id).ok_or_else(|| tr!("There is no window"))?.theme = Some(name);
             Ok(())
         })
@@ -4517,15 +4519,21 @@ impl ModeLineInfo {
     }
 }
 
-/// 色の表記（"#rrggbb"、"0"〜"255"、0〜255 の数、#f）
-fn color_of(v: &SteelVal) -> Result<Option<Rgb>, String> {
+/// 色の表記（"#rrggbb"、"0"〜"255"、0〜255 の数、テーマの項目の名前、#f）。`bg` は、背景の色か
+fn color_of(v: &SteelVal, bg: bool) -> Result<Option<Rgb>, String> {
+    if let Some(c) = name_of(v).and_then(|n| crate::theme::item_color(&n, bg)) {
+        return Ok(Some(c));
+    }
     match v {
         SteelVal::BoolV(false) => Ok(None),
         SteelVal::IntV(n) if (0..=255).contains(n) => Ok(Some(Rgb::Index(*n as u8))),
-        SteelVal::StringV(s) => {
-            Rgb::parse(s).map(Some).ok_or_else(|| tr!("{value} is not a color (\"#rrggbb\", or 0 to 255)", value = s))
-        }
-        v => Err(tr!("{value} is not a color (\"#rrggbb\", 0 to 255, or #f for none)", value = v)),
+        SteelVal::StringV(s) => Rgb::parse(s).map(Some).ok_or_else(|| {
+            tr!("{value} is not a color (\"#rrggbb\", 0 to 255, or an item of the theme such as keyword)", value = s)
+        }),
+        v => Err(tr!(
+            "{value} is not a color (\"#rrggbb\", 0 to 255, an item of the theme such as 'keyword, or #f for none)",
+            value = v
+        )),
     }
 }
 
@@ -4566,8 +4574,8 @@ fn face_ref(v: &SteelVal) -> Result<FaceRef, String> {
                     let mut a = Attr::default();
                     for (i, x) in rest.iter().enumerate() {
                         match i {
-                            0 => a.fg = color_of(x)?,
-                            1 => a.bg = color_of(x)?,
+                            0 => a.fg = color_of(x, false)?,
+                            1 => a.bg = color_of(x, true)?,
                             _ => a.flags |= attr_flag(x)?,
                         }
                     }
@@ -4927,7 +4935,7 @@ fn install_mode_line(e: &mut Engine) {
         with_ed(|ed, ctx| {
             writable(ctx)?;
             let n = name_of(&name).ok_or_else(|| tr!("The name of a color must be a symbol or a string"))?;
-            let mut a = Attr { fg: color_of(&fg)?, bg: color_of(&bg)?, flags: 0 };
+            let mut a = Attr { fg: color_of(&fg, false)?, bg: color_of(&bg, true)?, flags: 0 };
             for f in &flags {
                 a.flags |= attr_flag(f)?;
             }
@@ -5452,7 +5460,7 @@ fn icon_val(icon: Option<&crate::icons::Icon>) -> SteelVal {
     let color = match i.color {
         Some(Rgb::Rgb(r, g, b)) => SteelVal::StringV(format!("#{r:02x}{g:02x}{b:02x}").into()),
         Some(Rgb::Index(n)) => SteelVal::IntV(n.into()),
-        None => SteelVal::BoolV(false),
+        _ => SteelVal::BoolV(false),
     };
     SteelVal::ListV(vec![SteelVal::StringV(i.glyph.clone().into()), color].into())
 }
