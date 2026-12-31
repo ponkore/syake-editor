@@ -8491,7 +8491,8 @@ fn 同梱の拡張は設定のフォルダのファイルで差し替えられ_�
     std::fs::write(t.path("init.scm"), "(define x 1)").unwrap();
     ext_wait(&mut e);
     keys(&mut e, "C-f");
-    assert!(echo(&e).ends_with('）'), "{}", echo(&e));
+    // 祝日なら、曜日の後ろに名前が付く
+    assert!(echo(&e).contains('）'), "{}", echo(&e));
     assert!(mode_line(&mut e).contains("(Calendar)"));
 }
 
