@@ -105,6 +105,9 @@ fn map_key(k: KeyEvent) -> Option<KeyEv> {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let alt = k.modifiers.contains(KeyModifiers::ALT);
     let key = match k.code {
+        // C-/ と C-_ を 0x1f で送る端末（Rex、SSH など）では、Windows はそれを Ctrl+Shift+- のキーに戻して渡す。
+        // Unix では crossterm が C-7 にするので、バックエンドで C-/ と同じになる
+        KeyCode::Char('-') if ctrl && k.modifiers.contains(KeyModifiers::SHIFT) => Key::Char('/'),
         KeyCode::Char(c) => Key::Char(if ctrl { c.to_ascii_lowercase() } else { c }),
         KeyCode::Enter => Key::Enter,
         KeyCode::Backspace => Key::Backspace,
@@ -590,6 +593,9 @@ mod tests {
         assert_eq!(k(KeyCode::Char('<'), KeyModifiers::ALT), Some(KeyEv::alt('<')));
         assert_eq!(k(KeyCode::Char('日'), KeyModifiers::NONE), Some(KeyEv::ch('日')));
         assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), Some(KeyEv::plain(Key::F(1))));
+        // Windows が 0x1f を戻した形は C-/。Shift の無い C-- は変えない
+        assert_eq!(k(KeyCode::Char('-'), KeyModifiers::CONTROL | KeyModifiers::SHIFT), Some(KeyEv::ctrl('/')));
+        assert_eq!(k(KeyCode::Char('-'), KeyModifiers::CONTROL), Some(KeyEv::ctrl('-')));
         assert_eq!(k(KeyCode::CapsLock, KeyModifiers::NONE), None);
         assert_eq!(k(KeyCode::BackTab, KeyModifiers::SHIFT), Some(KeyEv::plain(Key::BackTab)));
     }
